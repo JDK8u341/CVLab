@@ -249,6 +249,74 @@ theorem slotDegree_zero_constant {f : Observation (∀ i, State i)} (low : SlotD
     exact depends a b (by simp [empty])
   | add _ _ left right => simp only [addObservation, left, right]
 
+private theorem differenceTerm_zero_on_support (anchor : ∀ i, State i) (scope : List Index)
+    (plan : List (Index × Bool)) (f : Observation (∀ i, State i))
+    (zero : ∀ s, (∀ i, i ∉ scope → s i = anchor i) → f s = false)
+    (s : ∀ i, State i) (supported : ∀ i, i ∉ scope → s i = anchor i) :
+    differenceTerm anchor plan f s = false := by
+  induction plan generalizing s with
+  | nil => exact zero s supported
+  | cons entry rest ih =>
+    obtain ⟨i, use⟩ := entry
+    have supportedAfter (j : Index) (outside : j ∉ scope) : setSlot i (anchor i) s j = anchor j := by
+      by_cases same : j = i
+      · subst j
+        exact setSlot_self _ _ _
+      · rw [setSlot_other _ _ _ _ same, supported j outside]
+    cases use
+    · exact ih _ supportedAfter
+    · change Bool.xor (differenceTerm anchor rest f (setSlot i (anchor i) s))
+        (differenceTerm anchor rest f s) = false
+      rw [ih _ supportedAfter, ih _ supported]
+      rfl
+
+/-- A degree-`k` observation is determined by inputs that differ from the
+    anchor on at most `k` slots. This uses sparse inputs, not a restricted orbit. -/
+theorem slotDegree_detected_on_sparse_inputs (anchor : ∀ i, State i) (slots : List Index)
+    (covers : ∀ i, i ∈ slots) (distinct : slots.Nodup) {k : Nat} {f : Observation (∀ i, State i)}
+    (degree : SlotDegree k f)
+    (zero : ∀ (scope : List Index) (s : ∀ i, State i), scope.length ≤ k →
+      (∀ i, i ∉ scope → s i = anchor i) → f s = false) :
+    f = zeroObservation := by
+  rw [← differenceSum_complete anchor slots f]
+  have termZero (plan : List (Index × Bool)) (present : plan ∈ differenceChoices slots) :
+      differenceTerm anchor plan f = zeroObservation := by
+    have full := differenceChoices_mem slots present
+    let scope := chosenSlots plan
+    by_cases small : scope.length ≤ k
+    · have depends : DependsOnSlots (plan.map Prod.fst ++ []) f := by
+        intro a b agree
+        rw [show a = b from funext fun i => agree i (by simpa only [List.append_nil, full] using covers i)]
+      have onScope : DependsOnSlots scope (differenceTerm anchor plan f) := by
+        simpa only [List.append_nil] using differenceTerm_depends anchor plan [] f depends
+      funext s
+      let masked : ∀ i, State i := fun i => if i ∈ scope then s i else anchor i
+      have same : differenceTerm anchor plan f s = differenceTerm anchor plan f masked :=
+        onScope s masked (fun i inside => (if_pos inside).symm)
+      rw [same]
+      exact differenceTerm_zero_on_support anchor scope plan f (fun input => zero scope input small)
+        masked (fun i outside => if_neg outside)
+    · have scopeDistinct : scope.Nodup := (chosenSlots_sublist plan).nodup (full ▸ distinct)
+      have vanish : anchoredDifferences anchor scope f = zeroObservation := by
+        funext s
+        rw [anchoredDifferences_at anchor scope scopeDistinct]
+        have noDuplicates :
+            ((scope.map (fun i => (⟨i, anchor i, s i⟩ : SlotChange State))).map SlotChange.slot).Nodup := by
+          simpa only [List.map_map, Function.comp_def, List.map_id'] using scopeDistinct
+        have large : k < (scope.map (fun i => (⟨i, anchor i, s i⟩ : SlotChange State))).length := by
+          simp only [List.length_map]
+          omega
+        exact congrFun (slotDegree_annihilated degree _ noDuplicates large) s
+      rw [differenceTerm_eq, show chosenSlots plan = scope from rfl, vanish, applyAnchors_zero]
+  generalize same : differenceChoices slots = plans at termZero ⊢
+  clear same
+  induction plans with
+  | nil => rfl
+  | cons plan rest ih =>
+    change addObservation (differenceTerm anchor plan f) (differenceSum anchor f rest) = _
+    rw [termZero plan (by simp), ih (fun next member => termZero next (List.mem_cons_of_mem _ member))]
+    rfl
+
 omit [DecidableEq Index] in
 /-- Pulling an order-`k` observation back through a substitution that uses at
     most `arity` inputs per output slot gives order at most `k * arity`. -/

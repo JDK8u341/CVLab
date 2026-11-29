@@ -24,6 +24,7 @@ python experiments/controlled_lift.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
+python experiments/two_row_low_degree.py
 python experiments/two_row_lift.py --lean | diff - CVLab/Certificates/TwoRowLift.lean
 python experiments/controlled_lift.py --lean | diff - CVLab/Certificates/ControlledLift.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
