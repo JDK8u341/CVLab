@@ -10,7 +10,7 @@ variable {Index : Type x} [DecidableEq Index]
 
 abbrev OtherSlots (slot : Index) := {i : Index // i ≠ slot}
 
-def insertSlot {Family : Index → Type u} (slot : Index) (value : Family slot)
+@[nospecialize] def insertSlot {Family : Index → Type u} (slot : Index) (value : Family slot)
     (others : ∀ i : OtherSlots slot, Family i.val) (i : Index) : Family i :=
   if same : i = slot then same.symm ▸ value else others ⟨i, same⟩
 
