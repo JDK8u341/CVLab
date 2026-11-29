@@ -2,7 +2,7 @@
 
 研究 Conway 生命游戏的精确代数表示，以及如何用局部接口组合可验证的时空结构。原始研究记录见 [DESC.md](DESC.md)，阶段目标、验收证据和开放问题见 [研究路线](docs/roadmap.md)。[参考文献](docs/bibliography.md)
 
-当前研究集中在可嵌套的多槽时空文法，以及连续演化中二维接缝需要传递和保留多少信息。[多槽文法](docs/spacetime-frames.md) · [带反馈的接缝](docs/controlled-boundaries.md) · [多槽替换](docs/contextual-replacement.md) · [环境压缩与线性提升](docs/feedback-lifting.md) · [多槽交互阶数](docs/slot-interactions.md) · [一行棋盘的精确提升](docs/row-lift.md)
+当前研究集中在可嵌套的多槽时空文法，以及连续演化中二维接缝需要传递和保留多少信息。[多槽文法](docs/spacetime-frames.md) · [带反馈的接缝](docs/controlled-boundaries.md) · [多槽替换](docs/contextual-replacement.md) · [环境压缩与线性提升](docs/feedback-lifting.md) · [多槽交互阶数](docs/slot-interactions.md) · [一行模型](docs/row-lift.md) · [两行模型](docs/two-row-lift.md)
 
 ## 复现
 
@@ -23,6 +23,8 @@ python experiments/nested_feedback.py
 python experiments/controlled_lift.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
+python experiments/two_row_lift.py
+python experiments/two_row_lift.py --lean | diff - CVLab/Certificates/TwoRowLift.lean
 python experiments/controlled_lift.py --lean | diff - CVLab/Certificates/ControlledLift.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean

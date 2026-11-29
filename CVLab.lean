@@ -31,3 +31,6 @@ import CVLab.Certificates.ControlledLift
 import CVLab.FeedbackLifting
 import CVLab.PeriodicRowInteraction
 import CVLab.RowLiftSeams
+import CVLab.RowLiftBlocks
+import CVLab.TwoRowDynamics
+import CVLab.Certificates.TwoRowLift

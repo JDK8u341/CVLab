@@ -42,7 +42,7 @@ structure SlotChange (State : Index → Type u) where
 
 variable [DecidableEq Index]
 
-def setSlot (slot : Index) (value : State slot) (states : ∀ i, State i) : ∀ i, State i :=
+@[nospecialize] def setSlot (slot : Index) (value : State slot) (states : ∀ i, State i) : ∀ i, State i :=
   insertSlot slot value (fun i => states i.val)
 
 @[simp] theorem setSlot_self (slot : Index) (value : State slot) (states : ∀ i, State i) :
@@ -52,10 +52,10 @@ theorem setSlot_other (slot : Index) (value : State slot) (states : ∀ i, State
     (i : Index) (different : i ≠ slot) : setSlot slot value states i = states i :=
   insertSlot_other _ _ _ ⟨i, different⟩
 
-def slotDifference (change : SlotChange State) (f : Observation (∀ i, State i)) : Observation (∀ i, State i) :=
+@[nospecialize] def slotDifference (change : SlotChange State) (f : Observation (∀ i, State i)) : Observation (∀ i, State i) :=
   fun states => Bool.xor (f (setSlot change.slot change.low states)) (f (setSlot change.slot change.high states))
 
-def slotDifferences (changes : List (SlotChange State)) (f : Observation (∀ i, State i)) :
+@[nospecialize] def slotDifferences (changes : List (SlotChange State)) (f : Observation (∀ i, State i)) :
     Observation (∀ i, State i) :=
   changes.foldr slotDifference f
 

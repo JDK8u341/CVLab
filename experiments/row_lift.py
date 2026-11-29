@@ -50,11 +50,22 @@ def check_seams(width: int) -> None:
             assert merged == together
 
 
+def check_endpoint_groups() -> None:
+    for first in range(8):
+        for middle in range(8):
+            for last in range(8):
+                windows = intervals(first + middle + last)
+                across = sum(start < first and first + middle <= stop for start, stop in windows)
+                assert across == first * (middle + last) // 2 - first * middle // 2
+
+
 if __name__ == "__main__":
     for width in range(1, 11):
         for rule in (local_rule, highlife_rule):
             check_dynamics(width, rule)
     for width in range(9):
         check_seams(width)
+    check_endpoint_groups()
     print("Life and HighLife: all initial rows of widths 1–10 agree with the lift through extinction.")
     print("Every cut and initial row of widths 0–8 reproduces the joint lift and the seam count.")
+    print("Endpoint groups agree with the formula for all three widths in 0–7.")

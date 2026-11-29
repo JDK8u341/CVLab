@@ -24,4 +24,12 @@ $$D(a+b)-D(a)-D(b)=\lfloor ab/2\rfloor.$$
 
 `python experiments/row_lift.py` 用二维参考模拟复查了宽度 1 至 10 的全部初态直至消失，并检查了宽度 0 至 8 的每个切口和初态。原来的消元实验仍可用 `python experiments/slot_interactions.py` 复现。一般公式由 Lean 证明，独立 Python 模拟覆盖上述有限范围。[提升模拟](../experiments/row_lift.py) · [独立消元](../experiments/slot_interactions.py)
 
-两个方向仍开放。第一，进一步分类一个区间恰好贯穿哪些槽，区分不同槽数所需的独立坐标。第二，推广到高度至少为二的区域，确定哪些二维形状的乘积在更新下闭合，以及有限经验证书能给出何种维数下界。
+## 多槽中的端点分类
+
+任意连续分块中，一个区间所跨的槽由它的两端确定。两个不同端点槽的宽度分别为 $a,c$，中间所有槽的总宽度为 $m$。Lean 证明两端分别落在这两个槽内的独立坐标有
+
+$$\lfloor a(m+c)/2\rfloor-\lfloor am/2\rfloor.$$
+
+把左侧前缀宽度加到两端坐标，就能用同一分组嵌入任意更长的棋盘。两个端点槽都只有一格时，$m$ 为奇数恰有一个坐标，$m$ 为偶数则为零。独立 Python 枚举覆盖三段宽度各 0 至 7。[端点分组的 Lean 证明](../CVLab/RowLiftBlocks.lean)
+
+两行棋盘的接缝可以用一个三值信号表示，跨槽观测的维数则用全列差分测量。[两行棋盘](two-row-lift.md)

@@ -3,7 +3,7 @@ import CVLab.FiniteBoard
 
 namespace CVLab
 
-private theorem finRange_distinct (n : Nat) : (List.finRange n).Nodup := by
+theorem finRange_distinct (n : Nat) : (List.finRange n).Nodup := by
   induction n with
   | zero => simp
   | succ n ih =>
