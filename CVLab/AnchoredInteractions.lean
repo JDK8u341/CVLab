@@ -133,7 +133,7 @@ private theorem anchorSlot_add (anchor : ∀ i, State i) (i : Index)
     anchorSlot anchor i (addObservation f g) =
       addObservation (anchorSlot anchor i f) (anchorSlot anchor i g) := rfl
 
-private theorem anchorSlot_difference (anchor : ∀ i, State i) (i j : Index)
+theorem anchorSlot_difference (anchor : ∀ i, State i) (i j : Index)
     (f : Observation (∀ i, State i)) :
     anchorSlot anchor i (anchoredDifference anchor j f) =
       anchoredDifference anchor j (anchorSlot anchor i f) := by
@@ -177,5 +177,33 @@ theorem anchoredDifferences_idempotent (anchor : ∀ i, State i) (slots : List I
       anchoredDifferences anchor slots f :=
   (anchoredDifferences_fixed anchor slots _).mpr
     (fun i member => anchoredDifferences_face_zero anchor slots i member f)
+
+theorem anchoredDifference_commute (anchor : ∀ i, State i) (i j : Index)
+    (f : Observation (∀ i, State i)) :
+    anchoredDifference anchor i (anchoredDifference anchor j f) =
+      anchoredDifference anchor j (anchoredDifference anchor i f) := by
+  simp only [anchoredDifference, anchorSlot_add, anchorSlot_commute anchor i j]
+  funext state
+  exact (by decide : ∀ a b c d : Bool, ((a ^^ b) ^^ (c ^^ d)) = ((a ^^ c) ^^ (b ^^ d))) _ _ _ _
+
+theorem anchoredDifferences_perm (anchor : ∀ i, State i) {first second : List Index}
+    (permutation : first.Perm second) (f : Observation (∀ i, State i)) :
+    anchoredDifferences anchor first f = anchoredDifferences anchor second f :=
+  permutation.foldr_eq' (fun i _ j _ g => anchoredDifference_commute anchor j i g) f
+
+theorem anchoredDifferences_add (anchor : ∀ i, State i) (slots : List Index)
+    (f g : Observation (∀ i, State i)) :
+    anchoredDifferences anchor slots (addObservation f g) =
+      addObservation (anchoredDifferences anchor slots f) (anchoredDifferences anchor slots g) := by
+  induction slots with
+  | nil => rfl
+  | cons i rest ih =>
+    change anchoredDifference anchor i (anchoredDifferences anchor rest (addObservation f g)) =
+      addObservation (anchoredDifference anchor i (anchoredDifferences anchor rest f))
+        (anchoredDifference anchor i (anchoredDifferences anchor rest g))
+    rw [ih]
+    simp only [anchoredDifference, anchorSlot_add]
+    funext state
+    exact (by decide : ∀ a b c d : Bool, ((a ^^ b) ^^ (c ^^ d)) = ((a ^^ c) ^^ (b ^^ d))) _ _ _ _
 
 end CVLab
