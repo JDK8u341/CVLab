@@ -226,6 +226,22 @@ theorem mem_doubleRowCoordinates (cell : DoubleRowCoordinate w) : cell ∈ doubl
   refine ⟨column, mem_finRange _, ?_⟩
   cases bottom <;> simp
 
+theorem doubleRowCoordinates_distinct (w : Nat) : (doubleRowCoordinates w).Nodup := by
+  unfold doubleRowCoordinates
+  apply List.pairwise_flatMap.mpr
+  constructor
+  · intro i _
+    simp
+  · apply (finRange_distinct w).imp
+    intro i j distinct a left b right equal
+    have first : a.1 = i := by
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at left
+      rcases left with rfl | rfl <;> rfl
+    have second : b.1 = j := by
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at right
+      rcases right with rfl | rfl <;> rfl
+    exact distinct (first.symm.trans ((congrArg Prod.fst equal).trans second))
+
 theorem doubleRow_first_order_basis (w : Nat) :
     (doubleRowCoordinates w).length = 2 * w ∧
       (∀ f : Observation (DoubleRowState w), DoubleRowOrbit w f ∧ SlotDegree 1 f ↔

@@ -21,6 +21,7 @@ import CVLab.QuadrantExamples
 import CVLab.Junction
 import CVLab.NeighborSignatures
 import CVLab.SeamCounts
+import CVLab.SeamObservation
 import CVLab.GliderFrames
 import CVLab.ControlledStripResults
 import CVLab.TwoStripFeedback
@@ -38,3 +39,4 @@ import CVLab.TwoRowQuotient
 import CVLab.TwoRowOrientation
 import CVLab.TwoRowCollisions
 import CVLab.TwoRowPairBasis
+import CVLab.TwoRowCubic

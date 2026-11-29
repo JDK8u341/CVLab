@@ -103,6 +103,21 @@ def render_basis(name: str, basis: dict[int, tuple[int, int]]) -> None:
     print("]\n")
 
 
+def nonlinear_separator(rows: list[int], successors: list[int]) -> tuple[int, int, int, int, int]:
+    signatures = [sum(((row >> state) & 1) << i for i, row in enumerate(rows))
+                  for state in range(len(successors))]
+    for target in sorted(set(successors) - {0}):
+        pairs: dict[tuple[int, bool], tuple[int, int]] = {}
+        for a, b in combinations(range(len(successors)), 2):
+            parity = signatures[a] ^ signatures[b]
+            detected = (successors[a] == target) ^ (successors[b] == target)
+            if (parity, not detected) in pairs:
+                c, d = pairs[parity, not detected]
+                return target, c, d, a, b
+            pairs[parity, detected] = a, b
+    raise ValueError("no four-point separator")
+
+
 def render_certificate() -> None:
     width = 3
     levels, _ = orbit_rows(width, local_rule)
@@ -136,6 +151,20 @@ def render_certificate() -> None:
     print(f"  rw [packedTwoRowRows_succ life 3 {horizon}, early_rows, level{horizon + 1}_checked]\n  decide +kernel\n")
     print(f"theorem full_basis : ∃ basis, TruthBasis (OrbitSpan (packedTwoRowStep life 3) packedTwoRowCoord) basis {len(ordinary_basis)} := by")
     print("  exact ⟨basis, truth_basis_of_verified (by decide) early (packedTwoRowRows_plateau early late)⟩\n")
+    _, next_states = strip_tables(width, 2, local_rule)
+    target, a, b, c, d = nonlinear_separator(early, [states[0] for states in next_states])
+    print("/-- The indicated next-board readout has a four-point separator from the full linear orbit. -/")
+    print(f"theorem specific_next_outside_orbit : ¬ OrbitSpan (packedTwoRowStep life 3) packedTwoRowCoord")
+    print(f"    (fun state => decide (packedTwoRowStep life 3 state = {target})) := by")
+    print("  intro member")
+    print("  have inRows := (packedTwoRowRows_plateau early late _).mp member")
+    print("  rw [early_rows] at inRows")
+    print(f"  have parity := rowSpan_preserves_four_point {a} {b} {c} {d} (by decide +kernel) inRows")
+    print(f"  have different : ¬ (Bool.xor (decide (packedTwoRowStep life 3 {a} = {target}))")
+    print(f"      (decide (packedTwoRowStep life 3 {b} = {target})) =")
+    print(f"    Bool.xor (decide (packedTwoRowStep life 3 {c} = {target}))")
+    print(f"      (decide (packedTwoRowStep life 3 {d} = {target}))) := by decide +kernel")
+    print("  exact different parity\n")
     print(f"theorem joint_basis : ∃ basis, TruthBasis (AllColumnOrbitSpan life 3) basis {len(projected_basis)} := by")
     print(f"  have checked : (packedTwoRowRows life 3 {horizon}).map (projectPackedRow 3) = projected := by")
     print("    rw [early_rows]\n    decide +kernel")

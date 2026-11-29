@@ -115,6 +115,19 @@ private theorem late : verifyBasis 64 (packedTwoRowRows life 3 4) basis = true :
 theorem full_basis : ∃ basis, TruthBasis (OrbitSpan (packedTwoRowStep life 3) packedTwoRowCoord) basis 12 := by
   exact ⟨basis, truth_basis_of_verified (by decide) early (packedTwoRowRows_plateau early late)⟩
 
+/-- The indicated next-board readout has a four-point separator from the full linear orbit. -/
+theorem specific_next_outside_orbit : ¬ OrbitSpan (packedTwoRowStep life 3) packedTwoRowCoord
+    (fun state => decide (packedTwoRowStep life 3 state = 11)) := by
+  intro member
+  have inRows := (packedTwoRowRows_plateau early late _).mp member
+  rw [early_rows] at inRows
+  have parity := rowSpan_preserves_four_point 15 50 19 46 (by decide +kernel) inRows
+  have different : ¬ (Bool.xor (decide (packedTwoRowStep life 3 15 = 11))
+      (decide (packedTwoRowStep life 3 50 = 11)) =
+    Bool.xor (decide (packedTwoRowStep life 3 19 = 11))
+      (decide (packedTwoRowStep life 3 46 = 11))) := by decide +kernel
+  exact different parity
+
 theorem joint_basis : ∃ basis, TruthBasis (AllColumnOrbitSpan life 3) basis 4 := by
   have checked : (packedTwoRowRows life 3 3).map (projectPackedRow 3) = projected := by
     rw [early_rows]

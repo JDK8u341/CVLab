@@ -41,6 +41,23 @@ theorem rowSpan_trans {n : Nat} {xs ys : List Nat} {f : Observation (Fin n)}
     exact sub x hx
   | add _ _ left right => exact .add left right
 
+private theorem xor_interchange : ∀ a b c d : Bool,
+    Bool.xor (Bool.xor a b) (Bool.xor c d) = Bool.xor (Bool.xor a c) (Bool.xor b d) := by decide
+
+theorem rowSpan_preserves_four_point {n : Nat} {rows : List Nat} {f : Observation (Fin n)}
+    (a b c d : Fin n) (checks : ∀ row ∈ rows,
+      Bool.xor (row.testBit a.val) (row.testBit b.val) =
+        Bool.xor (row.testBit c.val) (row.testBit d.val)) (member : rowSpan n rows f) :
+    Bool.xor (f a) (f b) = Bool.xor (f c) (f d) := by
+  induction member with
+  | zero => rfl
+  | generator seed =>
+    obtain ⟨row, present, rfl⟩ := seed
+    exact checks row present
+  | @add f g _ _ ihf ihg =>
+    simp only [addObservation]
+    rw [xor_interchange (f a), xor_interchange (f c), ihf, ihg]
+
 def xorMask : List Nat → Nat → Nat
   | [], _ => 0
   | row :: rows, mask =>

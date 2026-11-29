@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from itertools import pairwise, product
 
-from cvlab.life import step, translate
+from cvlab.life import Rule, highlife_rule, local_rule, step, translate
 
 
 def column_counts(bits: tuple[int, ...]) -> tuple[int, ...]:
@@ -41,6 +41,32 @@ def compare_counts(maximum: int = 8) -> None:
               f"{independent_answers} false positives.")
 
 
+def seam_probe_outputs(bits: tuple[int, ...], rule: Rule) -> tuple[tuple[bool, bool], ...]:
+    outside = frozenset((-1, y - 1) for y, alive in enumerate(bits) if alive)
+    outputs = []
+    for y in range(len(bits) - 2):
+        target = (0, y)
+        one_cell = outside | {target}
+        outputs.append((target in step(one_cell, rule=rule),
+                        target in step(one_cell | {(1, y)}, rule=rule)))
+    return tuple(outputs)
+
+
+def compare_contextual_seam(maximum: int = 6) -> None:
+    for name, rule in (("Life", local_rule), ("HighLife", highlife_rule)):
+        sizes = []
+        for length in range(1, maximum + 1):
+            pairs = {(column_counts(bits), seam_probe_outputs(bits, rule))
+                     for bits in product(range(2), repeat=length + 2)}
+            assert all(outputs == tuple((bool(count & 2), bool((count >> 1) ^ (count & 1)))
+                                        for count in counts) for counts, outputs in pairs)
+            signatures = {counts for counts, _ in pairs}
+            observations = {outputs for _, outputs in pairs}
+            assert len(pairs) == len(signatures) == len(observations)
+            sizes.append(len(observations))
+        print(f"{name} one-step contextual classes at lengths 1–{maximum}: {sizes}.")
+
+
 def compare_glider() -> None:
     seed = translate({(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)}, (-4, -4))
     block = {(0, 0), (1, 0), (0, 1), (1, 1)}
@@ -59,4 +85,5 @@ def compare_glider() -> None:
 
 if __name__ == "__main__":
     compare_counts()
+    compare_contextual_seam()
     compare_glider()
