@@ -34,3 +34,5 @@ import CVLab.RowLiftSeams
 import CVLab.RowLiftBlocks
 import CVLab.TwoRowDynamics
 import CVLab.Certificates.TwoRowLift
+import CVLab.TwoRowQuotient
+import CVLab.TwoRowOrientation

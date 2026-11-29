@@ -49,6 +49,31 @@ def orbit_rows(width: int, rule: Rule) -> tuple[list[list[int]], int]:
         states = [successors[state][0] for state in states]
 
 
+def reflect_column_rank(levels: list[list[int]], width: int) -> list[int]:
+    size = 1 << (2 * width)
+    reflected = [
+        [state ^ ((1 << column) | (1 << (column + width)))
+         if ((state >> column) ^ (state >> (column + width))) & 1 else state
+         for state in range(size)]
+        for column in range(width)
+    ]
+    ranks = []
+    for column, permutation in enumerate(reflected):
+        indicators = []
+        for level in levels:
+            indicator = level[column] ^ level[column + width]
+            if indicators:
+                assert indicator & ~indicators[-1] == 0
+            indicators.append(indicator)
+            for bit, row in enumerate(level):
+                swapped = sum(((row >> target) & 1) << state for state, target in enumerate(permutation))
+                assert row ^ swapped == (indicator if bit % width == column else 0)
+        rank = len(basis_of(indicators))
+        assert rank == len(set(indicators) - {0})
+        ranks.append(rank)
+    return ranks
+
+
 def render_numbers(name: str, numbers: list[int]) -> None:
     print(f"private def {name} : List Nat := [")
     print(",\n".join("  " + ", ".join(hex(number) for number in numbers[i:i + 4])
@@ -115,8 +140,11 @@ def experiment() -> None:
             left = sum(columns[:cut])
             right = sum(columns[cut:])
             cuts.append(len(basis_of([project(row, width, [left, right]) for row in rows])))
+        orientations = reflect_column_rank(levels, width)
+        pure_population = dimension - sum(orientations)
         print(f"Width {width}, height 2: full rank {dimension}, all {width} columns {joint}, "
-              f"across each cut {cuts}.")
+              f"across each cut {cuts}, reflection ranks {orientations}, "
+              f"population-only kernel rank {pure_population}.")
 
 
 if __name__ == "__main__":
