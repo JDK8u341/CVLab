@@ -26,3 +26,6 @@ import CVLab.ControlledStripResults
 import CVLab.TwoStripFeedback
 import CVLab.NestedFeedbackResults
 import CVLab.ReplaySearch
+import CVLab.EnvironmentQuotientResults
+import CVLab.Certificates.ControlledLift
+import CVLab.FeedbackLifting
