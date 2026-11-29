@@ -5,7 +5,7 @@ namespace CVLab
 def columnWord (columns : List DoubleColumn) (x : Int) : DoubleColumn :=
   if 0 ≤ x then columns[x.toNat]?.getD (false, false) else (false, false)
 
-private theorem columnWord_outside (columns : List DoubleColumn) (x : Int)
+theorem columnWord_outside (columns : List DoubleColumn) (x : Int)
     (outside : x < 0 ∨ (columns.length : Int) ≤ x) : columnWord columns x = (false, false) := by
   rcases outside with low | high
   · exact if_neg (by omega)
@@ -38,17 +38,19 @@ private theorem finite_collision (first second : List DoubleColumn) (equalLength
 def placeColumnWord (width offset : Nat) (columns : List DoubleColumn) : DoubleRowState width :=
   fun i => columnWord columns ((i.val : Int) - offset)
 
+theorem extend_placeColumnWord (width offset : Nat) (columns : List DoubleColumn)
+    (fits : offset + columns.length ≤ width) (x : Int) :
+    extendColumns width (placeColumnWord width offset columns) x = columnWord columns (x - offset) := by
+  by_cases onBoard : 0 ≤ x ∧ x < (width : Int)
+  · have cast : (x.toNat : Int) = x := Int.toNat_of_nonneg onBoard.1
+    simp only [extendColumns, dif_pos onBoard, placeColumnWord, cast]
+  · rw [extendColumns, dif_neg onBoard, columnWord_outside columns _]
+    omega
+
 theorem placeColumnWord_step (width offset : Nat) (columns : List DoubleColumn)
     (fits : offset + columns.length ≤ width) (i : Fin width) :
     twoRowStep width (placeColumnWord width offset columns) i = columnWordAdvance columns ((i.val : Int) - offset) := by
-  have reads (x : Int) :
-      extendColumns width (placeColumnWord width offset columns) x = columnWord columns (x - offset) := by
-    by_cases onBoard : 0 ≤ x ∧ x < (width : Int)
-    · have cast : (x.toNat : Int) = x := Int.toNat_of_nonneg onBoard.1
-      simp only [extendColumns, dif_pos onBoard, placeColumnWord, cast]
-    · rw [extendColumns, dif_neg onBoard, columnWord_outside columns _]
-      omega
-  simp only [twoRowStep, columnWordAdvance, columnTotal, reads]
+  simp only [twoRowStep, columnWordAdvance, columnTotal, extend_placeColumnWord width offset columns fits]
   rw [show (i.val : Int) - 1 - offset = (i.val : Int) - offset - 1 by omega,
     show (i.val : Int) + 1 - offset = (i.val : Int) - offset + 1 by omega]
   rfl

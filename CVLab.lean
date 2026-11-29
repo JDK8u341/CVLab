@@ -37,3 +37,4 @@ import CVLab.Certificates.TwoRowLift
 import CVLab.TwoRowQuotient
 import CVLab.TwoRowOrientation
 import CVLab.TwoRowCollisions
+import CVLab.TwoRowPairBasis

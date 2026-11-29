@@ -91,6 +91,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     for width in range(3, args.max_width + 1):
         horizon, layers = spectrum(width)
+        assert layers[:3] == [0, 2 * width, 2]
         if width <= 6:
             check_against_reference(width, layers)
         candidates = check_collision_templates(width)
