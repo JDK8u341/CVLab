@@ -110,7 +110,7 @@ theorem slotDifferences_zero_of_absent {slots : List Index} {f : Observation (�
       · exact ⟨other, member, absent⟩
     · exact slotDifference_zero_of_absent (slotDifferences_depend depends rest) change inside
 
-private theorem nodup_length_of_subset (xs ys : List Index) (distinct : xs.Nodup)
+theorem nodup_length_of_subset (xs ys : List Index) (distinct : xs.Nodup)
     (sub : ∀ i ∈ xs, i ∈ ys) : xs.length ≤ ys.length := by
   induction xs generalizing ys with
   | nil => simp
