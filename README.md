@@ -1,1 +1,34 @@
 # CVLab
+
+研究 Conway 生命游戏的精确代数表示，以及如何用局部接口组合可验证的时空结构。原始研究记录见 [DESC.md](DESC.md)，阶段目标、验收证据和开放问题见 [研究路线](docs/roadmap.md)。[参考文献](docs/bibliography.md)
+
+当前研究集中在可嵌套的多槽时空文法，以及连续演化中二维接缝需要传递和保留多少信息。[多槽文法研究记录](docs/spacetime-frames.md) · [带反馈的接缝](docs/controlled-boundaries.md)
+
+## 复现
+
+在仓库根目录运行。当前云环境已经把项目装入 `/workspace/.cvlab-venv`，并在 `/workspace/scratch/lean-4.19.0-linux/bin` 解包了 Lean。新环境可用 Python 3.12 以上版本和 Elan，仓库中的 `lean-toolchain` 会选定 Lean 4.19.0。
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[test]'
+python -m pytest -q
+python experiments/compare_local_encodings.py
+python experiments/coordinate_lift.py
+python experiments/check_hickerson.py
+python experiments/compare_strip_search.py
+python experiments/compare_seam_interfaces.py
+python experiments/controlled_boundary.py
+python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
+python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
+python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean
+python experiments/generate_lean_rank.py torus | diff - CVLab/Certificates/TorusBoard.lean
+python experiments/generate_lean_strip.py | diff - CVLab/Certificates/StripResults.lean
+python experiments/generate_lean_hickerson.py | diff - CVLab/Certificates/HickersonData.lean
+lake build
+lake env lean CVLab/Audit.lean
+```
+
+Python 的模拟和实验只依赖标准库。实验输入固定，全部使用精确整数或位运算，无需随机种子。边界、参数与结果记录在[数学笔记](docs/foundations.md)和[历史文法](docs/hickerson.md)。
+
+首次 Lean 构建需要几分钟。仓库中的生成数据由 Lean 内核重新核对，Python 生成器只用于复现数据文件。

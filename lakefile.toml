@@ -1,0 +1,6 @@
+name = "CVLab"
+version = "0.1.0"
+defaultTargets = ["CVLab"]
+
+[[lean_lib]]
+name = "CVLab"
