@@ -1,7 +1,7 @@
 """Cross-check integer seam signatures and an interacting four-slot Life frame."""
 
 from collections.abc import Iterator
-from itertools import pairwise, product
+from itertools import combinations, pairwise, product
 
 from cvlab.life import Rule, highlife_rule, local_rule, step, translate
 
@@ -67,6 +67,34 @@ def compare_contextual_seam(maximum: int = 6) -> None:
         print(f"{name} one-step contextual classes at lengths 1–{maximum}: {sizes}.")
 
 
+def compare_partition_responses() -> None:
+    center = (0, 0)
+    neighbors = tuple(p for p in product(range(-1, 2), repeat=2) if p != center)
+    for name, rule, expected in (
+        ("Life", local_rule, [1, 2, 3, 4, 5, 5, 5, 4, 3]),
+        ("HighLife", highlife_rule, [1, 2, 3, 4, 5, 6, 7, 6, 4]),
+    ):
+        for capacity, classes in enumerate(expected):
+            for exterior in combinations(neighbors, capacity):
+                interior = tuple(p for p in neighbors if p not in exterior)
+                probes = [frozenset(interior[:k]) | live_center
+                          for k in range(len(interior) + 1) for live_center in (set(), {center})]
+                responses = {tuple(center in step(frozenset(exterior[:c]) | probe, rule=rule)
+                                   for probe in probes) for c in range(capacity + 1)}
+                assert len(responses) == classes
+        print(f"{name} one-step response classes by exterior neighbor capacity: {expected}.")
+
+    four = frozenset({(0, -1), (1, -1), (-1, 0), (-1, 1)})
+    five = four | {(-1, -1)}
+    for inside in (frozenset(), frozenset({(1, 0)})):
+        quadrant_four = {(x, y) for x, y in step(four | inside) if x >= 0 and y >= 0}
+        quadrant_five = {(x, y) for x, y in step(five | inside) if x >= 0 and y >= 0}
+        assert quadrant_four == quadrant_five
+    assert center not in step(step(four)) and center in step(step(five))
+    assert center not in step(four | {(1, 0)}, rule=highlife_rule)
+    assert center in step(five | {(1, 0)}, rule=highlife_rule)
+
+
 def compare_glider() -> None:
     seed = translate({(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)}, (-4, -4))
     block = {(0, 0), (1, 0), (0, 1), (1, 1)}
@@ -86,4 +114,5 @@ def compare_glider() -> None:
 if __name__ == "__main__":
     compare_counts()
     compare_contextual_seam()
+    compare_partition_responses()
     compare_glider()

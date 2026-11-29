@@ -20,6 +20,7 @@ import CVLab.FrameCounterexample
 import CVLab.QuadrantExamples
 import CVLab.Junction
 import CVLab.NeighborSignatures
+import CVLab.PartitionObservation
 import CVLab.SeamCounts
 import CVLab.SeamObservation
 import CVLab.GliderFrames
