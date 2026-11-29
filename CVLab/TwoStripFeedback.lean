@@ -1,4 +1,5 @@
 import CVLab.CountFeedback
+import CVLab.ContextualBehavior
 
 namespace CVLab
 
@@ -75,6 +76,53 @@ abbrev SplitStripState (w w' h : Nat) := ∀ right : Bool, InteriorBits (stripSi
 def twoStripFeedback (rule : Rule) (w w' h : Nat) : BoundaryMachine (SplitStripState w w' h) Unit (Bool → List Nat) :=
   feedbackMachine (fun side => stripByCounts rule (stripSideWidth w w' side) h)
     (fun (_ : Unit) outputs side => outputs (!side))
+
+def pairSplitStrip {w w' h : Nat} (state : InteriorBits w h × InteriorBits w' h) : SplitStripState w w' h
+  | false => state.1
+  | true => state.2
+
+theorem twoStrip_partner_run (rule : Rule) (w w' h : Nat) (state : InteriorBits w h × InteriorBits w' h)
+    (commands : List Unit) :
+    (twoStripFeedback rule w w' h).run (pairSplitStrip state) commands =
+      pairSplitStrip (((BoundaryContext.ofPartner (stripByCounts rule w' h)).plug (stripByCounts rule w h)).run
+        state commands) := by
+  induction commands generalizing state with
+  | nil => rfl
+  | cons command rest ih =>
+    let plugged := (BoundaryContext.ofPartner (stripByCounts rule w' h)).plug (stripByCounts rule w h)
+    have advance : (twoStripFeedback rule w w' h).advance command (pairSplitStrip state) =
+        pairSplitStrip (plugged.advance command state) := by
+      funext side
+      cases side <;> rfl
+    rw [BoundaryMachine.run, advance]
+    exact ih _
+
+theorem twoStrip_fixed_neighbor_iff_replay (rule : Rule) (w w' h : Nat)
+    (a b : InteriorBits w h) (neighbor : InteriorBits w' h) :
+    (twoStripFeedback rule w w' h).Equivalent (pairSplitStrip (a, neighbor)) (pairSplitStrip (b, neighbor)) ↔
+      (BoundaryContext.ofPartner (stripByCounts rule w' h)).PassesReplay
+        (stripByCounts rule w h) (stripByCounts rule w h) a b neighbor := by
+  let left := stripByCounts rule w h
+  let context := BoundaryContext.ofPartner (stripByCounts rule w' h)
+  apply Iff.trans ?_ (context.agrees_iff_replay left left a b neighbor)
+  constructor
+  · intro same commands
+    have atLeft := congrFun (same commands) false
+    change left.emit ((twoStripFeedback rule w w' h).run (pairSplitStrip (a, neighbor)) commands false) =
+      left.emit ((twoStripFeedback rule w w' h).run (pairSplitStrip (b, neighbor)) commands false) at atLeft
+    rw [twoStrip_partner_run, twoStrip_partner_run] at atLeft
+    exact atLeft
+  · intro agrees commands
+    have together := context.environment_run_eq left left a b neighbor agrees commands
+    change (twoStripFeedback rule w w' h).emit
+        ((twoStripFeedback rule w w' h).run (pairSplitStrip (a, neighbor)) commands) =
+      (twoStripFeedback rule w w' h).emit
+        ((twoStripFeedback rule w w' h).run (pairSplitStrip (b, neighbor)) commands)
+    rw [twoStrip_partner_run, twoStrip_partner_run]
+    funext side
+    cases side
+    · exact agrees commands
+    · exact congrArg (stripByCounts rule w' h).emit together
 
 theorem twoStripFeedback_advances_left (rule : Rule) (w w' h : Nat) (state : SplitStripState w w' h)
     (p : Point) (inside : inRect (0,0) w h p) :

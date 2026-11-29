@@ -24,3 +24,5 @@ import CVLab.SeamCounts
 import CVLab.GliderFrames
 import CVLab.ControlledStripResults
 import CVLab.TwoStripFeedback
+import CVLab.NestedFeedbackResults
+import CVLab.ReplaySearch

@@ -140,25 +140,26 @@ theorem twoByThree_exact_count_encoding_is_injective {Summary : Type}
   twoByThree_probes_distinguish rule supported a b
     (((stripBehavior_raw_or_counts rule 2 3 a b).mp (encoding.equal_implies same)).probe_eq [0,2,7])
 
-private def thinSplit (left : Fin 4) : SplitStripState 2 1 1
-  | false => left
-  | true => 0
-
 theorem thin_closed_equivalent :
-    (twoStripFeedback life 2 1 1).Equivalent (thinSplit 2) (thinSplit 3) := by
+    (twoStripFeedback life 2 1 1).Equivalent (pairSplitStrip (2, 0)) (pairSplitStrip (3, 0)) := by
   intro inputs
   cases inputs with
   | nil =>
     funext side
     cases side <;> decide +kernel
   | cons input rest =>
-    have same : (twoStripFeedback life 2 1 1).advance input (thinSplit 2) =
-        (twoStripFeedback life 2 1 1).advance input (thinSplit 3) := by
+    have same : (twoStripFeedback life 2 1 1).advance input (pairSplitStrip (2, 0)) =
+        (twoStripFeedback life 2 1 1).advance input (pairSplitStrip (3, 0)) := by
       cases input
       funext side
       cases side <;> decide +kernel
     exact congrArg (fun state => (twoStripFeedback life 2 1 1).emit
       ((twoStripFeedback life 2 1 1).run state rest)) same
+
+theorem thin_passes_fixed_neighbor_replay :
+    (BoundaryContext.ofPartner (stripByCounts life 1 1)).PassesReplay
+      (stripByCounts life 2 1) (stripByCounts life 2 1) 2 3 0 :=
+  (twoStrip_fixed_neighbor_iff_replay life 2 1 1 2 3 0).mp thin_closed_equivalent
 
 theorem thin_open_distinct : ¬ (stripByCounts life 2 1).Equivalent 2 3 := by
   intro same
