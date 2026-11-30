@@ -10,10 +10,10 @@ set_option maxHeartbeats 30000000
 def threeStepTable (rule : Rule) : PortTable :=
   if rule false 6 then highLifeThreeStepReplay.scope.table else lifeThreeStepReplay.scope.table
 
-private theorem threeStepPalette_bounded : ∀ c : Fin threeStepColors.size, colorClass threeStepColors c < 2 ^ 165 := by
+theorem threeStepPalette_bounded : ∀ c : Fin threeStepColors.size, colorClass threeStepColors c < 2 ^ 165 := by
   decide +kernel
 
-private theorem threeStepPalette_covers (p : Fin 165) :
+theorem threeStepPalette_covers (p : Fin 165) :
     ∃ c : Fin threeStepColors.size, (colorClass threeStepColors c).testBit p.val = true := by
   have checked : ∀ raw : Fin 165, (List.finRange threeStepColors.size).any
       (fun c => (colorClass threeStepColors c).testBit raw.val) = true := by decide +kernel

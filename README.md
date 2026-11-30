@@ -73,6 +73,8 @@ python experiments/spatial_three_color_certificate.py "$three_step_colors"
 diff "$three_step_colors/ThreeStepColorData.lean" CVLab/Certificates/ThreeStepColorData.lean
 diff "$three_step_colors/ThreeStepColorsLife.lean" CVLab/Certificates/ThreeStepColorsLife.lean
 diff "$three_step_colors/ThreeStepColorsHighLife.lean" CVLab/Certificates/ThreeStepColorsHighLife.lean
+python experiments/spatial_cut_clique_certificate.py life | diff - CVLab/Certificates/ThreeStepCutCliqueLife.lean
+python experiments/spatial_cut_clique_certificate.py highLife | diff - CVLab/Certificates/ThreeStepCutCliqueHighLife.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean
@@ -89,6 +91,8 @@ lake build CVLab.Certificates.ThreeStepLife
 lake build CVLab.Certificates.ThreeStepHighLife
 lake build CVLab.Certificates.ThreeStepColorsLife
 lake build CVLab.Certificates.ThreeStepColorsHighLife
+lake build CVLab.Certificates.ThreeStepCutCliqueLife
+lake build CVLab.Certificates.ThreeStepCutCliqueHighLife
 lake build
 lake env lean CVLab/Audit.lean
 ```

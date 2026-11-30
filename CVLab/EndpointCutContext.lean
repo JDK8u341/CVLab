@@ -51,6 +51,39 @@ def EndpointLeftContext {ports : Nat} (table : PortTable) (west : Fin ports → 
     (cut : Fin ports) : Prop :=
   ∃ out : Fin ports, west out = true ∧ (endpointRun ports table (2 ^ cut.val) word).testBit out.val = true
 
+theorem endpointLeftContext_nil {ports : Nat} (table : PortTable) (west : Fin ports → Bool) (p : Fin ports) :
+    EndpointLeftContext table west [] p ↔ west p = true := by
+  unfold EndpointLeftContext
+  simp only [run, Nat.testBit_two_pow, decide_eq_true_eq]
+  exact ⟨fun ⟨_,good,equal⟩ => Fin.ext equal ▸ good, fun good => ⟨p,good,rfl⟩⟩
+
+theorem endpointLeftContext_cons {ports : Nat} (table : PortTable) (west : Fin ports → Bool)
+    (label : Fin 128) (rest : List (Fin 128)) (p : Fin ports) :
+    EndpointLeftContext table west (label :: rest) p ↔
+      ∃ q : Fin ports, (readLabelMask (labelMasks (portColumn table p)) label).testBit q.val = true ∧
+        EndpointLeftContext table west rest q := by
+  unfold EndpointLeftContext
+  change (∃ out : Fin ports, west out = true ∧
+    (endpointRun ports table (readLabelMask (packedEndpointTransfers ports table (2 ^ p.val)) label)
+      rest).testBit out.val = true) ↔ _
+  let moved := readLabelMask (packedEndpointTransfers ports table (2 ^ p.val)) label
+  have step (q : Fin ports) :
+      moved.testBit q.val = true ↔ (readLabelMask (labelMasks (portColumn table p)) label).testBit q.val = true := by
+    change (readLabelMask (packedEndpointTransfers ports table (2 ^ p.val)) label).testBit q.val = true ↔ _
+    simp only [packedEndpointTransfers_member, Nat.testBit_two_pow, decide_eq_true_eq]
+    constructor
+    · rintro ⟨source,same,edge⟩
+      have eq : p = source := Fin.ext same
+      exact eq.symm ▸ edge
+    · intro edge
+      exact ⟨p,rfl,edge⟩
+  constructor
+  · rintro ⟨out,atWest,found⟩
+    obtain ⟨q,reached,tail⟩ := (endpointRun_union ports table moved rest out).mp found
+    exact ⟨q,(step q).mp reached,out,atWest,tail⟩
+  · rintro ⟨q,edge,out,atWest,tail⟩
+    exact ⟨out,atWest,(endpointRun_union ports table moved rest out).mpr ⟨q,(step q).mpr edge,tail⟩⟩
+
 private theorem cutRun_accepts {ports : Nat} (west : Fin ports → Bool) (pool : Nat) :
     packedBoundaryAccepts (packedEndpointBoundary ports west) pool = true ↔
       ∃ out : Fin ports, west out = true ∧ pool.testBit out.val = true := by

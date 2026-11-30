@@ -73,7 +73,7 @@ Life 和 HighLife 的二步相邻链已经通过 Lean 的 26 色证书。两条�
 | 3 | 3,456 | 165 |
 | 4 | 82,944 | 541 |
 
-三步时，Python 在各自裁剪后的冲突图中都找到一组 80 个两两不兼容的历史。把两条规则的冲突边取并集后，仍找到一张可共用的 80 色表。Python 分别检查了 Life 的 8,431 和 HighLife 的 8,322 个配对状态。Lean 已用并集生成元的证书核验 80 色的上界及任意一组接缝同时压缩的正确性，80 色下界仍是 Python 实验结果。[三步冲突图和乘积检查](../experiments/spatial_port_growth.py) · [任意接缝的三步定理](../CVLab/ThreeStepColorPaths.lean)
+三步时，两条规则在裁剪后的接口上都恰需 80 类。Lean 核验每条规则各有 80 个两两冲突的历史。每份证书从固定外边界重放 71 个左片段和 91 个右片段，用 207 个不可拼接的片段对覆盖 3,160 对历史的冲突。Lean 还把共用的 80 色表核验为任意单切口的精确编码。该表也适用于任意一组接缝同时压缩。[最小性定理](../CVLab/ThreeStepCutOptimal.lean) · [冲突证书生成器](../experiments/spatial_cut_clique_certificate.py) · [任意接缝的三步定理](../CVLab/ThreeStepColorPaths.lean)
 
 三步实验中，完整可拼接性矩阵的 GF(2) 秩在 Life 中为 2,039，在 HighLife 中为 2,013。两条规则的左侧候选端口向量的秩都是 131，右侧都是 97。这里对候选集合本身做 GF(2) 消元，与对完整可拼接性的观测做消元，得到不同维数。这些数值均来自 Python。[三步秩实验](../experiments/spatial_port_growth.py)
 

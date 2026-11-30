@@ -59,6 +59,7 @@ import CVLab.ThreeStepReplay
 import CVLab.Certificates.ThreeStepLife
 import CVLab.Certificates.ThreeStepHighLife
 import CVLab.ThreeStepColorPaths
+import CVLab.ThreeStepCutOptimal
 import CVLab.EndpointUnionReplay
 import CVLab.EndpointUnionPaths
 import CVLab.MultislotUnion
