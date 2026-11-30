@@ -64,7 +64,7 @@ import CVLab.EndpointUnionReplay
 import CVLab.EndpointUnionPaths
 import CVLab.MultislotUnion
 import CVLab.StarTemporalExact
-import CVLab.ThinArmUnclamped
+import CVLab.FreeRowLifting
 import CVLab.CutBooleanLifting
 import CVLab.Certificates.TwoStepCutRankLife
 import CVLab.Certificates.TwoStepCutRankHighLife

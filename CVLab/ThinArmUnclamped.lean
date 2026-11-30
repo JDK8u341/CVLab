@@ -426,6 +426,34 @@ theorem freeRowTrace_exists_iff (rule : Rule) (horizon : Nat) (trace : Fin (hori
   · rintro ⟨mask, gives⟩
     exact ⟨horizon+1, mask.val, mask.isLt, gives⟩
 
+private def FiveRowGraph.observe (graph : FiveRowGraph) (seed time : Nat) : Bool :=
+  (graph.pattern (graph.walk seed time)).contains (0,0)
+
+set_option maxRecDepth 10000 in
+private theorem fiveRowGraph_temporalRelations (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    (List.range 32).all (fun seed =>
+      ((fiveRowGraph rule).observe seed 1 == false) &&
+        ((fiveRowGraph rule).observe seed 2 == (fiveRowGraph rule).observe seed 4)) = true := by
+  rcases supported with rfl | rfl <;> decide
+
+/-- Two linear relations hold for the free-plane root trajectory of every finite horizontal row,
+    regardless of the width. -/
+theorem freeRow_temporalRelations (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    {width mask : Nat} (valid : mask < 2^width) :
+    evolve rule 1 (finitePattern (freeRowCells width mask)) (0,0) = false ∧
+    evolve rule 2 (finitePattern (freeRowCells width mask)) (0,0) =
+      evolve rule 4 (finitePattern (freeRowCells width mask)) (0,0) := by
+  let seed := mask % 32
+  have bound : seed < 32 := Nat.mod_lt _ (by decide)
+  have checked := List.all_eq_true.mp (fiveRowGraph_temporalRelations rule supported) seed (List.mem_range.mpr bound)
+  have atTime (time : Nat) (inside : time < 5) :
+      (fiveRowGraph rule).observe seed time = evolve rule time (finitePattern (freeRowCells width mask)) (0,0) :=
+    (congrFun (fiveRowWalk rule supported bound time) (0,0)).trans
+      (evolve_local rule time (freeRow_agree_prefix (keep := 5) valid inside)).symm
+  simp only [Bool.and_eq_true_iff, beq_iff_eq] at checked
+  rw [atTime 1 (by decide), atTime 2 (by decide), atTime 4 (by decide)] at checked
+  exact checked
+
 /-- No arbitrarily wide horizontal row with an initially dead exterior can distinguish
     equal clamped-arm summaries at the left endpoint in fewer than five free steps. -/
 theorem freeRow_clampedCode_sound_before_five (rule : Rule) (supported : rule = life ∨ rule = highLife)
