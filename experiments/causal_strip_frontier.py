@@ -6,8 +6,11 @@ from itertools import product
 from cvlab.life import MOORE_OFFSETS
 
 
-def widest_cut(span: int, height: int, horizon: int) -> int:
-    actions: list[tuple[tuple[int, int, int], set[tuple[int, int, int]]]] = []
+Site = tuple[int, int, int]
+
+
+def scan_cuts(span: int, height: int, horizon: int) -> tuple[int, set[Site]]:
+    actions: list[tuple[tuple[int, int, int], set[Site]]] = []
     neighborhood = ((0, 0), *MOORE_OFFSETS)
     for time in range(horizon):
         radius = horizon - time - 1
@@ -19,9 +22,11 @@ def widest_cut(span: int, height: int, horizon: int) -> int:
     actions.sort(key=lambda action: action[0])
 
     future = Counter(site for _, scope in actions for site in scope)
-    frontier: set[tuple[int, int, int]] = set()
+    frontier: set[Site] = set()
     widest = 0
-    for _, scope in actions:
+    marked = set()
+    cut = (1, horizon - 2, -1) if height == 1 and horizon >= 2 else (1, horizon - 1, height - 2)
+    for key, scope in actions:
         for site in scope:
             future[site] -= 1
             if future[site]:
@@ -29,17 +34,55 @@ def widest_cut(span: int, height: int, horizon: int) -> int:
             else:
                 frontier.discard(site)
         widest = max(widest, len(frontier))
+        if key == cut:
+            marked = frontier.copy()
     assert not frontier
-    return widest
+    return widest, marked
+
+
+def expected_cut(height: int, horizon: int) -> set[Site]:
+    if height == 1:
+        split = horizon - 2
+        return (
+            {
+                (time, x, y)
+                for time, x in product(range(split), (1, 2))
+                for y in range(time - horizon, horizon - time + 1)
+            }
+            | {(split, 0, y) for y in range(-1, 3)}
+            | {(split, 1, y) for y in range(-2, 3)}
+            | {(split, 2, y) for y in range(-2, 1)}
+            | {(horizon - 1, x, y) for x, y in product((0, 1), range(-1, 2))}
+        )
+    earlier = {
+        (time, x, y)
+        for time, x in product(range(horizon - 1), (1, 2))
+        for y in range(-(horizon - time), height + horizon - time)
+    }
+    last = (
+        {(horizon - 1, 1, y) for y in range(-1, height + 1)}
+        | {(horizon - 1, 2, y) for y in range(-1, height)}
+        | {(horizon - 1, 0, y) for y in range(height - 2, height + 1)}
+    )
+    return earlier | last | {(horizon, 1, y) for y in range(height - 1)}
 
 
 if __name__ == "__main__":
     for height in (1, 2, 3, 5):
         widths = []
         for horizon in range(1, 9):
-            width = widest_cut(30, height, horizon)
+            width, cut = scan_cuts(30, height, horizon)
             per_column = (horizon + 1) * (height + horizon)
             expected = 7 if (height, horizon) == (1, 1) else 2 * per_column - height + 1
             assert width == expected
+            if (height, horizon) != (1, 1):
+                assert cut == expected_cut(height, horizon)
+                assert len(cut) == width
+            for span in (3, 8):
+                other_width, other = scan_cuts(span, height, horizon)
+                assert other_width == width
+                assert other == cut
             widths.append(width)
         print(f"height {height}: {widths}")
+    print("exact sites at 72 cuts matched the proven formula")
+    print("exact sites at 21 height-one cuts matched a candidate formula")

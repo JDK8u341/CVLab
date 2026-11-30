@@ -59,7 +59,9 @@ import CVLab.CausalSeparatorExamples
 import CVLab.CausalStripExamples
 import CVLab.CausalStencilStrip
 import CVLab.SeparatorAttachmentWidth
+import CVLab.RectangularCausalCut
 import CVLab.UniformRows
+import CVLab.PeriodicColumnDegree
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat
