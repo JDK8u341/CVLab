@@ -65,6 +65,9 @@ python experiments/spatial_color_certificate.py life | diff - CVLab/Certificates
 python experiments/spatial_color_certificate.py highLife | diff - CVLab/Certificates/TwoStepColorsHighLife.lean
 python experiments/spatial_cut_rank_certificate.py life | diff - CVLab/Certificates/TwoStepCutRankLife.lean
 python experiments/spatial_cut_rank_certificate.py highLife | diff - CVLab/Certificates/TwoStepCutRankHighLife.lean
+python experiments/spatial_three_step_certificate.py scope | diff - CVLab/Certificates/ThreeStepScopeData.lean
+python experiments/spatial_three_step_certificate.py life | diff - CVLab/Certificates/ThreeStepLife.lean
+python experiments/spatial_three_step_certificate.py highLife | diff - CVLab/Certificates/ThreeStepHighLife.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean
@@ -77,6 +80,8 @@ lake build CVLab.Certificates.TwoStepColorsLife
 lake build CVLab.Certificates.TwoStepColorsHighLife
 lake build CVLab.Certificates.TwoStepCutRankLife
 lake build CVLab.Certificates.TwoStepCutRankHighLife
+lake build CVLab.Certificates.ThreeStepLife
+lake build CVLab.Certificates.ThreeStepHighLife
 lake build
 lake env lean CVLab/Audit.lean
 ```

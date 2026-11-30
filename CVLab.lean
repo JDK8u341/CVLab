@@ -56,6 +56,8 @@ import CVLab.Certificates.TwoStepSpatialLifeGraph
 import CVLab.Certificates.TwoStepSpatialHighLifeGraph
 import CVLab.TwoStepColorPaths
 import CVLab.ThreeStepReplay
+import CVLab.Certificates.ThreeStepLife
+import CVLab.Certificates.ThreeStepHighLife
 import CVLab.EndpointUnionReplay
 import CVLab.EndpointUnionPaths
 import CVLab.CutBooleanLifting
