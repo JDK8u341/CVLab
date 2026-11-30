@@ -1,4 +1,5 @@
 import CVLab.SparseSignedCausal
+import CVLab.SignedSeamGraph
 
 namespace CVLab
 
@@ -89,5 +90,120 @@ theorem signedParity_constant (bits : Bool → Bool) :
   have checked := signedParity_concrete (bits false) (bits true)
   rw [restore] at checked
   exact checked
+
+def signedParityPort (port : Fin 3) : SpacetimeSite :=
+  if port = 0 then (1,(-1,-1)) else if port = 1 then (1,(-1,0)) else (1,(0,-1))
+
+def EvenTriple (values : Fin 3 → Bool) : Prop :=
+  values 0 = Bool.xor (values 1) (values 2)
+
+theorem signedParity_image (values : Fin 3 → Bool) :
+    (∃ input : Bool → Bool, ∀ port,
+      sparseCausalTrace lifeLocalPolynomial signedParityChecks
+        (fun site => (signedParityBoundary site).eval input) (signedParityPort port) = values port) ↔
+    EvenTriple values := by
+  constructor
+  · rintro ⟨input,evaluates⟩
+    obtain ⟨parity,first,second,_⟩ := (signedParity_constant input).1
+    have a := (evaluates 0).symm.trans parity
+    have b := (evaluates 1).symm.trans first
+    have c := (evaluates 2).symm.trans second
+    unfold EvenTriple
+    rw [a,b,c]
+  · intro parity
+    let input := twoBits (values 1) (values 2)
+    refine ⟨input,?_⟩
+    intro port
+    obtain ⟨xor,a,b,_⟩ := (signedParity_constant input).1
+    have three : port = 0 ∨ port = 1 ∨ port = 2 :=
+      (by decide +kernel : ∀ port : Fin 3, port = 0 ∨ port = 1 ∨ port = 2) port
+    rcases three with rfl | rfl | rfl
+    · exact xor.trans parity.symm
+    · exact a
+    · exact b
+
+private def tripleFrom (code : Fin 4) (port : Fin 3) : Bool :=
+  if port = 0 then Bool.xor (code.val.testBit 0) (code.val.testBit 1)
+  else if port = 1 then code.val.testBit 0 else code.val.testBit 1
+
+theorem evenTriple_pairs (first second : Fin 3) (different : first ≠ second) (a b : Bool) :
+    ∃ values : Fin 3 → Bool, EvenTriple values ∧ values first = a ∧ values second = b := by
+  have pairs : ∀ (first second : Fin 3) (a b : Bool), first ≠ second →
+      (List.finRange 4).any (fun code => tripleFrom code first == a && tripleFrom code second == b) = true := by
+    decide +kernel
+  obtain ⟨code,_,found⟩ := List.any_eq_true.mp (pairs first second a b different)
+  obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp found
+  exact ⟨tripleFrom code,rfl,beq_iff_eq.mp left,beq_iff_eq.mp right⟩
+
+/-- This obstruction applies to every signed-name parametrization with
+    independent inputs, including ones with hidden or reordered names. -/
+private def oddTriple (port : Fin 3) : Bool := port == 0
+
+private theorem evenTriple_agrees_odd (first second : Fin 3) :
+    ∃ values : Fin 3 → Bool,
+      EvenTriple values ∧ values first = oddTriple first ∧ values second = oddTriple second := by
+  have examples : ∀ first second : Fin 3,
+      (List.finRange 4).any (fun code =>
+        tripleFrom code first == oddTriple first && tripleFrom code second == oddTriple second) = true := by
+    decide +kernel
+  obtain ⟨code,_,found⟩ := List.any_eq_true.mp (examples first second)
+  obtain ⟨a,b⟩ := Bool.and_eq_true_iff.mp found
+  exact ⟨tripleFrom code,rfl,beq_iff_eq.mp a,beq_iff_eq.mp b⟩
+
+theorem evenTriple_no_signed_interface {Name : Type} (interface : SignedInterface Name (Fin 3)) :
+    ¬ ∀ values, interface.realizable values ↔ EvenTriple values := by
+  intro exactImage
+  have forced := (SignedInterface.realizable_iff interface oddTriple).mpr (by
+    constructor
+    · intro port value fixed
+      obtain ⟨witness,valid,same,_⟩ := evenTriple_agrees_odd port port
+      have pinned := (SignedInterface.realizable_iff _ _).mp ((exactImage witness).mpr valid)
+      exact same.symm.trans (pinned.1 port value fixed)
+    · intro first second name a b pin₁ pin₂
+      obtain ⟨witness,valid,left,right⟩ := evenTriple_agrees_odd first second
+      have relation := (SignedInterface.realizable_iff _ _).mp ((exactImage witness).mpr valid)
+      simpa only [left,right] using relation.2 first second name a b pin₁ pin₂)
+  have impossible : true = false := (exactImage oddTriple).mp forced
+  contradiction
+
+/-- Adding any number of hidden vertices and a fixed zero vertex to a graph of
+    signed pair equations cannot express the three-way relation. -/
+theorem evenTriple_no_signed_graph {Vertex : Type} (graph : SignedSeamGraph Vertex)
+    (expose : Option (Fin 3) → Vertex) :
+    ¬ ∀ values, (∃ bits, graph.models bits ∧ bits (expose none) = false ∧
+      ∀ port, bits (expose (some port)) = values port) ↔ EvenTriple values := by
+  intro exactImage
+  let visible (v : Fin 3 → Bool) : Option (Fin 3) → Bool := fun site => site.elim false v
+  have lifts (v : Fin 3 → Bool) :
+      (∃ bits, graph.models bits ∧ ∀ port, bits (expose port) = visible v port) ↔ EvenTriple v := by
+    rw [← exactImage v]
+    constructor
+    · rintro ⟨bits,valid,reads⟩
+      exact ⟨bits,valid,reads none,fun port => reads (some port)⟩
+    · rintro ⟨bits,valid,root,reads⟩
+      refine ⟨bits,valid,?_⟩
+      intro port
+      cases port
+      · exact root
+      · exact reads _
+  have consistency : graph.cycleConsistent :=
+    ((SignedSeamGraph.project_iff graph expose _).mp ((lifts (fun _ => false)).mpr rfl)).1
+  have paths : ∀ a b sign, SignedSeamGraph.Path graph (expose a) (expose b) sign →
+      Bool.xor (visible oddTriple a) (visible oddTriple b) = sign := by
+    intro a b sign route
+    obtain ⟨values,valid,atA,atB⟩ := evenTriple_agrees_odd (a.getD 0) (b.getD 0)
+    have left : visible values a = visible oddTriple a := by
+      cases a
+      · rfl
+      · exact atA
+    have right : visible values b = visible oddTriple b := by
+      cases b
+      · rfl
+      · exact atB
+    have checked := ((SignedSeamGraph.project_iff graph expose _).mp ((lifts values).mpr valid)).2 a b sign route
+    rwa [left,right] at checked
+  have forced := (SignedSeamGraph.project_iff graph expose _).mpr ⟨consistency,paths⟩
+  have impossible : true = false := (lifts oddTriple).mp forced
+  contradiction
 
 end CVLab
