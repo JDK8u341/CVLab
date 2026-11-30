@@ -85,6 +85,32 @@ theorem localEncoding_separated {Channel : Type u} {radius : Nat}
       simp [configOr,dead q near,emptyConfig]
     rw [locality _ _ _ same,← locality _ _ _ dead]
 
+/-- Two independently toggled sites yield a zero mixed difference whenever
+    no feature window can see both, even in a shared background. -/
+theorem localEncoding_two_toggles {Channel : Type u} {radius : Nat}
+    {encode : Config → (Channel × Point → Bool)} (locality : UniformLocalEncoding radius encode)
+    (input : Bool → Bool → Config) (first second : Point)
+    (one : ∀ b q, q ≠ first → input false b q = input true b q)
+    (two : ∀ b q, q ≠ second → input b false q = input b true q)
+    (apart : ∀ p, ¬ (within radius p first ∧ within radius p second)) :
+    fieldXor (encode (input false false)) (encode (input true true)) =
+      fieldXor (encode (input true false)) (encode (input false true)) := by
+  funext coordinate
+  unfold fieldXor
+  by_cases seesFirst : within radius coordinate.2 first
+  · have seesSecond : ¬ within radius coordinate.2 second :=
+      fun near => apart coordinate.2 ⟨seesFirst,near⟩
+    have same (flag : Bool) : encode (input flag false) coordinate = encode (input flag true) coordinate := by
+      apply locality
+      intro site near
+      exact two flag site (fun equal => seesSecond (equal ▸ near))
+    rw [← same true,← same false,Bool.xor_comm]
+  · have same (flag : Bool) : encode (input false flag) coordinate = encode (input true flag) coordinate := by
+      apply locality
+      intro site near
+      exact one flag site (fun equal => seesFirst (equal ▸ near))
+    rw [same false,← same true]
+
 /-- In a fixed-radius lift with affine evolution and readout, two inputs
     separated beyond that radius can never produce a mixed parity term. -/
 theorem localLinearLifting_separated {Channel : Type u} {r : Rule} {radius : Nat}

@@ -126,7 +126,7 @@ lake build CVLab.QuietVerticalWidthFiveTable
 lake build CVLab.QuietVerticalWidthFive
 lake build CVLab.QuietVerticalShortest
 lake build CVLab.QuietVerticalPoolRank
-lake build CVLab.QuietVerticalPoolSupport CVLab.PlaneLinearObstruction CVLab.PolynomialCone CVLab.CausalSynthesis
+lake build CVLab.QuietVerticalPoolSupport CVLab.PlaneLinearObstruction CVLab.PolynomialCone CVLab.CausalSynthesis CVLab.PlanarFrontDegree
 lake build
 lake env lean CVLab/Audit.lean
 ```

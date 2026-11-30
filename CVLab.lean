@@ -1,5 +1,6 @@
 import CVLab.Algebra
 import CVLab.PlaneLinearObstruction
+import CVLab.PlanarFrontDegree
 import CVLab.PolynomialCone
 import CVLab.CausalSynthesis
 import CVLab.Dynamics

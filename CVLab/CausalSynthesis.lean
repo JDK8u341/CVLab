@@ -1,4 +1,4 @@
-import CVLab.SparseCausalProgram
+import CVLab.CausalBackwardSlice
 
 namespace CVLab
 
@@ -83,6 +83,63 @@ theorem causalSynthesis_iff {rule : Rule} (encoding : LocalPolynomialRule rule)
     rw [sparseCausalTrace_sound]
     intro check listed
     exact causalTrace_valid encoding checks.contains _ check (List.contains_iff_mem.mpr listed)
+
+abbrev SlicedSynthesisBoundary (checks : List SpacetimeSite)
+    (condition : BooleanPolynomial SpacetimeSite) :=
+  {site : SpacetimeSite // site ∈ (sparseCausalSlice checks condition.variables).inputs} → Bool
+
+def extendSlicedSynthesisBoundary {checks : List SpacetimeSite}
+    {condition : BooleanPolynomial SpacetimeSite}
+    (input : SlicedSynthesisBoundary checks condition) : Trace :=
+  fun site => if listed : site ∈ (sparseCausalSlice checks condition.variables).inputs
+    then input ⟨site,listed⟩ else false
+
+theorem slicedSynthesisBoundary_size (checks : List SpacetimeSite)
+    (condition : BooleanPolynomial SpacetimeSite) :
+    (sparseCausalSlice checks condition.variables).inputs.size ≤
+      condition.variables.length + 8*(sparseCausalSlice checks condition.variables).checks.length := by
+  have size := sliceCausalSchedule_inputs_bound (sparseCausalSchedule checks) (Std.TreeSet.ofList condition.variables)
+  have bounds := Std.TreeSet.size_ofList_le (cmp := compare) (l := condition.variables)
+  change (sparseCausalSlice checks condition.variables).inputs.size ≤
+    condition.variables.length + 8*(sparseCausalSlice checks condition.variables).checks.length
+  exact Nat.le_trans size (Nat.add_le_add_right bounds _)
+
+/-- A witness needs only the live boundary inputs for the requested
+    condition. Values at omitted checks still extend to a valid trace. -/
+theorem causalSynthesis_sliced_iff {rule : Rule} (encoding : LocalPolynomialRule rule)
+    (checks : List SpacetimeSite) (condition : BooleanPolynomial SpacetimeSite) :
+    (∃ trace, (SpacetimeSystem rule).ValidOn (fun check => check ∈ checks) trace ∧ condition.eval trace = true) ↔
+      ∃ input : SlicedSynthesisBoundary checks condition,
+        condition.eval (sparseCausalObserve encoding checks condition.variables
+          (extendSlicedSynthesisBoundary input)) = true := by
+  constructor
+  · rintro ⟨trace,valid,accepts⟩
+    let input : SlicedSynthesisBoundary checks condition := fun site => trace site.val
+    let boundary := extendSlicedSynthesisBoundary input
+    refine ⟨input,?_⟩
+    have computed : sparseCausalTrace encoding checks trace = trace := by
+      rw [sparseCausalTrace_sound]
+      exact ((causalTrace_iff encoding _ _ _).mpr
+        ⟨fun _ _ => rfl,fun check enabled => valid check (List.contains_iff_mem.mp enabled)⟩).symm
+    have same : condition.eval trace = condition.eval (sparseCausalObserve encoding checks condition.variables boundary) := by
+      apply eval_congr
+      intro site listed
+      have observed := sparseCausalObserve_congr encoding checks condition.variables trace boundary
+        (fun inlet inside => by
+          change trace inlet = extendSlicedSynthesisBoundary input inlet
+          simp [extendSlicedSynthesisBoundary,inside,input]) site listed
+      rwa [computed] at observed
+    exact same.symm.trans accepts
+  · rintro ⟨input,accepts⟩
+    let boundary := extendSlicedSynthesisBoundary input
+    refine ⟨sparseCausalTrace encoding checks boundary,?_,?_⟩
+    · rw [sparseCausalTrace_sound]
+      intro check listed
+      exact causalTrace_valid encoding checks.contains _ check (List.contains_iff_mem.mpr listed)
+    · have same : condition.eval (sparseCausalObserve encoding checks condition.variables boundary) =
+          condition.eval (sparseCausalTrace encoding checks boundary) :=
+        eval_congr condition (sparseCausalObserve_sound encoding checks condition.variables boundary)
+      exact same.symm.trans accepts
 
 /-- A finite list of connections can join any time slices, including the
     last slice to a translated initial slice. -/
