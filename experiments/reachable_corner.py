@@ -92,9 +92,9 @@ def compare(rule: Rule) -> tuple[ReachableGraph, ReachableGraph, list[int], list
     return raw, small, representatives, mapping
 
 
-def wire_experiment(raw: ReachableGraph, check_cycle: bool) -> tuple[int, list[int]]:
+def wire_tables(raw: ReachableGraph, check_cycle: bool = False) -> ReachableGraph:
     states, _, edges = raw
-    parts = [frozenset(i for i, s in enumerate(states) if s // 64 == value) for value in range(4)]
+    parts = [frozenset(i for i, out in enumerate(raw[1]) if out // 8 == value) for value in range(4)]
 
     def read(previous: frozenset[int] | None, value: int) -> frozenset[int]:
         if previous is None:
@@ -115,7 +115,7 @@ def wire_experiment(raw: ReachableGraph, check_cycle: bool) -> tuple[int, list[i
     transitions = []
     while len(transitions) < len(subsets):
         subset = subsets[len(transitions)]
-        outputs.append(subset is None or bool(subset))
+        outputs.append(int(subset is None or bool(subset)))
         row = []
         for symbol in range(4):
             successor = read(subset, symbol)
@@ -124,7 +124,8 @@ def wire_experiment(raw: ReachableGraph, check_cycle: bool) -> tuple[int, list[i
                 subsets.append(successor)
             row.append(index[successor])
         transitions.append(row)
-    return len(subsets), [len(set(level)) for level in refinements(outputs, transitions)]
+    masks = [(1 << len(states)) if subset is None else sum(1 << state for state in subset) for subset in subsets]
+    return masks, outputs, transitions
 
 
 def lean_states(name: str, values: list[int], states: int) -> None:
@@ -133,12 +134,13 @@ def lean_states(name: str, values: list[int], states: int) -> None:
     print("]\n")
 
 
-def emit_minimum(outputs: list[int], steps: list[list[int]], machine: str) -> int:
+def emit_minimum(outputs: list[int], steps: list[list[int]], machine: str,
+                 alphabet: tuple[int, ...] = COMMANDS, output_count: int = 32) -> int:
     n = len(outputs)
-    print(f"private def table : Tables {n} 2 32 where")
+    print(f"private def table : Tables {n} {len(alphabet)} {output_count} where")
     print("  emissions := #" + lean_list(outputs))
     print("  transitions := #[")
-    print(",\n".join("    #" + lean_list(row) for row in input_tables(steps, COMMANDS)))
+    print(",\n".join("    #" + lean_list(row) for row in input_tables(steps, alphabet)))
     print("  ]\n")
     print(f"private theorem table_checked : table.machine = {machine} :=")
     print("  table.machine_eq _ (by decide +kernel) (by decide +kernel)\n")
@@ -210,8 +212,9 @@ def experiment() -> None:
         print(f"{name} with the driver at {NEAR}: {len(other[0])} reachable states, "
               f"behavior {[len(set(level)) for level in refinements(other[1], other[2])]}.")
         for driver, graph in ((FAR, raw), (NEAR, other)):
-            candidates, classes = wire_experiment(graph, check_cycle=(driver == FAR))
-            print(f"{name} wire factors at {driver}: {candidates} subset states, acceptance classes {classes}.")
+            candidates, reports, moves = wire_tables(graph, check_cycle=(driver == FAR))
+            classes = [len(set(level)) for level in refinements(reports, moves)]
+            print(f"{name} wire factors at {driver}: {len(candidates)} subset states, acceptance classes {classes}.")
 
 
 if __name__ == "__main__":

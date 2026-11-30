@@ -30,6 +30,11 @@ private theorem mem_allFollowers (states : List State) (target : State) :
 def wireFollow (states : List State) (symbol : Symbol) : List State :=
   (machine.allFollowers states).filter fun s => decide (signal s = symbol)
 
+theorem mem_wireFollow (states : List State) (symbol : Symbol) (target : State) :
+    target ∈ machine.wireFollow signal states symbol ↔
+      (∃ s ∈ states, ∃ u, machine.advance u s = target) ∧ signal target = symbol := by
+  simp only [wireFollow, List.mem_filter, machine.mem_allFollowers, decide_eq_true_eq]
+
 def wireEnds (states : List State) : List Symbol → List State
   | [] => states
   | first :: suffix => suffix.foldl (machine.wireFollow signal) (states.filter fun s => decide (signal s = first))
@@ -82,7 +87,7 @@ theorem mem_wireEnds (states : List State) (word : List Symbol) (nonempty : word
 def WireAllowed (states : List State) (word : List Symbol) : Prop := machine.wireEnds signal states word ≠ []
 
 /-- The determinized recognizer stores the possible last states after an observed word. -/
-def wireRecognizer (starts : List State) : BoundaryMachine (Option (List State)) Symbol Bool where
+@[nospecialize] def wireRecognizer (starts : List State) : BoundaryMachine (Option (List State)) Symbol Bool where
   advance symbol known := some (match known with
     | none => starts.filter fun s => decide (signal s = symbol)
     | some states => machine.wireFollow signal states symbol)

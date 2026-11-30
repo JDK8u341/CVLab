@@ -23,6 +23,8 @@ import CVLab.NeighborSignatures
 import CVLab.PartitionObservation
 import CVLab.CornerInterfaceResults
 import CVLab.CornerWireLanguage
+import CVLab.CornerProtocolResults
+import CVLab.CornerFullLanguage
 import CVLab.SeamCounts
 import CVLab.SeamObservation
 import CVLab.GliderFrames
