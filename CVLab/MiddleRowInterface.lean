@@ -52,6 +52,13 @@ theorem separatedRows_middle_step (rule : Rule) (lower upper : Int → Bool) (x 
   simp [moore, add, separatedRows, bit, Int.sub_eq_add_neg]
   congr 1 <;> omega
 
+theorem separatedRows_upper_step (rule : Rule) (lower upper : Int → Bool) (x : Int) :
+    step rule (separatedRows lower upper) (x,2) =
+      rule (upper x) (bit (upper (x-1)) + bit (upper (x+1))) := by
+  unfold step neighborCount
+  rw [filter_count_map _ moore, count_live]
+  simp [moore, add, separatedRows, bit, Int.sub_eq_add_neg]
+
 /-- The two lower neighbors compensate for the two already known bits of the middle row.
     The queried center starts dead and is born precisely when the next unknown bit is on. -/
 def middleRowProbe (x : Int) (left center : Bool) (column : Int) : Bool :=
@@ -114,6 +121,15 @@ theorem middleRow_equiv_iff (rule : Rule) (supported : rule = life ∨ rule = hi
   rintro rfl lower upper x
   exact ⟨rfl,rfl⟩
 
+theorem finCode_card_le {states classes : Nat} (encode : Fin states → Fin classes)
+    (injective : ∀ a b, encode a = encode b → a = b) : states ≤ classes := by
+  let codes := (List.finRange states).map encode
+  have distinct : codes.Nodup := by
+    apply List.pairwise_map.mpr
+    exact (finRange_distinct _).imp fun apart same => apart (injective _ _ same)
+  have bound := nodup_length_of_subset codes (List.finRange classes) distinct (fun i _ => mem_finRange i)
+  simpa only [codes, List.length_map, List.length_finRange] using bound
+
 /-- Exact simultaneous one-step readout at both visible slots needs one bit per middle cell. -/
 theorem middleRow_code_exists_iff (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (width classes : Nat) :
@@ -121,13 +137,7 @@ theorem middleRow_code_exists_iff (rule : Rule) (supported : rule = life ∨ rul
       encode a = encode b → MiddleRowEquivalent rule a b) ↔ 2^width ≤ classes := by
   constructor
   · rintro ⟨encode, read⟩
-    let codes := (List.finRange (2^width)).map encode
-    have distinct : codes.Nodup := by
-      apply List.pairwise_map.mpr
-      exact (finRange_distinct _).imp fun apart same =>
-        apart ((middleRow_equiv_iff rule supported _ _).mp (read _ _ same))
-    have bound := nodup_length_of_subset codes (List.finRange classes) distinct (fun i _ => mem_finRange i)
-    simpa only [codes, List.length_map, List.length_finRange] using bound
+    exact finCode_card_le encode fun a b same => (middleRow_equiv_iff rule supported a b).mp (read a b same)
   · intro enough
     let encode (a : MiddleRowState width) : Fin classes := ⟨a.val, Nat.lt_of_lt_of_le a.isLt enough⟩
     refine ⟨encode, fun a b same => (middleRow_equiv_iff rule supported a b).mpr ?_⟩

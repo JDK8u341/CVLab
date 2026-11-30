@@ -66,6 +66,7 @@ import CVLab.MultislotUnion
 import CVLab.StarTemporalExact
 import CVLab.FreeRowRankExact
 import CVLab.MiddleRowReachability
+import CVLab.RepeatedMiddleLifting
 import CVLab.CutBooleanLifting
 import CVLab.Certificates.TwoStepCutRankLife
 import CVLab.Certificates.TwoStepCutRankHighLife

@@ -69,10 +69,24 @@ def verify_word(word: tuple[bool, ...]) -> None:
         assert frozenset(cell for cell in step(initial, rule=rule) if cell[1] == 1) == expected
 
 
+def verify_parallel_feedback(copies: int) -> None:
+    lower = {(4 * i + offset, 0) for i in range(copies) for offset in range(3)}
+    for rule in (local_rule, highlife_rule):
+        public = frozenset(cell for cell in step(lower, rule=rule) if cell[1] in (0, 2))
+        for mask in range(1 << copies):
+            initial = lower | {(4 * i, 2) for i in range(copies) if mask >> i & 1}
+            first = step(initial, rule=rule)
+            assert frozenset(cell for cell in first if cell[1] in (0, 2)) == public
+            second = step(first, rule=rule)
+            read = sum(int((4 * i + 2, 0) in second) << i for i in range(copies))
+            assert read == ((1 << copies) - 1) ^ mask ^ (mask >> 1)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-up-to", type=int, default=8)
     parser.add_argument("--word", help="binary target word")
+    parser.add_argument("--feedback-copies", type=int)
     args = parser.parse_args()
     print("Pool masks =", guarded_pools())
     trials = 0
@@ -81,6 +95,9 @@ if __name__ == "__main__":
             verify_word(word)
             trials += 1
     print(f"Planar witnesses checked for {trials} words in both rules")
+    if args.feedback_copies is not None:
+        verify_parallel_feedback(args.feedback_copies)
+        print(f"Verified all {1 << args.feedback_copies} initial states of the feedback family in both rules")
     if args.word is not None:
         if set(args.word) - {"0", "1"}:
             parser.error("--word must be binary")
