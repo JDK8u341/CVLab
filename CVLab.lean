@@ -46,6 +46,8 @@ import CVLab.HiddenSeamTriples
 import CVLab.SpatialEndpointComposition
 import CVLab.SpatialRuleSeparation
 import CVLab.SpatialTemporalExamples
+import CVLab.CutContextCode
+import CVLab.TwoStepErasureResults
 import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation

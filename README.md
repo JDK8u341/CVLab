@@ -35,6 +35,8 @@ python experiments/spatial_endpoint_cube.py
 python experiments/spatial_endpoint_automaton.py
 python experiments/spatial_temporal_endpoint.py
 python experiments/spatial_endpoint_duration.py
+python experiments/two_step_port_erasure.py
+python experiments/spatial_cut_conflicts.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
@@ -53,6 +55,8 @@ python experiments/coupled_window_search.py --lean | diff - CVLab/HighLifeBackwa
 python experiments/seam_past_rank.py --lean | diff - CVLab/Certificates/AdjacentPastRankData.lean
 python experiments/spatial_endpoint_automaton.py --lean | diff - CVLab/Certificates/SpatialEndpointTableData.lean
 python experiments/spatial_endpoint_automaton.py --lean-recognizers | diff - CVLab/Certificates/SpatialRecognizersData.lean
+python experiments/spatial_endpoint_two_step_certificate.py life | diff - CVLab/Certificates/TwoStepSpatialLife.lean
+python experiments/spatial_endpoint_two_step_certificate.py highLife | diff - CVLab/Certificates/TwoStepSpatialHighLife.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean

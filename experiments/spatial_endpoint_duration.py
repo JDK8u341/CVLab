@@ -97,6 +97,30 @@ def check_two_tiles(rule: Rule, steps: int, left: int, right: int, tables: Trans
     assert direct == transferred
 
 
+def compare_two_step() -> None:
+    left, lstart, life = port_tables(RULES[0][2], 2)
+    right, rstart, high_life = port_tables(RULES[1][2], 2)
+    initial = lstart, rstart
+    words = {initial: ()}
+    waiting = [initial]
+    life_only: tuple[int, ...] | None = None
+    high_life_only: tuple[int, ...] | None = None
+    for a, b in waiting:
+        word = words[a, b]
+        if life_only is None and (a & left) and not (b & right):
+            life_only = tuple(reversed(word))
+        if high_life_only is None and (b & right) and not (a & left):
+            high_life_only = tuple(reversed(word))
+        a_candidates, b_candidates = members(a), members(b)
+        for label, (lrow, rrow) in enumerate(zip(life, high_life, strict=True)):
+            after = advance(lrow, a_candidates), advance(rrow, b_candidates)
+            if after not in words:
+                words[after] = word + (label,)
+                waiting.append(after)
+    print(f"Two-step comparison over {len(waiting)} paired states in scanning order.")
+    print(f"Shortest Life-only word: {life_only}; shortest HighLife-only word: {high_life_only}.")
+
+
 def experiment() -> None:
     for steps in (1, 2, 3):
         for name, _, rule in RULES:
@@ -106,6 +130,7 @@ def experiment() -> None:
             reachable, classes = distinguishable_classes(left_boundary, right_boundary, tables)
             print(f"{name}, {steps} step(s): {sum(bool(row) for row in tables)} active symbols, "
                   f"{reachable} reachable candidate sets, {classes} behavioral classes.", flush=True)
+    compare_two_step()
 
 
 if __name__ == "__main__":
