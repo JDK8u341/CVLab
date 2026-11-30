@@ -31,6 +31,7 @@ python experiments/four_slot_chain.py
 python experiments/coupled_window_search.py
 python experiments/pruned_window_frontier.py
 python experiments/seam_past_rank.py
+python experiments/spatial_endpoint_cube.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py

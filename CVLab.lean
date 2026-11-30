@@ -42,6 +42,7 @@ import CVLab.HighLifeChainWitness
 import CVLab.AdjacentPastLower
 import CVLab.ParallelAdjacentPast
 import CVLab.Certificates.AdjacentPastRankData
+import CVLab.HiddenSeamTriples
 import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation
