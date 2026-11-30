@@ -41,6 +41,7 @@ python experiments/spatial_port_growth.py 1 2 3 4
 python experiments/spatial_port_growth.py 3 --conflicts
 python experiments/star_branch_behavior.py
 python experiments/free_row_orbits.py --trace-width 11
+python experiments/free_row_orbits.py --rank-lean-output /tmp/FreeRowRank24.lean
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
