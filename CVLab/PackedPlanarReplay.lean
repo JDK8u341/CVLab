@@ -489,6 +489,64 @@ theorem checksContainedFrom_sound {box : PlanarRaster} {sixBirth : Bool} {start 
     rw [evolve_add,box.replay_exact sixBirth start _ _ run] at active
     exact box.containedWords_sound _ _ _ _ verified tick bound p active
 
+/-- Check site bounds that vary with a finite clock phase in one replay.
+    Each phase mask is built once and reused on all its visits. -/
+@[nospecialize] private def phaseContainedWords (box : PlanarRaster) (sixBirth : Bool)
+    (edge core : BitVec box.capacity) (forbidden : Nat → BitVec box.capacity) :
+    Nat → Nat → BitVec box.capacity → Bool
+  | 0, age, word => (word &&& forbidden age) == 0
+  | time+1, age, word => ((word &&& forbidden age) == 0) && ((word &&& edge) == 0) &&
+      box.phaseContainedWords sixBirth edge core forbidden time (age+1) (box.stepWord sixBirth word &&& core)
+
+private theorem phaseContainedWords_sound (box : PlanarRaster) (sixBirth : Bool) (use : Nat → Point → Bool)
+    (forbidden : Nat → BitVec box.capacity)
+    (maskByAge : ∀ age, forbidden age = box.mask (fun p => !use age p))
+    (time age : Nat) (word : BitVec box.capacity)
+    (verified : box.phaseContainedWords sixBirth box.edgeMask (box.interiorMask 1) forbidden time age word = true) :
+    ∀ tick ≤ time, ∀ p, evolve (rasterRule sixBirth) tick (box.read word) p = true → use (age+tick) p = true := by
+  induction time generalizing age word with
+  | zero =>
+    intro tick bound p active
+    have zero : tick = 0 := by omega
+    subst tick
+    rw [phaseContainedWords,maskByAge] at verified
+    exact live_in_mask (beq_iff_eq.mp verified) active
+  | succ time ih =>
+    have ⟨⟨current,safe⟩,remainder⟩ := Bool.and_eq_true_iff.mp verified |>.imp Bool.and_eq_true_iff.mp id
+    intro tick bound p active
+    cases tick with
+    | zero =>
+      rw [maskByAge] at current
+      exact live_in_mask (beq_iff_eq.mp current) active
+    | succ tick =>
+      rw [show age+(tick+1) = age+1+tick by omega]
+      apply ih (age+1) _ remainder tick (by omega) p
+      rw [box.stepClip_exact _ _ (beq_iff_eq.mp safe)]
+      have count := congrFun (evolve_add (rasterRule sixBirth) 1 tick (box.read word)) p
+      rw [show 1+tick = tick+1 by omega] at count
+      exact count.symm.trans active
+
+@[nospecialize] def checksPhaseContained (box : PlanarRaster) (sixBirth : Bool) (time : Nat)
+    (input : List Point) {period : Nat} (positive : 0 < period) (use : Fin period → Point → Bool) : Bool :=
+  let masks : List (BitVec box.capacity) := List.ofFn fun phase => box.mask (fun p => !use phase p)
+  input.all (fun p => decide (box.contains p)) &&
+    box.phaseContainedWords sixBirth box.edgeMask (box.interiorMask 1)
+      (fun age => masks[age%period]'(by rw [List.length_ofFn]; exact Nat.mod_lt _ positive)) time 0 (box.encode input)
+
+theorem checksPhaseContained_sound {box : PlanarRaster} {sixBirth : Bool} {time : Nat} {input : List Point}
+    {period : Nat} {positive : 0 < period} {use : Fin period → Point → Bool}
+    (passed : box.checksPhaseContained sixBirth time input positive use = true) :
+    ∀ tick ≤ time, ∀ p, evolve (rasterRule sixBirth) tick (finitePattern input) p = true →
+      use ⟨tick%period,Nat.mod_lt _ positive⟩ p = true := by
+  have ⟨inputFits,run⟩ := Bool.and_eq_true_iff.mp passed
+  rw [← box.encode_exact input (fun p member => of_decide_eq_true (List.all_eq_true.mp inputFits p member))]
+  let byPhase := fun age p => use ⟨age%period,Nat.mod_lt _ positive⟩ p
+  have masks : ∀ age, (List.ofFn (fun phase => box.mask (fun p => !use phase p)))[age%period]'
+      (by rw [List.length_ofFn]; exact Nat.mod_lt _ positive) = box.mask (fun p => !byPhase age p) := by
+    intro age
+    rw [List.getElem_ofFn]
+  simpa only [Nat.zero_add] using box.phaseContainedWords_sound sixBirth byPhase _ masks time 0 _ run
+
 end PlanarRaster
 
 end CVLab

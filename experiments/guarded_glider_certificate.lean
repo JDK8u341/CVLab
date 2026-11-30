@@ -7,6 +7,7 @@ import CVLab.FiveInputRelayComposition
 import CVLab.RelayDiagonalSpacing
 import CVLab.StoppedRelayNetwork
 import CVLab.FiveInputStoppedRelay
+import CVLab.ParallelFiveInputSources
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -160,3 +161,28 @@ example : evolve life 8000000000632
     (FiveInput.stoppedInitial 1000000000000 distantSlot true true true true true) (2000000000134,2000000000142) = true := by
   have exactFrame := congrFun (FiveInputStoppedRelay.queryAt_exact false 1000000000000 distantSlot true true true true true (by decide) 8000000000632) (2000000000134,2000000000142)
   exact exactFrame.trans (by decide +kernel)
+
+private def parallelSourceSlots : List ParallelFiveInputSources.SourceSlot :=
+  [⟨(0,0),128,by decide⟩,⟨(90,0),1000000000000,by decide⟩]
+
+private theorem parallelSourceSpacing :
+    ParallelFiveInputSources.Spaced (FiveInput.sourceStride false) parallelSourceSlots := by
+  unfold ParallelFiveInputSources.Spaced
+  decide +kernel
+
+private def parallelSourceInputs (i : Fin parallelSourceSlots.length) : ParallelFiveInputSources.SourceInputs :=
+  ⟨true,true,i.val == 0,true,true⟩
+
+example : evolve life 561 (ParallelFiveInputSources.placedSeed parallelSourceSlots parallelSourceInputs)
+    (119,121) = true :=
+  ParallelFiveInputSources.placed_output false parallelSourceSlots parallelSourceSpacing parallelSourceInputs ⟨0,by decide⟩ 0 0
+    (119,121) (by decide)
+
+example : evolve life 4000000000049 (ParallelFiveInputSources.placedSeed parallelSourceSlots parallelSourceInputs)
+    (1000000000081,999999999993) = false :=
+  ParallelFiveInputSources.placed_output false parallelSourceSlots parallelSourceSpacing parallelSourceInputs ⟨1,by decide⟩ 0 0
+    (1000000000081,999999999993) (by decide)
+
+example : ¬ ParallelFiveInputSources.GuaranteesStride true 26 := by
+  rw [ParallelFiveInputSources.guaranteesStride_iff]
+  decide

@@ -2,6 +2,7 @@ import CVLab.Certificates.FiveInputGliderData
 import CVLab.DiagonalFront
 import CVLab.ReturnGliderRelay
 import CVLab.StoppedRelayNetwork
+import CVLab.TransverseBands
 
 namespace CVLab.GuardedGliderOutput.FiveInput
 
@@ -1302,6 +1303,125 @@ theorem outputCut_noRetreat (high : Bool) (distance : Nat) (fourth fifth a b c :
         (if a && b && c && fifth && fourth then shift (diagonal distance) (finitePattern (outputPhase 0)) else emptyConfig)) := by
   obtain ⟨cut,clear,_,_,decoded⟩ := outputCut_noRetreat_frames high distance fourth fifth a b c far quietReturn
   exact ⟨cut,clear,decoded⟩
+
+/-- All source pieces outside the normalized return collision fit this band. -/
+def sourceCoreBand (high : Bool) : TransverseBand := if high then ⟨-17,6⟩ else ⟨-24,24⟩
+
+set_option maxRecDepth 30000 in
+set_option maxHeartbeats 180000000 in
+private theorem nearBand_check : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+    (nearBox fifth).checksContained high (nearPlan high input fifth).cut (nearSeed input fifth)
+      (fun p => decide ((sourceCoreBand high).contains p)) = true ∧
+    MovingCutCertificate.tracksFit (nearPlan high input fifth).pieces 4 (sourceCoreBand high) = true := by
+  decide +kernel
+
+private theorem nearBand (high : Bool) (input : Fin 8) (fifth : Bool) (time : Nat) :
+    (sourceCoreBand high).Bounded (evolve (rule high) time (finitePattern (nearSeed input fifth))) := by
+  let cert := nearPlan high input fifth
+  intro p live
+  by_cases first : time ≤ cert.cut
+  · exact of_decide_eq_true (PlanarRaster.checksContained_sound (nearBand_check high input fifth).1 time first p live)
+  · let cycles := (time-cert.cut)/4
+    let phase := (time-cert.cut)%4
+    have every : cert.period = 4 := (localClock high input fifth).2.1
+    have elapsed : time = cert.cut+(cert.period*cycles+phase) := by rw [every]; dsimp [cycles,phase]; omega
+    have inFour : phase < 4 := by dsimp [phase]; omega
+    rw [elapsed,MovingCutCertificate.evolve_checked_cells (near_checked high input fifth) cycles phase
+      (by rw [every]; exact inFour)] at live
+    exact MovingCutCertificate.layer_bounded inFour (nearBand_check high input fifth).2 p live
+
+private theorem oldBand (high : Bool) (input : Fin 8) (fifth : Bool) (distance age : Nat) :
+    (sourceCoreBand high).Bounded (evolve (rule high) age (backAt high input fifth distance)) := by
+  rw [back_trace]
+  exact MovingCutCertificate.layer_bounded (by omega)
+    (MovingCutCertificate.tracksFit_sublist List.filter_sublist (nearBand_check high input fifth).2)
+
+theorem rearFrame_band (high : Bool) (input : Fin 8) (fifth : Bool) (distance age : Nat) :
+    (sourceCoreBand high).Bounded (rearFrame high input fifth distance age) := by
+  rw [← rearFrame_exact high input fifth distance age,← evolve_add]
+  exact oldBand high input fifth distance (72+age)
+
+theorem westFrame_band (high : Bool) (input : Fin 8) (fifth : Bool) (distance age : Nat) :
+    (sourceCoreBand high).Bounded (westFrame high input fifth distance age) := by
+  unfold westFrame
+  exact MovingCutCertificate.layer_bounded (by omega)
+    (MovingCutCertificate.tracksFit_sublist List.filter_sublist (nearBand_check high input fifth).2)
+
+private theorem incomingBand (high fourth : Bool) (distance time : Nat) :
+    (sourceCoreBand high).Bounded (evolve (rule high) time (ReturnRelay.incomingReceiver distance fourth)) := by
+  rw [ReturnRelay.receiverFrame_exact,ReturnRelay.receiverFrame]
+  apply TransverseBand.Bounded.shiftDiagonal
+  intro p live
+  cases fourth
+  · simp [finitePattern] at live
+  · let phase : Fin 4 := ⟨time%4,by omega⟩
+    have check : ∀ (high : Bool) (phase : Fin 4),
+        (ReturnRelay.receiverTravel.phaseCells phase).all (fun q => decide ((sourceCoreBand high).contains q)) = true := by
+      decide +kernel
+    exact of_decide_eq_true (List.all_eq_true.mp (check high phase) p (List.contains_iff_mem.mp live))
+
+set_option maxRecDepth 30000 in
+set_option maxHeartbeats 160000000 in
+private theorem contactBand_check : ∀ (high : Bool) (kind : Fin 3) (arrives fourth withStop : Bool),
+    farRaster.checksContained high 72 (stoppedContact kind arrives fourth withStop)
+      (fun p => decide ((sourceCoreBand high).contains p)) = true := by
+  decide +kernel
+
+private theorem contactBand (high : Bool) (kind : Fin 3) (arrives fourth withStop : Bool)
+    (age : Nat) (early : age ≤ 72) :
+    (sourceCoreBand high).Bounded (evolve (rule high) age (finitePattern (stoppedContact kind arrives fourth withStop))) := by
+  intro p live
+  exact of_decide_eq_true (PlanarRaster.checksContained_sound
+    (contactBand_check high kind arrives fourth withStop) age early p live)
+
+theorem frontFrame_band (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance age : Nat) :
+    (sourceCoreBand high).Bounded (frontFrame input fifth fourth distance age) := by
+  have checked : ∀ (high : Bool) (kind : Fin 3) (arrives fourth : Bool),
+      MovingCutCertificate.tracksFit (farPlan kind arrives fourth).pieces 4 (sourceCoreBand high) = true := by
+    decide +kernel
+  unfold frontFrame
+  apply TransverseBand.Bounded.shiftDiagonal
+  exact MovingCutCertificate.layer_bounded (by omega) (checked high _ _ _)
+
+theorem sourcePrefix_band (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance)
+    (time : Nat) (early : time ≤ 49+4*distance) :
+    (sourceCoreBand high).Bounded (evolve (rule high) time (initial distance fourth fifth a b c)) := by
+  let input := inputIndex a b c
+  change (sourceCoreBand high).Bounded (evolve (rule high) time
+    (configOr (finitePattern (guardedSeed a b c ++ if fifth then fifthSeed else [])) (ReturnRelay.incomingReceiver distance fourth)))
+  rw [← inputIndex_seed a b c]
+  change (sourceCoreBand high).Bounded (evolve (rule high) time
+    (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)))
+  by_cases before : time ≤ cutTime distance
+  · rw [before_handoff high input fifth fourth distance far time before]
+    exact (nearBand high input fifth time).union (incomingBand high fourth distance time)
+  · let age := time-cutTime distance
+    have elapsed : time = cutTime distance+age := by dsimp [age]; omega
+    have room : age ≤ 72 := by dsimp [age,cutTime]; omega
+    rw [elapsed,relay_prefix high input fifth fourth distance far age room]
+    have channel := (contactBand high (carrierKind input) (fifthReaches input fifth) fourth false age room)
+    simp only [stoppedContact,Bool.false_eq_true,if_false,List.append_nil] at channel
+    exact (oldBand high input fifth distance age).union (channel.shiftDiagonal distance)
+
+/-- Without a separate retreat, both source pieces keep their certified
+    periodic trajectories after the distant seam. -/
+theorem sourceClear_exact (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance)
+    (clear : hasRetreat fourth fifth a b c = false) (time : Nat) :
+    evolve (rule high) (49+4*distance+time) (initial distance fourth fifth a b c) =
+      configOr (rearFrame high (inputIndex a b c) fifth distance time)
+        (frontFrame (inputIndex a b c) fifth fourth distance time) := by
+  let input := inputIndex a b c
+  let stream := carrierKind input
+  let arrives := fifthReaches input fifth
+  let old := evolve (rule high) 72 (backAt high input fifth distance)
+  let front := shift (diagonal distance) (finitePattern (farPlan stream arrives fourth).support)
+  have hand : evolve (rule high) (49+4*distance) (initial distance fourth fifth a b c) = configOr old front := by
+    simpa only [initial,nearSeed,inputIndex_seed] using relay_exact high (inputIndex a b c) fifth fourth distance far
+  have past : DiagonalBound 13 old := back_bounds high input fifth distance 72
+  rw [evolve_add,hand,evolve_configOr_diagonalFront (rule high) (supported high) past time (fun t early p live => by
+    have span := nonreceding_bound high stream arrives fourth t distance clear p live
+    omega),rearFrame_exact high input fifth distance time,far_layer high stream arrives fourth distance time]
+  rfl
 
 private theorem window_longitudinal (phase : Fin 4) (base : Point) (near : within 1 (center phase) base) :
     -21+↑(((phase : Nat)+1)/2 : Nat) < longitudinal base := by

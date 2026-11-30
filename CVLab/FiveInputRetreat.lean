@@ -105,6 +105,120 @@ theorem RetreatHandoff.source_bound {high : Bool} {distance : Nat} {input : Fin 
     · have h := (cut.westBounds age p old).2
       omega
 
+/-- A common transverse support bound for all isolated sources on each
+    global clock phase. These bounds apply from generation zero. -/
+def sourcePhaseBand (high : Bool) (phase : Fin 8) : TransverseBand :=
+  if high then ⟨-17,6⟩ else
+    ([⟨-50,35⟩,⟨-51,35⟩,⟨-51,35⟩,⟨-52,33⟩,⟨-52,33⟩,⟨-52,33⟩,⟨-49,34⟩,⟨-50,34⟩] :
+      List TransverseBand)[phase.val]'(by simpa using phase.isLt)
+
+def sourceBand (high : Bool) (clock : Nat) : TransverseBand :=
+  sourcePhaseBand high ⟨clock%8,by omega⟩
+
+/-- The least universal transverse stride for isolated sources. -/
+def sourceStride (high : Bool) : Nat := if high then 27 else 90
+
+private theorem phaseWidth : ∀ (high : Bool) (phase : Fin 8),
+    (sourcePhaseBand high phase).hi-(sourcePhaseBand high phase).lo+4 ≤ (sourceStride high : Int) := by
+  decide +kernel
+
+theorem sourceBand_width (high : Bool) (time : Nat) :
+    (sourceBand high time).hi-(sourceBand high time).lo+4 ≤ (sourceStride high : Int) :=
+  phaseWidth high _
+
+private theorem coreInside : ∀ (high : Bool) (phase : Fin 8),
+    (sourcePhaseBand high phase).lo ≤ (sourceCoreBand high).lo ∧
+      (sourceCoreBand high).hi ≤ (sourcePhaseBand high phase).hi := by
+  decide +kernel
+
+theorem sourceBand.of_core {high : Bool} {p : Point} (time : Nat) (inside : (sourceCoreBand high).contains p) :
+    (sourceBand high time).contains p :=
+  TransverseBand.weaken (coreInside high _).1 (coreInside high _).2 inside
+
+private theorem sourceBand.clock_eq (high : Bool) {a b : Nat} (same : a%8 = b%8) :
+    sourceBand high a = sourceBand high b := by
+  unfold sourceBand
+  congr 1
+  exact Fin.ext same
+
+set_option maxRecDepth 40000 in
+set_option maxHeartbeats 420000000 in
+private theorem retreatBand_check : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+    let cert := retreatResult high input fifth
+    let seed := normalizedRetreat high input fifth
+    retreatBox.checksPhaseContained high cert.cut seed (by decide : 0 < 8)
+      (fun age p => decide ((sourceBand high (1+age.val)).contains p)) = true ∧
+      cert.pieces.all (fun part => (part.piece.drift.1 == part.piece.drift.2) &&
+        (List.range 4).all (fun phase => (part.phaseCells phase).all (fun p =>
+          decide ((sourceBand high (1+cert.cut+phase)).contains p ∧
+            (sourceBand high (1+cert.cut+phase+4)).contains p)))) = true := by
+  decide +kernel
+
+theorem normalizedRetreat_band (high : Bool) (input : Fin 8) (fifth : Bool) (age : Nat) :
+    (sourceBand high (1+age)).Bounded (evolve (rule high) age (finitePattern (normalizedRetreat high input fifth))) := by
+  let cert := retreatResult high input fifth
+  have ⟨checked,period,_,_⟩ := checkedRetreat high input fifth
+  have ⟨bounded,shapes⟩ := retreatBand_check high input fifth
+  intro p live
+  by_cases early : age ≤ cert.cut
+  · have here := of_decide_eq_true (PlanarRaster.checksPhaseContained_sound bounded age early p live)
+    rw [sourceBand.clock_eq high (show (1+age)%8 = (1+age%8)%8 by omega)]
+    exact here
+  · let cycles := (age-cert.cut)/4
+    let phase := (age-cert.cut)%4
+    have every : cert.period = 4 := period
+    have elapsed : age = cert.cut+(cert.period*cycles+phase) := by rw [every]; dsimp [cycles,phase]; omega
+    have inFour : phase < 4 := by dsimp [phase]; omega
+    rw [elapsed,MovingCutCertificate.evolve_checked_cells checked cycles phase
+      (by rw [every]; exact inFour)] at live
+    obtain ⟨part,kept,cells⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp live)
+    obtain ⟨base,present,rfl⟩ := List.mem_map.mp cells
+    obtain ⟨diagonal,rows⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp shapes part kept)
+    have measured := of_decide_eq_true (List.all_eq_true.mp
+      (List.all_eq_true.mp rows phase (List.mem_range.mpr inFour)) base present)
+    have same : transverse (PeriodicPiece.view part.piece.drift cycles base) = transverse base := by
+      simp only [transverse,PeriodicPiece.view,PeriodicPiece.displacement,add,Prod.fst,Prod.snd,beq_iff_eq.mp diagonal]
+      omega
+    rw [every] at elapsed
+    by_cases even : cycles%2 = 0
+    · rw [sourceBand.clock_eq high (show (1+age)%8 = (1+cert.cut+phase)%8 by omega)]
+      simpa only [TransverseBand.contains,same] using measured.1
+    · rw [sourceBand.clock_eq high (show (1+age)%8 = (1+cert.cut+phase+4)%8 by omega)]
+      simpa only [TransverseBand.contains,same] using measured.2
+
+theorem source_band (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance) (time : Nat) :
+    (sourceBand high time).Bounded (evolve (rule high) time (initial distance fourth fifth a b c)) := by
+  let seam := 49+4*distance
+  let input := inputIndex a b c
+  intro p live
+  by_cases early : time ≤ seam
+  · exact sourceBand.of_core time (sourcePrefix_band high distance fourth fifth a b c far time early p live)
+  · let age := time-seam
+    have elapsed : time = seam+age := by dsimp [age]; omega
+    cases back : hasRetreat fourth fifth a b c with
+    | false =>
+      rw [elapsed,sourceClear_exact high distance fourth fifth a b c far back age] at live
+      exact sourceBand.of_core time
+        ((rearFrame_band high input fifth distance age).union (frontFrame_band high input fifth fourth distance age) p live)
+    | true =>
+      obtain ⟨_,cut,rear,retreat,west,decoded⟩ := retreatHandoff high distance fourth fifth a b c far back
+      rw [elapsed,evolve_add,decoded] at live
+      by_cases outgoing : age ≤ retreatDelay distance
+      · rw [cut.before_normalize far age outgoing,rear,retreat] at live
+        exact sourceBand.of_core time
+          ((rearFrame_band high input fifth distance age).union (frontFrame_band high input fifth fourth distance age) p live)
+      · let localAge := age-retreatDelay distance
+        have spent : age = retreatDelay distance+localAge := by dsimp [localAge]; omega
+        rw [spent,cut.after_normalize far localAge,west] at live
+        rcases Bool.or_eq_true_iff.mp live with collision | old
+        · have aligned : time%8 = (1+localAge)%8 := by
+            unfold seam at elapsed
+            unfold retreatDelay at spent
+            omega
+          rw [sourceBand.clock_eq high aligned]
+          exact normalizedRetreat_band high input fifth localAge p collision
+        · exact sourceBand.of_core time (westFrame_band high input fifth distance localAge p old)
+
 private def inset : Point := (56,-33)
 private def witness : Point := (18,-18)
 private def witnessSeed (distance : Nat) : Config := initial distance true true false true true
