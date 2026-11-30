@@ -73,7 +73,7 @@ theorem reachable_iff (rule : Rule) (stencil : SignedStencil Name) (pins : Name 
       (SignedPort.reachableWeight_iff pins _ _).mpr ⟨bits,pinned,tally_terms bits stencil⟩,answer⟩
     exact Nat.lt_succ_of_le List.countP_le_length
 
-def forced (rule : Rule) (stencil : SignedStencil Name) (pins : Name → Option Bool) : Option Bool :=
+@[nospecialize] def forced (rule : Rule) (stencil : SignedStencil Name) (pins : Name → Option Bool) : Option Bool :=
   let mask := stencil.reachable pins
   if stencil.possible rule mask false then
     if stencil.possible rule mask true then none else some false
@@ -158,7 +158,7 @@ private theorem readLiteral_complete (rule : Rule) (stencil : SignedStencil Name
 
 /-- Recognize all constant and single signed-variable outputs. Each trial
     works with attainable counts, without traversing the assignment space. -/
-def simplify (rule : Rule) (stencil : SignedStencil Name) : Option (SignedPort Name) :=
+@[nospecialize] def simplify (rule : Rule) (stencil : SignedStencil Name) : Option (SignedPort Name) :=
   match stencil.forced rule (fun _ => none) with
   | some value => some (.const value)
   | none => stencil.names.findSome? (stencil.readLiteral rule)

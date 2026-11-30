@@ -59,11 +59,11 @@ def signedCausalInputs {Name : Type} (written : Std.TreeSet SpacetimeSite)
   fun site => if written.contains site then .lit (.inr site) false
     else (boundary site).subst (fun name => .lit (.inl name) false)
 
-def signedCausalValue {Name : Type} [DecidableEq Name] (rule : Rule) (ports : CausalSignedPorts Name)
+@[nospecialize] def signedCausalValue {Name : Type} [DecidableEq Name] (rule : Rule) (ports : CausalSignedPorts Name)
     (gate : SpacetimeSite) : SignedPort (CausalSignedName Name) :=
   ((signedCausalStencil ports gate).simplify rule).getD (.lit (.inr (causalOutput gate)) false)
 
-def runSignedCausalCheck {Name : Type} [DecidableEq Name] (rule : Rule) (base : CausalSignedPorts Name)
+@[nospecialize] def runSignedCausalCheck {Name : Type} [DecidableEq Name] (rule : Rule) (base : CausalSignedPorts Name)
     (computed : CausalSignedTable Name) (gate : SpacetimeSite) : CausalSignedTable Name :=
   computed.insert (causalOutput gate) (signedCausalValue rule (readCausalValues base computed) gate)
 

@@ -7,6 +7,7 @@ import CVLab.SparsePinnedCausal
 import CVLab.SignedCausalExamples
 import CVLab.SignedFragments
 import CVLab.SignedSeamSolver
+import CVLab.AffineCausalGate
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality
