@@ -29,7 +29,7 @@ theorem finiteRowWord_padding (cells : List α) (origin : Int) (outside : α) (l
       rfl
     · rw [if_neg afterPadding]
 
-private theorem finiteRowWord_dead (cells : List α) (origin column : Int) (outside : α)
+theorem finiteRowWord_dead (cells : List α) (origin column : Int) (outside : α)
     (far : column < origin ∨ origin + cells.length ≤ column) :
     finiteRowWord cells origin outside column = outside := by
   by_cases after : origin ≤ column
@@ -105,7 +105,7 @@ theorem guardedWindowColumns_exact {columns : Nat} {accepts : ColumnWindowConstr
       have near : x-1+((2 : Nat) : Int) = x+1 := by omega
       simpa only [near] using aligned 2
     rw [left, center, right, ← guardedWindowWord_plane word, finiteRowWord, if_pos within.1]
-    exact path.edge_at blank fits
+    exact path.edge_at blank false fits
   · have far : x < -2 ∨ (word.length : Int)+1 < x := by omega
     have empty (i : Int) (outside : i < -1 ∨ (word.length : Int) < i) : row i = blank :=
       guardedWindowColumns_support blank word path i outside

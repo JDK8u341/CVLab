@@ -57,43 +57,95 @@ private theorem sevenColumnWord_clip (row : Int → Bool) (x : Int) :
       rfl
     · rw [finiteRowWord, if_neg low]
 
+/-- Product of consecutive row entries. -/
+def rowRunProduct (row : Int → Bool) (start : Int) (length : Nat) : Bool :=
+  (List.range length).all fun i => row (start+(i : Int))
+
+def fifthRowTerms : List (Int × Nat) :=
+  [(-1,2),(0,2),(-3,3),(-2,3),(0,3),(1,3),(-3,4),(-2,4),(-1,4),(0,4)]
+
+def fifthRowReadout (row : Int → Bool) (x : Int) : Bool :=
+  (fifthRowTerms.map fun term => rowRunProduct row (x+term.1) term.2).foldr Bool.xor false
+
+private theorem fifthRowReadout_local (row clipped : Int → Bool) (x : Int)
+    (sameOn : ∀ y, (-3 : Int) ≤ y ∧ y ≤ 3 → clipped y = row (x+y)) :
+    fifthRowReadout clipped 0 = fifthRowReadout row x := by
+  unfold fifthRowReadout
+  congr 1
+  apply List.map_congr_left
+  intro term member
+  unfold rowRunProduct
+  simp only [Int.zero_add]
+  have termBounds : -3 ≤ term.1 ∧ term.1+(term.2 : Int) ≤ 4 := by
+    have bounded : fifthRowTerms.all (fun pair => decide (-3 ≤ pair.1 ∧ pair.1+(pair.2 : Int) ≤ 4)) = true := by decide
+    exact of_decide_eq_true (List.all_eq_true.mp bounded term member)
+  have each (i : Nat) (index : i ∈ List.range term.2) :
+      clipped (term.1+(i : Int)) = row (x+term.1+(i : Int)) := by
+    have input := List.mem_range.mp index
+    rw [sameOn _ (by omega), Int.add_assoc]
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.all_eq_true]
+  exact ⟨fun left i index => (each i index).symm.trans (left i index),
+    fun right i index => (each i index).trans (right i index)⟩
+
+private def fifthWindowResult (rule : Rule) (word : List Bool) : Prop :=
+  let row := finiteRowWord word (-3) false
+  let board := threeIdenticalRows row
+  evolve rule 3 board (0,0) = fifthRowReadout row 0 ∧
+    evolve rule 3 board (0,2) = fifthRowReadout row 0
+
 set_option maxRecDepth 30000 in
 set_option maxHeartbeats 60000000 in
-private theorem sevenColumns_fifth_agrees :
+private theorem sevenColumns_fifth_formula (rule : Rule) (supported : rule = life ∨ rule = highLife) :
     ∀ a b c d e f g : Bool, gapWordCheck .clear [a,b,c,d,e,f,g] = true →
-      let board := threeIdenticalRows (finiteRowWord [a,b,c,d,e,f,g] (-3) false)
-      evolve life 3 board (0,0) = evolve highLife 3 board (0,0) ∧
-        evolve life 3 board (0,2) = evolve highLife 3 board (0,2) := by decide +kernel
+      fifthWindowResult rule [a,b,c,d,e,f,g] := by
+  rcases supported with rfl | rfl
+  · unfold fifthWindowResult
+    decide +kernel
+  · unfold fifthWindowResult
+    decide +kernel
 
-/-- The two rules have identical visible rows three steps after every gap-free
-    triple-row state. For the quiet synthesis family this is generation five. -/
-theorem quietFifth_visible_agrees (row : Int → Bool) (safe : ShortGapFree row) (x : Int) :
-    evolve life 3 (threeIdenticalRows row) (x,0) = evolve highLife 3 (threeIdenticalRows row) (x,0) ∧
-      evolve life 3 (threeIdenticalRows row) (x,2) = evolve highLife 3 (threeIdenticalRows row) (x,2) := by
+/-- An exact GF(2) local polynomial for generation five of the quiet family.
+    The two public rows use the same readout for both rules. -/
+theorem quietFifth_visible_formula (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (row : Int → Bool) (safe : ShortGapFree row) (x : Int) :
+    evolve rule 3 (threeIdenticalRows row) (x,0) = fifthRowReadout row x ∧
+      evolve rule 3 (threeIdenticalRows row) (x,2) = fifthRowReadout row x := by
   let word := sevenColumnWord row x
   let clipped := finiteRowWord word (-3) false
+  have clippedEq : clipped = centeredClip row x 3 := sevenColumnWord_clip row x
   have legal : gapWordCheck .clear word = true := by
     apply (gapWordCheck_iff _ _).mpr
     change ShortGapFree clipped
-    rw [show clipped = centeredClip row x 3 from sevenColumnWord_clip row x]
+    rw [clippedEq]
     exact centeredClip_gapFree row safe x 3
-  have replay := sevenColumns_fifth_agrees _ _ _ _ _ _ _ legal
+  have sameOn (y : Int) (inside : (-3 : Int) ≤ y ∧ y ≤ 3) : clipped y = row (x+y) := by
+    rw [clippedEq, centeredClip]
+    change (if (-3 : Int) ≤ y ∧ y ≤ 3 then row (x+y) else false) = _
+    rw [if_pos inside]
+  have replay := sevenColumns_fifth_formula rule supported _ _ _ _ _ _ _ legal
+  change evolve rule 3 (threeIdenticalRows clipped) (0,0) = fifthRowReadout clipped 0 ∧
+    evolve rule 3 (threeIdenticalRows clipped) (0,2) = fifthRowReadout clipped 0 at replay
+  rw [fifthRowReadout_local row clipped x sameOn] at replay
   have agreement (y : Int) :
       agreeWithin 3 (x,y) (threeIdenticalRows row) (shift (x,0) (threeIdenticalRows clipped)) := by
     intro p near
     have inside : -(3 : Int) ≤ p.1-x ∧ p.1-x ≤ 3 := by omega
-    have copy : clipped (p.1-x) = row p.1 := by
-      rw [show clipped = centeredClip row x 3 from sevenColumnWord_clip row x, centeredClip]
-      change (if (-3 : Int) ≤ p.1-x ∧ p.1-x ≤ 3 then row (x+(p.1-x)) else false) = row p.1
-      rw [if_pos inside, show x+(p.1-x) = p.1 by omega]
+    have copy := sameOn (p.1-x) inside
+    rw [show x+(p.1-x) = p.1 by omega] at copy
     simp only [threeIdenticalRows, shift, sub, Int.sub_zero, middleRows, copy]
   constructor
-  · rw [evolve_local life 3 (agreement 0), evolve_local highLife 3 (agreement 0),
-        evolve_shift, evolve_shift]
+  · rw [evolve_local rule 3 (agreement 0), evolve_shift]
     simpa [shift,sub] using replay.1
-  · rw [evolve_local life 3 (agreement 2), evolve_local highLife 3 (agreement 2),
-        evolve_shift, evolve_shift]
+  · rw [evolve_local rule 3 (agreement 2), evolve_shift]
     simpa [shift,sub] using replay.2
+
+theorem quietFifth_visible_agrees (row : Int → Bool) (safe : ShortGapFree row) (x : Int) :
+    evolve life 3 (threeIdenticalRows row) (x,0) = evolve highLife 3 (threeIdenticalRows row) (x,0) ∧
+      evolve life 3 (threeIdenticalRows row) (x,2) = evolve highLife 3 (threeIdenticalRows row) (x,2) := by
+  have left := quietFifth_visible_formula life (Or.inl rfl) row safe x
+  have right := quietFifth_visible_formula highLife (Or.inr rfl) row safe x
+  exact ⟨left.1.trans right.1.symm,left.2.trans right.2.symm⟩
 
 /-- Starting at the same gap-free triple-row state, both rules agree on all visible
     sites until relative time three, inclusive. -/

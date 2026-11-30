@@ -3,13 +3,16 @@ import Std
 namespace CVLab
 
 abbrev WindowPair (columns : Nat) := Fin columns × Fin columns
-abbrev ColumnWindowConstraint (columns : Nat) := Fin columns → Fin columns → Fin columns → Bool → Bool
+abbrev TypedColumnWindowConstraint (columns : Nat) (Label : Type) :=
+  Fin columns → Fin columns → Fin columns → Label → Bool
+
+abbrev ColumnWindowConstraint (columns : Nat) := TypedColumnWindowConstraint columns Bool
 
 /-- A path whose overlapping pair of columns retains exactly what the next window reads. -/
-inductive WindowPath {columns : Nat} (accepts : ColumnWindowConstraint columns) :
-    WindowPair columns → List Bool → List (Fin columns) → WindowPair columns → Prop
+inductive WindowPath {columns : Nat} {Label : Type} (accepts : TypedColumnWindowConstraint columns Label) :
+    WindowPair columns → List Label → List (Fin columns) → WindowPair columns → Prop
   | done (pair) : WindowPath accepts pair [] [] pair
-  | extend {a b c : Fin columns} {label : Bool} {labels : List Bool}
+  | extend {a b c : Fin columns} {label : Label} {labels : List Label}
       {amounts : List (Fin columns)} {finish : WindowPair columns} :
       accepts a b c label = true →
       WindowPath accepts (b,c) labels amounts finish →
@@ -21,25 +24,25 @@ def windowPairs (columns : Nat) : List (WindowPair columns) :=
 def windowMaskPairs (columns mask : Nat) : List (WindowPair columns) :=
   (windowPairs columns).filter fun p => mask.testBit (columns * p.1.val + p.2.val)
 
-private theorem windowPairs_complete {columns : Nat} (p : WindowPair columns) : p ∈ windowPairs columns := by
+theorem windowPairs_complete {columns : Nat} (p : WindowPair columns) : p ∈ windowPairs columns := by
   have present (i : Fin columns) : i ∈ List.finRange columns :=
     List.mem_iff_getElem.mpr ⟨i.val, by simp, by simp⟩
   exact List.mem_flatMap.mpr ⟨p.1,present p.1,List.mem_map.mpr ⟨p.2,present p.2,rfl⟩⟩
 
-private def windowPrecedes {columns : Nat} (accepts : ColumnWindowConstraint columns)
-    (label : Bool) (next current : WindowPair columns) : Bool :=
+private def windowPrecedes {columns : Nat} {Label : Type} (accepts : TypedColumnWindowConstraint columns Label)
+    (label : Label) (next current : WindowPair columns) : Bool :=
   (current.2 == next.1) && accepts current.1 current.2 next.2 label
 
-def windowAdvance {columns : Nat} (accepts : ColumnWindowConstraint columns)
-    (pool : List (WindowPair columns)) (label : Bool) : List (WindowPair columns) :=
+def windowAdvance {columns : Nat} {Label : Type} (accepts : TypedColumnWindowConstraint columns Label)
+    (pool : List (WindowPair columns)) (label : Label) : List (WindowPair columns) :=
   (windowPairs columns).filter fun next => pool.any (windowPrecedes accepts label next)
 
-def windowRun {columns : Nat} (accepts : ColumnWindowConstraint columns)
-    (pool : List (WindowPair columns)) (labels : List Bool) : List (WindowPair columns) :=
+def windowRun {columns : Nat} {Label : Type} (accepts : TypedColumnWindowConstraint columns Label)
+    (pool : List (WindowPair columns)) (labels : List Label) : List (WindowPair columns) :=
   labels.foldl (windowAdvance accepts) pool
 
-private theorem windowAdvance_member {columns : Nat} (accepts : ColumnWindowConstraint columns)
-    (pool : List (WindowPair columns)) (label : Bool) (next : WindowPair columns) :
+theorem windowAdvance_member {columns : Nat} {Label : Type} (accepts : TypedColumnWindowConstraint columns Label)
+    (pool : List (WindowPair columns)) (label : Label) (next : WindowPair columns) :
     next ∈ windowAdvance accepts pool label ↔
       ∃ a, (a,next.1) ∈ pool ∧ accepts a next.1 next.2 label = true := by
   simp only [windowAdvance, windowPrecedes, List.mem_filter, windowPairs_complete, true_and,
@@ -53,16 +56,16 @@ private theorem windowAdvance_member {columns : Nat} (accepts : ColumnWindowCons
     exact ⟨(a,next.1),present,rfl,edge⟩
 
 /-- Thread the prefix pools forward and backtrack one accepted column per letter. -/
-def windowSolve {columns : Nat} (accepts : ColumnWindowConstraint columns) (finish : WindowPair columns)
-    (pool : List (WindowPair columns)) : List Bool → Option (WindowPair columns × List (Fin columns))
+def windowSolve {columns : Nat} {Label : Type} (accepts : TypedColumnWindowConstraint columns Label) (finish : WindowPair columns)
+    (pool : List (WindowPair columns)) : List Label → Option (WindowPair columns × List (Fin columns))
   | [] => if pool.contains finish then some (finish,[]) else none
   | label :: rest => do
     let (next, suffix) ← windowSolve accepts finish (windowAdvance accepts pool label) rest
     let current ← pool.find? (windowPrecedes accepts label next)
     pure (current,next.2 :: suffix)
 
-theorem windowSolve_correct {columns : Nat} (accepts : ColumnWindowConstraint columns)
-    (finish : WindowPair columns) (pool : List (WindowPair columns)) (letters : List Bool) :
+theorem windowSolve_correct {columns : Nat} {Label : Type} (accepts : TypedColumnWindowConstraint columns Label)
+    (finish : WindowPair columns) (pool : List (WindowPair columns)) (letters : List Label) :
     match windowSolve accepts finish pool letters with
     | none => finish ∉ windowRun accepts pool letters
     | some (start, suffix) => start ∈ pool ∧ WindowPath accepts start letters suffix finish := by
@@ -100,8 +103,8 @@ theorem windowSolve_correct {columns : Nat} (accepts : ColumnWindowConstraint co
         rw [direct]
         exact ⟨source,.extend edge path⟩
 
-theorem WindowPath.end_mem {columns : Nat} {accepts : ColumnWindowConstraint columns}
-    {start finish : WindowPair columns} {labels : List Bool} {suffix : List (Fin columns)}
+theorem WindowPath.end_mem {columns : Nat} {Label : Type} {accepts : TypedColumnWindowConstraint columns Label}
+    {start finish : WindowPair columns} {labels : List Label} {suffix : List (Fin columns)}
     (path : WindowPath accepts start labels suffix finish) (pool : List (WindowPair columns))
     (source : start ∈ pool) : finish ∈ windowRun accepts pool labels := by
   induction path generalizing pool with
@@ -109,6 +112,41 @@ theorem WindowPath.end_mem {columns : Nat} {accepts : ColumnWindowConstraint col
   | @extend a b c label labels amounts finish edge path ih =>
     exact ih (windowAdvance accepts pool label)
       ((windowAdvance_member accepts pool label (b,c)).mpr ⟨a,source,edge⟩)
+
+theorem windowRun_has_path {columns : Nat} {Label : Type}
+    (accepts : TypedColumnWindowConstraint columns Label) (finish : WindowPair columns)
+    (pool : List (WindowPair columns)) (letters : List Label) (present : finish ∈ windowRun accepts pool letters) :
+    ∃ start ∈ pool, ∃ suffix, WindowPath accepts start letters suffix finish := by
+  have checked := windowSolve_correct accepts finish pool letters
+  cases found : windowSolve accepts finish pool letters with
+  | none =>
+    rw [found] at checked
+    exact False.elim (checked present)
+  | some result =>
+    rcases result with ⟨start,suffix⟩
+    rw [found] at checked
+    exact ⟨start,checked.1,suffix,checked.2⟩
+
+theorem windowPath_of_columns {columns : Nat} {Label : Type} (accepts : TypedColumnWindowConstraint columns Label)
+    (row : Int → Fin columns) (origin : Int) (word : List Label)
+    (law : ∀ j : Fin word.length, accepts (row (origin+j.val-1)) (row (origin+j.val))
+      (row (origin+j.val+1)) word[j.val] = true) :
+    ∃ suffix finish, WindowPath accepts (row (origin-1),row origin) word suffix finish := by
+  induction word generalizing origin with
+  | nil => exact ⟨[],_,.done _⟩
+  | cons label rest ih =>
+    have tail : ∀ j : Fin rest.length, accepts (row (origin+1+j.val-1)) (row (origin+1+j.val))
+        (row (origin+1+j.val+1)) rest[j.val] = true := by
+      intro j
+      have next := law ⟨j.val+1, by simp⟩
+      simpa only [List.getElem_cons_succ, Int.natCast_succ, Int.add_assoc, Int.add_left_comm,
+        Int.add_comm] using next
+    obtain ⟨suffix,finish,path⟩ := ih (origin+1) tail
+    have head := law ⟨0,by simp⟩
+    simp only [List.getElem_cons_zero, Int.ofNat_zero, Int.add_zero] at head
+    change WindowPath accepts (row (origin+1-1), row (origin+1)) rest suffix finish at path
+    rw [Int.add_sub_cancel] at path
+    exact ⟨row (origin+1)::suffix,finish,.extend head path⟩
 
 def windowGuard : List Bool := [false,false]
 
@@ -165,15 +203,15 @@ theorem guardedWindowSolve_correct {columns : Nat} (accepts : ColumnWindowConstr
     subst beginning
     exact ⟨suffix,by simp [guardedWindowSolve, found, zero],search.2⟩
 
-theorem WindowPath.amounts_length {columns : Nat} {accepts : ColumnWindowConstraint columns}
-    {start finish : WindowPair columns} {labels : List Bool} {suffix : List (Fin columns)}
+theorem WindowPath.amounts_length {columns : Nat} {Label : Type} {accepts : TypedColumnWindowConstraint columns Label}
+    {start finish : WindowPair columns} {labels : List Label} {suffix : List (Fin columns)}
     (path : WindowPath accepts start labels suffix finish) : suffix.length = labels.length := by
   induction path with
   | done => rfl
   | extend _ _ ih => simp only [List.length_cons, ih]
 
-theorem WindowPath.finish_columns {columns : Nat} {accepts : ColumnWindowConstraint columns}
-    {start finish : WindowPair columns} {labels : List Bool} {suffix : List (Fin columns)}
+theorem WindowPath.finish_columns {columns : Nat} {Label : Type} {accepts : TypedColumnWindowConstraint columns Label}
+    {start finish : WindowPair columns} {labels : List Label} {suffix : List (Fin columns)}
     (path : WindowPath accepts start labels suffix finish) :
     (start.1 :: start.2 :: suffix)[labels.length]? = some finish.1 ∧
       (start.1 :: start.2 :: suffix)[labels.length+1]? = some finish.2 := by
@@ -181,13 +219,13 @@ theorem WindowPath.finish_columns {columns : Nat} {accepts : ColumnWindowConstra
   | done => exact ⟨rfl,rfl⟩
   | extend _ _ ih => simpa only [List.length_cons,List.getElem?_cons_succ] using ih
 
-theorem WindowPath.edge_at {columns : Nat} {accepts : ColumnWindowConstraint columns}
-    {start finish : WindowPair columns} {labels : List Bool} {suffix : List (Fin columns)}
-    (path : WindowPath accepts start labels suffix finish) (blank : Fin columns)
+theorem WindowPath.edge_at {columns : Nat} {Label : Type} {accepts : TypedColumnWindowConstraint columns Label}
+    {start finish : WindowPair columns} {labels : List Label} {suffix : List (Fin columns)}
+    (path : WindowPath accepts start labels suffix finish) (blank : Fin columns) (defaultLabel : Label)
     {index : Nat} (inside : index < labels.length) :
     let xs := start.1 :: start.2 :: suffix
     accepts (xs[index]?.getD blank) (xs[index+1]?.getD blank) (xs[index+2]?.getD blank)
-      (labels[index]?.getD false) = true := by
+      (labels[index]?.getD defaultLabel) = true := by
   induction path generalizing index with
   | done => simp at inside
   | extend edge path ih =>
