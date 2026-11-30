@@ -1,0 +1,507 @@
+import CVLab.Certificates.FiveInputGliderData
+import CVLab.DiagonalFront
+import CVLab.ReturnGliderRelay
+
+namespace CVLab.GuardedGliderOutput.FiveInput
+
+private abbrev rule (high : Bool) : Rule := PlanarRaster.rasterRule high
+
+private theorem supported (high : Bool) : rule high = life ∨ rule high = highLife := by
+  cases high
+  · exact Or.inl rfl
+  · exact Or.inr rfl
+
+private theorem quiet (high : Bool) : rule high false 0 = false := by
+  cases high <;> decide
+
+private def diagonal (offset : Int) : Point := (offset,offset)
+private def forward : Point := (1,1)
+
+private def nearSeed (input : Fin 8) (fifth : Bool) : List Point :=
+  indexedSeed input ++ if fifth then fifthSeed else []
+
+/-- The fifth input starts behind the guarded source. The fourth input
+    travels back from the distant relay. All five presence bits are independent. -/
+def initial (distance : Nat) (fourth fifth a b c : Bool) : Config :=
+  configOr (finitePattern (guardedSeed a b c ++ if fifth then fifthSeed else []))
+    (ReturnRelay.incomingReceiver distance fourth)
+
+private def nearRaster : PlanarRaster := ⟨(-29,-27),61,60⟩
+
+private def nearPlan (high : Bool) (input : Fin 8) (fifth : Bool) : MovingCutCertificate :=
+  if fifth then ⟨105,4,nearPieces high input⟩ else certificate high input
+
+private def start (high : Bool) (input : Fin 8) (fifth : Bool) : Nat :=
+  if fifth then 24 else (compiled high input).1
+
+private theorem localClock (high : Bool) (input : Fin 8) (fifth : Bool) :
+    (nearPlan high input fifth).cut = 9+4*start high input fifth ∧
+    (nearPlan high input fifth).period = 4 ∧ start high input fifth ≤ 24 := by
+  cases fifth
+  · exact ⟨rfl,rfl,Nat.le_trans (outline_bounds high input).1 (by decide)⟩
+  · exact ⟨rfl,rfl,Nat.le_refl 24⟩
+
+set_option maxRecDepth 30000 in
+set_option maxHeartbeats 90000000 in
+private theorem earlyKernel : ∀ (high : Bool) (input : Fin 8),
+    (nearPlan high input true).checked nearRaster high (nearSeed input true) = true := by
+  decide +kernel
+
+private def nearBox (fifth : Bool) : PlanarRaster := if fifth then nearRaster else certRaster
+
+private theorem near_checked (high : Bool) (input : Fin 8) (fifth : Bool) :
+    (nearPlan high input fifth).checked (nearBox fifth) high (nearSeed input fifth) = true := by
+  cases fifth
+  · simpa [nearPlan,nearBox,nearSeed] using checkedCertificate high input
+  · exact earlyKernel high input
+
+private def layer (tracks : List PeriodicPieceCertificate) (cycles phase : Nat) : List Point :=
+  tracks.flatMap fun item => (item.phaseCells phase).map (PeriodicPiece.view item.piece.drift cycles)
+
+private def forwards (cert : MovingCutCertificate) : List PeriodicPieceCertificate :=
+  cert.pieces.filter fun item => item.piece.drift == forward
+
+private def backwards (cert : MovingCutCertificate) : List PeriodicPieceCertificate :=
+  cert.pieces.filter fun item => !(item.piece.drift == forward)
+
+private theorem partition_layer (cert : MovingCutCertificate) (cycles phase : Nat) :
+    finitePattern (cert.translatedLayer cycles phase) =
+      configOr (finitePattern (layer (backwards cert) cycles phase))
+        (finitePattern (layer (forwards cert) cycles phase)) := by
+  funext site
+  apply Bool.eq_iff_iff.mpr
+  simp only [finitePattern,List.contains_iff_mem,MovingCutCertificate.translatedLayer,layer,configOr,
+    Bool.or_eq_true_iff,List.mem_flatMap,forwards,backwards,List.mem_filter,beq_iff_eq,Bool.not_eq_true']
+  constructor
+  · rintro ⟨item,present,active⟩
+    by_cases goes : item.piece.drift = forward
+    · exact Or.inr ⟨item,⟨present,goes⟩,active⟩
+    · exact Or.inl ⟨item,⟨present,by simp [goes]⟩,active⟩
+  · rintro (⟨item,⟨present,_⟩,active⟩ | ⟨item,⟨present,_⟩,active⟩)
+    all_goals exact ⟨item,present,active⟩
+
+private def cyclesAt (high : Bool) (input : Fin 8) (fifth : Bool) (distance : Nat) : Nat :=
+  distance-8-start high input fifth
+
+private def backAt (high : Bool) (input : Fin 8) (fifth : Bool) (distance : Nat) : Config :=
+  let pieces := backwards (nearPlan high input fifth)
+  evolve (rule high) (4*cyclesAt high input fifth distance)
+    (overlay (pieces.map fun item => finitePattern item.piece.cells))
+
+private theorem back_trace (high : Bool) (input : Fin 8) (fifth : Bool) (distance time : Nat) :
+    evolve (rule high) time (backAt high input fifth distance) =
+      finitePattern (layer (backwards (nearPlan high input fifth)) (cyclesAt high input fifth distance+time/4) (time%4)) := by
+  rw [backAt,← evolve_add]
+  have period := (localClock high input fifth).2.1
+  have elapsed : 4*cyclesAt high input fifth distance+time =
+      (nearPlan high input fifth).period*(cyclesAt high input fifth distance+time/4)+time%4 := by rw [period]; omega
+  rw [elapsed]
+  exact MovingCutCertificate.evolve_subtracks_cells (near_checked high input fifth) List.filter_sublist _ _
+    (by rw [period]; omega)
+
+private theorem back_bounds (high : Bool) (input : Fin 8) (fifth : Bool) (distance time : Nat) :
+    DiagonalBound 13 (evolve (rule high) time (backAt high input fifth distance)) := by
+  have test : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+      (backwards (nearPlan high input fifth)).all (fun item =>
+        decide (longitudinal item.piece.drift ≤ 0) &&
+        (List.range 4).all (fun phase => (item.phaseCells phase).all (fun p => decide (longitudinal p ≤ 13)))) = true := by
+    decide +kernel
+  intro site live
+  rw [back_trace] at live
+  obtain ⟨item,kept,point⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp live)
+  obtain ⟨base,present,rfl⟩ := List.mem_map.mp point
+  obtain ⟨speed,frame⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp (test high input fifth) item kept)
+  have nonpos := of_decide_eq_true speed
+  have height := of_decide_eq_true (List.all_eq_true.mp
+    (List.all_eq_true.mp frame _ (List.mem_range.mpr (by omega : time%4 < 4))) base present)
+  let cycles := cyclesAt high input fifth distance+time/4
+  have product := Int.mul_nonpos_of_nonneg_of_nonpos (by omega : 0 ≤ (cycles : Int)) nonpos
+  unfold longitudinal at product height ⊢
+  rw [Int.mul_add] at product
+  simp only [PeriodicPiece.view,PeriodicPiece.displacement,add,Prod.fst,Prod.snd]
+  dsimp [cycles] at product
+  omega
+
+private def carrierKind (input : Fin 8) : Fin 3 :=
+  if flag input then 2 else if input = 4 ∨ input = 5 then 1 else 0
+
+/-- Source branches 011 and 110 consume the fifth carrier before the relay. -/
+def fifthReaches (input : Fin 8) (fifth : Bool) : Bool :=
+  fifth && decide (input ≠ 3 ∧ input ≠ 6)
+
+private def carrier : Fin 3 → List Point
+  | 0 => []
+  | 1 => ReturnRelay.bypassAtCut
+  | _ => ReturnRelay.mainAtCut
+
+private def normalized (cert : MovingCutCertificate) (offset : Int) : List Point :=
+  (forwards cert).flatMap fun item => (item.phaseCells 0).map (fun p => sub p (diagonal offset))
+
+private theorem reachedData (high : Bool) (input : Fin 8) (fifth : Bool) :
+    normalized (nearPlan high input fifth) (start high input fifth+8) =
+      (if fifthReaches input fifth then fifthArrival else []) ++ carrier (carrierKind input) := by
+  have test : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+      normalized (nearPlan high input fifth) (start high input fifth+8) =
+        (if fifthReaches input fifth then fifthArrival else []) ++ carrier (carrierKind input) := by decide +kernel
+  exact test high input fifth
+
+private theorem forward_shift (cert : MovingCutCertificate) (cycles : Nat) (distance offset : Int)
+    (position : (cycles : Int) = distance-offset) :
+    finitePattern (layer (forwards cert) cycles 0) = shift (diagonal distance) (finitePattern (normalized cert offset)) := by
+  rw [← translate_finitePattern]
+  apply congrArg finitePattern
+  unfold layer normalized
+  rw [List.map_flatMap]
+  have equal (item : PeriodicPieceCertificate) (kept : item ∈ forwards cert) :
+      (item.phaseCells 0).map (PeriodicPiece.view item.piece.drift cycles) =
+        ((item.phaseCells 0).map (fun p => sub p (diagonal offset))).map (fun p => add p (diagonal distance)) := by
+    have drift := beq_iff_eq.mp (List.mem_filter.mp kept).2
+    rw [List.map_map]
+    apply List.map_congr_left
+    intro p _
+    rw [drift]
+    apply Prod.ext <;> simp [PeriodicPiece.view,PeriodicPiece.displacement,forward,diagonal,add,sub,Function.comp_def] <;> omega
+  generalize chosen : forwards cert = tracks at equal ⊢
+  clear chosen
+  induction tracks with
+  | nil => rfl
+  | cons head rest ih =>
+    rw [List.flatMap_cons,List.flatMap_cons,equal head List.mem_cons_self]
+    rw [ih (fun item mem => equal item (List.mem_cons_of_mem _ mem))]
+
+private theorem source_handoff (high : Bool) (input : Fin 8) (fifth : Bool) (distance : Nat) (far : 128 ≤ distance) :
+    evolve (rule high) (cutTime distance) (finitePattern (nearSeed input fifth)) =
+      configOr (backAt high input fifth distance)
+        (shift (diagonal distance)
+          (finitePattern ((if fifthReaches input fifth then fifthArrival else []) ++ carrier (carrierKind input)))) := by
+  obtain ⟨clock,period,short⟩ := localClock high input fifth
+  let cycles := cyclesAt high input fifth distance
+  have time : cutTime distance = (nearPlan high input fifth).cut+((nearPlan high input fifth).period*cycles+0) := by
+    rw [clock,period]
+    unfold cutTime cycles cyclesAt
+    omega
+  have formula := MovingCutCertificate.evolve_checked_cells (near_checked high input fifth) cycles 0 (by rw [period]; decide)
+  have old := back_trace high input fifth distance 0
+  change backAt high input fifth distance = _ at old
+  rw [time,formula,partition_layer,old]
+  simp only [Nat.zero_div,Nat.zero_mod,Nat.add_zero]
+  rw [forward_shift _ _ distance (start high input fifth+8) (by unfold cycles cyclesAt; omega),reachedData]
+
+private theorem initial_right (input : Fin 8) (fifth : Bool) :
+    (nearSeed input fifth).all (fun p => decide (p.1 ≤ 5)) = true := by
+  have test : ∀ (input : Fin 8) (fifth : Bool), (nearSeed input fifth).all (fun p => decide (p.1 ≤ 5)) = true := by
+    decide +kernel
+  exact test input fifth
+
+private theorem source_before_remote (high : Bool) (input : Fin 8) (fifth : Bool) (distance time : Nat)
+    (far : 128 ≤ distance) (early : time ≤ cutTime distance) (site : Point)
+    (active : evolve (rule high) time (finitePattern (nearSeed input fifth)) site = true) : site.1 ≤ distance := by
+  obtain ⟨clock,period,short⟩ := localClock high input fifth
+  let cert := nearPlan high input fifth
+  by_cases initialTime : time < cert.cut
+  · by_cases beyond : (distance : Int) < site.1
+    · have cut : agreeWithin time site (finitePattern (nearSeed input fifth)) emptyConfig := by
+        intro p near
+        apply Bool.eq_false_iff.mpr
+        intro live
+        have bound := of_decide_eq_true
+          (List.all_eq_true.mp (initial_right input fifth) p (List.contains_iff_mem.mp live))
+        change time < (nearPlan high input fifth).cut at initialTime
+        rw [clock] at initialTime
+        omega
+      have vacuum (ticks : Nat) : evolve (rule high) ticks emptyConfig = emptyConfig := by
+        induction ticks with
+        | zero => rfl
+        | succ n prior => rw [evolve,prior,step_empty _ (quiet high)]
+      have dead := evolve_local (rule high) time cut
+      rw [vacuum time,active] at dead
+      contradiction
+    · omega
+  · have maxShape : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+        (nearPlan high input fifth).pieces.all (fun item => decide (item.piece.drift.1 ≤ 1) &&
+          (List.range 4).all (fun p => (item.phaseCells p).all (fun q => decide (q.1 ≤ (start high input fifth : Int)+6)))) = true := by
+      decide +kernel
+    let cycles := (time-cert.cut)/4
+    let phase := (time-cert.cut)%4
+    have elapsed : time = cert.cut+(cert.period*cycles+phase) := by
+      change cert.period = 4 at period
+      rw [period]
+      unfold cycles phase
+      omega
+    have inPeriod : phase < cert.period := by change cert.period = 4 at period; rw [period]; unfold phase; omega
+    rw [elapsed,MovingCutCertificate.evolve_checked_cells (near_checked high input fifth) cycles phase inPeriod] at active
+    obtain ⟨item,listed,here⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp active)
+    obtain ⟨base,present,rfl⟩ := List.mem_map.mp here
+    obtain ⟨speed,frame⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp (maxShape high input fifth) item listed)
+    have p4 : phase < 4 := by unfold phase; omega
+    have height := of_decide_eq_true (List.all_eq_true.mp (List.all_eq_true.mp frame phase (List.mem_range.mpr p4)) base present)
+    have product := Int.mul_le_mul_of_nonneg_left (of_decide_eq_true speed) (by omega : 0 ≤ (cycles : Int))
+    change cert.cut = _ at clock
+    change cert.period = 4 at period
+    rw [clock,period] at elapsed
+    unfold cutTime at early
+    simp only [PeriodicPiece.view,PeriodicPiece.displacement,add,Prod.fst,Int.mul_one] at product ⊢
+    omega
+
+private def contact (kind : Fin 3) (fifth fourth : Bool) : List Point :=
+  (if fifth then fifthArrival else []) ++ carrier kind ++ (if fourth then ReturnRelay.receiverAtCut else [])
+
+private theorem handoff (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance) :
+    evolve (rule high) (cutTime distance)
+        (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) =
+      configOr (backAt high input fifth distance)
+        (shift (diagonal distance) (finitePattern (contact (carrierKind input) (fifthReaches input fifth) fourth))) := by
+  rw [evolve_configOr_until (quiet high) _ _ _ (fun tick early p q liveP liveQ near => by
+    have left := source_before_remote high input fifth distance tick far (by omega) p liveP
+    have right := ReturnRelay.receiver_ahead high distance fourth tick (by omega) (by omega) q liveQ
+    omega),source_handoff high input fifth distance far,ReturnRelay.receiver_handoff high distance fourth (by omega)]
+  funext site
+  apply Bool.eq_iff_iff.mpr
+  simp only [configOr,Bool.or_eq_true_iff,shift,diagonal,contact,finitePattern,List.contains_iff_mem,List.mem_append,or_assoc]
+
+private def farRaster : PlanarRaster := ⟨(-29,-33),48,53⟩
+
+private def farPlan (kind : Fin 3) (fifth fourth : Bool) : MovingCutCertificate :=
+  ⟨72,4,farPieces kind fifth fourth⟩
+
+set_option maxRecDepth 30000 in
+set_option maxHeartbeats 90000000 in
+private theorem remoteKernel : ∀ (high : Bool) (stream : Fin 3) (fifth fourth : Bool),
+    (farPlan stream fifth fourth).checked farRaster high (contact stream fifth fourth) = true ∧
+      farRaster.checksContained high 72 (contact stream fifth fourth) (fun p => decide (-55 ≤ longitudinal p)) = true := by
+  decide +kernel
+
+private theorem relay_exact (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance) :
+    evolve (rule high) (49+4*distance)
+        (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) =
+      configOr (evolve (rule high) 72 (backAt high input fifth distance))
+        (shift (diagonal distance) (finitePattern ((farPlan (carrierKind input) (fifthReaches input fifth) fourth).support))) := by
+  let stream := carrierKind input
+  let arrives := fifthReaches input fifth
+  have time : 49+4*distance = cutTime distance+72 := by unfold cutTime; omega
+  rw [time,evolve_add,handoff high input fifth fourth distance far]
+  have old : DiagonalBound 13 (backAt high input fifth distance) := back_bounds high input fifth distance 0
+  rw [evolve_configOr_diagonalFront (rule high) (supported high) old 72 (fun tick early site live => by
+    rw [evolve_shift] at live
+    have same : evolve (PlanarRaster.rasterRule high) tick (finitePattern (contact stream arrives fourth))
+        (sub site (diagonal distance)) = true := live
+    have inFrame := of_decide_eq_true (PlanarRaster.checksContained_sound (remoteKernel high stream arrives fourth).2
+      tick (by omega) _ same)
+    simp only [longitudinal,sub,diagonal,Prod.fst,Prod.snd] at inFrame ⊢
+    omega),evolve_shift]
+  have stop := PlanarRaster.checksEvolution_sound (Bool.and_eq_true_iff.mp
+    (Bool.and_eq_true_iff.mp (remoteKernel high stream arrives fourth).1).1).1
+  rw [show evolve (rule high) 72 (finitePattern (contact stream arrives fourth)) = _ from stop]
+
+/-- Relative center of the output window at each of the four phases. -/
+def center (phase : Fin 4) : Point := if phase.val < 2 then (-10,-7) else (-9,-7)
+
+def outputPhase (phase : Fin 4) : List Point :=
+  (farPieces 2 true true).flatMap (fun piece => piece.phaseCells phase)
+
+def outputCenter (distance cycles : Nat) (phase : Fin 4) : Point :=
+  add (diagonal ((distance : Int)+cycles)) (center phase)
+
+private def wanted (stream : Fin 3) (fifth fourth : Bool) : Bool := (stream == 2) && fifth && fourth
+
+private def window (phase : Fin 4) : List Point :=
+  (List.finRange 3).flatMap fun x => (List.finRange 3).map fun y =>
+    add (center phase) ((x.val : Int)-1,(y.val : Int)-1)
+
+private theorem window_complete (phase : Fin 4) (site : Point) (near : within 1 (center phase) site) :
+    site ∈ window phase := by
+  let x : Fin 3 := ⟨(site.1-(center phase).1+1).toNat,by omega⟩
+  let y : Fin 3 := ⟨(site.2-(center phase).2+1).toNat,by omega⟩
+  have present (i : Fin 3) : i ∈ List.finRange 3 := List.mem_ofFn.mpr ⟨i,rfl⟩
+  apply List.mem_flatMap.mpr
+  refine ⟨x,present x,List.mem_map.mpr ⟨y,present y,?_⟩⟩
+  apply Prod.ext <;> simp only [x,y,add,Prod.fst,Prod.snd] <;> omega
+
+private theorem phaseReading (high : Bool) (stream : Fin 3) (fifth fourth : Bool) (cycle : Nat) (phase : Fin 4)
+    (site : Point) (near : within 1 (center phase) site) :
+    evolve (rule high) (72+(4*cycle+phase)) (finitePattern (contact stream fifth fourth))
+      (PeriodicPiece.view forward cycle site) = (wanted stream fifth fourth && finitePattern (outputPhase phase) site) := by
+  have check : ∀ (stream : Fin 3) (fifth fourth : Bool) (phase : Fin 4),
+      (window phase).all (fun p => (farPlan stream fifth fourth).checkedPhaseProbe phase p forward
+        (wanted stream fifth fourth && finitePattern (outputPhase phase) p)) = true := by decide +kernel
+  exact MovingCutCertificate.checkedPhaseProbe_exact (remoteKernel high stream fifth fourth).1
+    phase.isLt (List.all_eq_true.mp (check stream fifth fourth phase) site (window_complete phase site near)) cycle
+
+private def receding (cert : MovingCutCertificate) : Bool := cert.pieces.any fun part => part.piece.drift == (-1,-1)
+
+private theorem receding_geometry (stream : Fin 3) (fifth fourth : Bool) :
+    let cert := farPlan stream fifth fourth
+    if receding cert then
+      wanted stream fifth fourth = false ∧ cert.support.all (fun p => decide (longitudinal p ≤ -21)) = true
+    else cert.pieces.all (fun item => (item.piece.drift == forward) &&
+      (List.range 4).all (fun phase => (item.phaseCells phase).all (fun p => decide (-55 ≤ longitudinal p)))) = true := by
+  have table : ∀ (stream : Fin 3) (fifth fourth : Bool),
+      let cert := farPlan stream fifth fourth
+      if receding cert then
+        wanted stream fifth fourth = false ∧ cert.support.all (fun p => decide (longitudinal p ≤ -21)) = true
+      else cert.pieces.all (fun item => (item.piece.drift == forward) &&
+        (List.range 4).all (fun phase => (item.phaseCells phase).all (fun p => decide (-55 ≤ longitudinal p)))) = true := by
+    decide +kernel
+  exact table stream fifth fourth
+
+private theorem nonreceding_bound (high : Bool) (stream : Fin 3) (fifth fourth : Bool) (time distance : Nat)
+    (forwardOnly : receding (farPlan stream fifth fourth) = false) (site : Point)
+    (live : evolve (rule high) time (shift (diagonal distance) (finitePattern (farPlan stream fifth fourth).support)) site = true) :
+    2*(distance : Int)+2*(time/4 : Nat)-55 ≤ longitudinal site := by
+  let cert := farPlan stream fifth fourth
+  have split : time = 4*(time/4)+time%4 := by omega
+  have before := MovingCutCertificate.evolve_checked_cells (remoteKernel high stream fifth fourth).1
+    (time/4) (time%4) (by change time%4 < 4; omega)
+  have finish : evolve (rule high) 72 (finitePattern (contact stream fifth fourth)) = finitePattern cert.support :=
+    PlanarRaster.checksEvolution_sound (Bool.and_eq_true_iff.mp
+      (Bool.and_eq_true_iff.mp (remoteKernel high stream fifth fourth).1).1).1
+  change evolve (rule high) (72+(4*(time/4)+time%4)) _ = _ at before
+  rw [evolve_add,finish,← split] at before
+  rw [evolve_shift,before] at live
+  obtain ⟨item,used,active⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp live)
+  obtain ⟨p,base,geometry⟩ := List.mem_map.mp active
+  have shapes := receding_geometry stream fifth fourth
+  simp only [forwardOnly,Bool.false_eq_true,if_false] at shapes
+  obtain ⟨drift,range⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp shapes item used)
+  have rest := List.all_eq_true.mp range (time%4) (List.mem_range.mpr (by omega : time%4 < 4))
+  have low := of_decide_eq_true (List.all_eq_true.mp rest p base)
+  rw [beq_iff_eq.mp drift] at geometry
+  have hx := congrArg Prod.fst geometry
+  have hy := congrArg Prod.snd geometry
+  simp only [PeriodicPiece.view,PeriodicPiece.displacement,forward,add,sub,diagonal,Prod.fst,Prod.snd,
+    Int.mul_one] at hx hy
+  unfold longitudinal at low ⊢
+  omega
+
+private theorem want_actual (input : Fin 8) (fifth fourth : Bool) :
+    wanted (carrierKind input) (fifthReaches input fifth) fourth = (flag input && fifth && fourth) := by
+  have truth : ∀ (i : Fin 8) (fifth fourth : Bool),
+      wanted (carrierKind i) (fifthReaches i fifth) fourth = (flag i && fifth && fourth) := by decide +kernel
+  exact truth input fifth fourth
+
+private theorem window_longitudinal (phase : Fin 4) (base : Point) (near : within 1 (center phase) base) :
+    -21+↑(((phase : Nat)+1)/2 : Nat) < longitudinal base := by
+  have small := phase.isLt
+  unfold center at near
+  unfold longitudinal
+  split at near <;> omega
+
+private theorem indexed_window (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance cycle : Nat) (phase : Fin 4)
+    (far : 128 ≤ distance) :
+    agreeWithin 1 (outputCenter distance cycle phase)
+      (evolve (rule high) (49+4*distance+(4*cycle+phase))
+        (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)))
+      (fun p => (flag input && fifth && fourth) &&
+        shift (diagonal ((distance : Int)+cycle)) (finitePattern (outputPhase phase)) p) := by
+  let stream := carrierKind input
+  let arrives := fifthReaches input fifth
+  let cert := farPlan stream arrives fourth
+  let old := evolve (rule high) 72 (backAt high input fifth distance)
+  let front := shift (diagonal distance) (finitePattern cert.support)
+  let time := 4*cycle+(phase : Nat)
+  have past : DiagonalBound 13 old := back_bounds high input fifth distance 72
+  rw [evolve_add,relay_exact high input fifth fourth distance far]
+  change agreeWithin 1 _ (evolve (rule high) time (configOr old front)) _
+  intro p near
+  let base := sub p (diagonal ((distance : Int)+cycle))
+  have close : within 1 (center phase) base := by
+    simp only [base,outputCenter,diagonal,add,sub,Prod.fst,Prod.snd] at near ⊢
+    omega
+  have target := window_longitudinal phase base close
+  have height : longitudinal p = 2*(distance : Int)+2*(cycle : Int)+longitudinal base := by
+    simp only [base,longitudinal,sub,diagonal,Prod.fst,Prod.snd]
+    omega
+  have carry := receding_geometry stream arrives fourth
+  by_cases reverse : receding cert = true
+  · change (if receding cert then _ else _) at carry
+    simp only [reverse,if_pos (rfl : true = true)] at carry
+    obtain ⟨empty,rightBound⟩ := carry
+    change wanted (carrierKind input) (fifthReaches input fifth) fourth = false at empty
+    rw [want_actual] at empty
+    have cap : DiagonalBound (2*(distance : Int)-21) (configOr old front) := by
+      intro site live
+      rcases Bool.or_eq_true_iff.mp live with left | right
+      · have leftBound := past site left
+        omega
+      · have here : sub site (diagonal distance) ∈ cert.support := List.contains_iff_mem.mp right
+        have bound := of_decide_eq_true (List.all_eq_true.mp rightBound _ here)
+        simp only [longitudinal,sub,diagonal,Prod.fst,Prod.snd] at bound ⊢
+        omega
+    simp only [empty,Bool.false_and]
+    apply Bool.eq_false_iff.mpr
+    intro live
+    have attained := (cap.evolve (supported high) time) p live
+    unfold time at attained
+    omega
+  · have positive : receding cert = false := Bool.eq_false_iff.mpr reverse
+    have apart (tick : Nat) (early : tick < time) (site : Point) (live : evolve (rule high) tick front site = true) :
+        13+↑((tick+1)/2 : Nat)+4 ≤ longitudinal site := by
+      have left := nonreceding_bound high stream arrives fourth tick distance positive site live
+      omega
+    rw [evolve_configOr_diagonalFront (rule high) (supported high) past time apart]
+    have noBack : evolve (rule high) time old p = false := by
+      apply Bool.eq_false_iff.mpr
+      intro alive
+      have reached := (past.evolve (supported high) time) _ alive
+      unfold time at reached
+      omega
+    simp only [configOr,noBack,Bool.false_or]
+    have finish : evolve (rule high) 72 (finitePattern (contact stream arrives fourth)) = finitePattern cert.support :=
+      PlanarRaster.checksEvolution_sound (Bool.and_eq_true_iff.mp
+        (Bool.and_eq_true_iff.mp (remoteKernel high stream arrives fourth).1).1).1
+    have observed := phaseReading high stream arrives fourth cycle phase base close
+    change evolve (rule high) (72+time) _ _ = _ at observed
+    rw [evolve_add,finish] at observed
+    have position : PeriodicPiece.view forward cycle base = sub p (diagonal distance) := by
+      apply Prod.ext <;> simp [PeriodicPiece.view,PeriodicPiece.displacement,base,diagonal,forward,add,sub] <;> omega
+    rw [position] at observed
+    change _ = (wanted (carrierKind input) (fifthReaches input fifth) fourth && _) at observed
+    rw [want_actual] at observed
+    simpa [front,evolve_shift,shift,base] using observed
+
+/-- The five-input chain exports a complete glider or an empty window at
+    every later phase. The distance between source and relay is unbounded. -/
+theorem outputWindow (caRule : Rule) (supportedRule : caRule = life ∨ caRule = highLife)
+    (distance cycle : Nat) (phase : Fin 4) (fourth fifth a b c : Bool) (far : 128 ≤ distance) :
+    agreeWithin 1 (outputCenter distance cycle phase)
+      (evolve caRule (49+4*distance+(4*cycle+phase)) (initial distance fourth fifth a b c))
+      (fun p => (a && b && c && fifth && fourth) &&
+        shift (diagonal ((distance : Int)+cycle)) (finitePattern (outputPhase phase)) p) := by
+  have lifeAnswer := indexed_window false (inputIndex a b c) fifth fourth distance cycle phase far
+  have highAnswer := indexed_window true (inputIndex a b c) fifth fourth distance cycle phase far
+  simp only [nearSeed,inputIndex_seed,inputIndex_flag] at lifeAnswer highAnswer
+  rcases supportedRule with rfl | rfl
+  · exact lifeAnswer
+  · exact highAnswer
+
+def outputMarker (distance cycle : Nat) : Point := add (diagonal ((distance : Int)+cycle)) (-9,-7)
+
+theorem outputMarker_and (caRule : Rule) (supportedRule : caRule = life ∨ caRule = highLife)
+    (distance cycle : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance) :
+    evolve caRule (49+4*distance+4*cycle) (initial distance fourth fifth a b c) (outputMarker distance cycle) =
+      (a && b && c && fifth && fourth) := by
+  have near : within 1 (outputCenter distance cycle 0) (outputMarker distance cycle) := by
+    change within 1 ((distance : Int)+cycle-10,(distance : Int)+cycle-7)
+      ((distance : Int)+cycle-9,(distance : Int)+cycle-7)
+    omega
+  have observed := outputWindow caRule supportedRule distance cycle 0 fourth fifth a b c far _ near
+  have offset : sub (outputMarker distance cycle) (diagonal ((distance : Int)+cycle)) = (-9,-7) := by
+    apply Prod.ext <;> simp [diagonal,outputMarker,add,sub] <;> omega
+  have live : finitePattern (outputPhase 0) (-9,-7) = true := by decide +kernel
+  simpa only [Fin.val_zero,Nat.add_zero,shift,offset,live,Bool.and_true] using observed
+
+theorem outputMarker_requires_five (caRule : Rule) (supportedRule : caRule = life ∨ caRule = highLife)
+    (distance cycle : Nat) (far : 128 ≤ distance) :
+    ¬ SlotDegree (Index := Fin 5) 4 (fun input : Fin 5 → Bool =>
+      evolve caRule (49+4*distance+4*cycle) (initial distance (input 4) (input 3) (input 0) (input 1) (input 2))
+        (outputMarker distance cycle)) := by
+  have truth : (fun input : Fin 5 → Bool =>
+      evolve caRule (49+4*distance+4*cycle) (initial distance (input 4) (input 3) (input 0) (input 1) (input 2))
+        (outputMarker distance cycle)) = (fun input => ([0,1,2,3,4] : List (Fin 5)).all input) := by
+    funext input
+    rw [outputMarker_and caRule supportedRule _ _ _ _ _ _ _ far]
+    simp [Bool.and_assoc]
+  rw [truth]
+  exact slotDegree_all_lower [0,1,2,3,4] (by decide) 4 (by decide)
+
+end CVLab.GuardedGliderOutput.FiveInput

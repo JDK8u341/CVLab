@@ -1,6 +1,7 @@
 import CVLab.Algebra
 import CVLab.PlaneLinearObstruction
 import CVLab.PlanarFrontDegree
+import CVLab.DiagonalTipInteraction
 import CVLab.PolynomialCone
 import CVLab.CausalSynthesis
 import CVLab.SparsePinnedCausal
@@ -20,6 +21,7 @@ import CVLab.GliderCollisionCascade
 import CVLab.GuardedGliderOutput
 import CVLab.DelayedGliderReceiver
 import CVLab.ReturnGliderRelay
+import CVLab.FiveInputGliderChain
 import CVLab.GuardedGliderSlots
 import CVLab.Dynamics
 import CVLab.FinitePatterns

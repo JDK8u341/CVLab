@@ -1,6 +1,7 @@
 import CVLab.DelayedGliderReceiver
 import CVLab.GuardedGliderSlots
 import CVLab.ReturnGliderRelay
+import CVLab.FiveInputGliderChain
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -33,3 +34,13 @@ example (rule : Rule) (supported : rule = life ∨ rule = highLife) :
 example (rule : Rule) (supported : rule = life ∨ rule = highLife) :
     evolve rule 7999999999986 (ReturnRelay.initial 1000000000000 false false true false) (2,5) = true :=
   (ReturnRelay.firstTickAfterWindow_fails rule supported 1000000000000 (by decide)).2
+
+example (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    evolve rule 8000000000049 (FiveInput.initial 1000000000000 true true true true true)
+      (1999999999991,1999999999993) = true :=
+  FiveInput.outputMarker_and rule supported 1000000000000 1000000000000 true true true true true (by decide)
+
+example (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    evolve rule 8000000000049 (FiveInput.initial 1000000000000 true false true true true)
+      (1999999999991,1999999999993) = false :=
+  FiveInput.outputMarker_and rule supported 1000000000000 1000000000000 true false true true true (by decide)

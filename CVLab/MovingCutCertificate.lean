@@ -184,6 +184,35 @@ theorem evolve_subtracks_cells {box : PlanarRaster} {sixBirth : Bool} {initial :
   exact overlay_cellLayer (List.all_eq_true.mpr fun item listed => List.all_eq_true.mp allValid item (selected.subset listed))
     cycles phase inside
 
+/-- A moving observation at any certified phase. An absent cell may be
+    justified by a different separating axis for each track and source cell. -/
+def checkedPhaseProbe (cert : MovingCutCertificate) (phase : Nat) (site drift : Point) (wanted : Bool) : Bool :=
+  if wanted then cert.pieces.any (fun item => item.piece.drift == drift && (item.phaseCells phase).contains site)
+  else cert.pieces.all (fun item => (item.phaseCells phase).all (fun p => PeriodicPiece.movingApart 0 p site item.piece.drift drift))
+
+theorem checkedPhaseProbe_exact {box : PlanarRaster} {sixBirth : Bool} {initial : List Point} {cert : MovingCutCertificate}
+    (passed : cert.checked box sixBirth initial = true) {phase : Nat} (inside : phase < cert.period)
+    {site drift : Point} {wanted : Bool} (probe : cert.checkedPhaseProbe phase site drift wanted = true) (cycles : Nat) :
+    evolve (PlanarRaster.rasterRule sixBirth) (cert.cut+(cert.period*cycles+phase)) (finitePattern initial)
+      (PeriodicPiece.view drift cycles site) = wanted := by
+  rw [evolve_checked_cells passed cycles phase inside]
+  cases wanted with
+  | false =>
+    apply Bool.eq_false_iff.mpr
+    intro live
+    obtain ⟨item,listed,active⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp live)
+    obtain ⟨p,there,same⟩ := List.mem_map.mp active
+    have all : cert.pieces.all (fun item => (item.phaseCells phase).all
+        (fun p => PeriodicPiece.movingApart 0 p site item.piece.drift drift)) = true := probe
+    have checked := List.all_eq_true.mp (List.all_eq_true.mp all item listed) p there
+    exact PeriodicPiece.movingApart_later (margin := 0) checked cycles (by rw [same]; omega)
+  | true =>
+    have existsPiece : cert.pieces.any (fun item => item.piece.drift == drift && (item.phaseCells phase).contains site) = true := probe
+    obtain ⟨item,listed,known⟩ := List.any_eq_true.mp existsPiece
+    have ⟨equals,contains⟩ := Bool.and_eq_true_iff.mp known
+    exact List.contains_iff_mem.mpr (List.mem_flatMap.mpr ⟨item,listed,List.mem_map.mpr
+      ⟨site,List.contains_iff_mem.mp contains,by rw [beq_iff_eq.mp equals]⟩⟩)
+
 /-- Positive probes retain a chosen physical cell with exactly the probe's
     drift. Negative probes are separated from every cell for all cycles. -/
 def checkedProbe (cert : MovingCutCertificate) (site drift : Point) (wanted : Bool) : Bool :=

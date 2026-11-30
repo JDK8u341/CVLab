@@ -26,7 +26,7 @@ private theorem receiver_checked (high : Bool) : receiverTravel.checked relayRas
 
 private def receiverOffset (distance : Nat) : Int := 2*(distance : Int)-6
 
-private def incomingReceiver (distance : Nat) (enabled : Bool) : Config :=
+def incomingReceiver (distance : Nat) (enabled : Bool) : Config :=
   shift (receiverOffset distance,receiverOffset distance)
     (finitePattern (if enabled then receiverTravel.piece.cells else []))
 
@@ -54,7 +54,7 @@ private theorem receiver_trace (high : Bool) (distance : Nat) (enabled : Bool) (
     rw [trace,← shift_add,show receiverTravel.piece.drift = (-1,-1) from rfl]
     simp [add,PeriodicPiece.displacement,Int.sub_eq_add_neg]
 
-private theorem receiver_ahead (high : Bool) (distance : Nat) (enabled : Bool) (time : Nat)
+theorem receiver_ahead (high : Bool) (distance : Nat) (enabled : Bool) (time : Nat)
     (far : 64 ≤ distance) (early : time ≤ cutTime distance) (site : Point)
     (alive : evolve (PlanarRaster.rasterRule high) time (incomingReceiver distance enabled) site = true) :
     (distance : Int)+3 ≤ site.1 := by
@@ -71,7 +71,7 @@ private theorem receiver_ahead (high : Bool) (distance : Nat) (enabled : Bool) (
     unfold cutTime at early
     omega
 
-private theorem receiver_handoff (high : Bool) (distance : Nat) (enabled : Bool) (far : 64 ≤ distance) :
+theorem receiver_handoff (high : Bool) (distance : Nat) (enabled : Bool) (far : 64 ≤ distance) :
     evolve (PlanarRaster.rasterRule high) (cutTime distance) (incomingReceiver distance enabled) =
       shift ((distance : Int),distance) (finitePattern (if enabled then receiverAtCut else [])) := by
   have clocks : (cutTime distance)/4 = distance-6 ∧ (cutTime distance)%4 = 1 := by
