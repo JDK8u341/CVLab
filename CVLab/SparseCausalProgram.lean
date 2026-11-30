@@ -5,7 +5,8 @@ namespace CVLab
 
 abbrev SparseCausalValues := Std.TreeMap SpacetimeSite Bool
 
-def readCausalValues (boundary : Trace) (computed : SparseCausalValues) : Trace :=
+def readCausalValues {Value : Type} (boundary : SpacetimeSite → Value)
+    (computed : Std.TreeMap SpacetimeSite Value) : SpacetimeSite → Value :=
   fun site =>
     match computed[site]? with
     | some value => value
@@ -25,14 +26,30 @@ private theorem causalWritten_singleton (check site : SpacetimeSite) :
   | zero => simp [causalWritten,causalOutput]
   | succ s => simp [causalWritten,causalOutput,Prod.mk.injEq,Nat.succ.injEq]
 
-theorem readCausalValues_insert (boundary : Trace) (computed : SparseCausalValues)
-    (name site : SpacetimeSite) (value : Bool) :
+theorem readCausalValues_insert {Value : Type} (boundary : SpacetimeSite → Value)
+    (computed : Std.TreeMap SpacetimeSite Value) (name site : SpacetimeSite) (value : Value) :
     readCausalValues boundary (computed.insert name value) site =
       if site = name then value else readCausalValues boundary computed site := by
   simp only [readCausalValues,Std.TreeMap.getElem?_insert,Std.compare_eq_iff_eq]
   by_cases same : site = name
   · simp [same]
   · simp [same,Ne.symm same]
+
+theorem readCausalValues_empty {Value : Type} (boundary : SpacetimeSite → Value) :
+    readCausalValues boundary ∅ = boundary := by
+  funext site
+  simp [readCausalValues,Std.TreeMap.getElem?_emptyc]
+
+theorem readCausalValues_after {rule : Rule} (encoding : LocalPolynomialRule rule)
+    (boundary : Trace) (previous : SparseCausalValues) (check site : SpacetimeSite) :
+    readCausalValues boundary (runCausalCheck encoding boundary previous check) site =
+      if site = causalOutput check then
+        step rule (layer (readCausalValues boundary previous) check.1) check.2
+      else readCausalValues boundary previous site := by
+  have sound := encoding.sound (layer (readCausalValues boundary previous) check.1) check.2
+  unfold runCausalCheck
+  rw [readCausalValues_insert]
+  exact congrArg (fun value => if site = causalOutput check then value else readCausalValues boundary previous site) sound
 
 private theorem runCausalCheck_sound {rule : Rule} (encoding : LocalPolynomialRule rule)
     (boundary : Trace) (computed : SparseCausalValues) (check : SpacetimeSite) :
@@ -141,6 +158,11 @@ theorem sparseCausalSchedule_order (checks : List SpacetimeSite) :
     (fun a b c ab bc => decide_eq_true (Nat.le_trans (of_decide_eq_true ab) (of_decide_eq_true bc)))
     (fun a b => by simpa [causalTimeLE] using Nat.le_total a.1 b.1) checks
   exact sorted.imp fun h => of_decide_eq_true h
+
+theorem sparseCausalSchedule_eq (checks : List SpacetimeSite)
+    (chronological : checks.Pairwise (fun first second => first.1 ≤ second.1)) :
+    sparseCausalSchedule checks = checks :=
+  List.mergeSort_of_sorted (chronological.imp fun ordered => decide_eq_true ordered)
 
 /-- Complete an explicitly listed finite fragment on the infinite plane.
     The table holds one Boolean value for each computed site. -/

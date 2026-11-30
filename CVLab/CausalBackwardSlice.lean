@@ -62,17 +62,6 @@ theorem sliceCausalSchedule_inputs_bound (checks : List SpacetimeSite) (outputs 
       omega
     · exact ih
 
-private theorem readCausalValues_after {rule : Rule} (encoding : LocalPolynomialRule rule)
-    (boundary : Trace) (previous : SparseCausalValues) (check site : SpacetimeSite) :
-    readCausalValues boundary (runCausalCheck encoding boundary previous check) site =
-      if site = causalOutput check then
-        step rule (layer (readCausalValues boundary previous) check.1) check.2
-      else readCausalValues boundary previous site := by
-  have sound := encoding.sound (layer (readCausalValues boundary previous) check.1) check.2
-  unfold runCausalCheck
-  rw [readCausalValues_insert]
-  exact congrArg (fun value => if site = causalOutput check then value else readCausalValues boundary previous site) sound
-
 private theorem sliceInput_erase_insert (inputs : CausalSiteSet) (check site : SpacetimeSite) :
     site ∈ (inputs.erase (causalOutput check)).insertMany (causalReads check) ↔
       (site ≠ causalOutput check ∧ site ∈ inputs) ∨ site ∈ causalReads check := by
