@@ -137,6 +137,7 @@ lake env lean experiments/diagonal_eater_certificate.lean
 python experiments/planar_perturbation.py
 lake env lean experiments/planar_perturbation_certificate.lean
 python experiments/glider_routing.py
+python experiments/guarded_glider_output.py
 lake build
 lake env lean CVLab/Audit.lean
 ```

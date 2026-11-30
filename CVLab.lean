@@ -17,6 +17,7 @@ import CVLab.DiagonalEaterGrid
 import CVLab.SparsePlanarPerturbation
 import CVLab.GliderRoutedCollision
 import CVLab.GliderCollisionCascade
+import CVLab.GuardedGliderOutput
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality
