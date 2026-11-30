@@ -54,6 +54,46 @@ theorem exactCutCode_clique_lower {count classes : Nat} (encode : Port → Fin c
     (fun code _ => mem_finRange code)
   simpa only [codes, List.length_map, List.length_finRange] using bound
 
+def PortSeenFromBoth (port : Port) : Prop := (∃ l, left l port) ∧ (∃ r, right r port)
+
+/-- Every exact join already passes through a port that occurs on both sides. -/
+theorem sharedPort_trim (l : Left) (r : Right) :
+    SharedPort left right l r ↔
+      SharedPort (fun l (port : {p // PortSeenFromBoth left right p}) => left l port.val)
+        (fun r port => right r port.val) l r := by
+  constructor
+  · rintro ⟨port, fitsL, fitsR⟩
+    exact ⟨⟨port, ⟨l,fitsL⟩, ⟨r,fitsR⟩⟩, fitsL, fitsR⟩
+  · rintro ⟨port, fitsL, fitsR⟩
+    exact ⟨port.val, fitsL, fitsR⟩
+
+/-- Two extra codes extend an exact coloring of the ports seen from both sides
+to an exact coloring of the original interface. -/
+theorem exactCutCode_extend
+    (encode : {p // PortSeenFromBoth left right p} → Code)
+    (valid : ExactCutCode (fun l port => left l port.val) (fun r port => right r port.val) encode) :
+    ∃ extended : Port → Code ⊕ Bool,
+      (∀ port : {p // PortSeenFromBoth left right p}, extended port.val = .inl (encode port)) ∧
+      ExactCutCode left right extended := by
+  classical
+  let extended (port : Port) : Code ⊕ Bool :=
+    if seen : PortSeenFromBoth left right port then .inl (encode ⟨port,seen⟩)
+    else .inr (decide (∃ l, left l port))
+  refine ⟨extended, fun port => by simp [extended, port.property], ?_⟩
+  intro l r
+  constructor
+  · rintro ⟨a,b,fitsL,fitsR,matching⟩
+    by_cases aSeen : PortSeenFromBoth left right a <;> by_cases bSeen : PortSeenFromBoth left right b
+    · have same : encode ⟨a,aSeen⟩ = encode ⟨b,bSeen⟩ := by simpa [extended, aSeen, bSeen] using matching
+      exact (sharedPort_trim left right l r).mpr ((valid l r).mp ⟨⟨a,aSeen⟩, ⟨b,bSeen⟩, fitsL, fitsR, same⟩)
+    · simp [extended, aSeen, bSeen] at matching
+    · simp [extended, aSeen, bSeen] at matching
+    · have leftOnly : ∃ context, left context a := ⟨l,fitsL⟩
+      have notLeft : ¬ ∃ context, left context b := fun yes => bSeen ⟨yes, r, fitsR⟩
+      simp [extended, aSeen, bSeen, leftOnly, notLeft] at matching
+  · rintro ⟨port,fitsL,fitsR⟩
+    exact ⟨port,port,fitsL,fitsR,rfl⟩
+
 end CutContexts
 
 end CVLab

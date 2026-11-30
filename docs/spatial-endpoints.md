@@ -20,7 +20,7 @@
 
 完整端口表每缝长 $24^t$。若所有允许的种子第一代向东消息均为零，$t\ge1$ 时每缝只需 $6\cdot24^{t-1}$ 个候选。对 $n$ 块链和 $q$ 个候选端口，核验器至多检查 $nq^2$ 对端口历史。每次局部检查再按时间推进去重后的原始状态候选集。Python 用直接平面更新独立比较了两条规则各 48 个二步查询。每条规则有 12 个可实现结果。在这组查询中，扫描保留的最大候选集为 16，通用端口表有 576 项。另有两块、两步、部分驱动隐藏的正反例由 Lean 内核直接核对。[多步定理与程序](../CVLab/SpatialTemporal.lean) · [二步有限证书](../CVLab/SpatialTemporalExamples.lean) · [独立实验](../experiments/spatial_temporal_endpoint.py)
 
-Python 枚举所有稀疏种子、双向消息和隐藏驱动，构造了一至三步的空间扫描器。对每个规则和步数，先穷举从右边界可达的候选端口集合，再做确定性状态细化。二步的全部两块快照也和直接平面模拟逐一对照。表中的二步和三步最小状态数目前来自 Python。此前的二步 Lean 证书核对特定快照的可实现性。[随时间增长的扫描器实验](../experiments/spatial_endpoint_duration.py)
+Python 枚举所有稀疏种子、双向消息和隐藏驱动，构造了一至三步的空间扫描器。对每个规则和步数，先穷举从右边界可达的候选端口集合，再做确定性状态细化。二步的全部两块快照也和直接平面模拟逐一对照。Lean 已核验一步和二步的最小状态数。表中的可达集合数及三步最小状态数来自 Python。[随时间增长的扫描器实验](../experiments/spatial_endpoint_duration.py)
 
 | 步数 | Life 可达集合 | Life 最小状态 | HighLife 可达集合 | HighLife 最小状态 |
 | ---: | ---: | ---: | ---: | ---: |
@@ -31,6 +31,8 @@ Python 枚举所有稀疏种子、双向消息和隐藏驱动，构造了一至�
 ## 二步的接缝信息
 
 二步端口有三个可变分量。第零代的西向消息有 6 种，第 1 代的东向消息有 4 种，第 1 代的西向消息有 6 种。证书独立核对第一步的候选中间状态，再核对这些中间状态在各组驱动和消息下的第二步。物理表中的每个字母与端口对都对应一个局部轨迹。核验器将一整行转移打包为整数，合并候选端口对应的行时取按位或。[二步物理定理](../CVLab/TwoStepSpatial.lean) · [二步物理表](../CVLab/TwoStepSpatialTable.lean) · [打包核验定理](../CVLab/PackedEndpointBits.lean)
+
+Lean 核验了二步扫描器的转移、接收条件以及合并后每类的后继。最小性证书给每类一条从右边界可达的前缀，再用延拓词区分不同类。因此，从右向左扫描时 Life 恰需 157 个状态，HighLife 恰需 154 个状态。[Life 最小性](../CVLab/Certificates/TwoStepSpatialLifeGraph.lean) · [HighLife 最小性](../CVLab/Certificates/TwoStepSpatialHighLifeGraph.lean)
 
 在两块相邻组件间，固定外边界并只放宽一个内部消息的匹配。Lean 核对了两条规则共同的三个反例。快照与消息方向都按从左到右的组件布局解读。[反例证书](../CVLab/TwoStepErasureResults.lean) · [反例搜索](../experiments/two_step_port_erasure.py)
 
@@ -43,5 +45,7 @@ Python 枚举所有稀疏种子、双向消息和隐藏驱动，构造了一至�
 Lean 还核验了二步快照 `[2,24,94,65,16,0]` 可由 HighLife 产生，Life 会拒绝。Python 的乘积搜索遍历了 695 对可达观察器状态，在该范围得到二步语言严格包含关系及最短分离的候选证书。Lean 当前核对了具体分离快照。[分离证书](../CVLab/TwoStepErasureResults.lean) · [乘积搜索](../experiments/spatial_endpoint_duration.py)
 
 对于固定一条切口，Lean 证明精确重编码等价于给冲突图正确着色。两个历史若能各自满足一边的语境，而这两个语境不存在共同的接缝历史，就不能共用一个编码。独立 Python 实验枚举了完整的左右语境候选集。每条规则都有 50 个端口可同时从右边界到达并延伸到左边界。这 50 个端口的诱导图恰好需要 26 种颜色，并含有一组 26 个两两冲突的端口。这两个数仍待 Lean 核验，26 色的上界只针对这个诱导图。[任意位置的切口定理](../CVLab/TwoStepErasureResults.lean) · [冲突图定理](../CVLab/CutContextCode.lean) · [语境冲突实验](../experiments/spatial_cut_conflicts.py)
+
+完整原始端口的单切口编码在 Python 实验中恰需 28 种颜色。Lean 的一般定理保证，在可双向延伸的端口上做精确着色后，两种额外颜色足以处理只能从一侧出现的历史。先删去无法双向延伸的端口，再把同一个 26 色表用在每条切口，Python 的乘积检验报告完整语言保持。具体颜色数、完整原始端口下界与多切口保持仍需核证。[通用裁剪与扩展定理](../CVLab/CutContextCode.lean) · [多切口实验](../experiments/spatial_cut_conflicts.py)
 
 同一实验把左右语境的精确可拼接性写成布尔矩阵。一条记录对应一侧的候选端口集合，两边集合有公共端口时矩阵元素为 1。按 GF(2) 消元得到的秩是 Life 的 113 与 HighLife 的 111。这衡量线性表示所需的维数，仍是待内核核验的实验结果。[语境矩阵与秩](../experiments/spatial_cut_conflicts.py)

@@ -46,10 +46,10 @@ def acceptance_rank(lefts: list[int], rights: list[int]) -> int:
     return len(pivots)
 
 
-def minimum_colors(neighbors: dict[int, int], vertices: int) -> int:
+def minimum_coloring(neighbors: dict[int, int], vertices: int) -> list[int]:
     # Every class lies in a component of the complement graph.
     remaining = vertices
-    total = 0
+    palette: list[int] = []
     while remaining:
         component = 0
         pending = remaining & -remaining
@@ -68,23 +68,64 @@ def minimum_colors(neighbors: dict[int, int], vertices: int) -> int:
             return all(not (local[i] & mask) for i in members(mask))
 
         @cache
-        def color(mask: int) -> int:
+        def color(mask: int) -> tuple[int, ...]:
             if not mask:
-                return 0
-            best = mask.bit_count()
+                return ()
+            best = tuple(1 << i for i in members(mask))
             first = mask & -mask
             choice = mask
             while choice:
                 if (choice & first) and independent(choice):
-                    best = min(best, 1 + color(mask ^ choice))
+                    proposal = (choice,) + color(mask ^ choice)
+                    if len(proposal) < len(best):
+                        best = proposal
                 choice = (choice - 1) & mask
             return best
 
-        total += color((1 << len(ports)) - 1)
-    return total
+        palette.extend(sum(1 << ports[i] for i in members(choice)) for choice in color((1 << len(ports)) - 1))
+    return palette
 
 
-def conflict_clique(rule: Rule) -> tuple[int, int, int, int, list[int], int, int, int]:
+def compare_all_cuts(left: int, right: int, tables: Transfers, useful: int, palette: list[int]) -> int:
+    """Compare the trimmed exact recognizer with the same coloring used at every cut."""
+    encode = {port: color for color, mask in enumerate(palette) for port in members(mask)}
+
+    def image(mask: int) -> int:
+        return sum(1 << color for color in {encode[port] for port in members(mask & useful)})
+
+    trimmed = [{port: targets & useful for port, targets in column.items() if port in encode} for column in tables]
+    colored: Transfers = []
+    for column in trimmed:
+        grouped: dict[int, int] = {}
+        for port, targets in column.items():
+            key = encode[port]
+            grouped[key] = grouped.get(key, 0) | image(targets)
+        colored.append(grouped)
+
+    compressed_left = image(left)
+    waiting = [(right & useful, image(right))]
+    seen = set(waiting)
+    for exact, compressed in waiting:
+        assert bool(exact & left) == bool(compressed & compressed_left)
+        current, codes = members(exact), members(compressed)
+        for exact_step, code_step in zip(trimmed, colored, strict=True):
+            after = advance(exact_step, current), advance(code_step, codes)
+            if after not in seen:
+                seen.add(after)
+                waiting.append(after)
+    return len(waiting)
+
+
+def greedy_clique(neighbors: dict[int, int], candidates: int) -> list[int]:
+    clique = []
+    while candidates:
+        port = max(members(candidates), key=lambda p: (neighbors[p] & candidates).bit_count())
+        clique.append(port)
+        candidates &= neighbors[port]
+    return clique
+
+
+def experiment(rule: Rule) -> None:
     left_boundary, right_boundary, tables = port_tables(rule, 2)
     lefts = context_masks(left_boundary, transpose(tables))
     rights = context_masks(right_boundary, tables)
@@ -96,36 +137,43 @@ def conflict_clique(rule: Rule) -> tuple[int, int, int, int, list[int], int, int
     for possible in lefts:
         extends |= possible
     useful = reachable & extends
+    present = reachable | extends
 
-    neighbors = dict.fromkeys(members(useful), 0)
+    neighbors = dict.fromkeys(members(present), 0)
     witnesses = {}
     for left, right in product(lefts, rights):
         if left & right:
             continue
-        possible_left, possible_right = left & useful, right & useful
-        for port in members(possible_left):
-            neighbors[port] |= possible_right
-        for port in members(possible_right):
-            neighbors[port] |= possible_left
-        for p, q in product(members(possible_left), members(possible_right)):
+        for port in members(left):
+            neighbors[port] |= right
+        for port in members(right):
+            neighbors[port] |= left
+        for p, q in product(members(left & useful), members(right & useful)):
             witnesses.setdefault(tuple(sorted((p, q))), (left, right))
 
-    candidates = useful
-    clique = []
-    while candidates:
-        port = max(members(candidates), key=lambda p: (neighbors[p] & candidates).bit_count())
-        clique.append(port)
-        candidates &= neighbors[port]
+    clique = greedy_clique(neighbors, useful)
     selected = {witnesses[p, q] for p, q in product(clique, clique) if p < q}
     rank = acceptance_rank(list(lefts), list(rights))
-    coloring = minimum_colors(neighbors, useful)
-    return useful.bit_count(), len(lefts), len(rights), len(witnesses), clique, len(selected), rank, coloring
+    palette = minimum_coloring(neighbors, useful)
+    replay = compare_all_cuts(left_boundary, right_boundary, tables, useful, palette)
+
+    # Histories present on only one side share one class per side. Histories
+    # occurring on neither side can use either of these two classes.
+    extended = palette + [reachable & ~extends, extends & ~reachable]
+    assert all(not (neighbors[port] & color) for color in extended for port in members(color))
+    full_clique = greedy_clique(neighbors, present)
+    assert len(full_clique) == len(extended)
+
+    print(f"{useful.bit_count()} useful ports, {len(lefts)} left and {len(rights)} right context sets, "
+          f"{len(witnesses)} incompatible pairs among useful ports. "
+          f"A clique of {len(clique)} useful ports uses {len(selected)} word pairs. "
+          f"The induced graph needs {len(palette)} colors. The GF(2) compatibility rank is {rank}.")
+    print(clique)
+    print(f"Using one coloring at every cut preserves the trimmed language across {replay} paired sets.")
+    print(f"Across all raw ports, a {len(extended)}-coloring and a {len(full_clique)}-port clique agree.")
 
 
 if __name__ == "__main__":
     for name, _, rule in RULES:
-        useful, left, right, conflicts, clique, certificates, rank, coloring = conflict_clique(rule)
-        print(f"{name}: {useful} useful ports, {left} left and {right} right context sets, "
-              f"{conflicts} incompatible pairs. A clique of {len(clique)} ports uses {certificates} word pairs. "
-              f"The induced graph needs {coloring} colors. The GF(2) compatibility rank is {rank}.")
-        print(clique)
+        print(name)
+        experiment(rule)

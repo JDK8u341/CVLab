@@ -184,11 +184,14 @@ set_option Elab.async false
 
 def {name}TwoStepGraph : IndexedEndpointGraph {count} {classes} where
   masks := {array(masks, 5)}
+  width := {count.bit_length()}
   codes := {array(codes)}
   representatives := {array(representatives)}
   targets := #[
    """.rstrip())
-    print("   " + ",\n   ".join(array(row, 24) for row in transitions) + "\n  ]\n")
+    digits = count.bit_length()
+    numeric_rows = [hex(sum(target << (digits * label) for label, target in enumerate(row))) for row in transitions]
+    print("   " + ",\n   ".join(numeric_rows) + "\n  ]\n")
     print(f"""private def leftMask : Nat := {left}
 
 private theorem leftMask_checked : packedEndpointBoundary 144 twoStepLeftBoundary = leftMask := by
@@ -246,6 +249,7 @@ private def probes : List (List (Fin 128)) :=
 private theorem profiles_distinct :
     ((List.finRange {classes}).map (fun i => recognitionProfiles {name}TwoStepRecognizer {name}TwoStepStart
       probes enters[i.val]!)).Nodup := by
+  apply distinct_profiles_of_codes
   decide +kernel
 
 theorem {name}_two_step_minimum (model : BoundaryMachine (Fin states) (Fin 128) Bool) (start : Fin states)

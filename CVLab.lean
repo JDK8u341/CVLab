@@ -48,6 +48,8 @@ import CVLab.SpatialRuleSeparation
 import CVLab.SpatialTemporalExamples
 import CVLab.CutContextCode
 import CVLab.TwoStepErasureResults
+import CVLab.Certificates.TwoStepSpatialLifeGraph
+import CVLab.Certificates.TwoStepSpatialHighLifeGraph
 import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation

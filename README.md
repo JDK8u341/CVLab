@@ -57,16 +57,20 @@ python experiments/spatial_endpoint_automaton.py --lean | diff - CVLab/Certifica
 python experiments/spatial_endpoint_automaton.py --lean-recognizers | diff - CVLab/Certificates/SpatialRecognizersData.lean
 python experiments/spatial_endpoint_two_step_certificate.py life | diff - CVLab/Certificates/TwoStepSpatialLife.lean
 python experiments/spatial_endpoint_two_step_certificate.py highLife | diff - CVLab/Certificates/TwoStepSpatialHighLife.lean
+python experiments/spatial_endpoint_two_step_certificate.py life --graph | diff - CVLab/Certificates/TwoStepSpatialLifeGraph.lean
+python experiments/spatial_endpoint_two_step_certificate.py highLife --graph | diff - CVLab/Certificates/TwoStepSpatialHighLifeGraph.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean
 python experiments/generate_lean_rank.py torus | diff - CVLab/Certificates/TorusBoard.lean
 python experiments/generate_lean_strip.py | diff - CVLab/Certificates/StripResults.lean
 python experiments/generate_lean_hickerson.py | diff - CVLab/Certificates/HickersonData.lean
+lake build CVLab.Certificates.TwoStepSpatialHighLifeGraph
+lake build CVLab.Certificates.TwoStepSpatialLifeGraph
 lake build
 lake env lean CVLab/Audit.lean
 ```
 
 Python 的模拟和实验只依赖标准库。实验输入固定，全部使用精确整数或位运算，无需随机种子。边界、参数与结果记录在[数学笔记](docs/foundations.md)和[历史文法](docs/hickerson.md)。
 
-首次 Lean 构建需要几分钟。仓库中的生成数据由 Lean 内核重新核对，Python 生成器只用于复现数据文件。
+首次 Lean 构建需要几分钟。二步扫描图按上面两条命令串行重放，可以降低峰值内存。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。
