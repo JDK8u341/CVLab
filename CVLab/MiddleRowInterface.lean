@@ -68,6 +68,37 @@ theorem separatedRows_upper_step (rule : Rule) (lower upper : Int → Bool) (x :
   rw [filter_count_map _ moore, count_live]
   simp [moore, add, separatedRows, bit, Int.sub_eq_add_neg]
 
+theorem separatedRows_lower_step (rule : Rule) (lower upper : Int → Bool) (x : Int) :
+    step rule (separatedRows lower upper) (x,0) =
+      rule (lower x) (bit (lower (x-1)) + bit (lower (x+1))) := by
+  rw [← middleRows_empty, middleRows_step_lower]
+  simp [bit]
+
+theorem separatedRows_below_step (rule : Rule) (lower upper : Int → Bool) (x : Int) :
+    step rule (separatedRows lower upper) (x,-1) =
+      rule false (bit (lower (x-1)) + bit (lower x) + bit (lower (x+1))) := by
+  unfold step neighborCount
+  rw [filter_count_map _ moore, count_live]
+  simp [moore, add, separatedRows, bit, Int.sub_eq_add_neg]
+  congr 1 <;> omega
+
+theorem separatedRows_above_step (rule : Rule) (lower upper : Int → Bool) (x : Int) :
+    step rule (separatedRows lower upper) (x,3) =
+      rule false (bit (upper (x-1)) + bit (upper x) + bit (upper (x+1))) := by
+  unfold step neighborCount
+  rw [filter_count_map _ moore, count_live]
+  simp [moore, add, separatedRows, bit, Int.sub_eq_add_neg]
+  congr 1 <;> omega
+
+theorem separatedRows_offBand_step (rule : Rule) (lower upper : Int → Bool) (p : Point)
+    (away : p.2 < -1 ∨ 3 < p.2) : step rule (separatedRows lower upper) p = rule false 0 := by
+  calc
+    step rule (separatedRows lower upper) p = step rule (fun _ => false) p := by
+      apply step_local
+      intro q localPoint
+      simp [separatedRows, show q.2 ≠ 0 by omega, show q.2 ≠ 2 by omega]
+    _ = _ := rfl
+
 /-- The two lower neighbors compensate for the two already known bits of the middle row.
     The queried center starts dead and is born precisely when the next unknown bit is on. -/
 def middleRowProbe (x : Int) (left center : Bool) (column : Int) : Bool :=

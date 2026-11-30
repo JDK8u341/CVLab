@@ -1,111 +1,7 @@
 import CVLab.MiddleRowBirthPaths
+import CVLab.GuardedRowWindows
 
 namespace CVLab
-
-/-- A finite column word with a stated origin and a constant value off its support. -/
-def finiteRowWord (cells : List α) (origin : Int) (outside : α) (column : Int) : α :=
-  if origin ≤ column then cells[(column-origin).toNat]?.getD outside else outside
-
-private theorem finiteRowWord_padding (cells : List α) (origin : Int) (outside : α) (left right : Nat) :
-    finiteRowWord (List.replicate left outside ++ cells ++ List.replicate right outside)
-      (origin-left) outside = finiteRowWord cells origin outside := by
-  rw [List.append_assoc]
-  funext column
-  by_cases afterOrigin : origin ≤ column
-  · have afterPadding : origin - left ≤ column := by omega
-    have idx : (column - (origin-left)).toNat = (column-origin).toNat + left := by omega
-    simp only [finiteRowWord, if_pos afterPadding, if_pos afterOrigin, idx]
-    rw [List.getElem?_append_right (by simp)]
-    simp only [List.length_replicate, Nat.add_sub_cancel]
-    by_cases within : (column-origin).toNat < cells.length
-    · rw [List.getElem?_append_left within]
-    · have absent : cells[(column-origin).toNat]? = none := List.getElem?_eq_none (by omega)
-      rw [List.getElem?_append_right (by omega), absent, List.getElem?_replicate]
-      split <;> rfl
-  · simp only [finiteRowWord, if_neg afterOrigin]
-    by_cases afterPadding : origin - left ≤ column
-    · rw [if_pos afterPadding, List.getElem?_append_left (by simp only [List.length_replicate]; omega),
-        List.getElem?_replicate, if_pos (by omega)]
-      rfl
-    · rw [if_neg afterPadding]
-
-private theorem finiteRowWord_dead (cells : List α) (origin column : Int) (outside : α)
-    (far : column < origin ∨ origin + cells.length ≤ column) :
-    finiteRowWord cells origin outside column = outside := by
-  by_cases after : origin ≤ column
-  · rw [finiteRowWord, if_pos after, List.getElem?_eq_none (by omega)]
-    rfl
-  · rw [finiteRowWord, if_neg after]
-
-private theorem guardedMiddleLabels_length (word : List Bool) :
-    (guardedMiddleLabels word).length = word.length + 4 := by
-  change ([false,false] ++ word ++ [false,false]).length = _
-  simp only [List.length_append, List.length_cons, List.length_nil]
-  omega
-
-private theorem guardedMiddleLabels_plane (word : List Bool) :
-    finiteRowWord (guardedMiddleLabels word) (-2) false = finiteRowWord word 0 false :=
-  finiteRowWord_padding word 0 false 2 2
-
-private theorem MiddleBirthPath.amounts_length {start finish : MiddleBirthPair} {labels : List Bool}
-    {amounts : List MiddleColumnHeight} (path : MiddleBirthPath start labels amounts finish) :
-    amounts.length = labels.length := by
-  induction path with
-  | done => rfl
-  | extend _ _ ih => simp only [List.length_cons, ih]
-
-private theorem MiddleBirthPath.finish_columns {start finish : MiddleBirthPair} {labels : List Bool}
-    {amounts : List MiddleColumnHeight} (path : MiddleBirthPath start labels amounts finish) :
-    (start.1 :: start.2 :: amounts)[labels.length]? = some finish.1 ∧
-      (start.1 :: start.2 :: amounts)[labels.length + 1]? = some finish.2 := by
-  induction path with
-  | done => exact ⟨rfl,rfl⟩
-  | extend _ _ ih =>
-    simpa only [List.length_cons, List.getElem?_cons_succ] using ih
-
-private theorem MiddleBirthPath.edge_at {start finish : MiddleBirthPair} {labels : List Bool}
-    {amounts : List MiddleColumnHeight} (path : MiddleBirthPath start labels amounts finish)
-    {index : Nat} (inside : index < labels.length) :
-    let heights := start.1 :: start.2 :: amounts
-    middleBirthEdge (heights[index]?.getD 0) (heights[index+1]?.getD 0) (heights[index+2]?.getD 0)
-      (labels[index]?.getD false) = true := by
-  induction path generalizing index with
-  | done => simp at inside
-  | extend edge path ih =>
-    cases index with
-    | zero => exact edge
-    | succ index =>
-      exact ih (Nat.lt_of_succ_lt_succ inside)
-
-private theorem guardedMiddleAmounts_zero (word : List Bool) {amounts : List MiddleColumnHeight}
-    (path : MiddleBirthPath (0,0) (guardedMiddleLabels word) amounts (0,0)) (column : Int)
-    (outside : column < -1 ∨ (word.length : Int) < column) :
-    finiteRowWord (0 :: 0 :: amounts) (-3) (0 : MiddleColumnHeight) column = 0 := by
-  by_cases inside : (-3 : Int) ≤ column
-  · rw [finiteRowWord, if_pos inside]
-    let index := (column-(-3)).toNat
-    change (0 :: 0 :: amounts)[index]?.getD 0 = 0
-    rcases outside with before | after
-    · have small : index = 0 ∨ index = 1 := by dsimp [index]; omega
-      rcases small with h | h <;> rw [h] <;> rfl
-    · have length := guardedMiddleLabels_length word
-      have beyond : (guardedMiddleLabels word).length ≤ index := by dsimp [index]; omega
-      have endColumns := path.finish_columns
-      have first : (0 :: 0 :: amounts)[(guardedMiddleLabels word).length]? = some 0 := endColumns.1
-      have second : (0 :: 0 :: amounts)[(guardedMiddleLabels word).length+1]? = some 0 := endColumns.2
-      by_cases atFirst : index = (guardedMiddleLabels word).length
-      · rw [atFirst, first]
-        rfl
-      · by_cases atSecond : index = (guardedMiddleLabels word).length+1
-        · rw [atSecond, second]
-          rfl
-        · have lengthAmounts := path.amounts_length
-          have out : (0 :: 0 :: amounts).length ≤ index := by
-            simp only [List.length_cons]
-            omega
-          rw [List.getElem?_eq_none out]
-          rfl
-  · rw [finiteRowWord, if_neg inside]
 
 private theorem columnHeight_split (height : MiddleColumnHeight) :
     bit (decide (1 ≤ height.val)) + bit (decide (2 ≤ height.val)) = height.val :=
@@ -132,7 +28,7 @@ theorem synthGuardedMiddleRows_correct (word : List Bool) :
   let lower : Int → Bool := fun x => decide (1 ≤ (height x).val)
   let upper : Int → Bool := fun x => decide (2 ≤ (height x).val)
   have vanishes (x : Int) (outside : x < -1 ∨ (word.length : Int) < x) : height x = 0 :=
-    guardedMiddleAmounts_zero word path x outside
+    guardedWindowColumns_support 0 word path x outside
   refine ⟨lower,upper,?_,?_,?_⟩
   · simp only [synthGuardedMiddleRows, solved, Option.map_some]
     rfl
@@ -143,28 +39,8 @@ theorem synthGuardedMiddleRows_correct (word : List Bool) :
     rw [separatedRows_middle_step]
     dsimp only
     rw [count, count, count]
-    by_cases within : (-2 : Int) ≤ x ∧ x ≤ (word.length : Int)+1
-    · let idx := (x-(-2)).toNat
-      have length := guardedMiddleLabels_length word
-      have fits : idx < (guardedMiddleLabels word).length := by dsimp [idx]; omega
-      have aligned (offset : Nat) :
-          height (x-1+offset) = heights[idx+offset]?.getD 0 := by
-        have nonneg : (-3 : Int) ≤ x-1+offset := by omega
-        have location : (x-1+offset-(-3)).toNat = idx+offset := by dsimp [idx]; omega
-        simp only [height, finiteRowWord, if_pos nonneg, location]
-      have left : height (x-1) = heights[idx]?.getD 0 := by simpa using aligned 0
-      have center : height x = heights[idx+1]?.getD 0 := by
-        have here : x-1+((1 : Nat) : Int) = x := by omega
-        simpa only [here] using aligned 1
-      have right : height (x+1) = heights[idx+2]?.getD 0 := by
-        have near : x-1+((2 : Nat) : Int) = x+1 := by omega
-        simpa only [near] using aligned 2
-      rw [left, center, right, ← guardedMiddleLabels_plane word, finiteRowWord, if_pos within.1]
-      exact middleBirthEdge_plane rule supported _ _ _ _ (path.edge_at fits)
-    · have far : x < -2 ∨ (word.length : Int)+1 < x := by omega
-      rw [vanishes (x-1) (by omega), vanishes x (by omega), vanishes (x+1) (by omega),
-        finiteRowWord_dead _ _ _ _ (by omega)]
-      rcases supported with rfl | rfl <;> decide
+    exact middleBirthEdge_plane rule supported _ _ _ _
+      (guardedWindowColumns_exact 0 (by decide) word path x)
 
 theorem guardedMiddle_reachable (word : List Bool) :
     ∃ lower upper : Int → Bool,
@@ -174,7 +50,7 @@ theorem guardedMiddle_reachable (word : List Bool) :
   obtain ⟨lower,upper,_,supported,replayed⟩ := synthGuardedMiddleRows_correct word
   exact ⟨lower,upper,supported,replayed⟩
 
-private theorem finiteRowWord_mask {width : Nat} (state : MiddleRowState width) :
+theorem finiteRowWord_mask {width : Nat} (state : MiddleRowState width) :
     finiteRowWord (List.ofFn fun i : Fin width => state.val.testBit i.val) 0 false = readBits state.val := by
   funext x
   by_cases nonneg : 0 ≤ x

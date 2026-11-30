@@ -68,6 +68,8 @@ import CVLab.FreeRowRankExact
 import CVLab.MiddleRowReachability
 import CVLab.MiddleRowAlgebraRank
 import CVLab.RepeatedMiddleLifting
+import CVLab.IsolatedMiddleCounting
+import CVLab.IsolatedMiddleLifting
 import CVLab.CutBooleanLifting
 import CVLab.Certificates.TwoStepCutRankLife
 import CVLab.Certificates.TwoStepCutRankHighLife
