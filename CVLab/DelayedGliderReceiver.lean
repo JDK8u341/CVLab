@@ -10,7 +10,8 @@ private def receiver (distance : Nat) (enabled : Bool) : Config :=
 def withReceiver (distance : Nat) (enabled a b c : Bool) : Config :=
   configOr (guardedInitial a b c) (receiver distance enabled)
 
-private def cutTime (distance : Nat) : Nat := 9+4*(distance-8)
+/-- The handoff time before the final bounded collision. -/
+def cutTime (distance : Nat) : Nat := 9+4*(distance-8)
 private def outputTime (distance : Nat) : Nat := 11+4*distance
 
 def receiverProbe (distance : Nat) : Point := (distance+2,distance+3)
@@ -51,7 +52,7 @@ private theorem outline_checked (sixBirth : Bool) (input : Fin 8) : outline sixB
   have all : ∀ (flag : Bool) (index : Fin 8), outline flag index = true := by decide +kernel
   exact all sixBirth input
 
-private theorem outline_bounds (sixBirth : Bool) (input : Fin 8) : (compiled sixBirth input).1 ≤ 8 ∧
+theorem outline_bounds (sixBirth : Bool) (input : Fin 8) : (compiled sixBirth input).1 ≤ 8 ∧
     ∀ item ∈ (certificate sixBirth input).pieces, (item.piece.drift = (1,1) ∨ item.piece.drift.1 ≤ 0) ∧
       ∀ phase < 4, ∀ p ∈ item.phaseCells phase, p.1 ≤ ((compiled sixBirth input).1 : Int)+6 := by
   have valid := outline_checked sixBirth input
@@ -80,7 +81,7 @@ private theorem noBeyond (sixBirth : Bool) (input : Fin 8) (time : Nat) (p : Poi
   rw [evolve_local _ _ agrees,empty]
   rfl
 
-private theorem throughCut_right (sixBirth : Bool) (input : Fin 8) (distance : Nat) (far : 64 ≤ distance)
+theorem throughCut_right (sixBirth : Bool) (input : Fin 8) (distance : Nat) (far : 64 ≤ distance)
     (time : Nat) (early : time ≤ cutTime distance) (p : Point) (away : (distance : Int) < p.1) :
     evolve (PlanarRaster.rasterRule sixBirth) time (finitePattern (indexedSeed input)) p = false := by
   let start := (compiled sixBirth input).1
@@ -128,7 +129,8 @@ private theorem separatedUntil (sixBirth : Bool) (input : Fin 8) (distance : Nat
     rw [step_configOr_separated (clears sixBirth) (left := distance) (right := (distance : Int)+3) (by omega)
       (throughCut_right sixBirth input distance far n (by omega)) (receiver_left distance enabled),receiver_still]
 
-private def localTail (sixBirth : Bool) (input : Fin 8) : List Point :=
+/-- Pull the forward-traveling tracks at the handoff back to the receiver's coordinates. -/
+def localTail (sixBirth : Bool) (input : Fin 8) : List Point :=
   let (settled,pieces) := compiled sixBirth input
   pieces.flatMap fun item =>
     if item.piece.drift == (1,1) then

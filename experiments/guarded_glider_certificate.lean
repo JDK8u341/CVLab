@@ -1,5 +1,6 @@
 import CVLab.DelayedGliderReceiver
 import CVLab.GuardedGliderSlots
+import CVLab.ReturnGliderRelay
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -24,3 +25,11 @@ example (rule : Rule) (supported : rule = life ∨ rule = highLife) (cycle : Nat
     ∀ i, evolve rule (9+4*cycle) (parallelInitial placed) ((placed i).markAt cycle) = (i != 1) := by
   intro i
   simpa only [ParallelSlot.payload,placed,Bool.true_and] using parallelRead rule supported placed spaced cycle late i
+
+example (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    evolve rule 7999999999985 (ReturnRelay.initial 1000000000000 true true true true) (5,5) = true :=
+  ReturnRelay.returnMarker_and rule supported 1000000000000 999999999990 true true true true (by decide) (by decide)
+
+example (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    evolve rule 7999999999986 (ReturnRelay.initial 1000000000000 false false true false) (2,5) = true :=
+  (ReturnRelay.firstTickAfterWindow_fails rule supported 1000000000000 (by decide)).2

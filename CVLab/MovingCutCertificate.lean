@@ -119,16 +119,36 @@ theorem evolve_checked {box : PlanarRaster} {sixBirth : Bool} {initial : List Po
     cycles phase inside
   simpa [List.map_map,Function.comp_def] using steps
 
+/-- Keeping just a sublist of certified tracks gives its own autonomous
+    evolution, with the same period, phase data and separation guarantee. -/
+theorem evolve_subtracks {box : PlanarRaster} {sixBirth : Bool} {initial : List Point} {cert : MovingCutCertificate}
+    (passed : cert.checked box sixBirth initial = true) {pieces : List PeriodicPieceCertificate}
+    (selected : pieces.Sublist cert.pieces) (cycles phase : Nat) (inside : phase ≤ cert.period) :
+    evolve (PlanarRaster.rasterRule sixBirth) (cert.period*cycles+phase)
+        (overlay (pieces.map fun item => finitePattern item.piece.cells)) =
+      overlay (pieces.map fun item => item.piece.atPhase (PlanarRaster.rasterRule sixBirth) cycles phase) := by
+  obtain ⟨⟨_,allValid⟩,apart⟩ := Bool.and_eq_true_iff.mp passed |>.imp Bool.and_eq_true_iff.mp id
+  have silence : PlanarRaster.rasterRule sixBirth false 0 = false := by cases sixBirth <;> decide
+  have result := evolve_periodic_overlay silence cert.period (pieces.map (·.piece))
+    (fun part member => by
+      obtain ⟨item,listed,rfl⟩ := List.mem_map.mp member
+      exact PeriodicPieceCertificate.checked_returns (List.all_eq_true.mp allValid item (selected.subset listed)))
+    (fun cycle tick hit => by
+      simpa only [List.map_map,Function.comp_def] using
+        (checkedApart_sound cert.pieces apart allValid cycle tick hit).sublist
+          (selected.map fun item => item.piece.atPhase (PlanarRaster.rasterRule sixBirth) cycle tick))
+    cycles phase inside
+  simpa only [List.map_map,Function.comp_def] using result
+
 def translatedLayer (cert : MovingCutCertificate) (cycles phase : Nat) : List Point :=
   cert.pieces.flatMap fun item => (item.phaseCells phase).map (PeriodicPiece.view item.piece.drift cycles)
 
-theorem evolve_checked_cells {box : PlanarRaster} {sixBirth : Bool} {initial : List Point} {cert : MovingCutCertificate}
-    (passed : cert.checked box sixBirth initial = true) (cycles phase : Nat) (inside : phase < cert.period) :
-    evolve (PlanarRaster.rasterRule sixBirth) (cert.cut+(cert.period*cycles+phase)) (finitePattern initial) =
-      finitePattern (cert.translatedLayer cycles phase) := by
-  rw [cert.evolve_checked passed cycles phase (Nat.le_of_lt inside)]
-  have allValid := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp passed).1).2
-  have piece_eq (item : PeriodicPieceCertificate) (listed : item ∈ cert.pieces) :
+private theorem overlay_cellLayer {box : PlanarRaster} {sixBirth : Bool} {period : Nat}
+    {pieces : List PeriodicPieceCertificate} (allValid : pieces.all (PeriodicPieceCertificate.checked box sixBirth period) = true)
+    (cycles phase : Nat) (inside : phase < period) :
+    overlay (pieces.map fun item => item.piece.atPhase (PlanarRaster.rasterRule sixBirth) cycles phase) =
+      finitePattern (pieces.flatMap fun item => (item.phaseCells phase).map (PeriodicPiece.view item.piece.drift cycles)) := by
+  have piece_eq (item : PeriodicPieceCertificate) (listed : item ∈ pieces) :
       item.piece.atPhase (PlanarRaster.rasterRule sixBirth) cycles phase =
         finitePattern ((item.phaseCells phase).map (PeriodicPiece.view item.piece.drift cycles)) := by
     rw [PeriodicPiece.atPhase,PeriodicPieceCertificate.checked_phase (List.all_eq_true.mp allValid item listed) inside,
@@ -145,6 +165,24 @@ theorem evolve_checked_cells {box : PlanarRaster} {sixBirth : Bool} {initial : L
     obtain ⟨item,listed,there⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp active)
     exact ⟨_,List.mem_map.mpr ⟨item,listed,rfl⟩,
       (congrFun (piece_eq item listed) site).trans (List.contains_iff_mem.mpr there)⟩
+
+theorem evolve_checked_cells {box : PlanarRaster} {sixBirth : Bool} {initial : List Point} {cert : MovingCutCertificate}
+    (passed : cert.checked box sixBirth initial = true) (cycles phase : Nat) (inside : phase < cert.period) :
+    evolve (PlanarRaster.rasterRule sixBirth) (cert.cut+(cert.period*cycles+phase)) (finitePattern initial) =
+      finitePattern (cert.translatedLayer cycles phase) := by
+  rw [cert.evolve_checked passed cycles phase (Nat.le_of_lt inside)]
+  exact overlay_cellLayer (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp passed).1).2 cycles phase inside
+
+theorem evolve_subtracks_cells {box : PlanarRaster} {sixBirth : Bool} {initial : List Point} {cert : MovingCutCertificate}
+    (passed : cert.checked box sixBirth initial = true) {pieces : List PeriodicPieceCertificate}
+    (selected : pieces.Sublist cert.pieces) (cycles phase : Nat) (inside : phase < cert.period) :
+    evolve (PlanarRaster.rasterRule sixBirth) (cert.period*cycles+phase)
+        (overlay (pieces.map fun item => finitePattern item.piece.cells)) =
+      finitePattern (pieces.flatMap fun item => (item.phaseCells phase).map (PeriodicPiece.view item.piece.drift cycles)) := by
+  rw [evolve_subtracks passed selected cycles phase (Nat.le_of_lt inside)]
+  have allValid := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp passed).1).2
+  exact overlay_cellLayer (List.all_eq_true.mpr fun item listed => List.all_eq_true.mp allValid item (selected.subset listed))
+    cycles phase inside
 
 /-- Positive probes retain a chosen physical cell with exactly the probe's
     drift. Negative probes are separated from every cell for all cycles. -/

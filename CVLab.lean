@@ -19,6 +19,7 @@ import CVLab.GliderRoutedCollision
 import CVLab.GliderCollisionCascade
 import CVLab.GuardedGliderOutput
 import CVLab.DelayedGliderReceiver
+import CVLab.ReturnGliderRelay
 import CVLab.GuardedGliderSlots
 import CVLab.Dynamics
 import CVLab.FinitePatterns

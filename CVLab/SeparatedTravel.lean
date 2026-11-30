@@ -40,6 +40,18 @@ theorem step_configOr_of_separate {rule : Rule} (quiet : rule false 0 = false)
     rw [step_local rule same]
     simp [configOr,dead,emptyConfig]
 
+/-- Independently computed traces can be joined through a finite cut when
+    their live supports stay stencil-separated before that cut. -/
+theorem evolve_configOr_until {rule : Rule} (quiet : rule false 0 = false)
+    (left right : Config) (time : Nat)
+    (apart : ∀ tick < time, StencilSeparate (evolve rule tick left) (evolve rule tick right)) :
+    evolve rule time (configOr left right) = configOr (evolve rule time left) (evolve rule time right) := by
+  induction time with
+  | zero => rfl
+  | succ tick prev =>
+    rw [evolve,prev (fun n before => apart n (by omega)),step_configOr_of_separate quiet (apart tick (by omega))]
+    rfl
+
 def overlay (pieces : List Config) : Config := pieces.foldr configOr emptyConfig
 
 theorem overlay_live {pieces : List Config} {site : Point} :
