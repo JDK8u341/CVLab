@@ -55,6 +55,9 @@ import CVLab.TwoStepErasureResults
 import CVLab.Certificates.TwoStepSpatialLifeGraph
 import CVLab.Certificates.TwoStepSpatialHighLifeGraph
 import CVLab.TwoStepColorPaths
+import CVLab.ThreeStepReplay
+import CVLab.EndpointUnionReplay
+import CVLab.EndpointUnionPaths
 import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation
