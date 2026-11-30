@@ -37,7 +37,7 @@ private theorem phase_valid : ∀ (high backwards : Bool), (glider backwards).ch
 
 def signal (anchor : Point) : Config := shift anchor (finitePattern (glider false).piece.cells)
 
-private theorem orbit_zero (backwards : Bool) (anchor : Point) :
+theorem orbit_zero (backwards : Bool) (anchor : Point) :
     orbit backwards anchor 0 = shift anchor (finitePattern (glider backwards).piece.cells) := by
   cases backwards <;> simp [orbit,velocity,diagonal,glider,phaseTable,add]
 
@@ -60,7 +60,7 @@ private theorem phase_wrap (high backwards : Bool) :
   unfold PeriodicPiece.Returns at eq
   cases backwards <;> exact eq
 
-private theorem orbit_step (high backwards : Bool) (anchor : Point) (clock : Int) :
+theorem orbit_step (high backwards : Bool) (anchor : Point) (clock : Int) :
     step (rule high) (orbit backwards anchor clock) = orbit backwards anchor (clock+1) := by
   unfold orbit
   rw [step_shift]
@@ -82,6 +82,13 @@ theorem orbit_evolve (high backwards : Bool) (anchor : Point) (clock : Int) (tic
   | zero => simp [evolve]
   | succ ticks prev => rw [evolve,prev,orbit_step,Int.natCast_succ,Int.add_assoc]
 
+theorem orbit_shift (backwards : Bool) (shiftBy anchor : Point) (clock : Int) :
+    shift shiftBy (orbit backwards anchor clock) = orbit backwards (add shiftBy anchor) clock := by
+  unfold orbit
+  rw [← shift_add]
+  apply congrArg (fun p => shift p _)
+  apply Prod.ext <;> simp [add,Int.add_assoc]
+
 private theorem orbit_cycles (anchor : Point) (cycles : Nat) :
     orbit false anchor (4*(cycles : Int)) = signal (add anchor (diagonal cycles)) := by
   have period : (4*(cycles : Int))/4 = cycles := by omega
@@ -97,7 +104,7 @@ private def flightCheck (backwards : Bool) (phase : Fin 4) (p : Point) : Bool :=
 private theorem flights_checked : ∀ (backwards : Bool) (phase : Fin 4),
     ((glider backwards).phaseCells phase).all (flightCheck backwards phase) = true := by decide +kernel
 
-private theorem orbit_geometry (backwards : Bool) (anchor : Point) (clock : Int) (site : Point)
+theorem orbit_geometry (backwards : Bool) (anchor : Point) (clock : Int) (site : Point)
     (alive : orbit backwards anchor clock site = true) :
     if backwards then
       transverse anchor-9 ≤ transverse site ∧ transverse site ≤ transverse anchor-6 ∧
@@ -300,14 +307,14 @@ def controls (receivers : List Receiver) (clock : Int) : Config :=
 def initial (start : Seam) (slots : List Slot) (payload : Bool) : Config :=
   configOr (if payload then signal start.anchor else emptyConfig) (controls (schedule start slots) start.clock)
 
-private theorem receiver_step (high : Bool) (rx : Receiver) (clock : Int) :
+theorem receiver_step (high : Bool) (rx : Receiver) (clock : Int) :
     step (rule high) (rx.atClock clock) = rx.atClock (clock+1) := by
   unfold Receiver.atClock
   split
   · rw [orbit_step,show clock-rx.contact.clock+1 = clock+1-rx.contact.clock by omega]
   · exact step_empty _ (quiet high)
 
-private theorem receiver_bounds (rx : Receiver) (clock : Int) (site : Point) (live : rx.atClock clock site = true) :
+theorem receiver_bounds (rx : Receiver) (clock : Int) (site : Point) (live : rx.atClock clock site = true) :
     rx.contact.key+93 ≤ 2*longitudinal site+clock ∧ 2*longitudinal site+clock ≤ rx.contact.key+100 ∧
       transverse rx.contact.anchor-9 ≤ transverse site ∧ transverse site ≤ transverse rx.contact.anchor-6 := by
   unfold Receiver.atClock at live

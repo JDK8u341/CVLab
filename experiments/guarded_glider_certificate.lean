@@ -5,6 +5,7 @@ import CVLab.FiveInputGliderChain
 import CVLab.ParallelRepeatedGliderRelay
 import CVLab.FiveInputRelayComposition
 import CVLab.RelayDiagonalSpacing
+import CVLab.StoppedRelayNetwork
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -99,3 +100,13 @@ example (high : Bool) :
 example (high : Bool) : evolve (PlanarRaster.rasterRule high) 2
     (configOr (finitePattern [(-14,-10),(-13,-10),(-13,-9)]) (finitePattern (glider false).piece.cells)) (-12,-8) = true :=
   (RelayDiagonalSpacing.phaseZero_read_two_fails high).2.2.1
+
+private def origin : Seam := ⟨0,(0,0)⟩
+
+private def longReturn : List Slot := [⟨0,true⟩,⟨1000000000000,true⟩]
+
+example (high : Bool) : evolve (PlanarRaster.rasterRule high) 8000000000206
+    (configOr (StoppedRelayNetwork.stops origin longReturn) (controls (schedule origin longReturn) 0)) =
+    StoppedRelayNetwork.stops origin longReturn := by
+  rw [← StoppedRelayNetwork.trace_before high origin longReturn 0 (by decide),StoppedRelayNetwork.evolve_exact]
+  exact StoppedRelayNetwork.settles high origin longReturn 4000000000064 (by decide)

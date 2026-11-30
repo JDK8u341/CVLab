@@ -27,6 +27,7 @@ import CVLab.ParallelRepeatedGliderRelay
 import CVLab.FiveInputRelayComposition
 import CVLab.RelayDiagonalSpacing
 import CVLab.RelayReturnStop
+import CVLab.StoppedRelayNetwork
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality
