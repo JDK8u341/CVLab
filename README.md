@@ -32,6 +32,8 @@ python experiments/coupled_window_search.py
 python experiments/pruned_window_frontier.py
 python experiments/seam_past_rank.py
 python experiments/spatial_endpoint_cube.py
+python experiments/spatial_endpoint_automaton.py
+python experiments/spatial_temporal_endpoint.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
@@ -48,6 +50,8 @@ python experiments/forbidden_frontier.py --lean | diff - CVLab/Certificates/Forb
 python experiments/four_slot_frontier.py --lean | diff - CVLab/Certificates/FourSlotFrontier.lean
 python experiments/coupled_window_search.py --lean | diff - CVLab/HighLifeBackwardCertificate.lean
 python experiments/seam_past_rank.py --lean | diff - CVLab/Certificates/AdjacentPastRankData.lean
+python experiments/spatial_endpoint_automaton.py --lean | diff - CVLab/Certificates/SpatialEndpointTableData.lean
+python experiments/spatial_endpoint_automaton.py --lean-recognizers | diff - CVLab/Certificates/SpatialRecognizersData.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean

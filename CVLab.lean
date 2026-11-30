@@ -43,6 +43,9 @@ import CVLab.AdjacentPastLower
 import CVLab.ParallelAdjacentPast
 import CVLab.Certificates.AdjacentPastRankData
 import CVLab.HiddenSeamTriples
+import CVLab.SpatialEndpointComposition
+import CVLab.SpatialRuleSeparation
+import CVLab.SpatialTemporalExamples
 import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation
