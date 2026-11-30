@@ -14,6 +14,7 @@ import CVLab.PlanarCutLowerBounds
 import CVLab.PlanarSwapCascade
 import CVLab.DiagonalGliderLanes
 import CVLab.DiagonalEaterGrid
+import CVLab.SparsePlanarPerturbation
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality

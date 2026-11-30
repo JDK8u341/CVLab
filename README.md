@@ -134,6 +134,8 @@ python experiments/diagonal_glider_grid.py
 lake env lean experiments/diagonal_grid_certificate.lean
 python experiments/diagonal_eater_grid.py
 lake env lean experiments/diagonal_eater_certificate.lean
+python experiments/planar_perturbation.py
+lake env lean experiments/planar_perturbation_certificate.lean
 lake build
 lake env lean CVLab/Audit.lean
 ```
