@@ -9,6 +9,7 @@ import CVLab.SignedFragments
 import CVLab.SignedSeamSolver
 import CVLab.AffineCausalGate
 import CVLab.BooleanCircuitSolver
+import CVLab.PlanarGuardedSwap
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality
