@@ -39,6 +39,9 @@ import CVLab.AdjacentRawWindows
 import CVLab.AdjacentSparseIndex
 import CVLab.LifeChainObstructions
 import CVLab.HighLifeChainWitness
+import CVLab.AdjacentPastLower
+import CVLab.ParallelAdjacentPast
+import CVLab.Certificates.AdjacentPastRankData
 import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation
