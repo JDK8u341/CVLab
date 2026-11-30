@@ -319,6 +319,29 @@ def replay (box : PlanarRaster) (sixBirth : Bool) (time : Nat) (word : BitVec bo
     Option (BitVec box.capacity) :=
   box.replayWords sixBirth box.edgeMask (box.interiorMask 1) time word
 
+private theorem replayWords_prefix (box : PlanarRaster) (sixBirth : Bool) (edge core : BitVec box.capacity)
+    (short long : Nat) (within : short ≤ long) {input output : BitVec box.capacity}
+    (run : box.replayWords sixBirth edge core long input = some output) :
+    ∃ intermediate, box.replayWords sixBirth edge core short input = some intermediate := by
+  induction short generalizing long input with
+  | zero => exact ⟨input,rfl⟩
+  | succ short ih =>
+    cases long with
+    | zero => omega
+    | succ long =>
+      simp only [replayWords] at run ⊢
+      split at run
+      · rename_i safe
+        rw [if_pos safe]
+        exact ih long (by omega) run
+      · contradiction
+
+/-- An accepted replay certifies every earlier packed state of the same run. -/
+theorem replay_prefix (box : PlanarRaster) (sixBirth : Bool) {short long : Nat} (within : short ≤ long)
+    {input output : BitVec box.capacity} (run : box.replay sixBirth long input = some output) :
+    ∃ intermediate, box.replay sixBirth short input = some intermediate :=
+  box.replayWords_prefix sixBirth box.edgeMask (box.interiorMask 1) short long within run
+
 theorem replay_exact (box : PlanarRaster) (sixBirth : Bool) (time : Nat)
     (input output : BitVec box.capacity) (accepted : box.replay sixBirth time input = some output) :
     evolve (rasterRule sixBirth) time (box.read input) = box.read output := by

@@ -379,6 +379,133 @@ private theorem want_actual (input : Fin 8) (fifth fourth : Bool) :
       wanted (carrierKind i) (fifthReaches i fifth) fourth = (flag i && fifth && fourth) := by decide +kernel
   exact truth input fifth fourth
 
+/-- Complete forward-traveling part of the five-input cut. The backsliding
+    branches have no forward tracks. -/
+def forwardPhase (input : Fin 8) (fifth fourth : Bool) (phase : Fin 4) : List Point :=
+  let cert := farPlan (carrierKind input) (fifthReaches input fifth) fourth
+  if receding cert then [] else cert.pieces.flatMap (fun item => item.phaseCells phase)
+
+theorem forwardPort (input : Fin 8) (fifth fourth : Bool) (phase : Fin 4) :
+    if flag input && fifth && fourth then
+      forwardPhase input fifth fourth phase = outputPhase phase
+    else
+      (forwardPhase input fifth fourth phase).all (fun p => decide (-2 ≤ transverse p)) = true := by
+  have shapes : ∀ (i : Fin 8) (fifth fourth : Bool) (phase : Fin 4),
+      if flag i && fifth && fourth then
+        forwardPhase i fifth fourth phase = outputPhase phase
+      else (forwardPhase i fifth fourth phase).all (fun p => decide (-2 ≤ transverse p)) = true := by decide +kernel
+  exact shapes input fifth fourth phase
+
+private theorem forward_after (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance cycle : Nat) (phase : Fin 4)
+    (straight : receding (farPlan (carrierKind input) (fifthReaches input fifth) fourth) = false) :
+    let cert := farPlan (carrierKind input) (fifthReaches input fifth) fourth
+    evolve (rule high) (4*cycle+phase) (shift (diagonal distance) (finitePattern cert.support)) =
+      shift (diagonal ((distance : Int)+cycle)) (finitePattern (forwardPhase input fifth fourth phase)) := by
+  dsimp only
+  let stream := carrierKind input
+  let arrives := fifthReaches input fifth
+  let cert := farPlan stream arrives fourth
+  have checked := (remoteKernel high stream arrives fourth).1
+  have finish : evolve (rule high) 72 (finitePattern (contact stream arrives fourth)) = finitePattern cert.support :=
+    PlanarRaster.checksEvolution_sound (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp checked).1).1
+  have reading := MovingCutCertificate.evolve_checked_cells checked cycle phase phase.isLt
+  change evolve (rule high) (72+(4*cycle+(phase : Nat))) _ = finitePattern (cert.translatedLayer cycle phase) at reading
+  rw [evolve_add,finish] at reading
+  change evolve (rule high) _ (shift (diagonal distance) (finitePattern cert.support)) = _
+  rw [evolve_shift,reading]
+  have destination : diagonal ((distance : Int)+cycle) = add (diagonal distance) (diagonal cycle) := rfl
+  rw [destination,shift_add]
+  apply congrArg (shift (diagonal distance))
+  unfold forwardPhase
+  simp only [straight,Bool.false_eq_true,if_false]
+  change finitePattern (cert.translatedLayer cycle phase) =
+    shift (diagonal cycle) (finitePattern (cert.pieces.flatMap (fun item => item.phaseCells phase)))
+  rw [← translate_finitePattern]
+  apply congrArg finitePattern
+  unfold MovingCutCertificate.translatedLayer
+  rw [List.map_flatMap]
+  have geometry := receding_geometry stream arrives fourth
+  change (if receding cert then _ else _) at geometry
+  have move : receding cert = false := straight
+  simp only [move,Bool.false_eq_true,if_false] at geometry
+  have equal (item : PeriodicPieceCertificate) (used : item ∈ cert.pieces) :
+      (item.phaseCells phase).map (PeriodicPiece.view item.piece.drift cycle) =
+        (item.phaseCells phase).map (fun p => add p (diagonal cycle)) := by
+    have direction := beq_iff_eq.mp (Bool.and_eq_true_iff.mp (List.all_eq_true.mp geometry item used)).1
+    rw [direction]
+    simp [PeriodicPiece.view,PeriodicPiece.displacement,forward,diagonal]
+  generalize selected : cert.pieces = pieces at equal ⊢
+  clear selected
+  induction pieces with
+  | nil => rfl
+  | cons head tail ih =>
+    rw [List.flatMap_cons,List.flatMap_cons,equal head List.mem_cons_self,ih (fun item mem => equal item (List.mem_cons_of_mem _ mem))]
+
+private theorem indexed_front (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance) :
+    ∃ rear : Config, DiagonalBound (2*(distance : Int)-21) rear ∧
+      ((flag input && fifth && fourth) = true → DiagonalBound 13 rear) ∧
+      ∀ (cycle : Nat) (phase : Fin 4),
+        evolve (rule high) (49+4*distance+(4*cycle+phase))
+          (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) =
+        configOr (evolve (rule high) (4*cycle+phase) rear)
+          (shift (diagonal ((distance : Int)+cycle)) (finitePattern (forwardPhase input fifth fourth phase))) := by
+  let stream := carrierKind input
+  let arrives := fifthReaches input fifth
+  let cert := farPlan stream arrives fourth
+  let old := evolve (rule high) 72 (backAt high input fifth distance)
+  let front := shift (diagonal distance) (finitePattern cert.support)
+  have past : DiagonalBound 13 old := back_bounds high input fifth distance 72
+  have carry := receding_geometry stream arrives fourth
+  by_cases reverse : receding cert = true
+  · change (if receding cert then _ else _) at carry
+    simp only [reverse,if_pos (rfl : true = true)] at carry
+    obtain ⟨off,bands⟩ := carry
+    change wanted (carrierKind input) (fifthReaches input fifth) fourth = false at off
+    rw [want_actual] at off
+    refine ⟨configOr old front,?_,?_,?_⟩
+    · intro site live
+      rcases Bool.or_eq_true_iff.mp live with left | right
+      · have bound := past site left
+        omega
+      · have here : sub site (diagonal distance) ∈ cert.support := List.contains_iff_mem.mp right
+        have bound := of_decide_eq_true (List.all_eq_true.mp bands _ here)
+        simp only [longitudinal,sub,diagonal,Prod.fst,Prod.snd] at bound ⊢
+        omega
+    · rw [off]
+      intro impossible
+      cases impossible
+    · intro cycle phase
+      rw [evolve_add,relay_exact high input fifth fourth distance far]
+      have none : forwardPhase input fifth fourth phase = [] := by
+        unfold forwardPhase
+        change (if receding cert then [] else _) = []
+        simp [reverse]
+      rw [none]
+      funext site
+      simp [configOr,shift,finitePattern,old,front,cert,stream,arrives]
+  · have straight : receding cert = false := Bool.eq_false_iff.mpr reverse
+    refine ⟨old,fun site live => ?_,fun _ => past,?_⟩
+    · have bound := past site live
+      omega
+    · intro cycle phase
+      rw [evolve_add,relay_exact high input fifth fourth distance far]
+      change evolve (rule high) _ (configOr old front) = _
+      rw [evolve_configOr_diagonalFront (rule high) (supported high) past _ (fun tick early site live => by
+        have range := nonreceding_bound high stream arrives fourth tick distance straight site live
+        omega),forward_after high input fifth fourth distance cycle phase straight]
+
+/-- A physical handoff exposes all forward tracks, including the false
+    branch bypasses, and a separately evolving trailing configuration. -/
+theorem exportFront (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance) :
+    ∃ rear : Config, DiagonalBound (2*(distance : Int)-21) rear ∧
+      ((a && b && c && fifth && fourth) = true → DiagonalBound 13 rear) ∧
+      ∀ (cycle : Nat) (phase : Fin 4),
+        evolve (rule high) (49+4*distance+(4*cycle+phase)) (initial distance fourth fifth a b c) =
+        configOr (evolve (rule high) (4*cycle+phase) rear)
+          (shift (diagonal ((distance : Int)+cycle)) (finitePattern (forwardPhase (inputIndex a b c) fifth fourth phase))) := by
+  simpa only [nearSeed,inputIndex_seed,inputIndex_flag] using
+    indexed_front high (inputIndex a b c) fifth fourth distance far
+
 private theorem window_longitudinal (phase : Fin 4) (base : Point) (near : within 1 (center phase) base) :
     -21+↑(((phase : Nat)+1)/2 : Nat) < longitudinal base := by
   have small := phase.isLt

@@ -82,7 +82,8 @@ theorem guardedBand (rule : Rule) (supported : rule = life ∨ rule = highLife)
 
 private def reflectY (site : Point) : Point := (site.1,-site.2)
 
-private theorem step_transverse (rule : Rule) (supported : rule = life ∨ rule = highLife)
+/-- A transverse gap of four is enough for exact superposition. -/
+theorem step_transverse (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (left right : Config) (a b : Int) (gap : a+4 ≤ b)
     (boundsLeft : ∀ p, left p = true → transverseCoord p ≤ a)
     (boundsRight : ∀ p, right p = true → b ≤ transverseCoord p) :

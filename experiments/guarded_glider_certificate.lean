@@ -2,6 +2,7 @@ import CVLab.DelayedGliderReceiver
 import CVLab.GuardedGliderSlots
 import CVLab.ReturnGliderRelay
 import CVLab.FiveInputGliderChain
+import CVLab.ParallelRepeatedGliderRelay
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -44,3 +45,17 @@ example (rule : Rule) (supported : rule = life ∨ rule = highLife) :
     evolve rule 8000000000049 (FiveInput.initial 1000000000000 true false true true true)
       (1999999999991,1999999999993) = false :=
   FiveInput.outputMarker_and rule supported 1000000000000 1000000000000 true false true true true (by decide)
+
+open CVLab.RepeatedGliderRelay
+
+example (high : Bool) : readAdjacent high 1000000 (fun _ => true) = true :=
+  (readAdjacent_exact high 1000000 (fun _ => true)).trans (List.all_eq_true.mpr fun _ _ => rfl)
+
+example (high : Bool) : readAdjacent high 1000000 (fun i => i.val != 0) = false := by
+  rw [readAdjacent_exact,List.finRange_succ]
+  rfl
+
+example (phase : Fin 4) : FiveInput.forwardPhase 7 true true phase = (glider false).phaseCells phase := by
+  have phases : ∀ phase : Fin 4, FiveInput.forwardPhase 7 true true phase = (glider false).phaseCells phase := by
+    decide +kernel
+  exact phases phase
