@@ -24,6 +24,7 @@ python experiments/controlled_lift.py
 python experiments/corner_feedback.py
 python experiments/reachable_corner.py
 python experiments/wire_protocol.py
+python experiments/forbidden_frontier.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
@@ -36,6 +37,7 @@ python experiments/corner_feedback.py --lean closed | diff - CVLab/Certificates/
 python experiments/reachable_corner.py --lean | diff - CVLab/Certificates/CornerReachable.lean
 python experiments/wire_protocol.py --lean recognizers | diff - CVLab/Certificates/WireRecognizers.lean
 python experiments/wire_protocol.py --lean windows | diff - CVLab/Certificates/CornerWindows.lean
+python experiments/forbidden_frontier.py --lean | diff - CVLab/Certificates/ForbiddenFrontier.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean

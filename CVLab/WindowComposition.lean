@@ -27,7 +27,7 @@ variable (starts : List (Fin n)) (views : List (Symbol → Visible))
 @[nospecialize] def monitorAcceptsViews (state : WindowMonitorState n Symbol) : Bool :=
   (views.zipWith (fun view code => (source.packedObserver (view ∘ signal) starts).emit code) state.projections).all id
 
-private theorem append_induction {α : Type} {P : List α → Prop} (base : P [])
+theorem append_induction {α : Type} {P : List α → Prop} (base : P [])
     (step : ∀ xs x, P xs → P (xs ++ [x])) (xs : List α) : P xs := by
   have reversed : ∀ rev : List α, P rev.reverse := by
     intro rev
@@ -36,7 +36,7 @@ private theorem append_induction {α : Type} {P : List α → Prop} (base : P []
     | cons h t ih => simpa only [List.reverse_cons] using step _ h ih
   simpa only [List.reverse_reverse] using reversed xs.reverse
 
-private theorem monitor_run (word : List Symbol) :
+theorem monitor_run (word : List Symbol) :
     let monitor := source.windowMonitor signal starts views
     let state := monitor.run (initialMonitor n views) word
     state.previous = word.getLast? ∧
