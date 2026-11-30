@@ -54,6 +54,7 @@ import CVLab.EndpointColorReplay
 import CVLab.TwoStepErasureResults
 import CVLab.Certificates.TwoStepSpatialLifeGraph
 import CVLab.Certificates.TwoStepSpatialHighLifeGraph
+import CVLab.TwoStepColorPaths
 import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation
