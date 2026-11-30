@@ -14,8 +14,8 @@ type MonitorState = tuple[int | None, int, tuple[int, ...], int]
 
 
 def live_graph(outputs: list[int], moves: list[list[int]], alphabet_size: int,
-               views: list[Callable[[int], object]]) -> tuple[list[MonitorState], list[list[int]], list[list[int]]]:
-    """List live states, edges between them, and surviving view masks on minimal forbidden exits."""
+               views: list[Callable[[int], object]]) -> tuple[list[MonitorState], list[list[int]], list[list[tuple[int, int]]]]:
+    """List live states, live edges, and (letter, surviving view mask) on minimal forbidden exits."""
     sentinel = 1 << len(outputs)
     matching = [[sum(1 << i for i, out in enumerate(outputs) if out == symbol)
                  for symbol in range(alphabet_size)]]
@@ -40,7 +40,7 @@ def live_graph(outputs: list[int], moves: list[list[int]], alphabet_size: int,
     states = [initial]
     indices = {initial: 0}
     outgoing: list[list[int]] = []
-    forbidden: list[list[int]] = []
+    forbidden: list[list[tuple[int, int]]] = []
     for previous, joint, observers, tail in states:
         outgoing.append([])
         forbidden.append([])
@@ -55,7 +55,7 @@ def live_graph(outputs: list[int], moves: list[list[int]], alphabet_size: int,
                     states.append(after)
                 outgoing[-1].append(indices[after])
             elif next_tail:
-                forbidden[-1].append(sum(1 << i for i, view in enumerate(next_views) if view))
+                forbidden[-1].append((symbol, sum(1 << i for i, view in enumerate(next_views) if view)))
     return states, outgoing, forbidden
 
 
@@ -63,9 +63,9 @@ def corner_views(omissions: tuple[int, ...]) -> list[Callable[[int], object]]:
     return [lambda out, omit=omit: paired_view(out, omit) for omit in omissions]
 
 
-def budgets(outgoing: list[list[int]], forbidden: list[list[int]], kept: int) -> list[int | None] | None:
+def budgets(outgoing: list[list[int]], forbidden: list[list[tuple[int, int]]], kept: int) -> list[int | None] | None:
     """Maximum distances to an eligible exit, or an unbounded result if a productive cycle exists."""
-    terminal = [any(mask & kept == kept for mask in row) for row in forbidden]
+    terminal = [any(mask & kept == kept for _, mask in row) for row in forbidden]
     prior: list[int | None] = [None] * len(outgoing)
     for _ in range(len(outgoing) + 1):
         next_budgets = []
@@ -77,6 +77,18 @@ def budgets(outgoing: list[list[int]], forbidden: list[list[int]], kept: int) ->
             return prior
         prior = next_budgets
     return None
+
+
+def emit_rank_catalogue(n: int, alphabet_size: int, catalogue: list[MonitorState], ranks: list[int | None]) -> None:
+    print(f"private def catalogue : List (ForbiddenBoundEntry {n} (Fin {alphabet_size})) := [")
+    rows = []
+    for (previous, joint, views, tail), rank in zip(catalogue, ranks, strict=True):
+        last = "none" if previous is None else f"some {previous}"
+        budget = "none" if rank is None else f"some {rank}"
+        codes = ", ".join(map(hex, views))
+        rows.append(f"  ⟨⟨⟨{last}, {hex(joint)}, [{codes}]⟩, {hex(tail)}⟩, {budget}⟩")
+    print(",\n".join(rows))
+    print("]\n")
 
 
 def emit_bound(name: str, recognizer: str, rule_name: str, rule: Rule, driver: tuple[int, int],
@@ -99,15 +111,7 @@ def emit_bound(name: str, recognizer: str, rule_name: str, rule: Rule, driver: t
     print(f"private def starts := List.finRange {n}")
     print(f"private def views : List (Fin 32 → Nat) := {selected}")
     print(f"private def flags : List Bool := {flags}\n")
-    print(f"private def catalogue : List (ForbiddenBoundEntry {n} (Fin 32)) := [")
-    rows = []
-    for (previous, joint, views, tail), rank in zip(catalogue, ranks, strict=True):
-        last = "none" if previous is None else f"some {previous}"
-        budget = "none" if rank is None else f"some {rank}"
-        codes = ", ".join(map(hex, views))
-        rows.append(f"  ⟨⟨⟨{last}, {hex(joint)}, [{codes}]⟩, {hex(tail)}⟩, {budget}⟩")
-    print(",\n".join(rows))
-    print("]\n")
+    emit_rank_catalogue(n, 32, catalogue, ranks)
     print("private theorem verified : model.verifyForbiddenBound model.emit starts views")
     print("    (List.finRange 32) flags 3 (some 3) catalogue = true := by decide +kernel\n")
     print("theorem exact (word : List (Fin 32)) :")

@@ -68,6 +68,37 @@ theorem completeWindows_mono (closed : ∀ s ∈ starts, ∀ u, source.advance u
   exact Nat.le_trans ((source.window_projection_iff_minimal_bound signal starts views closed small).mp
     complete word minimal (fun view present => retained view (includes view present))) longer
 
+/-- Each long minimal obstruction supplies a set of views that can reject it. Completeness is exactly coverage of these sets. -/
+theorem completeWindows_iff_hits (closed : ∀ s ∈ starts, ∀ u, source.advance u s ∈ starts) (bound : Nat) :
+    source.CompleteWindows signal starts views bound ↔
+      ∀ word, MinimallyForbidden (source.WireAllowed signal starts) word → bound < word.length →
+        ∃ view ∈ views, ¬ source.WireAllowed (view ∘ signal) starts (word.map view) := by
+  rw [source.window_projection_iff_minimal_bound signal starts views closed]
+  constructor
+  · intro sufficient word minimal long
+    apply Classical.byContradiction
+    intro missed
+    have kept (view : Symbol → Visible) (present : view ∈ views) :
+        source.WireAllowed (view ∘ signal) starts (word.map view) :=
+      Classical.byContradiction fun rejects => missed ⟨view, present, rejects⟩
+    exact Nat.not_le_of_lt long (sufficient word minimal kept)
+  · intro hits word minimal kept
+    apply Nat.le_of_not_gt
+    intro long
+    obtain ⟨view, present, rejects⟩ := hits word minimal long
+    exact rejects (kept view present)
+
+theorem Encoding.reachable_completeWindows {m : Nat} {target : BoundaryMachine (Fin m) (Fin inputs) Output}
+    (encoding : source.Encoding target) (read : Output → Symbol) (seeds : List (Fin n)) (bound : Nat) :
+    target.CompleteWindows (read ∘ target.emit) (target.reachableStates (seeds.map encoding.encode)) views bound ↔
+      source.CompleteWindows (read ∘ source.emit) (source.reachableStates seeds) views bound := by
+  have full (word : List Symbol) := encoding.reachable_wire_language read seeds word
+  have projected (view : Symbol → Visible) (word : List Visible) :
+      target.WireAllowed (view ∘ read ∘ target.emit) (target.reachableStates (seeds.map encoding.encode)) word ↔
+        source.WireAllowed (view ∘ read ∘ source.emit) (source.reachableStates seeds) word :=
+    encoding.reachable_wire_language (view ∘ read) seeds word
+  simp only [CompleteWindows, full, projected]
+
 theorem minimallyForbidden_snoc_iff (closed : ∀ s ∈ starts, ∀ u, source.advance u s ∈ starts)
     (firstPart : List Symbol) (last : Symbol) :
     MinimallyForbidden (source.WireAllowed signal starts) (firstPart ++ [last]) ↔
