@@ -11,17 +11,17 @@ theorem quietVerticalCount_signatures {width : Nat} (lower upper : QuietVertical
   dsimp only
   omega
 
-private theorem quietVerticalSignature_le_two {width : Nat} (parent : QuietVerticalParent width)
+theorem quietVerticalSignature_le_two {width : Nat} (parent : QuietVerticalParent width)
     (quiet : quietVerticalQuiet parent = true) (x : Int) : quietVerticalSignature parent x ≤ 2 := by
   have clear := (quietVerticalQuiet_iff parent).mp quiet x
   unfold quietVerticalSignature
   cases a : quietVerticalRead parent (x-1) <;> cases b : quietVerticalRead parent x <;>
     cases c : quietVerticalRead parent (x+1) <;> simp [a,b,c,rowLiveTriple,bit] at clear ⊢
 
-private def verticalSignatureProbe {width : Nat} (site : Fin width) (two : Bool) : QuietVerticalParent width :=
+def verticalSignatureProbe {width : Nat} (site : Fin width) (two : Bool) : QuietVerticalParent width :=
   quietVerticalClip width (fun y => decide (y = (site.val : Int) ∨ (two = true ∧ y = (site.val : Int)+1)))
 
-private theorem verticalSignatureProbe_quiet {width : Nat} (site : Fin width) (two : Bool) :
+theorem verticalSignatureProbe_quiet {width : Nat} (site : Fin width) (two : Bool) :
     quietVerticalQuiet (verticalSignatureProbe site two) = true := by
   unfold verticalSignatureProbe
   apply quietVerticalQuiet_clip
@@ -33,7 +33,7 @@ private theorem verticalSignatureProbe_quiet {width : Nat} (site : Fin width) (t
   simp only [decide_eq_true_eq] at asLeft asRight
   omega
 
-private theorem verticalSignatureProbe_read {width : Nat} (site : Fin width) (two : Bool) :
+theorem verticalSignatureProbe_read {width : Nat} (site : Fin width) (two : Bool) :
     quietVerticalSignature (verticalSignatureProbe site two) site.val = 1+bit two := by
   have bound := site.isLt
   unfold quietVerticalSignature verticalSignatureProbe
@@ -44,7 +44,7 @@ private theorem verticalSignatureProbe_read {width : Nat} (site : Fin width) (tw
     show (site.val : Int)-1 ≠ (site.val : Int)+1 by omega,
     show (site.val : Int)+1 ≠ (site.val : Int) by omega]
 
-private theorem quietVerticalOutput_bit {width : Nat} (a b : QuietVerticalParent width) (site : Fin width) :
+theorem quietVerticalOutput_bit {width : Nat} (a b : QuietVerticalParent width) (site : Fin width) :
     (quietVerticalOutput a b).val.testBit site.val = (quietVerticalCount a b site.val == 3) := by
   change rowObservation width (tabulate (fun j : Fin width => quietVerticalCount a b j.val == 3)) site = _
   rw [tabulate_observation]

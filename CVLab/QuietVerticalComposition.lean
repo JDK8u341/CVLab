@@ -30,7 +30,7 @@ theorem quietVerticalAccepts_suffix {width : Nat} (left right : List (QuietVerti
 def quietVerticalOutput {width : Nat} (lower upper : QuietVerticalParent width) : QuietVerticalLabel width :=
   ⟨tabulate (fun j : Fin width => quietVerticalCount lower upper j.val == 3),packBits_bound _ _⟩
 
-private theorem quietVerticalOutput_edge {width : Nat} (lower upper : QuietVerticalParent width)
+theorem quietVerticalOutput_edge {width : Nat} (lower upper : QuietVerticalParent width)
     (lo : quietVerticalQuiet lower = true) (hi : quietVerticalQuiet upper = true) :
     quietVerticalEdge (quietVerticalOutput lower upper) lower upper = true := by
   simp only [quietVerticalEdge,lo,hi,Bool.true_and,List.all_eq_true]

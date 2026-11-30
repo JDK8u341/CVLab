@@ -54,8 +54,11 @@ for generated in "$quiet_certificate_dir"/JointQuiet*.lean; do
         *) diff "$generated" "CVLab/Certificates/$name" ;;
     esac
 done
-python experiments/quiet_band_languages.py --shorter-five --width-four-lean "$quiet_certificate_dir/QuietWidthFour.lean"
+python experiments/quiet_band_languages.py --shorter-five --width-four-lean "$quiet_certificate_dir/QuietWidthFour.lean" --width-five-lean "$quiet_certificate_dir/QuietWidthFive.lean"
 diff "$quiet_certificate_dir/QuietWidthFour.lean" CVLab/Certificates/QuietWidthFour.lean
+diff "$quiet_certificate_dir/QuietWidthFive.lean" CVLab/Certificates/QuietWidthFive.lean
+python experiments/quiet_future_rank.py --lean "$quiet_certificate_dir/QuietWidthFiveRank.lean"
+diff "$quiet_certificate_dir/QuietWidthFiveRank.lean" CVLab/Certificates/QuietWidthFiveRank.lean
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py

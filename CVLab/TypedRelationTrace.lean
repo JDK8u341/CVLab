@@ -55,6 +55,20 @@ theorem relationTrace_indexed {State Label : Type} (edge : Label → State → S
       · intro j
         exact law ⟨j.val+1,by simp⟩
 
+theorem relationTrace_reverse {State Label : Type} (edge : Label → State → State → Prop)
+    (symmetric : ∀ label a b, edge label a b → edge label b a)
+    {word : List Label} {start finish : State} (path : relationTrace edge word start finish) :
+    relationTrace edge word.reverse finish start := by
+  induction word generalizing start with
+  | nil =>
+    change start = finish at path
+    exact path.symm
+  | cons label rest ih =>
+    obtain ⟨middle,first,tail⟩ := path
+    rw [List.reverse_cons]
+    apply (relationTrace_append edge _ _ _ _).mpr
+    exact ⟨middle,ih tail,start,symmetric label _ _ first,rfl⟩
+
 def relationAdvance {State Label : Type} (states : List State) (edge : Label → State → State → Bool)
     (pool : List State) (label : Label) : List State :=
   states.filter fun finish => pool.any fun start => edge label start finish

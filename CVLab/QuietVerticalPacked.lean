@@ -34,7 +34,7 @@ theorem quietVerticalPackedRun_member {width : Nat} (pool : Nat) (states : List 
     simp only [relationAdvance, mem_finRange, List.mem_filter, true_and, List.any_eq_true,
       related,quietVerticalPackedAdvance,selectMaskUnion_bit,entry]
 
-private theorem quietVerticalPackedRun_bound {width : Nat} (pool : Nat)
+theorem quietVerticalPackedRun_bound {width : Nat} (pool : Nat)
     (inRange : pool < 2^(2^(width+2))) (labels : List (QuietVerticalLabel width)) :
     quietVerticalPackedRun pool labels < 2^(2^(width+2)) := by
   induction labels generalizing pool with
