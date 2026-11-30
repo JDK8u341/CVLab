@@ -89,7 +89,7 @@ theorem orbit_shift (backwards : Bool) (shiftBy anchor : Point) (clock : Int) :
   apply congrArg (fun p => shift p _)
   apply Prod.ext <;> simp [add,Int.add_assoc]
 
-private theorem orbit_cycles (anchor : Point) (cycles : Nat) :
+theorem orbit_cycles (anchor : Point) (cycles : Nat) :
     orbit false anchor (4*(cycles : Int)) = signal (add anchor (diagonal cycles)) := by
   have period : (4*(cycles : Int))/4 = cycles := by omega
   have phase : (4*(cycles : Int))%4 = 0 := by omega

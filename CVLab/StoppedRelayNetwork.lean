@@ -163,11 +163,11 @@ private theorem Station.raw (station : Station) (clock : Int) :
     add (add station.seam.anchor (gap,gap)) ((-1)*((lag-4*gap)/4),(-1)*((lag-4*gap)/4))
   apply Prod.ext <;> simp only [add,Prod.fst,Prod.snd] <;> omega
 
-private theorem Station.before (high : Bool) (station : Station) (clock : Int) (early : clock ≤ station.seam.clock) :
+private theorem Station.before_event (high : Bool) (station : Station) (clock : Int) (early : clock ≤ station.event) :
     station.atClock high clock = configOr station.stop
       ((Receiver.mk (station.seam.wait station.slot.gap) station.slot.present).atClock clock) := by
   unfold Station.atClock Station.stop Receiver.atClock
-  rw [returnAt_before high station.slot.present (clock-station.event) (by unfold Station.event; omega)]
+  rw [returnAt_before high station.slot.present (clock-station.event) (by omega)]
   have raw := Station.raw station clock
   cases on : station.slot.present
   · funext p
@@ -176,6 +176,13 @@ private theorem Station.before (high : Bool) (station : Station) (clock : Int) (
     funext p
     have atPoint := congrFun raw p
     exact congrArg (fun b => shift station.seam.anchor (finitePattern stopCells) p || b) atPoint
+
+private theorem Station.before (high : Bool) (station : Station) (clock : Int) (early : clock ≤ station.seam.clock) :
+    station.atClock high clock = configOr station.stop
+      ((Receiver.mk (station.seam.wait station.slot.gap) station.slot.present).atClock clock) := by
+  apply station.before_event high clock
+  unfold Station.event
+  omega
 
 /-- Before the starting seam all absorbers are already placed and the
     incoming receivers are the same signed launches as the plain chain. -/
@@ -307,25 +314,42 @@ private theorem stopAt_bounds (start : Seam) (p : Point) (live : stopAt start p 
   simp only [transverse,longitudinal,sub,Prod.fst,Prod.snd] at bounds ⊢
   omega
 
-private def firstStop (start : Seam) (slots : List Slot) : Config := if slots.isEmpty then emptyConfig else stopAt start
+def firstStop (start : Seam) (slots : List Slot) : Config := if slots.isEmpty then emptyConfig else stopAt start
 
-private def pending (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) : Config :=
+theorem firstStop_at (start : Seam) (slots : List Slot) :
+    firstStop start slots = if !slots.isEmpty then shift start.anchor (finitePattern stopCells) else emptyConfig := by
+  cases slots <;> rfl
+
+def pending (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) : Config :=
   match slots with
   | [] => emptyConfig
   | head::tail => configOr ((Receiver.mk (start.wait head.gap) head.present).atClock clock)
     (trace high (start.wait head.gap).next tail clock)
 
-private theorem trace_first_stop (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (early : clock ≤ start.clock) :
+private def pendingLimit (start : Seam) : List Slot → Int
+  | [] => start.clock
+  | head::_ => (Station.mk start head).event
+
+private theorem pending_room (start : Seam) (slots : List Slot) : start.clock ≤ pendingLimit start slots := by
+  cases slots <;> simp [pendingLimit,Station.event] <;> omega
+
+private theorem trace_first_stop_until (high : Bool) (start : Seam) (slots : List Slot) (clock : Int)
+    (early : clock ≤ pendingLimit start slots) :
     trace high start slots clock = configOr (firstStop start slots) (pending high start slots clock) := by
   cases slots with
   | nil => rfl
   | cons head tail =>
     change configOr ((Station.mk start head).atClock high clock) _ = configOr (stopAt start) _
-    rw [Station.before high ⟨start,head⟩ clock early]
+    rw [Station.before_event high ⟨start,head⟩ clock early]
     funext p
     simp [configOr,Station.stop,stopAt,pending,Bool.or_assoc,trace] <;> rfl
 
-private theorem pending_step (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (early : clock ≤ start.clock) :
+theorem trace_first_stop (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (early : clock ≤ start.clock) :
+    trace high start slots clock = configOr (firstStop start slots) (pending high start slots clock) :=
+  trace_first_stop_until high start slots clock (Int.le_trans early (pending_room start slots))
+
+private theorem pending_step (high : Bool) (start : Seam) (slots : List Slot) (clock : Int)
+    (early : clock ≤ pendingLimit start slots) :
     step (rule high) (pending high start slots clock) = pending high start slots (clock+1) := by
   cases slots with
   | nil => exact step_empty _ (by cases high <;> decide)
@@ -338,7 +362,7 @@ private theorem pending_step (high : Bool) (start : Seam) (slots : List Slot) (c
       obtain ⟨s,mem,rfl⟩ := List.mem_map.mp used
       have order := (List.pairwise_cons.mp (ordered start (head::tail))).1 s mem
       apply compatible high ⟨start,head⟩ s clock order a b _ here near
-      rw [Station.before high ⟨start,head⟩ clock early]
+      rw [Station.before_event high ⟨start,head⟩ clock early]
       exact Bool.or_eq_true_iff.mpr (Or.inr liveA)
     change step (rule high) (configOr (rx.atClock clock) (trace high next tail clock)) = _
     rw [step_configOr_oppositeCorners (supported high) apart,receiver_step]
@@ -348,12 +372,50 @@ private theorem pending_step (high : Bool) (start : Seam) (slots : List Slot) (c
     rfl
 
 private theorem pending_evolve (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (time : Nat)
-    (early : clock+time ≤ start.clock) :
+    (early : clock+time ≤ pendingLimit start slots) :
     evolve (rule high) time (pending high start slots clock) = pending high start slots (clock+time) := by
   induction time with
   | zero => simp [evolve]
   | succ tick ih =>
     rw [evolve,ih (by omega),pending_step high start slots (clock+tick) (by omega),Int.natCast_succ,Int.add_assoc]
+
+/-- The launches can run independently of the first eater up to the
+    starting seam. The later eaters remain in the pending configuration. -/
+theorem evolve_pending_before (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (time : Nat)
+    (early : clock+time ≤ start.clock) :
+    evolve (rule high) time (pending high start slots clock) = pending high start slots (clock+time) :=
+  pending_evolve high start slots clock time (Int.le_trans early (pending_room start slots))
+
+theorem stops_bounds (start : Seam) (slots : List Slot) (p : Point) (live : stops start slots p = true) :
+    longitudinal start.anchor-28 ≤ longitudinal p ∧ transverse p ≤ transverse start.anchor-7 := by
+  obtain ⟨cfg,used,here⟩ := overlay_live.mp live
+  obtain ⟨station,member,rfl⟩ := List.mem_map.mp used
+  have before := fromStart start slots station member
+  have bounds := stopAt_bounds station.seam p here
+  omega
+
+/-- Before the seam, every pending cell belongs to an eastern launch or
+    to an eater at least one lane past the first. -/
+theorem pending_before_bounds (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (early : clock ≤ start.clock)
+    (p : Point) (live : pending high start slots clock p = true) :
+    start.anchor.1+19+(start.clock-clock)/4 ≤ p.1 ∨ transverse p ≤ transverse start.anchor-13 := by
+  cases slots with
+  | nil => cases live
+  | cons head tail =>
+    let next := (start.wait head.gap).next
+    have advance := advance start head.gap
+    change _ ∧ transverse next.anchor = _ ∧ _ ∧ next.clock = _ at advance
+    have before : clock ≤ next.clock := by omega
+    change configOr ((Receiver.mk (start.wait head.gap) head.present).atClock clock) (trace high next tail clock) p = true at live
+    rw [trace_before high next tail clock before] at live
+    rcases Bool.or_eq_true_iff.mp live with receiver | remaining
+    · have active : controls (schedule start (head::tail)) clock p = true := Bool.or_eq_true_iff.mpr (Or.inl receiver)
+      exact Or.inl (launchers_east start (head::tail) clock p active)
+    · rcases Bool.or_eq_true_iff.mp remaining with static | receiver
+      · have lane := (stops_bounds next tail p static).2
+        exact Or.inr (by omega)
+      · have active : controls (schedule start (head::tail)) clock p = true := Bool.or_eq_true_iff.mpr (Or.inr receiver)
+        exact Or.inl (launchers_east start (head::tail) clock p active)
 
 private theorem receiver_key (start : Seam) (gap : Nat) : (start.wait gap).key = start.key+8*(gap : Int) := by
   have anchor : (start.wait gap).anchor = (start.anchor.1+gap,start.anchor.2+gap) := rfl
@@ -373,8 +435,17 @@ private theorem initial_trace (high : Bool) (start : Seam) (slots : List Slot) (
   rw [trace_before high start slots start.clock (Int.le_refl _)]
   rfl
 
-private def clusterAt (start : Seam) (tail : List Slot) : Config :=
-  shift start.anchor (finitePattern (contactCluster (!tail.isEmpty)))
+private theorem wait_geometry (start : Seam) (gap : Nat) :
+    longitudinal (start.wait gap).anchor = longitudinal start.anchor+2*(gap : Int) ∧
+      transverse (start.wait gap).anchor = transverse start.anchor ∧
+      (start.wait gap).clock = start.clock+4*(gap : Int) := by
+  have p : (start.wait gap).anchor = (start.anchor.1+gap,start.anchor.2+gap) := rfl
+  have c : (start.wait gap).clock = start.clock+4*(gap : Int) := rfl
+  simp only [p,c,longitudinal,transverse,Prod.fst,Prod.snd,and_true]
+  omega
+
+private def clusterAt (own : Bool) (start : Seam) (tail : List Slot) : Config :=
+  shift start.anchor (finitePattern (contactProgram own (!tail.isEmpty)))
 
 private theorem next_sub (start : Seam) (p : Point) : sub (sub p start.anchor) (15,21) = sub p start.next.anchor := by
   have a : start.next.anchor = add start.anchor (15,21) := rfl
@@ -383,12 +454,12 @@ private theorem next_sub (start : Seam) (p : Point) : sub (sub p start.anchor) (
 
 private theorem sub_zero (p : Point) : sub p (0,0) = p := by apply Prod.ext <;> simp [sub]
 
-private theorem cluster_seed_at (start : Seam) (tail : List Slot) :
-    clusterAt start tail = configOr (stopAt start) (configOr (firstStop start.next tail)
-      (configOr (signal start.anchor) (orbit true start.anchor 0))) := by
+private theorem cluster_seed_at (own : Bool) (start : Seam) (tail : List Slot) :
+    clusterAt own start tail = configOr (if own then stopAt start else emptyConfig)
+      (configOr (firstStop start.next tail) (configOr (signal start.anchor) (orbit true start.anchor 0))) := by
   unfold clusterAt
-  rw [contact_seed]
-  cases tail <;> funext p <;>
+  rw [contact_seed_program]
+  cases own <;> cases tail <;> funext p <;>
     simp [shift,configOr,stopAt,firstStop,signal,orbit_zero,emptyConfig,next_sub,sub_zero]
 
 private theorem pending_clear (high : Bool) (start : Seam) (tail : List Slot) (tick : Nat) (early : tick ≤ 71)
@@ -430,42 +501,6 @@ private theorem pending_clear (high : Bool) (start : Seam) (tail : List Slot) (t
           omega
         exact Or.inl (highKey s.seam s.slot.gap laterKey s.slot.present flying)
 
-private theorem cluster_evolve (high : Bool) (start : Seam) (tail : List Slot) (time : Nat) (early : time ≤ 71) :
-    evolve (rule high) time (initial start (⟨0,true⟩::tail) true) =
-      configOr (evolve (rule high) time (clusterAt start tail))
-        (pending high start.next tail (start.clock+time)) := by
-  have shape : initial start (⟨0,true⟩::tail) true =
-      configOr (clusterAt start tail) (pending high start.next tail start.clock) := by
-    rw [initial_trace high]
-    change configOr (signal start.anchor) (configOr ((Station.mk start ⟨0,true⟩).atClock high start.clock)
-      (trace high (start.wait 0).next tail start.clock)) = _
-    rw [Station.before high ⟨start,⟨0,true⟩⟩ start.clock (Int.le_refl _)]
-    change configOr _ (configOr (configOr (stopAt start)
-      (if true then orbit true (start.wait 0).anchor (start.clock-(start.wait 0).clock) else emptyConfig)) _) = _
-    rw [wait_zero,Int.sub_self,trace_first_stop high start.next tail start.clock (by have h := advance_zero start; omega),
-      cluster_seed_at]
-    funext p
-    simp [configOr,Bool.or_assoc,Bool.or_comm,Bool.or_left_comm]
-  have waitLimit := (advance_zero start).2.2.2
-  rw [shape,evolve_configOr_until_oppositeCorners (supported high) _ _ time (fun tick inside a b A B near => by
-    rw [pending_evolve high start.next tail start.clock tick (by omega)] at B
-    have range := pending_clear high start tail tick (by omega) b B
-    rw [clusterAt,evolve_shift] at A
-    have localBounds := contact_bounds high (!tail.isEmpty) tick (by omega) (sub a start.anchor) A
-    simp only [longitudinal,transverse,sub,Prod.fst,Prod.snd] at localBounds range
-    omega),pending_evolve high start.next tail start.clock time (by omega)]
-
-/-- One zero-wait contact consumes its chosen receiver and hands the
-    forward carrier to the next seam, leaving its own eater intact. -/
-theorem pass_zero_wait (high : Bool) (start : Seam) (tail : List Slot) :
-    evolve (rule high) 71 (initial start (⟨0,true⟩::tail) true) =
-      configOr (stopAt start) (initial start.next tail true) := by
-  have clock : start.clock+(71 : Nat) = start.next.clock := (advance_zero start).2.2.2.symm
-  rw [cluster_evolve high start tail 71 (by decide),clock,clusterAt,evolve_shift,contact_exit,initial_trace high,
-    trace_first_stop high start.next tail start.next.clock (Int.le_refl _)]
-  cases tail <;> funext p <;>
-    simp [configOr,shift,stopAt,firstStop,signal,next_sub,emptyConfig,Bool.or_assoc,Bool.or_comm,Bool.or_left_comm]
-
 theorem trace_bounds (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (p : Point)
     (live : trace high start slots clock p = true) :
     longitudinal start.anchor-28 ≤ longitudinal p ∧ transverse p ≤ transverse start.anchor-6 := by
@@ -487,24 +522,200 @@ private theorem stop_signal_evolve (high : Bool) (start : Seam) (time : Nat) :
   rw [orbit_shift,orbit_shift,sum,orbit_zero] at left
   exact left
 
+private theorem approach_evolve (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot)
+    (time : Nat) (early : time ≤ 4*gap) :
+    evolve (rule high) time (initial start (⟨gap,true⟩::tail) true) =
+      configOr (configOr (stopAt start) (orbit false start.anchor time))
+        (pending high start (⟨gap,true⟩::tail) (start.clock+time)) := by
+  let slots : List Slot := ⟨gap,true⟩::tail
+  let cut := start.wait gap
+  let next := cut.next
+  let rx : Receiver := ⟨cut,true⟩
+  have shape : initial start slots true =
+      configOr (configOr (stopAt start) (signal start.anchor)) (pending high start slots start.clock) := by
+    rw [initial_trace high,trace_first_stop high start slots start.clock (Int.le_refl _)]
+    change configOr (signal start.anchor) (configOr (stopAt start) _) = _
+    funext p
+    simp [configOr,Bool.or_assoc,Bool.or_comm,Bool.or_left_comm]
+  have limit : pendingLimit start slots = start.clock+8*(gap : Int) := rfl
+  have advanceEdge := advance start gap
+  change longitudinal next.anchor = _ ∧ transverse next.anchor = _ ∧ _ at advanceEdge
+  have past (tick : Nat) (before : tick < time) :
+      StencilSeparate (evolve (rule high) tick (configOr (stopAt start) (signal start.anchor)))
+        (evolve (rule high) tick (pending high start slots start.clock)) := by
+    intro a b liveA liveB near
+    rw [stop_signal_evolve] at liveA
+    rw [pending_evolve high start slots start.clock tick (by rw [limit]; omega)] at liveB
+    change configOr (rx.atClock (start.clock+tick)) (trace high next tail (start.clock+tick)) b = true at liveB
+    rcases Bool.or_eq_true_iff.mp liveB with receiver | later
+    · have launch := (receiver_bounds rx (start.clock+tick) b receiver).1
+      change cut.key+93 ≤ 2*longitudinal b+(start.clock+↑tick) at launch
+      rw [show cut.key = start.key+8*(gap : Int) from receiver_key start gap] at launch
+      rcases Bool.or_eq_true_iff.mp liveA with static | forward
+      · have maxA := (stopAt_bounds start a static).2.2.2
+        unfold Seam.key at launch
+        unfold longitudinal at maxA launch
+        omega
+      · have maxA := (orbit_geometry false start.anchor tick a forward).2.2.2
+        unfold Seam.key at launch
+        unfold longitudinal at maxA launch
+        omega
+    · have remaining := trace_bounds high next tail (start.clock+tick) b later
+      rcases Bool.or_eq_true_iff.mp liveA with static | forward
+      · have maxA := (stopAt_bounds start a static).2.2.2
+        unfold longitudinal at maxA remaining advanceEdge
+        omega
+      · have laneA := (orbit_geometry false start.anchor tick a forward).1
+        unfold transverse at laneA remaining advanceEdge
+        omega
+  rw [shape,evolve_configOr_until (by cases high <;> decide) _ _ time past,
+    stop_signal_evolve,pending_evolve high start slots start.clock time (by rw [limit]; omega)]
+
+private def contactBody (start : Seam) (gap : Nat) (tail : List Slot) : Config :=
+  if gap = 0 then clusterAt true (start.wait gap) tail
+  else configOr (stopAt start) (clusterAt false (start.wait gap) tail)
+
+private theorem body_seed (start : Seam) (gap : Nat) (tail : List Slot) :
+    let cut := start.wait gap
+    contactBody start gap tail = configOr (stopAt start) (configOr (firstStop cut.next tail)
+      (configOr (signal cut.anchor) (orbit true cut.anchor 0))) := by
+  dsimp only
+  by_cases zero : gap = 0
+  · subst gap
+    simp only [contactBody,if_pos rfl,wait_zero,cluster_seed_at,if_true]
+  · simp only [contactBody,if_neg zero,cluster_seed_at,Bool.false_eq_true,if_false]
+    rfl
+
+private theorem stopAt_still (high : Bool) (start : Seam) (time : Nat) :
+    evolve (rule high) time (stopAt start) = stopAt start := by
+  simp only [stopAt,evolve_shift,stable]
+
+private theorem shifted_bounds (high own : Bool) (cut : Seam) (tail : List Slot)
+    (time : Nat) (early : time ≤ 71) (p : Point)
+    (live : evolve (rule high) time (clusterAt own cut tail) p = true) :
+    longitudinal cut.anchor+(if own then (-28 : Int) else -19) ≤ longitudinal p ∧
+      longitudinal p ≤ longitudinal cut.anchor+50 ∧ transverse cut.anchor-15 ≤ transverse p := by
+  rw [clusterAt,evolve_shift] at live
+  have range := contact_bounds_program high own (!tail.isEmpty) time early (sub p cut.anchor) live
+  simp only [longitudinal,transverse,sub,Prod.fst,Prod.snd] at range ⊢
+  omega
+
+private theorem body_positive (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot)
+    (positive : gap ≠ 0) (time : Nat) (early : time ≤ 71) :
+    evolve (rule high) time (contactBody start gap tail) =
+      configOr (stopAt start) (evolve (rule high) time (clusterAt false (start.wait gap) tail)) := by
+  have apart (tick : Nat) (before : tick < time) :
+      StencilSeparate (evolve (rule high) tick (stopAt start))
+        (evolve (rule high) tick (clusterAt false (start.wait gap) tail)) := by
+    intro a b liveA liveB near
+    rw [stopAt_still] at liveA
+    have left := (stopAt_bounds start a liveA).2.2.2
+    have right := (shifted_bounds high false (start.wait gap) tail tick (by omega) b liveB).1
+    have advance := (wait_geometry start gap).1
+    unfold longitudinal at left right advance
+    simp only [Bool.false_eq_true,if_false] at right
+    omega
+  rw [contactBody,if_neg positive,evolve_configOr_until (by cases high <;> decide) _ _ time apart,stopAt_still]
+
+private theorem body_bounds (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot)
+    (time : Nat) (early : time ≤ 71) (p : Point)
+    (live : evolve (rule high) time (contactBody start gap tail) p = true) :
+    longitudinal start.anchor-28 ≤ longitudinal p ∧
+      longitudinal p ≤ longitudinal (start.wait gap).anchor+50 ∧ transverse (start.wait gap).anchor-15 ≤ transverse p := by
+  have waits := wait_geometry start gap
+  by_cases zero : gap = 0
+  · rw [contactBody,if_pos zero] at live
+    have bounds := shifted_bounds high true (start.wait gap) tail time early p live
+    simp only [if_true] at bounds
+    omega
+  · rw [body_positive high start gap tail zero time early] at live
+    rcases Bool.or_eq_true_iff.mp live with static | contact
+    · have bounds := stopAt_bounds start p static
+      omega
+    · have bounds := shifted_bounds high false (start.wait gap) tail time early p contact
+      simp only [Bool.false_eq_true,if_false] at bounds
+      omega
+
+private theorem contact_evolve (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot)
+    (time : Nat) (early : time ≤ 71) :
+    let cut := start.wait gap
+    evolve (rule high) (4*gap+time) (initial start (⟨gap,true⟩::tail) true) =
+      configOr (evolve (rule high) time (contactBody start gap tail))
+        (pending high cut.next tail (cut.clock+time)) := by
+  let cut := start.wait gap
+  have waitClock : start.clock+↑(4*gap : Nat) = cut.clock := by
+    have clocks := (wait_geometry start gap).2.2
+    change cut.clock = _ at clocks
+    omega
+  have nextClock : cut.next.clock = cut.clock+71 := (advance_zero cut).2.2.2
+  have pendingRoom := pending_room cut.next tail
+  have combine : evolve (rule high) (4*gap) (initial start (⟨gap,true⟩::tail) true) =
+      configOr (contactBody start gap tail) (pending high cut.next tail cut.clock) := by
+    rw [approach_evolve high start gap tail (4*gap) (Nat.le_refl _),waitClock]
+    rw [show ((4*gap : Nat) : Int) = 4*(gap : Int) by omega,orbit_cycles]
+    change configOr (configOr (stopAt start) (signal cut.anchor))
+      (configOr ((Receiver.mk cut true).atClock cut.clock) (trace high cut.next tail cut.clock)) = _
+    rw [trace_first_stop high cut.next tail cut.clock (by omega),body_seed]
+    funext p
+    simp [Receiver.atClock,configOr,Int.sub_self,Bool.or_assoc,Bool.or_comm,Bool.or_left_comm,cut]
+  dsimp only
+  rw [evolve_add,combine,evolve_configOr_until_oppositeCorners (supported high) _ _ time (fun tick inside a b liveA liveB near => by
+    rw [pending_evolve high cut.next tail cut.clock tick (by omega)] at liveB
+    have range := pending_clear high cut tail tick (by omega) b liveB
+    have localBounds := body_bounds high start gap tail tick (by omega) a liveA
+    change _ ∧ longitudinal a ≤ longitudinal cut.anchor+50 ∧ transverse cut.anchor-15 ≤ transverse a at localBounds
+    unfold longitudinal transverse at range localBounds
+    omega),pending_evolve high cut.next tail cut.clock time (by omega)]
+
+private theorem body_exit (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot) :
+    let cut := start.wait gap
+    evolve (rule high) 71 (contactBody start gap tail) =
+      configOr (stopAt start) (configOr (firstStop cut.next tail) (signal cut.next.anchor)) := by
+  dsimp only
+  by_cases zero : gap = 0
+  · subst gap
+    rw [contactBody,if_pos rfl,wait_zero,clusterAt,evolve_shift,contact_exit_program]
+    cases tail <;> funext p <;>
+      simp [configOr,shift,stopAt,firstStop,signal,next_sub,emptyConfig]
+  · rw [body_positive high start gap tail zero 71 (by decide),clusterAt,evolve_shift,contact_exit_program]
+    cases tail <;> funext p <;>
+      simp [configOr,shift,stopAt,firstStop,signal,next_sub,emptyConfig]
+
+/-- One enabled contact hands off the usual carrier and keeps the eater
+    at the seam before the wait, for every nonnegative wait. -/
+theorem pass_slot (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot) :
+    evolve (rule high) (4*gap+71) (initial start (⟨gap,true⟩::tail) true) =
+      configOr (stopAt start) (initial (start.wait gap).next tail true) := by
+  let cut := start.wait gap
+  have clock : cut.clock+(71 : Nat) = cut.next.clock := (advance_zero cut).2.2.2.symm
+  rw [contact_evolve high start gap tail 71 (by decide),body_exit,clock,initial_trace high,
+    trace_first_stop high cut.next tail cut.next.clock (Int.le_refl _)]
+  funext p
+  simp [configOr,cut,Bool.or_assoc,Bool.or_comm,Bool.or_left_comm]
+
+theorem pass_zero_wait (high : Bool) (start : Seam) (tail : List Slot) :
+    evolve (rule high) 71 (initial start (⟨0,true⟩::tail) true) =
+      configOr (stopAt start) (initial start.next tail true) := by
+  simpa [wait_zero] using pass_slot high start 0 tail
+
 /-- With no receiver in the first slot, its forward carrier keeps the old
     lane while every remaining receiver follows the independent return trace. -/
-theorem skip_zero_wait (high : Bool) (start : Seam) (tail : List Slot) (time : Nat) :
-    evolve (rule high) time (initial start (⟨0,false⟩::tail) true) =
-      configOr (configOr (stopAt start) (orbit false start.anchor time)) (trace high start.next tail (start.clock+time)) := by
-  have shape : initial start (⟨0,false⟩::tail) true =
-      configOr (configOr (stopAt start) (signal start.anchor)) (trace high start.next tail start.clock) := by
+theorem skip_slot (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot) (time : Nat) :
+    evolve (rule high) time (initial start (⟨gap,false⟩::tail) true) =
+      configOr (configOr (stopAt start) (orbit false start.anchor time)) (trace high (start.wait gap).next tail (start.clock+time)) := by
+  have shape : initial start (⟨gap,false⟩::tail) true =
+      configOr (configOr (stopAt start) (signal start.anchor)) (trace high (start.wait gap).next tail start.clock) := by
     rw [initial_trace high]
     change configOr (signal start.anchor) (configOr (stopAt start)
-      (trace high (start.wait 0).next tail start.clock)) = _
-    rw [wait_zero]
+      (trace high (start.wait gap).next tail start.clock)) = _
     funext p
     simp [configOr,Bool.or_assoc,Bool.or_comm,Bool.or_left_comm]
   rw [shape,evolve_configOr_until (by cases high <;> decide) _ _ time (fun tick _ a b liveA liveB near => by
     rw [stop_signal_evolve] at liveA
     rw [evolve_exact] at liveB
-    have ⟨lo,hi⟩ := trace_bounds high start.next tail (start.clock+tick) b liveB
-    have advance := advance_zero start
+    have ⟨lo,hi⟩ := trace_bounds high (start.wait gap).next tail (start.clock+tick) b liveB
+    have advance := advance start gap
+    dsimp only at advance
     rcases Bool.or_eq_true_iff.mp liveA with rest | forward
     · have h := (stopAt_bounds start a rest).2.2.2
       unfold longitudinal at lo h advance
@@ -512,6 +723,11 @@ theorem skip_zero_wait (high : Bool) (start : Seam) (tail : List Slot) (time : N
     · have h := (orbit_geometry false start.anchor tick a forward).1
       unfold transverse at h hi advance
       omega),stop_signal_evolve,evolve_exact]
+
+theorem skip_zero_wait (high : Bool) (start : Seam) (tail : List Slot) (time : Nat) :
+    evolve (rule high) time (initial start (⟨0,false⟩::tail) true) =
+      configOr (configOr (stopAt start) (orbit false start.anchor time)) (trace high start.next tail (start.clock+time)) := by
+  simpa [wait_zero] using skip_slot high start 0 tail time
 
 def zeroSlots (bits : List Bool) : List Slot := bits.map (fun bit => ⟨0,bit⟩)
 
@@ -534,8 +750,8 @@ private theorem orbit_lower (start : Seam) (time : Nat) (p : Point) (live : orbi
   have bound := (orbit_geometry false start.anchor time p live).2.2.1
   omega
 
-private theorem previous_stop (high : Bool) (start : Seam) (suffix : Config) (time : Nat)
-    (bound : ∀ t < time, ∀ p, evolve (rule high) t suffix p = true → longitudinal start.next.anchor-28 ≤ longitudinal p) :
+private theorem previous_stop (high : Bool) (start : Seam) (gap : Nat) (suffix : Config) (time : Nat)
+    (bound : ∀ t < time, ∀ p, evolve (rule high) t suffix p = true → longitudinal (start.wait gap).next.anchor-28 ≤ longitudinal p) :
     evolve (rule high) time (configOr (stopAt start) suffix) = configOr (stopAt start) (evolve (rule high) time suffix) := by
   have still (t : Nat) : evolve (rule high) t (stopAt start) = stopAt start := by
     simp only [stopAt,evolve_shift,stable]
@@ -543,59 +759,77 @@ private theorem previous_stop (high : Bool) (start : Seam) (suffix : Config) (ti
     rw [still] at A
     have nearStop := (stopAt_bounds start a A).2.2.2
     have live := bound t early b B
-    have gap := (advance_zero start).1
-    unfold longitudinal at nearStop live gap
+    have distance := (advance start gap).1
+    unfold longitudinal at nearStop live distance
     omega),still]
 
-/-- The stopped protocol, including an optional forward signal, never
-    carries activity behind this fixed diagonal of its first seam. -/
-theorem zeroWait_lower (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (time : Nat) (p : Point)
-    (live : evolve (rule high) time (initial start (zeroSlots bits) payload) p = true) :
+/-- Every live cell of the stopped protocol stays ahead of a fixed
+    diagonal of its first seam, for any wait and input assignment. -/
+theorem lower (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) (time : Nat) (p : Point)
+    (live : evolve (rule high) time (initial start slots payload) p = true) :
     longitudinal start.anchor-28 ≤ longitudinal p := by
-  induction bits generalizing start payload time p with
+  induction slots generalizing start payload time p with
   | nil =>
     cases payload
     · rw [no_payload] at live
       cases live
-    · change evolve (rule high) time (initial start [] true) p = true at live
-      rw [no_slots] at live
+    · rw [no_slots] at live
       exact orbit_lower start time p live
-  | cons head bits ih =>
+  | cons head rest ih =>
     cases payload
     · rw [no_payload] at live
       exact (trace_bounds high start _ _ p live).1
-    · cases head
-      · change evolve (rule high) time (initial start (⟨0,false⟩::zeroSlots bits) true) p = true at live
-        rw [skip_zero_wait] at live
+    · rcases head with ⟨gap,bit⟩
+      let cut := start.wait gap
+      let next := cut.next
+      have progress := advance start gap
+      change longitudinal next.anchor = _ ∧ _ ∧ _ at progress
+      cases bit
+      · rw [skip_slot] at live
         rcases Bool.or_eq_true_iff.mp live with old | more
         · rcases Bool.or_eq_true_iff.mp old with stop | forward
           · exact (stopAt_bounds start p stop).2.2.1
           · exact orbit_lower start time p forward
-        · have y := (trace_bounds high start.next (zeroSlots bits) (start.clock+time) p more).1
-          have x := (advance_zero start).1
+        · have y := (trace_bounds high next rest (start.clock+time) p more).1
           omega
-      · change evolve (rule high) time (initial start (⟨0,true⟩::zeroSlots bits) true) p = true at live
-        have next := advance_zero start
-        by_cases early : time ≤ 71
-        · rw [cluster_evolve high start (zeroSlots bits) time early] at live
-          rcases Bool.or_eq_true_iff.mp live with active | remains
-          · rw [clusterAt,evolve_shift] at active
-            have bound := (contact_bounds high (!(zeroSlots bits).isEmpty) time early (sub p start.anchor) active).1
-            simp only [longitudinal,sub,Prod.fst,Prod.snd] at bound ⊢
-            omega
-          · have inside : trace high start.next (zeroSlots bits) (start.clock+time) p = true := by
-              rw [trace_first_stop high start.next (zeroSlots bits) (start.clock+time) (by omega)]
-              exact Bool.or_eq_true_iff.mpr (Or.inr remains)
-            have lower := (trace_bounds high start.next (zeroSlots bits) _ p inside).1
-            omega
-        · let later := time-71
-          have elapsed : time = 71+later := by dsimp [later]; omega
-          rw [elapsed,evolve_add,pass_zero_wait,previous_stop high start _ later (fun n _ q alive =>
-            ih start.next true n q alive)] at live
-          rcases Bool.or_eq_true_iff.mp live with stop | nextLive
-          · exact (stopAt_bounds start p stop).2.2.1
-          · have lower := ih start.next true later p nextLive
-            omega
+      · by_cases approach : time ≤ 4*gap
+        · rw [approach_evolve high start gap rest time approach] at live
+          rcases Bool.or_eq_true_iff.mp live with leading | remaining
+          · rcases Bool.or_eq_true_iff.mp leading with static | carrier
+            · exact (stopAt_bounds start p static).2.2.1
+            · exact orbit_lower start time p carrier
+          · let all := (⟨gap,true⟩::rest : List Slot)
+            have limit : pendingLimit start all = start.clock+8*(gap : Int) := rfl
+            have inside : trace high start all (start.clock+time) p = true := by
+              rw [trace_first_stop_until high start all (start.clock+time) (by rw [limit]; omega)]
+              exact Bool.or_eq_true_iff.mpr (Or.inr remaining)
+            exact (trace_bounds high start all _ p inside).1
+        · by_cases contact : time ≤ 4*gap+71
+          · let frame := time-4*gap
+            have elapsed : time = 4*gap+frame := by dsimp [frame]; omega
+            have inside : frame ≤ 71 := by dsimp [frame]; omega
+            rw [elapsed,contact_evolve high start gap rest frame inside] at live
+            rcases Bool.or_eq_true_iff.mp live with active | remains
+            · exact (body_bounds high start gap rest frame inside p active).1
+            · have clock := (advance_zero cut).2.2.2
+              have remaining : trace high next rest (cut.clock+frame) p = true := by
+                rw [trace_first_stop high next rest (cut.clock+frame) (by dsimp [next]; omega)]
+                exact Bool.or_eq_true_iff.mpr (Or.inr remains)
+              have lo := (trace_bounds high next rest _ p remaining).1
+              omega
+          · let later := time-(4*gap+71)
+            have elapsed : time = (4*gap+71)+later := by dsimp [later]; omega
+            rw [elapsed,evolve_add,pass_slot,previous_stop high start gap _ later (fun n _ q alive =>
+              ih next true n q alive)] at live
+            rcases Bool.or_eq_true_iff.mp live with stop | nextLive
+            · exact (stopAt_bounds start p stop).2.2.1
+            · have lo := ih next true later p nextLive
+              omega
+
+theorem zeroWait_lower (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (time : Nat) (p : Point)
+    (live : evolve (rule high) time (initial start (zeroSlots bits) payload) p = true) :
+    longitudinal start.anchor-28 ≤ longitudinal p :=
+  lower high start (zeroSlots bits) payload time p live
 
 private theorem output_false (high : Bool) (start : Seam) (slots : List Slot) (later : Nat) :
     agreeWithin 1 (probe (finish start slots) later)
@@ -603,38 +837,36 @@ private theorem output_false (high : Bool) (start : Seam) (slots : List Slot) (l
   rw [no_payload,show start.clock+↑(duration slots+later) = (finish start slots).clock+later by rw [finish_clock]; omega]
   exact empty_port high start slots later
 
-/-- The single-plane stopped relay computes arbitrary-length conjunction
-    with zero waits and all input bits free. The port is exact in every phase. -/
-theorem zeroWait_output (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (later : Nat) :
-    let slots := zeroSlots bits
+/-- The single-plane stopped relay computes conjunction with arbitrary
+    waits and independent choices for the carrier and each receiver. -/
+theorem output (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) (later : Nat) :
     agreeWithin 1 (probe (finish start slots) later)
       (evolve (rule high) (duration slots+later) (initial start slots payload))
-      (fun p => (payload && bits.all id) && orbit false (finish start slots).anchor later p) := by
-  dsimp only
-  induction bits generalizing start payload with
+      (fun p => (payload && slots.all Slot.present) && orbit false (finish start slots).anchor later p) := by
+  induction slots generalizing start payload with
   | nil =>
     cases payload
     · exact output_false high start [] later
-    · simp only [zeroSlots,List.map_nil,finish,duration,Nat.zero_add]
+    · simp only [finish,duration,Nat.zero_add]
       rw [no_slots]
       intro p _
-      simp
-  | cons head bits ih =>
+      rfl
+  | cons head rest ih =>
     cases payload
-    · exact output_false high start (zeroSlots (head::bits)) later
-    · let rest := zeroSlots bits
-      let slots := zeroSlots (head::bits)
-      let tip := finish start.next rest
-      have cut : finish start slots = tip := by simp [slots,zeroSlots,finish,wait_zero,tip,rest]
-      have elapsed : duration slots+later = 71+(duration rest+later) := by
-        change 71+duration rest+later = _
+    · exact output_false high start (head::rest) later
+    · rcases head with ⟨gap,bit⟩
+      let next := (start.wait gap).next
+      let tip := finish next rest
+      let slots := (⟨gap,bit⟩::rest : List Slot)
+      have elapsed : duration slots+later = (4*gap+71)+(duration rest+later) := by
+        change (4*gap+71)+duration rest+later = _
         omega
       intro p near
-      change within 1 (probe (finish start slots) later) p at near
-      rw [cut] at near
-      have lower := (probe_geometry start.next rest later p near).1
-      have moved := finish_longitudinal start.next rest
-      have first := advance_zero start
+      change within 1 (probe tip later) p at near
+      have lower := (probe_geometry next rest later p near).1
+      have moved := finish_longitudinal next rest
+      have first := advance start gap
+      change longitudinal next.anchor = _ ∧ transverse next.anchor = _ ∧ _ ∧ next.clock = _ at first
       have gone : stopAt start p = false := by
         apply Bool.eq_false_iff.mpr
         intro live
@@ -642,26 +874,37 @@ theorem zeroWait_output (high : Bool) (start : Seam) (bits : List Bool) (payload
         change longitudinal tip.anchor+2*↑(later/4)-19 ≤ longitudinal p at lower
         change 2*longitudinal tip.anchor = _ at moved
         omega
-      cases head
-      · change evolve (rule high) (duration slots+later) (initial start (⟨0,false⟩::rest) true) p = _
-        rw [skip_zero_wait]
+      cases bit
+      · change evolve (rule high) (duration slots+later) (initial start (⟨gap,false⟩::rest) true) p = _
+        rw [skip_slot]
         have clock : start.clock+↑(duration slots+later) = tip.clock+later := by
-          rw [elapsed,show tip.clock = start.next.clock+duration rest from finish_clock _ _]
+          rw [elapsed,show tip.clock = next.clock+duration rest from finish_clock _ _]
           omega
-        have noRest := empty_port high start.next rest later p near
-        change trace high start.next rest (tip.clock+later) p = false at noRest
+        have noRest := empty_port high next rest later p near
+        change trace high next rest (tip.clock+later) p = false at noRest
         have away : orbit false start.anchor (↑(duration slots+later) : Int) p = false := by
           apply Bool.eq_false_iff.mpr
           intro live
           have band := (orbit_geometry false start.anchor (duration slots+later : Nat) p live).1
-          have far := (probe_geometry start.next rest later p near).2
+          have far := (probe_geometry next rest later p near).2
           omega
         simp only [configOr,gone,away,clock,noRest,Bool.false_or,List.all_cons,id,Bool.true_and,Bool.false_and]
-      · change evolve (rule high) (duration slots+later) (initial start (⟨0,true⟩::rest) true) p = _
-        rw [elapsed,evolve_add,pass_zero_wait,previous_stop high start _ _ (fun n _ q live =>
-          zeroWait_lower high start.next bits true n q live)]
-        have value := ih start.next true p near
-        simpa [configOr,gone,zeroSlots,finish,wait_zero,rest,tip] using value
+        exact noRest
+      · change evolve (rule high) (duration slots+later) (initial start (⟨gap,true⟩::rest) true) p =
+          ((true && (⟨gap,true⟩::rest : List Slot).all Slot.present) && orbit false tip.anchor later p)
+        rw [elapsed,evolve_add,pass_slot,previous_stop high start gap _ _ (fun n _ q live =>
+          StoppedRelayNetwork.lower high next rest true n q live)]
+        have value := ih next true p near
+        simpa only [configOr,gone,Bool.false_or,List.all_cons,Slot.present,Bool.true_and] using value
+
+theorem zeroWait_output (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (later : Nat) :
+    let slots := zeroSlots bits
+    agreeWithin 1 (probe (finish start slots) later)
+      (evolve (rule high) (duration slots+later) (initial start slots payload))
+      (fun p => (payload && bits.all id) && orbit false (finish start slots).anchor later p) := by
+  have all : (zeroSlots bits).all Slot.present = bits.all id := by
+    simp [zeroSlots,List.all_map,Function.comp_def] <;> rfl
+  simpa only [all] using output high start (zeroSlots bits) payload later
 
 private def laneRead (high : Bool) (clock : Int) (p : Point) : List Station → Bool
   | [] => false
@@ -717,44 +960,74 @@ private theorem pendingAt_exact (high : Bool) (start : Seam) (slots : List Slot)
     pendingAt high start slots clock = pending high start slots clock := by
   cases slots <;> simp [pendingAt,pending,traceAt_exact]
 
-/-- Whole-plane point evaluator for the zero-wait protocol. It scans a
-    finite list of slots, replaying at most one bounded contact or absorption. -/
-def query (high : Bool) : Seam → List Bool → Bool → Nat → Config
-  | start, [], payload, tick => if payload then orbit false start.anchor tick else emptyConfig
-  | start, bit::tail, false, tick => traceAt high start (zeroSlots (bit::tail)) (start.clock+tick)
-  | start, false::tail, true, tick => configOr (configOr (stopAt start) (orbit false start.anchor tick))
-    (traceAt high start.next (zeroSlots tail) (start.clock+tick))
-  | start, true::tail, true, tick =>
-    if tick ≤ 71 then configOr (shift start.anchor (contactFrame high (!tail.isEmpty) tick))
-      (pendingAt high start.next (zeroSlots tail) (start.clock+tick))
-    else configOr (stopAt start) (query high start.next tail true (tick-71))
+private def bodyAt (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot) (time : Nat) : Config :=
+  if gap = 0 then shift (start.wait gap).anchor (contactProgramFrame high true (!tail.isEmpty) time)
+  else configOr (stopAt start) (shift (start.wait gap).anchor (contactProgramFrame high false (!tail.isEmpty) time))
 
-theorem query_exact (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (time : Nat) :
-    evolve (rule high) time (initial start (zeroSlots bits) payload) = query high start bits payload time := by
-  induction bits generalizing start payload time with
+private theorem bodyAt_exact (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot) (time : Nat)
+    (inside : time ≤ 71) :
+    evolve (rule high) time (contactBody start gap tail) = bodyAt high start gap tail time := by
+  by_cases zero : gap = 0
+  · rw [bodyAt,if_pos zero,contactBody,if_pos zero,clusterAt,evolve_shift,
+      contactProgramFrame_exact high true _ time inside]
+  · rw [bodyAt,if_neg zero,body_positive high start gap tail zero time inside,clusterAt,evolve_shift,
+      contactProgramFrame_exact high false _ time inside]
+
+/-- Whole-plane point evaluator. Waiting is evaluated by periodic flight
+    and there is at most one bounded contact or absorption to replay. -/
+def querySlots (high : Bool) : Seam → List Slot → Bool → Nat → Config
+  | start, [], payload, tick => if payload then orbit false start.anchor tick else emptyConfig
+  | start, head::tail, false, tick => traceAt high start (head::tail) (start.clock+tick)
+  | start, ⟨gap,false⟩::tail, true, tick => configOr (configOr (stopAt start) (orbit false start.anchor tick))
+      (traceAt high (start.wait gap).next tail (start.clock+tick))
+  | start, ⟨gap,true⟩::tail, true, tick =>
+    if tick ≤ 4*gap then configOr (configOr (stopAt start) (orbit false start.anchor tick))
+      (pendingAt high start (⟨gap,true⟩::tail) (start.clock+tick))
+    else if tick ≤ 4*gap+71 then configOr (bodyAt high start gap tail (tick-4*gap))
+      (pendingAt high (start.wait gap).next tail (start.clock+tick))
+    else configOr (stopAt start) (querySlots high (start.wait gap).next tail true (tick-(4*gap+71)))
+
+theorem querySlots_exact (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) (time : Nat) :
+    evolve (rule high) time (initial start slots payload) = querySlots high start slots payload time := by
+  induction slots generalizing start payload time with
   | nil =>
     cases payload
     · exact no_payload high start [] time
     · exact no_slots high start time
-  | cons bit tail ih =>
+  | cons head tail ih =>
     cases payload
-    · rw [no_payload,query,traceAt_exact]
-    · cases bit
-      · change evolve (rule high) time (initial start (⟨0,false⟩::zeroSlots tail) true) = _
-        rw [skip_zero_wait,query,traceAt_exact]
-      · change evolve (rule high) time (initial start (⟨0,true⟩::zeroSlots tail) true) = _
-        by_cases early : time ≤ 71
-        · rw [cluster_evolve high start (zeroSlots tail) time early,query,if_pos early,pendingAt_exact,
-              clusterAt,evolve_shift,contactFrame_exact high _ time early]
-          have vacant : (zeroSlots tail).isEmpty = tail.isEmpty := by cases tail <;> rfl
-          rw [vacant]
-        · rw [query,if_neg early]
-          have elapsed : time = 71+(time-71) := by omega
-          rw [show evolve (rule high) time (initial start (⟨0,true⟩::zeroSlots tail) true) =
-            evolve (rule high) (71+(time-71)) (initial start (⟨0,true⟩::zeroSlots tail) true) from
-              congrArg (fun t => evolve (rule high) t (initial start (⟨0,true⟩::zeroSlots tail) true)) elapsed,
-            evolve_add,pass_zero_wait]
-          rw [previous_stop high start _ _ (fun n _ p live => zeroWait_lower high start.next tail true n p live),ih]
+    · rw [no_payload,querySlots,traceAt_exact]
+    · rcases head with ⟨gap,bit⟩
+      cases bit
+      · rw [skip_slot,querySlots,traceAt_exact]
+      · rw [querySlots]
+        by_cases approach : time ≤ 4*gap
+        · rw [if_pos approach,approach_evolve high start gap tail time approach,pendingAt_exact]
+        · rw [if_neg approach]
+          by_cases early : time ≤ 4*gap+71
+          · rw [if_pos early,pendingAt_exact,← bodyAt_exact high start gap tail _ (by omega)]
+            let frame := time-4*gap
+            have elapsed : time = 4*gap+frame := by dsimp [frame]; omega
+            have sameClock : start.clock+(time : Int) = (start.wait gap).clock+frame := by
+              have c := (wait_geometry start gap).2.2
+              omega
+            have drive := contact_evolve high start gap tail frame (by dsimp [frame]; omega)
+            dsimp only at drive
+            rw [sameClock,← drive,← elapsed]
+          · rw [if_neg early]
+            have elapsed : time = (4*gap+71)+(time-(4*gap+71)) := by omega
+            rw [show evolve (rule high) time (initial start (⟨gap,true⟩::tail) true) =
+                evolve (rule high) ((4*gap+71)+(time-(4*gap+71))) (initial start (⟨gap,true⟩::tail) true) from
+                  congrArg (fun t => evolve (rule high) t (initial start (⟨gap,true⟩::tail) true)) elapsed,
+                evolve_add,pass_slot,previous_stop high start gap _ _ (fun n _ p live =>
+                  lower high (start.wait gap).next tail true n p live),ih]
+
+def query (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (time : Nat) : Config :=
+  querySlots high start (zeroSlots bits) payload time
+
+theorem query_exact (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (time : Nat) :
+    evolve (rule high) time (initial start (zeroSlots bits) payload) = query high start bits payload time :=
+  querySlots_exact high start (zeroSlots bits) payload time
 
 /-- The initial placement can be read at any signed clock before the seam,
     and then evolved by the same exact local station evaluator. -/
@@ -763,20 +1036,44 @@ theorem launch_exact (high : Bool) (start : Seam) (slots : List Slot) (clock : I
       traceAt high start slots (clock+time) := by
   rw [← trace_before high start slots clock early,evolve_exact,traceAt_exact]
 
-/-- A persistently bounded rear may be adjoined without changing any part
-    of the stopped zero-wait protocol. -/
+/-- A persistently bounded rear may be adjoined at a free seam without
+    changing the stopped protocol, even with arbitrary waits. -/
+theorem joinBehind (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) (rear : Config)
+    (bounded : ∀ time, DiagonalBound (longitudinal start.anchor-33) (evolve (rule high) time rear))
+    (time : Nat) :
+    evolve (rule high) time (configOr rear (initial start slots payload)) =
+      configOr (evolve (rule high) time rear) (querySlots high start slots payload time) := by
+  rw [← querySlots_exact]
+  apply evolve_configOr_until (by cases high <;> decide)
+  intro t _ a b aliveA aliveB near
+  have back := bounded t a aliveA
+  have front := lower high start slots payload t b aliveB
+  unfold longitudinal at back front
+  omega
+
+theorem output_joinBehind (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) (rear : Config)
+    (bounded : ∀ time, DiagonalBound (longitudinal start.anchor-33) (evolve (rule high) time rear))
+    (later : Nat) :
+    agreeWithin 1 (probe (finish start slots) later)
+      (evolve (rule high) (duration slots+later) (configOr rear (initial start slots payload)))
+      (fun p => (payload && slots.all Slot.present) && orbit false (finish start slots).anchor later p) := by
+  rw [joinBehind high start slots payload rear bounded,← querySlots_exact]
+  intro p near
+  have absent : evolve (rule high) (duration slots+later) rear p = false := by
+    apply Bool.eq_false_iff.mpr
+    intro live
+    have edge := bounded _ p live
+    have target := (probe_geometry start slots later p near).1
+    have moved := finish_longitudinal start slots
+    omega
+  simpa only [configOr,absent,Bool.false_or] using output high start slots payload later p near
+
 theorem zeroWait_joinBehind (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (rear : Config)
     (bounded : ∀ time, DiagonalBound (longitudinal start.anchor-33) (evolve (rule high) time rear))
     (time : Nat) :
     evolve (rule high) time (configOr rear (initial start (zeroSlots bits) payload)) =
-      configOr (evolve (rule high) time rear) (query high start bits payload time) := by
-  rw [← query_exact]
-  apply evolve_configOr_until (by cases high <;> decide)
-  intro t _ a b aliveA aliveB near
-  have back := bounded t a aliveA
-  have front := zeroWait_lower high start bits payload t b aliveB
-  unfold longitudinal at back front
-  omega
+      configOr (evolve (rule high) time rear) (query high start bits payload time) :=
+  joinBehind high start (zeroSlots bits) payload rear bounded time
 
 theorem zeroWait_output_joinBehind (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (rear : Config)
     (bounded : ∀ time, DiagonalBound (longitudinal start.anchor-33) (evolve (rule high) time rear))
@@ -785,16 +1082,8 @@ theorem zeroWait_output_joinBehind (high : Bool) (start : Seam) (bits : List Boo
     agreeWithin 1 (probe (finish start slots) later)
       (evolve (rule high) (duration slots+later) (configOr rear (initial start slots payload)))
       (fun p => (payload && bits.all id) && orbit false (finish start slots).anchor later p) := by
-  dsimp only
-  rw [zeroWait_joinBehind high start bits payload rear bounded,← query_exact]
-  intro p near
-  have absent : evolve (rule high) (duration (zeroSlots bits)+later) rear p = false := by
-    apply Bool.eq_false_iff.mpr
-    intro live
-    have edge := bounded _ p live
-    have target := (probe_geometry start (zeroSlots bits) later p near).1
-    have moved := finish_longitudinal start (zeroSlots bits)
-    omega
-  simpa only [configOr,absent,Bool.false_or] using zeroWait_output high start bits payload later p near
+  have all : (zeroSlots bits).all Slot.present = bits.all id := by
+    simp [zeroSlots,List.all_map,Function.comp_def] <;> rfl
+  simpa only [all] using output_joinBehind high start (zeroSlots bits) payload rear bounded later
 
 end CVLab.StoppedRelayNetwork

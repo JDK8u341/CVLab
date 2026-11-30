@@ -5,7 +5,7 @@ from itertools import product
 from cvlab.life import Cell, Pattern, Rule, step, translate
 from unbounded_glider_chain import (
     BITS, CONTACT, EXIT_SHIFT, INCOMING, OPTION_AT_CUT, RETURN_EATER, RULES,
-    original_source, relay_seeds, return_devices,
+    check_terminal, original_source, relay_seeds, return_devices,
 )
 
 STOP = translate(RETURN_EATER, (-32, -32))
@@ -48,15 +48,16 @@ def station_trace(plan: list[tuple[int, Cell, int]], bits: tuple[bool, ...], clo
     return frozenset().union(*parts)
 
 
-def query_zero_wait(plan: list[tuple[int, Cell, int]], bits: tuple[bool, ...], payload: bool, time: int,
-                    start: int, anchor: Cell, forward: list[Pattern], backward: list[Pattern],
-                    absorbed: list[Pattern], contacts: tuple[list[Pattern], list[Pattern]]) -> Pattern:
+def query_slots(plan: list[tuple[int, Cell, int]], bits: tuple[bool, ...], payload: bool, time: int,
+                start: int, anchor: Cell, forward: list[Pattern], backward: list[Pattern],
+                absorbed: list[Pattern], contacts: dict[tuple[bool, bool], list[Pattern]]) -> Pattern:
     stops = frozenset()
-    while bits and payload and bits[0] and time > CONTACT:
+    while bits and payload and bits[0] and time > 4 * plan[0][2] + CONTACT:
+        gap = plan[0][2]
         stops |= translate(STOP, anchor)
-        anchor = (anchor[0] + EXIT_SHIFT[0], anchor[1] + EXIT_SHIFT[1])
-        time -= CONTACT
-        start += CONTACT
+        anchor = (anchor[0] + gap + EXIT_SHIFT[0], anchor[1] + gap + EXIT_SHIFT[1])
+        time -= 4 * gap + CONTACT
+        start += 4 * gap + CONTACT
         bits = bits[1:]
         plan = plan[1:]
     if not bits:
@@ -66,10 +67,17 @@ def query_zero_wait(plan: list[tuple[int, Cell, int]], bits: tuple[bool, ...], p
     if not bits[0]:
         return (stops | translate(STOP, anchor) | orbit(forward, time, 1, anchor)
                 | station_trace(plan[1:], bits[1:], start + time, backward, absorbed))
+    gap = plan[0][2]
+    if time <= 4 * gap:
+        return stops | orbit(forward, time, 1, anchor) | station_trace(plan, bits, start + time, backward, absorbed)
     has_next = len(bits) > 1
-    local = translate(contacts[has_next][time], anchor)
+    contact = (anchor[0] + gap, anchor[1] + gap)
+    local = translate(contacts[gap == 0, has_next][time - 4 * gap], contact)
+    if gap:
+        local |= translate(STOP, anchor)
     if has_next and bits[1]:
-        local |= orbit(backward, time - CONTACT, -1, plan[1][1])
+        second_clock, second_anchor, second_gap = plan[1]
+        local |= orbit(backward, start + time - second_clock - 8 * second_gap, -1, second_anchor)
     return stops | local | station_trace(plan[2:], bits[2:], start + time, backward, absorbed)
 
 
@@ -78,8 +86,9 @@ def check_queries(rule: Rule) -> None:
     forward = frames(INCOMING, rule, 3)
     backward = frames(OPTION_AT_CUT, rule, 3)
     absorbed = frames(STOP | OPTION_AT_CUT, rule, 136)
-    contacts = (frames(STOP | INCOMING | OPTION_AT_CUT, rule, CONTACT),
-                frames(STOP | NEXT_STOP | INCOMING | OPTION_AT_CUT, rule, CONTACT))
+    contacts = {(own, next_): frames(INCOMING | OPTION_AT_CUT | (STOP if own else frozenset())
+                                     | (NEXT_STOP if next_ else frozenset()), rule, CONTACT)
+                for own, next_ in product((False, True), repeat=2)}
     assert absorbed[134] != STOP and absorbed[135] == absorbed[136] == STOP
 
     gaps = (2, 0, 1, 3)
@@ -93,17 +102,17 @@ def check_queries(rule: Rule) -> None:
             world = step(world, rule=rule)
         assert world == frozenset().union(*(translate(STOP, a) for _, a, _ in plan))
 
-    depth = 5
-    plan = station_plan((0,) * depth, start, anchor)
-    for payload, *values in product((False, True), repeat=depth + 1):
-        bits = tuple(values)
-        world = station_trace(plan, bits, start, backward, absorbed)
-        if payload:
-            world |= translate(INCOMING, anchor)
-        for t in range(CONTACT * depth + 80):
-            assert query_zero_wait(plan, bits, payload, t, start, anchor, forward, backward, absorbed,
-                                   contacts) == world, (rule, payload, bits, t)
-            world = step(world, rule=rule)
+    for gaps in ((0, 0, 0, 0, 0), (2, 0, 3, 0, 1)):
+        plan = station_plan(gaps, start, anchor)
+        for payload, *values in product((False, True), repeat=len(gaps) + 1):
+            bits = tuple(values)
+            world = station_trace(plan, bits, start, backward, absorbed)
+            if payload:
+                world |= translate(INCOMING, anchor)
+            for t in range(CONTACT * len(gaps) + 4 * sum(gaps) + 80):
+                assert query_slots(plan, bits, payload, t, start, anchor, forward, backward, absorbed,
+                                   contacts) == world, (rule, gaps, payload, bits, t)
+                world = step(world, rule=rule)
 
 
 def check_closer_lane(rule: Rule) -> None:
@@ -136,14 +145,34 @@ def check_source_prefix(rule: Rule) -> None:
             world = step(world, rule=rule)
 
 
+def check_original_outputs(rule: Rule) -> None:
+    distance = 128
+    gaps = (1, 4, 0, 2)
+    start = 49 + 4 * distance
+    options, finish, tip = relay_seeds(rule, gaps, start, (distance, distance))
+    devices = return_devices(distance, gaps, 32)
+    for bits, fourth, fifth in product(BITS, (False, True), (False, True)):
+        source = original_source(distance, bits, fourth, fifth) | devices
+        for missing in (None, 0, 2, 3):
+            seed = source.union(*(cells for i, cells in enumerate(options) if i != missing))
+            wanted = all(bits) and fourth and fifth and missing is None
+            check_terminal(rule, seed, finish, tip, wanted, 16)
+            if missing is None:
+                late = 1800
+                late_tip = (tip[0] + late // 4, tip[1] + late // 4)
+                check_terminal(rule, seed, finish + late, late_tip, wanted, 16)
+
+
 def main() -> None:
     for rule in RULES:
         check_queries(rule)
-        print(f"{rule.__name__}: complete plane states matched for 16 signed-clock and 64 zero-wait inputs")
+        print(f"{rule.__name__}: complete plane states matched for 16 signed-clock inputs and two full 64-input tables")
         check_closer_lane(rule)
         print(f"{rule.__name__}: transverse stride five first mixed at (2, 13) in generation 65")
         check_source_prefix(rule)
         print(f"{rule.__name__}: all 32 original source inputs matched through the mixed-wait handoff")
+        check_original_outputs(rule)
+        print(f"{rule.__name__}: 128 original source and receiver assignments matched at distance 128")
 
 
 if __name__ == "__main__":

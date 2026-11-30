@@ -6,6 +6,7 @@ import CVLab.ParallelRepeatedGliderRelay
 import CVLab.FiveInputRelayComposition
 import CVLab.RelayDiagonalSpacing
 import CVLab.StoppedRelayNetwork
+import CVLab.FiveInputStoppedRelay
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -110,3 +111,14 @@ example (high : Bool) : evolve (PlanarRaster.rasterRule high) 8000000000206
     StoppedRelayNetwork.stops origin longReturn := by
   rw [← StoppedRelayNetwork.trace_before high origin longReturn 0 (by decide),StoppedRelayNetwork.evolve_exact]
   exact StoppedRelayNetwork.settles high origin longReturn 4000000000064 (by decide)
+
+private def distantSlot : List Slot := [⟨1000000000000,true⟩]
+
+example (high : Bool) : evolve (PlanarRaster.rasterRule high) 4000000000071
+    (StoppedRelayNetwork.initial origin distantSlot true) (1000000000006,1000000000014) = true :=
+  StoppedRelayNetwork.output high origin distantSlot true 0 (1000000000006,1000000000014) (by decide)
+
+example (high : Bool) : evolve (PlanarRaster.rasterRule high) 4000000000632
+    (FiveInput.stoppedInitial 128 distantSlot true true true true true) (1000000000134,1000000000142) = true :=
+  FiveInputStoppedRelay.output high 128 distantSlot true true true true true (by decide) (by simp [distantSlot]) 0
+    (by decide +kernel) (1000000000134,1000000000142) (by decide)

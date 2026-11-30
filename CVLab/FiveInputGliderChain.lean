@@ -1,6 +1,7 @@
 import CVLab.Certificates.FiveInputGliderData
 import CVLab.DiagonalFront
 import CVLab.ReturnGliderRelay
+import CVLab.StoppedRelayNetwork
 
 namespace CVLab.GuardedGliderOutput.FiveInput
 
@@ -358,6 +359,192 @@ theorem beforeOutputEast (high : Bool) (distance : Nat) (fourth fifth a b c : Bo
   apply indexed_east high (inputIndex a b c) fifth fourth distance far time early site
   simpa only [nearSeed,inputIndex_seed] using live
 
+private theorem near_eater_envelope (high : Bool) (input : Fin 8) (fifth : Bool) (time : Nat) (p : Point)
+    (live : evolve (rule high) time (finitePattern (nearSeed input fifth)) p = true) :
+    longitudinal p ≤ 66 ∨ -3 ≤ transverse p := by
+  let cert := nearPlan high input fifth
+  have ⟨clock,period,short⟩ := localClock high input fifth
+  by_cases nearby : time < cert.cut
+  · have checked : ∀ (input : Fin 8) (fifth : Bool),
+        (nearSeed input fifth).all (fun q => decide (longitudinal q ≤ 13)) = true := by decide +kernel
+    have base : DiagonalBound 13 (finitePattern (nearSeed input fifth)) := fun q here =>
+      of_decide_eq_true (List.all_eq_true.mp (checked input fifth) q (List.contains_iff_mem.mp here))
+    have front := base.evolve (supported high) time p live
+    change cert.cut = _ at clock
+    exact Or.inl (by omega)
+  · have checked : ∀ (high : Bool) (input : Fin 8) (fifth : Bool), (nearPlan high input fifth).pieces.all (fun item =>
+        if item.piece.drift == forward then
+          (List.range 4).all (fun phase => (item.phaseCells phase).all (fun q => decide (-3 ≤ transverse q)))
+        else decide (longitudinal item.piece.drift ≤ 0) &&
+          (List.range 4).all (fun phase => (item.phaseCells phase).all (fun q => decide (longitudinal q ≤ 13)))) = true := by
+      decide +kernel
+    let cycles := (time-cert.cut)/4
+    let phase := (time-cert.cut)%4
+    change cert.period = 4 at period
+    have inPeriod : phase < cert.period := by rw [period]; dsimp [phase]; omega
+    have elapsed : time = cert.cut+(cert.period*cycles+phase) := by rw [period]; dsimp [cycles,phase]; omega
+    rw [elapsed,MovingCutCertificate.evolve_checked_cells (near_checked high input fifth) cycles phase inPeriod] at live
+    obtain ⟨item,member,here⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp live)
+    obtain ⟨base,inside,rfl⟩ := List.mem_map.mp here
+    have inFour : phase ∈ List.range 4 := List.mem_range.mpr (by omega)
+    have shape := List.all_eq_true.mp (checked high input fifth) item member
+    by_cases moves : item.piece.drift == forward
+    · simp only [moves,if_true] at shape
+      have bound := of_decide_eq_true (List.all_eq_true.mp (List.all_eq_true.mp shape phase inFour) base inside)
+      apply Or.inr
+      rw [beq_iff_eq.mp moves]
+      simp [PeriodicPiece.view,PeriodicPiece.displacement,transverse,add,forward] at bound ⊢
+      omega
+    · simp only [moves,Bool.false_eq_true,if_false,Bool.and_eq_true_iff] at shape
+      have bound := of_decide_eq_true (List.all_eq_true.mp (List.all_eq_true.mp shape.2 phase inFour) base inside)
+      have moment := Int.mul_nonpos_of_nonneg_of_nonpos (by omega : 0 ≤ (cycles : Int)) (of_decide_eq_true shape.1)
+      unfold longitudinal at moment bound ⊢
+      rw [Int.mul_add] at moment
+      simp only [PeriodicPiece.view,PeriodicPiece.displacement,add,Prod.fst,Prod.snd]
+      exact Or.inl (by omega)
+
+private def stoppedContact (kind : Fin 3) (fifth fourth withStop : Bool) : List Point :=
+  contact kind fifth fourth ++ if withStop then RelayReturnStop.stopCells else []
+
+set_option maxRecDepth 30000 in
+set_option maxHeartbeats 240000000 in
+private theorem stoppedKernel : ∀ (high : Bool) (kind : Fin 3) (fifth fourth withStop : Bool),
+    farRaster.checksEvolution high 72 (stoppedContact kind fifth fourth withStop)
+      ((farPlan kind fifth fourth).support ++ if withStop then RelayReturnStop.stopCells else []) = true ∧
+    farRaster.checksContained high 72 (stoppedContact kind fifth fourth withStop)
+      (fun p => decide (-55 ≤ longitudinal p ∧ p.1 ≤ 16 ∧ -9 ≤ transverse p)) = true := by
+  decide +kernel
+
+def stoppedSeam (distance : Nat) : RepeatedGliderRelay.Seam := ⟨(49+4*distance : Nat),(distance,distance)⟩
+
+/-- Source and the complete stopped network are placed at generation zero. -/
+def stoppedInitial (distance : Nat) (slots : List RepeatedGliderRelay.Slot) (fourth fifth a b c : Bool) : Config :=
+  configOr (initial distance fourth fifth a b c)
+    (configOr (StoppedRelayNetwork.stops (stoppedSeam distance) slots)
+      (RepeatedGliderRelay.controls (RepeatedGliderRelay.schedule (stoppedSeam distance) slots) 0))
+
+private theorem planted_indexed (high : Bool) (distance : Nat) (slots : List RepeatedGliderRelay.Slot)
+    (input : Fin 8) (fifth fourth : Bool) (far : 128 ≤ distance) :
+    let start := stoppedSeam distance
+    let seed := configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)
+    evolve (rule high) (49+4*distance) (configOr seed (StoppedRelayNetwork.trace high start slots 0)) =
+      configOr (evolve (rule high) (49+4*distance) seed) (StoppedRelayNetwork.initial start slots false) := by
+  let start := stoppedSeam distance
+  let seed := configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)
+  let before := cutTime distance
+  let withStop := !slots.isEmpty
+  let kind := carrierKind input
+  let arrives := fifthReaches input fifth
+  let body := shift (diagonal distance) (finitePattern (stoppedContact kind arrives fourth withStop))
+  let back := backAt high input fifth distance
+  have cutClock : start.clock = (49+4*distance : Nat) := rfl
+  have startLong : longitudinal start.anchor = 2*(distance : Int) := by
+    simp only [start,stoppedSeam,longitudinal,Prod.fst,Prod.snd]
+    omega
+  have startLane : transverse start.anchor = 0 := by simp [start,stoppedSeam,transverse]
+  have time : 49+4*distance = before+72 := by dsimp [before,cutTime]; omega
+  have place (cells : List Point) :
+      shift (diagonal distance) (finitePattern (cells ++ if withStop then RelayReturnStop.stopCells else [])) =
+        configOr (shift (diagonal distance) (finitePattern cells)) (StoppedRelayNetwork.firstStop start slots) := by
+    rw [StoppedRelayNetwork.firstStop_at]
+    cases slots <;> funext p <;> apply Bool.eq_iff_iff.mpr <;>
+      simp [withStop,start,stoppedSeam,diagonal,shift,finitePattern,List.contains_iff_mem,configOr,emptyConfig]
+  have earlySeparate (t : Nat) (early : t < before) : OppositeCorners (evolve (rule high) t seed)
+      (evolve (rule high) t (StoppedRelayNetwork.trace high start slots 0)) := by
+    intro p q liveP liveQ near
+    rw [StoppedRelayNetwork.evolve_exact,Int.zero_add,StoppedRelayNetwork.trace_before high start slots t (by omega)] at liveQ
+    rcases Bool.or_eq_true_iff.mp liveQ with static | incoming
+    · have bounds := StoppedRelayNetwork.stops_bounds start slots q static
+      rw [startLong,startLane] at bounds
+      rw [show seed = configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth) from rfl,
+        before_handoff high input fifth fourth distance far t (by exact Nat.le_of_lt early)] at liveP
+      rcases Bool.or_eq_true_iff.mp liveP with west | fourthRx
+      · have support := near_eater_envelope high input fifth t p west
+        unfold longitudinal transverse at bounds support
+        omega
+      · have lane := ReturnRelay.receiver_transverse high distance fourth t p fourthRx
+        unfold transverse at lane bounds
+        omega
+    · have east := RepeatedGliderRelay.launchers_east start slots t q incoming
+      have left := indexed_east high input fifth fourth distance far t (by omega) p liveP
+      change (distance : Int)+19+(start.clock-t)/4 ≤ q.1 at east
+      rw [cutClock] at east
+      omega
+  have ready : evolve (rule high) before (configOr seed (StoppedRelayNetwork.trace high start slots 0)) =
+      configOr back (configOr body (StoppedRelayNetwork.pending high start slots before)) := by
+    rw [evolve_configOr_until_oppositeCorners (supported high) _ _ before earlySeparate,
+      show seed = configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth) from rfl,
+      handoff high input fifth fourth distance far,StoppedRelayNetwork.evolve_exact,Int.zero_add,
+      StoppedRelayNetwork.trace_first_stop high start slots before (by omega)]
+    change _ = configOr back (configOr (shift (diagonal distance)
+      (finitePattern (contact kind arrives fourth ++ if withStop then RelayReturnStop.stopCells else []))) _)
+    rw [place]
+    funext p
+    simp only [configOr,Bool.or_assoc,back,kind,arrives]
+  have bodyBounds (tick : Nat) (early : tick ≤ 72) (p : Point) (live : evolve (rule high) tick body p = true) :
+      2*(distance : Int)-55 ≤ longitudinal p ∧ p.1 ≤ (distance : Int)+16 ∧ -9 ≤ transverse p := by
+    unfold body at live
+    rw [evolve_shift] at live
+    have inside := of_decide_eq_true (PlanarRaster.checksContained_sound
+      (stoppedKernel high kind arrives fourth withStop).2 tick early (sub p (diagonal distance)) live)
+    simp only [longitudinal,transverse,sub,diagonal,Prod.fst,Prod.snd] at inside ⊢
+    omega
+  have region (tick : Nat) (early : tick ≤ 72) :
+      evolve (rule high) tick (configOr body (StoppedRelayNetwork.pending high start slots before)) =
+        configOr (evolve (rule high) tick body) (StoppedRelayNetwork.pending high start slots ((before : Int)+tick)) := by
+    rw [evolve_configOr_until_oppositeCorners (supported high) _ _ tick (fun n steps p q liveP liveQ near => by
+      rw [StoppedRelayNetwork.evolve_pending_before high start slots before n (by omega)] at liveQ
+      have left := bodyBounds n (by omega) p liveP
+      have right := StoppedRelayNetwork.pending_before_bounds high start slots ((before : Int)+n) (by omega) q liveQ
+      rw [startLane,show start.anchor.1 = (distance : Int) from rfl] at right
+      unfold transverse at left right
+      omega),StoppedRelayNetwork.evolve_pending_before high start slots before tick (by omega)]
+  have around : evolve (rule high) 72 (configOr back (configOr body (StoppedRelayNetwork.pending high start slots before))) =
+      configOr (evolve (rule high) 72 back)
+        (configOr (evolve (rule high) 72 body) (StoppedRelayNetwork.pending high start slots ((before : Int)+(72 : Nat)))) := by
+    rw [evolve_configOr_until (quiet high) _ _ 72 (fun tick early p q liveP liveQ near => by
+      have left := back_bounds high input fifth distance tick p liveP
+      rw [region tick (by omega)] at liveQ
+      rcases Bool.or_eq_true_iff.mp liveQ with localPart | queue
+      · have bound := (bodyBounds tick (by omega) q localPart).1
+        unfold longitudinal at left bound
+        omega
+      · have usable : StoppedRelayNetwork.trace high start slots ((before : Int)+tick) q = true := by
+          rw [StoppedRelayNetwork.trace_first_stop high start slots _ (by omega)]
+          exact Bool.or_eq_true_iff.mpr (Or.inr queue)
+        have bounds := (StoppedRelayNetwork.trace_bounds high start slots _ q usable).1
+        rw [startLong] at bounds
+        unfold longitudinal at left bounds
+        omega),region 72 (by decide)]
+  have bodyEnd : evolve (rule high) 72 body =
+      configOr (shift (diagonal distance) (finitePattern (farPlan kind arrives fourth).support))
+        (StoppedRelayNetwork.firstStop start slots) := by
+    unfold body
+    rw [evolve_shift,PlanarRaster.checksEvolution_sound (stoppedKernel high kind arrives fourth withStop).1,place]
+  have seamClock : (before : Int)+(72 : Nat) = start.clock := by omega
+  have startNet : StoppedRelayNetwork.initial start slots false = StoppedRelayNetwork.trace high start slots start.clock := by
+    rw [StoppedRelayNetwork.trace_before high start slots start.clock (Int.le_refl _)]
+    rfl
+  change evolve (rule high) (49+4*distance) (configOr seed (StoppedRelayNetwork.trace high start slots 0)) =
+    configOr (evolve (rule high) (49+4*distance) seed) (StoppedRelayNetwork.initial start slots false)
+  rw [show seed = configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth) from rfl,
+    relay_exact high input fifth fourth distance far,time,evolve_add,ready,around,bodyEnd,seamClock,startNet,
+    StoppedRelayNetwork.trace_first_stop high start slots start.clock (Int.le_refl _)]
+  funext p
+  simp only [configOr,Bool.or_assoc,back,kind,arrives]
+
+/-- The original source hands off at its usual time with all the stopped
+    slots already assembled. This holds for every source input assignment. -/
+theorem stopped_handoff (high : Bool) (distance : Nat) (slots : List RepeatedGliderRelay.Slot)
+    (fourth fifth a b c : Bool) (far : 128 ≤ distance) :
+    evolve (rule high) (49+4*distance) (stoppedInitial distance slots fourth fifth a b c) =
+      configOr (evolve (rule high) (49+4*distance) (initial distance fourth fifth a b c))
+        (StoppedRelayNetwork.initial (stoppedSeam distance) slots false) := by
+  have start : (0 : Int) ≤ (stoppedSeam distance).clock := by unfold stoppedSeam; simp <;> omega
+  unfold stoppedInitial
+  rw [← StoppedRelayNetwork.trace_before high (stoppedSeam distance) slots 0 start]
+  simpa only [initial,nearSeed,inputIndex_seed] using planted_indexed high distance slots (inputIndex a b c) fifth fourth far
+
 /-- Relative center of the output window at each of the four phases. -/
 def center (phase : Fin 4) : Point := if phase.val < 2 then (-10,-7) else (-9,-7)
 
@@ -634,6 +821,7 @@ private theorem retreat_flight (high : Bool) (stream : Fin 3) (fifth fourth : Bo
 
 private theorem indexed_cut (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance) :
     ∃ cut : OutputCut high distance (flag input && fifth && fourth),
+      (receding (farPlan (carrierKind input) (fifthReaches input fifth) fourth) = false → cut.retreat = emptyConfig) ∧
       evolve (rule high) (49+4*distance)
         (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) =
       configOr cut.rear (configOr cut.retreat (configOr cut.bypass
@@ -663,7 +851,11 @@ private theorem indexed_cut (high : Bool) (input : Fin 8) (fifth fourth : Bool) 
     let cut : OutputCut high distance active :=
       ⟨old,localPort,emptyConfig,oldBound,fun t p => retreat_flight high stream arrives fourth distance t back p,
         fun t p live => False.elim (inactive t p live),Or.inr ⟨off,rfl⟩,fun _ => rfl⟩
-    refine ⟨cut,?_⟩
+    refine ⟨cut,?_,?_⟩
+    · intro no
+      change receding cert = false at no
+      rw [back] at no
+      cases no
     rw [split]
     change configOr old localPort = configOr old (configOr localPort (configOr emptyConfig
       (if active then _ else _)))
@@ -675,7 +867,7 @@ private theorem indexed_cut (high : Bool) (input : Fin 8) (fifth fourth : Bool) 
     · let cut : OutputCut high distance active :=
         ⟨old,emptyConfig,emptyConfig,oldBound,fun t p live => False.elim (inactive t p live),
           fun t p live => False.elim (inactive t p live),Or.inl rfl,fun _ => rfl⟩
-      refine ⟨cut,?_⟩
+      refine ⟨cut,fun _ => rfl,?_⟩
       rw [split]
       have exactPhase := forward_after high input fifth fourth distance 0 0 plain
       change evolve (rule high) (4*0+0) localPort = _ at exactPhase
@@ -709,7 +901,7 @@ private theorem indexed_cut (high : Bool) (input : Fin 8) (fifth fourth : Bool) 
       let cut : OutputCut high distance active :=
         ⟨old,emptyConfig,localPort,oldBound,fun t p live => False.elim (inactive t p live),
           bound,Or.inl rfl,fun yes => by rw [off] at yes; cases yes⟩
-      refine ⟨cut,?_⟩
+      refine ⟨cut,fun _ => rfl,?_⟩
       rw [split]
       change configOr old localPort = configOr old (configOr emptyConfig (configOr localPort
         (if active then _ else _)))
@@ -725,8 +917,36 @@ theorem outputCut (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (fa
       configOr cut.rear (configOr cut.retreat (configOr cut.bypass
         (if a && b && c && fifth && fourth then shift (diagonal distance) (finitePattern (outputPhase 0)) else emptyConfig))) := by
   rw [← inputIndex_flag a b c]
-  simpa only [initial,nearSeed,inputIndex_seed] using
-    indexed_cut high (inputIndex a b c) fifth fourth distance far
+  obtain ⟨cut,_,decoded⟩ := indexed_cut high (inputIndex a b c) fifth fourth distance far
+  exact ⟨cut,by simpa only [initial,nearSeed,inputIndex_seed] using decoded⟩
+
+/-- Whether the source emits a separate backward-traveling residual at
+    its output cut. -/
+def hasRetreat (fourth fifth a b c : Bool) : Bool :=
+  let index := inputIndex a b c
+  receding (farPlan (carrierKind index) (fifthReaches index fifth) fourth)
+
+/-- The stationary source remainder and the returning carrier with
+    diagonal anchor forty. The earlier backward tracks are omitted. -/
+def normalizedRetreat (high : Bool) (input : Fin 8) (fifth : Bool) : List Point :=
+  let arrival := farPlan (carrierKind input) (fifthReaches input fifth) true
+  if receding arrival then
+    ((nearPlan high input fifth).pieces.filter (fun part => part.piece.drift == (0,0))).flatMap
+      (fun part => part.phaseCells 0) ++ arrival.support.map (fun p => add p (40,40))
+  else []
+
+theorem outputCut_noRetreat (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance)
+    (quietReturn : hasRetreat fourth fifth a b c = false) :
+    ∃ cut : OutputCut high distance (a && b && c && fifth && fourth), cut.retreat = emptyConfig ∧
+      evolve (rule high) (49+4*distance) (initial distance fourth fifth a b c) =
+      configOr cut.rear (configOr cut.bypass
+        (if a && b && c && fifth && fourth then shift (diagonal distance) (finitePattern (outputPhase 0)) else emptyConfig)) := by
+  rw [← inputIndex_flag a b c]
+  obtain ⟨cut,clear,decoded⟩ := indexed_cut high (inputIndex a b c) fifth fourth distance far
+  have noReturn := clear quietReturn
+  refine ⟨cut,noReturn,?_⟩
+  rw [noReturn] at decoded
+  simpa only [initial,nearSeed,inputIndex_seed] using decoded
 
 private theorem window_longitudinal (phase : Fin 4) (base : Point) (near : within 1 (center phase) base) :
     -21+↑(((phase : Nat)+1)/2 : Nat) < longitudinal base := by

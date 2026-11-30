@@ -282,65 +282,84 @@ theorem bypass_exact (high : Bool) (time : Nat) :
 
 private def nextStopCells : List Point := stopCells.map (fun p => add p (15,21))
 
-/-- The local contact includes the current eater and, when present, the
-    eater at the next seam. -/
-def contactCluster (hasNext : Bool) : List Point :=
-  stoppedGate true true ++ (if hasNext then nextStopCells else [])
+/-- The contact includes the next eater when there is a following slot.
+    With a positive wait the current eater stays behind the contact. -/
+def contactProgram (own next : Bool) : List Point :=
+  (if own then stopCells else []) ++ (glider false).piece.cells ++ (glider true).piece.cells ++
+    (if next then nextStopCells else [])
 
-theorem contact_seed (hasNext : Bool) : finitePattern (contactCluster hasNext) =
-    configOr (finitePattern stopCells) (configOr
-      (if hasNext then shift (15,21) (finitePattern stopCells) else emptyConfig)
+def contactCluster (next : Bool) : List Point := contactProgram true next
+
+theorem contact_seed_program (own next : Bool) : finitePattern (contactProgram own next) =
+    configOr (if own then finitePattern stopCells else emptyConfig) (configOr
+      (if next then shift (15,21) (finitePattern stopCells) else emptyConfig)
       (configOr (signal (0,0)) (orbit true (0,0) 0))) := by
   rw [orbit_zero]
-  cases hasNext
-  · funext p
-    apply Bool.eq_iff_iff.mpr
-    simp [configOr,signal,contactCluster,stoppedGate,shift,sub,finitePattern,List.contains_iff_mem,emptyConfig]
-  · simp only [if_true]
-    rw [← translate_finitePattern stopCells (15,21)]
+  cases own <;> cases next
+  all_goals
+    simp only [Bool.false_eq_true,if_true,if_false]
+    try rw [← translate_finitePattern stopCells (15,21)]
     funext p
     apply Bool.eq_iff_iff.mpr
-    simp [configOr,signal,contactCluster,stoppedGate,nextStopCells,shift,sub,
-      finitePattern,List.contains_iff_mem,or_comm,or_left_comm,or_assoc]
+    simp [configOr,signal,contactProgram,nextStopCells,shift,sub,
+      finitePattern,List.contains_iff_mem,emptyConfig,or_comm,or_left_comm,or_assoc]
+
+theorem contact_seed (next : Bool) : finitePattern (contactCluster next) =
+    configOr (finitePattern stopCells) (configOr
+      (if next then shift (15,21) (finitePattern stopCells) else emptyConfig)
+      (configOr (signal (0,0)) (orbit true (0,0) 0))) :=
+  contact_seed_program true next
 
 set_option maxRecDepth 30000 in
-set_option maxHeartbeats 160000000 in
-private theorem cluster_checked : ∀ (high hasNext : Bool), (box.checksEvolution high 71 (contactCluster hasNext)
-      (stopCells ++ (if hasNext then nextStopCells else []) ++ shiftedLead (15,21)) = true) ∧
-    box.checksContained high 71 (contactCluster hasNext) (fun p => decide
-      (-28 ≤ longitudinal p ∧ longitudinal p ≤ 50 ∧ -15 ≤ transverse p)) = true := by
+set_option maxHeartbeats 240000000 in
+private theorem cluster_checked : ∀ (high own next : Bool), (box.checksEvolution high 71 (contactProgram own next)
+      ((if own then stopCells else []) ++ (if next then nextStopCells else []) ++ shiftedLead (15,21)) = true) ∧
+    box.checksContained high 71 (contactProgram own next) (fun p => decide
+      ((if own then (-28 : Int) else -19) ≤ longitudinal p ∧ longitudinal p ≤ 50 ∧ -15 ≤ transverse p)) = true := by
   decide +kernel
 
-theorem contact_exit (high hasNext : Bool) : evolve (rule high) 71 (finitePattern (contactCluster hasNext)) =
-    configOr (finitePattern stopCells) (configOr
-      (if hasNext then shift (15,21) (finitePattern stopCells) else emptyConfig) (signal (15,21))) := by
-  rw [PlanarRaster.checksEvolution_sound (cluster_checked high hasNext).1]
-  cases hasNext
-  · funext p
-    apply Bool.eq_iff_iff.mpr
-    simp [configOr,signal,shiftedLead,← translate_finitePattern,finitePattern,List.contains_iff_mem,emptyConfig]
-  · funext p
-    apply Bool.eq_iff_iff.mpr
-    simp [configOr,signal,nextStopCells,shiftedLead,← translate_finitePattern,finitePattern,List.contains_iff_mem,or_assoc]
+theorem contact_exit_program (high own next : Bool) : evolve (rule high) 71 (finitePattern (contactProgram own next)) =
+    configOr (if own then finitePattern stopCells else emptyConfig) (configOr
+      (if next then shift (15,21) (finitePattern stopCells) else emptyConfig) (signal (15,21))) := by
+  rw [PlanarRaster.checksEvolution_sound (cluster_checked high own next).1]
+  cases own <;> cases next <;> funext p <;> apply Bool.eq_iff_iff.mpr <;>
+    simp [configOr,signal,nextStopCells,shiftedLead,← translate_finitePattern,
+      finitePattern,List.contains_iff_mem,emptyConfig,or_assoc]
 
-theorem contact_bounds (high hasNext : Bool) (time : Nat) (early : time ≤ 71) (p : Point)
-    (live : evolve (rule high) time (finitePattern (contactCluster hasNext)) p = true) :
+theorem contact_exit (high next : Bool) : evolve (rule high) 71 (finitePattern (contactCluster next)) =
+    configOr (finitePattern stopCells) (configOr
+      (if next then shift (15,21) (finitePattern stopCells) else emptyConfig) (signal (15,21))) :=
+  contact_exit_program high true next
+
+theorem contact_bounds_program (high own next : Bool) (time : Nat) (early : time ≤ 71) (p : Point)
+    (live : evolve (rule high) time (finitePattern (contactProgram own next)) p = true) :
+    (if own then (-28 : Int) else -19) ≤ longitudinal p ∧ longitudinal p ≤ 50 ∧ -15 ≤ transverse p :=
+  of_decide_eq_true (PlanarRaster.checksContained_sound (cluster_checked high own next).2 time early p live)
+
+theorem contact_bounds (high next : Bool) (time : Nat) (early : time ≤ 71) (p : Point)
+    (live : evolve (rule high) time (finitePattern (contactCluster next)) p = true) :
     -28 ≤ longitudinal p ∧ longitudinal p ≤ 50 ∧ -15 ≤ transverse p :=
-  of_decide_eq_true (PlanarRaster.checksContained_sound (cluster_checked high hasNext).2 time early p live)
+  contact_bounds_program high true next time early p live
 
 /-- Packed replay of a bounded contact. -/
-def contactFrame (high hasNext : Bool) (time : Nat) : Config :=
-  (box.replay high time (box.encode (contactCluster hasNext))).elim emptyConfig box.read
+def contactProgramFrame (high own next : Bool) (time : Nat) : Config :=
+  (box.replay high time (box.encode (contactProgram own next))).elim emptyConfig box.read
 
-theorem contactFrame_exact (high hasNext : Bool) (time : Nat) (inside : time ≤ 71) :
-    evolve (rule high) time (finitePattern (contactCluster hasNext)) = contactFrame high hasNext time := by
-  have verified := (cluster_checked high hasNext).1
+def contactFrame (high next : Bool) (time : Nat) : Config := contactProgramFrame high true next time
+
+theorem contactProgramFrame_exact (high own next : Bool) (time : Nat) (inside : time ≤ 71) :
+    evolve (rule high) time (finitePattern (contactProgram own next)) = contactProgramFrame high own next time := by
+  have verified := (cluster_checked high own next).1
   unfold PlanarRaster.checksEvolution at verified
   obtain ⟨⟨fits,_⟩,accepted⟩ := Bool.and_eq_true_iff.mp verified |>.imp Bool.and_eq_true_iff.mp id
   obtain ⟨word,seen⟩ := box.replay_prefix high inside (beq_iff_eq.mp accepted)
   have walk := box.replay_exact high time _ _ seen
   rw [box.encode_exact _ (fun p mem => of_decide_eq_true (List.all_eq_true.mp fits p mem))] at walk
-  simpa only [contactFrame,seen,Option.elim_some] using walk
+  simpa only [contactProgramFrame,seen,Option.elim_some] using walk
+
+theorem contactFrame_exact (high next : Bool) (time : Nat) (inside : time ≤ 71) :
+    evolve (rule high) time (finitePattern (contactCluster next)) = contactFrame high next time :=
+  contactProgramFrame_exact high true next time inside
 
 private def closeStop : List Point := stopCells.map (fun p => add p (16,21))
 

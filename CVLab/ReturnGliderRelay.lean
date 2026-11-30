@@ -71,6 +71,22 @@ theorem receiver_ahead (high : Bool) (distance : Nat) (enabled : Bool) (time : N
     unfold cutTime at early
     omega
 
+/-- The incoming fourth carrier stays on the positive transverse side. -/
+theorem receiver_transverse (high : Bool) (distance : Nat) (enabled : Bool) (time : Nat) (site : Point)
+    (alive : evolve (PlanarRaster.rasterRule high) time (incomingReceiver distance enabled) site = true) :
+    3 ≤ transverse site := by
+  have phases : ∀ phase : Fin 4, (receiverTravel.phaseCells phase).all (fun p => decide (3 ≤ transverse p)) = true := by
+    decide +kernel
+  rw [receiver_trace] at alive
+  cases enabled
+  · simp [shift,finitePattern] at alive
+  · let phase : Fin 4 := ⟨time%4,by omega⟩
+    have member : sub site (receiverOffset distance-(time/4 : Nat),receiverOffset distance-(time/4 : Nat)) ∈
+        receiverTravel.phaseCells phase := List.contains_iff_mem.mp alive
+    have lower := of_decide_eq_true (List.all_eq_true.mp (phases phase) _ member)
+    simp only [transverse,sub,Prod.fst,Prod.snd] at lower ⊢
+    omega
+
 /-- An eastward envelope of the fourth input before any contact. -/
 theorem receiver_east (high : Bool) (distance : Nat) (enabled : Bool) (time : Nat) (site : Point)
     (alive : evolve (PlanarRaster.rasterRule high) time (incomingReceiver distance enabled) site = true) :

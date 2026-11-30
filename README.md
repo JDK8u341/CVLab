@@ -141,6 +141,8 @@ python experiments/guarded_glider_output.py
 python experiments/delayed_glider_receiver.py
 python experiments/unbounded_glider_chain.py
 python experiments/stopped_relay_network.py
+python experiments/five_input_retreat.py
+python experiments/five_input_retreat.py --lean | diff - CVLab/Certificates/FiveInputRetreatData.lean
 lake env lean experiments/guarded_glider_certificate.lean
 lake build
 lake env lean CVLab/Audit.lean
