@@ -25,6 +25,8 @@ import CVLab.FiveInputGliderChain
 import CVLab.GuardedGliderSlots
 import CVLab.ParallelRepeatedGliderRelay
 import CVLab.FiveInputRelayComposition
+import CVLab.RelayDiagonalSpacing
+import CVLab.RelayReturnStop
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality

@@ -473,6 +473,21 @@ private theorem pass_stage (high : Bool) (start : Seam) (gap : Nat) (tail : List
   rw [during_stage high start gap tail 71 (by decide),gate_finish]
   rfl
 
+/-- A fully enabled prefix hands its carrier to the remaining program
+    with all as-yet unused receivers at their scheduled positions. -/
+theorem pass_prefix (high : Bool) (start : Seam) (first rest : List Slot)
+    (present : first.all Slot.present = true) :
+    evolve (rule high) (duration first) (initial start (first++rest) true) =
+      initial (finish start first) rest true := by
+  induction first generalizing start with
+  | nil => rfl
+  | cons head tail ih =>
+    rcases head with ⟨gap,on⟩
+    obtain ⟨rfl,tailPresent⟩ := Bool.and_eq_true_iff.mp present
+    change evolve (rule high) ((4*gap+71)+duration tail) (initial start (⟨gap,true⟩::(tail++rest)) true) = _
+    rw [evolve_add,pass_stage]
+    exact ih (start.wait gap).next tailPresent
+
 private theorem no_signal (start : Seam) (slots : List Slot) : initial start slots false = controls (schedule start slots) start.clock := by
   funext site
   rfl
@@ -942,6 +957,137 @@ private theorem anchor_growth (start : Seam) (gap : Nat) :
   simp [Seam.wait,Seam.next,exitDelta,diagonal,longitudinal,add]
   omega
 
+private theorem next_flight (start : Seam) (gap : Nat) :
+    2*longitudinal (start.wait gap).next.anchor =
+      2*longitudinal start.anchor+(4*(gap : Int)+71)+1 := by
+  simp [Seam.wait,Seam.next,exitDelta,diagonal,longitudinal,add]
+  omega
+
+private theorem waiting_controls (start : Seam) (gap : Nat) (tail : List Slot) (clock : Int) (p : Point)
+    (live : controls (schedule start (⟨gap,true⟩::tail)) clock p = true) :
+    2*longitudinal start.anchor+8*(gap : Int)+93 ≤ 2*longitudinal p+clock-start.clock := by
+  obtain ⟨rx,used,here⟩ := control_member _ _ _ live
+  have bounds := receiver_bounds rx clock p here
+  let cut := start.wait gap
+  have key : cut.key ≤ rx.contact.key := by
+    change rx ∈ (Receiver.mk cut true)::schedule cut.next tail at used
+    rcases List.mem_cons.mp used with rfl | later
+    · exact Int.le_refl _
+    · have future := key_lower cut.next tail rx later
+      rw [next_key] at future
+      omega
+  rw [show cut.key = start.key+8*(gap : Int) from wait_key start gap] at key
+  unfold Seam.key at bounds key
+  omega
+
+/-- Every enabled prefix stays above a moving envelope while it runs,
+    for any choice of the receivers scheduled later. -/
+theorem presentPrefix_lower (high : Bool) (start : Seam) (first rest : List Slot)
+    (present : first.all Slot.present = true) (tick : Nat) (beforeEnd : tick ≤ duration first) (p : Point)
+    (live : evolve (rule high) tick (initial start (first++rest) true) p = true) :
+    2*longitudinal start.anchor-109 ≤ 2*longitudinal p-tick := by
+  induction first generalizing start tick with
+  | nil =>
+    have atStart : tick = 0 := by simpa [duration] using beforeEnd
+    subst tick
+    change (signal start.anchor p || controls (schedule start rest) start.clock p) = true at live
+    rcases Bool.or_eq_true_iff.mp live with lead | pending
+    · rw [← signal_zero] at lead
+      have bound := lead_lower start 0 p lead
+      omega
+    · have bound := (control_approach start rest start.clock p pending).1
+      omega
+  | cons head tail ih =>
+    rcases head with ⟨gap,on⟩
+    obtain ⟨rfl,tailPresent⟩ := Bool.and_eq_true_iff.mp present
+    change evolve (rule high) tick (initial start (⟨gap,true⟩::(tail++rest)) true) p = true at live
+    by_cases before : tick ≤ 4*gap
+    · rw [approach_stage high start gap (tail++rest) tick before] at live
+      rcases Bool.or_eq_true_iff.mp live with lead | pending
+      · have bound := lead_lower start tick p lead
+        omega
+      · have bound := waiting_controls start gap (tail++rest) (start.clock+tick) p pending
+        omega
+    · by_cases during : tick ≤ 4*gap+71
+      · let t := tick-4*gap
+        have elapsed : tick = 4*gap+t := by dsimp [t]; omega
+        have range : t ≤ 71 := by dsimp [t]; omega
+        rw [elapsed,during_stage high start gap (tail++rest) t range] at live
+        rcases Bool.or_eq_true_iff.mp live with colliding | pending
+        · have bound := (gate_bound high (start.wait gap).anchor t range p colliding).2.2
+          have anchor : longitudinal (start.wait gap).anchor = longitudinal start.anchor+2*(gap : Int) := by
+            simp [Seam.wait,diagonal,longitudinal,add]; omega
+          rw [anchor] at bound
+          omega
+        · have bound := (control_approach (start.wait gap).next (tail++rest) ((start.wait gap).clock+t) p pending).1
+          have shift := next_flight start gap
+          rw [show (start.wait gap).next.clock = (start.wait gap).clock+71 from rfl] at bound
+          omega
+      · let t := tick-(4*gap+71)
+        have elapsed : tick = (4*gap+71)+t := by dsimp [t]; omega
+        rw [elapsed,evolve_add,pass_stage] at live
+        have still : t ≤ duration tail := by simp only [duration] at beforeEnd; omega
+        have bound := ih (start.wait gap).next tailPresent t still live
+        have shift := next_flight start gap
+        omega
+
+theorem finish_longitudinal (start : Seam) (slots : List Slot) :
+    2*longitudinal (finish start slots).anchor = 2*longitudinal start.anchor+(duration slots : Int)+(slots.length : Int) := by
+  rw [finish_anchor,duration_exact]
+  simp only [longitudinal,add,Prod.fst,Prod.snd,Int.natCast_add,Int.natCast_mul]
+  omega
+
+/-- Every fully enabled chain stays above a moving envelope for all time. -/
+theorem allPresent_lower (high : Bool) (start : Seam) (slots : List Slot)
+    (present : slots.all Slot.present = true) (tick : Nat) (p : Point)
+    (live : evolve (rule high) tick (initial start slots true) p = true) :
+    2*longitudinal start.anchor-109 ≤ 2*longitudinal p-tick := by
+  by_cases early : tick ≤ duration slots
+  · exact presentPrefix_lower high start slots [] present tick early p (by simpa using live)
+  · let later := tick-duration slots
+    have time : tick = duration slots+later := by dsimp [later]; omega
+    have ready := pass_prefix high start slots [] present
+    rw [List.append_nil] at ready
+    have clean : initial (finish start slots) [] true = orbit false (finish start slots).anchor 0 := by
+      rw [signal_zero]
+      funext site
+      simp [initial,controls,overlay,schedule,configOr,emptyConfig]
+    rw [time,evolve_add,ready,clean,orbit_evolve,Int.zero_add] at live
+    have lower := lead_lower (finish start slots) later p live
+    have anchor := finish_longitudinal start slots
+    omega
+
+/-- A successful prefix can be replaced by its outgoing carrier while
+    arbitrary trailing data is evolved independently up to the cut. -/
+theorem presentPrefix_joinBehind (high : Bool) (start : Seam) (first rest : List Slot)
+    (present : first.all Slot.present = true) (rear : Config) (level : Int)
+    (bound : DiagonalBound level rear) (gap : level+59 ≤ longitudinal start.anchor) :
+    evolve (rule high) (duration first) (configOr rear (initial start (first++rest) true)) =
+      configOr (evolve (rule high) (duration first) rear) (initial (finish start first) rest true) := by
+  have supported : rule high = life ∨ rule high = highLife := by
+    cases high
+    · exact Or.inl rfl
+    · exact Or.inr rfl
+  rw [evolve_configOr_diagonalFront (rule high) supported bound _ (fun tick early site live => by
+    have front := presentPrefix_lower high start first rest present tick (by omega) site live
+    omega),pass_prefix high start first rest present]
+
+/-- A successful chain can run in front of arbitrary trailing activity
+    at a fixed distance from its starting seam. -/
+theorem allPresent_joinBehind (high : Bool) (start : Seam) (slots : List Slot)
+    (present : slots.all Slot.present = true) (rear : Config) (level : Int)
+    (bound : DiagonalBound level rear) (gap : level+59 ≤ longitudinal start.anchor) (time : Nat) :
+    evolve (rule high) time (configOr rear (initial start slots true)) =
+      configOr (evolve (rule high) time rear) (evolve (rule high) time (initial start slots true)) := by
+  have supported : rule high = life ∨ rule high = highLife := by
+    cases high
+    · exact Or.inl rfl
+    · exact Or.inr rfl
+  apply evolve_configOr_diagonalFront (rule high) supported bound time
+  intro tick _ site live
+  have front := allPresent_lower high start slots present tick site live
+  omega
+
 /-- Neither pending receivers nor an in-progress contact can fall below
     this retreating envelope relative to the input cut. -/
 theorem flightLower (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) (tick : Nat)
@@ -1021,10 +1167,16 @@ structure Terminal (high : Bool) (start : Seam) (slots : List Slot) (payload : B
   split : ∀ t, evolve (rule high) (duration slots+t) (initial start slots payload) =
     configOr (evolve (rule high) t lead) (evolve (rule high) t unused)
   noLead : payload = false → lead = emptyConfig
-  leadBound : ∀ (t : Nat) p, evolve (rule high) t lead p = true →
-    2*longitudinal start.anchor-38 ≤ 2*longitudinal p-t
+  leadFlight : ∀ (t : Nat) p, evolve (rule high) t lead p = true →
+    2*longitudinal start.anchor+(duration slots : Int)-38 ≤ 2*longitudinal p-t
   unusedBound : ∀ (t : Nat) p, evolve (rule high) t unused p = true →
     2*longitudinal p+t ≤ 2*longitudinal (finish start slots).anchor-43
+
+theorem Terminal.leadBound {high : Bool} {start : Seam} {slots : List Slot} {payload : Bool}
+    (term : Terminal high start slots payload) (t : Nat) (p : Point) (live : evolve (rule high) t term.lead p = true) :
+    2*longitudinal start.anchor-38 ≤ 2*longitudinal p-t := by
+  have bound := term.leadFlight t p live
+  omega
 
 theorem terminalCut (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) :
     Nonempty (Terminal high start slots payload) := by
@@ -1052,7 +1204,7 @@ theorem terminalCut (high : Bool) (start : Seam) (slots : List Slot) (payload : 
         simp [configOr,emptyConfig]
       · intro t p live
         rw [← signal_zero start.anchor,orbit_evolve,Int.zero_add] at live
-        exact lead_lower start t p live
+        simpa [duration] using lead_lower start t p live
       · intro t p live
         rw [empty_evolves] at live
         cases live
@@ -1101,6 +1253,7 @@ theorem terminalCut (high : Bool) (start : Seam) (slots : List Slot) (payload : 
           change evolve (rule high) t (orbit false start.anchor (duration slots)) p = true at live
           rw [orbit_evolve] at live
           have bound := (orbit_geometry false start.anchor ((duration slots : Int)+t) p live).2.2.1
+          change 2*longitudinal start.anchor+↑(duration slots)-38 ≤ 2*longitudinal p-↑t
           omega
         · intro t p live
           change evolve (rule high) t (controls (schedule next tail) tip.clock) p = true at live
@@ -1118,9 +1271,10 @@ theorem terminalCut (high : Bool) (start : Seam) (slots : List Slot) (payload : 
           rw [duration,Nat.add_assoc,evolve_add,pass_stage]
           exact sub.split t
         · intro t p live
-          have grows := anchor_growth start gap
-          have bound := sub.leadBound t p live
-          change longitudinal start.anchor ≤ longitudinal next.anchor at grows
+          have advance := next_flight start gap
+          have bound := sub.leadFlight t p live
+          change 2*longitudinal ((start.wait gap).next).anchor+↑(duration tail)-38 ≤ _ at bound
+          simp only [duration,Int.natCast_add,Int.natCast_mul]
           omega
 
 theorem probe_geometry (start : Seam) (slots : List Slot) (later : Nat) (p : Point)
@@ -1135,5 +1289,100 @@ theorem probe_geometry (start : Seam) (slots : List Slot) (later : Nat) (p : Poi
     rw [finish_anchor] at upper
     simp only [transverse,add,Prod.fst,Prod.snd] at upper ⊢
     omega
+
+theorem Terminal.read {high : Bool} {start : Seam} {slots : List Slot} {payload : Bool}
+    (term : Terminal high start slots payload) (later : Nat) (p : Point)
+    (near : within 1 (probe (finish start slots) later) p) :
+    evolve (rule high) later term.lead p =
+      ((payload && slots.all Slot.present) && orbit false (finish start slots).anchor later p) := by
+  have exactRead := output high start slots payload later p near
+  rw [term.split] at exactRead
+  have off : evolve (rule high) later term.unused p = false := by
+    apply Bool.eq_false_iff.mpr
+    intro live
+    have b := term.unusedBound later p live
+    have lower := (probe_geometry start slots later p near).1
+    omega
+  simpa only [configOr,off,Bool.or_false] using exactRead
+
+/-- A clean input carrier can run a suffix in front of a persistently
+    bounded rear. The return flight may later interact with that rear. -/
+theorem output_joinBehind (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool)
+    (rear : Config) (level : Int) (bounded : ∀ t, DiagonalBound level (evolve (rule high) t rear))
+    (room : (duration slots : Int)+↑((slots.length+6)/2 : Nat)+47 ≤ 2*longitudinal start.anchor-2*level)
+    (later : Nat) :
+    agreeWithin 1 (probe (finish start slots) later)
+      (evolve (rule high) (duration slots+later) (configOr rear (initial start slots payload)))
+      (fun p => (payload && slots.all Slot.present) && orbit false (finish start slots).anchor later p) := by
+  have supported : rule high = life ∨ rule high = highLife := by
+    cases high
+    · exact Or.inl rfl
+    · exact Or.inr rfl
+  let coast := (slots.length+6)/2
+  let cutTime := duration slots+coast
+  let tip := finish start slots
+  have terminal : 2*longitudinal tip.anchor = 2*longitudinal start.anchor+↑(duration slots)+↑slots.length :=
+    finish_longitudinal start slots
+  change (duration slots : Int)+↑coast+47 ≤ 2*longitudinal start.anchor-2*level at room
+  have isolated (time : Nat) (early : time ≤ cutTime) :
+      evolve (rule high) time (configOr rear (initial start slots payload)) =
+        configOr (evolve (rule high) time rear) (evolve (rule high) time (initial start slots payload)) := by
+    apply evolve_configOr_until (quiet high)
+    intro tick tickEarly p q liveP liveQ near
+    have low := bounded tick p liveP
+    have highEdge := flightLower high start slots payload tick q liveQ
+    dsimp [cutTime] at early
+    unfold longitudinal at low highEdge room
+    omega
+  intro p near
+  have front := (probe_geometry start slots later p near).1
+  change longitudinal tip.anchor+2*↑(later/4)-19 ≤ longitudinal p at front
+  by_cases early : later ≤ coast
+  · rw [isolated _ (by dsimp [cutTime]; omega)]
+    have noRear : evolve (rule high) (duration slots+later) rear p = false := by
+      apply Bool.eq_false_iff.mpr
+      intro live
+      have bound := bounded (duration slots+later) p live
+      omega
+    simpa only [configOr,noRear,Bool.false_or] using output high start slots payload later p near
+  · let age := later-coast
+    have elapsed : later = coast+age := by dsimp [age]; omega
+    have ticks : duration slots+later = cutTime+age := by dsimp [cutTime]; omega
+    obtain ⟨term⟩ := terminalCut high start slots payload
+    let tail := configOr (evolve (rule high) cutTime rear) (evolve (rule high) coast term.unused)
+    let lead := evolve (rule high) coast term.lead
+    let cap := longitudinal tip.anchor-22-↑(coast/2)
+    have tailBound : DiagonalBound cap tail := by
+      intro q live
+      dsimp only [cap]
+      rcases Bool.or_eq_true_iff.mp live with old | returner
+      · have limit := bounded cutTime q old
+        omega
+      · have limit := term.unusedBound coast q returner
+        change 2*longitudinal q+↑coast ≤ 2*longitudinal tip.anchor-43 at limit
+        omega
+    have atCut : evolve (rule high) cutTime (configOr rear (initial start slots payload)) = configOr tail lead := by
+      rw [isolated cutTime (Nat.le_refl _),term.split]
+      funext q
+      simp [tail,lead,configOr,Bool.or_assoc,Bool.or_comm,Bool.or_left_comm]
+    have coastRoom : (slots.length : Int)+3 ≤ ↑coast+2*↑(coast/2) := by dsimp [coast]; omega
+    have leading (tick : Nat) (q : Point) (live : evolve (rule high) tick lead q = true) :
+        cap+↑((tick+1)/2)+4 ≤ longitudinal q := by
+      unfold lead at live
+      rw [← evolve_add] at live
+      have loc := term.leadFlight (coast+tick) q live
+      dsimp only [cap]
+      omega
+    rw [ticks,evolve_add,atCut,evolve_configOr_diagonalFront (rule high) supported tailBound age
+      (fun tick _ => leading tick)]
+    have noTail : evolve (rule high) age tail p = false := by
+      apply Bool.eq_false_iff.mpr
+      intro live
+      have bound := tailBound.evolve supported age p live
+      dsimp only [cap] at bound
+      omega
+    rw [show evolve (rule high) age lead = evolve (rule high) later term.lead by
+      unfold lead; rw [← evolve_add,← elapsed]]
+    simpa only [configOr,noTail,Bool.false_or] using term.read later p near
 
 end CVLab.RepeatedGliderRelay

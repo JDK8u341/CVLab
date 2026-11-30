@@ -83,6 +83,18 @@ private theorem start_run (high : Bool) (distance : Nat) (slots : List Slot) (fo
   funext p
   simp [joined,RepeatedGliderRelay.initial,firstCut,start,signal,configOr,Bool.or_assoc] <;> rfl
 
+private theorem start_run_present (high : Bool) (distance : Nat) (slots : List Slot) (far : 128 ≤ distance) :
+    ∃ rear : Config, (∀ t, DiagonalBound 13 (evolve (rule high) t rear)) ∧
+      evolve (rule high) (49+4*distance) (initial distance slots true true true true true) =
+        configOr rear (RepeatedGliderRelay.initial (firstCut distance) slots true) := by
+  obtain ⟨cut,prepared⟩ := start_run high distance slots true true true true true far
+  have noRetreat := cut.directions.resolve_right (by simp)
+  have noBypass := cut.trueBypass rfl
+  refine ⟨cut.rear,cut.rearBound,?_⟩
+  rw [prepared]
+  unfold joined
+  simp only [noRetreat,noBypass,join_empty_left] <;> rfl
+
 private theorem no_payload (distance : Nat) (slots : List Slot) :
     RepeatedGliderRelay.initial (firstCut distance) slots false =
       controls (schedule (firstCut distance) slots) (firstCut distance).clock := by
@@ -144,12 +156,15 @@ private theorem front_run (high : Bool) (distance : Nat) (payload : Bool) (cut :
     simp only [firstCut,longitudinal,Prod.fst,Prod.snd] at boundQ boundP
     omega
 
-private def coast (slots : List Slot) : Nat := 2*duration slots+128
+private def coast (slots : List Slot) : Nat := (slots.length+80)/2
 
 private def regroup (slots : List Slot) : Nat := duration slots+coast slots
 
+private def rearLevel (distance : Nat) (slots : List Slot) : Int :=
+  longitudinal (finish (firstCut distance) slots).anchor-22-↑(coast slots/2)
+
 private theorem components_run (high : Bool) (distance : Nat) (payload : Bool) (cut : FiveInput.OutputCut high distance payload)
-    (slots : List Slot) (space : 128+duration slots ≤ distance) (time : Nat) (before : time ≤ regroup slots) :
+    (slots : List Slot) (space : regroup slots+149 ≤ 4*distance) (time : Nat) (before : time ≤ regroup slots) :
     let core := RepeatedGliderRelay.initial (firstCut distance) slots payload
     evolve (rule high) time (joined cut slots) =
       configOr (evolve (rule high) time cut.rear)
@@ -170,13 +185,12 @@ private theorem components_run (high : Bool) (distance : Nat) (payload : Bool) (
         · have h := flightLower high (firstCut distance) slots payload tick q chain
           simp only [firstCut,longitudinal,Prod.fst,Prod.snd] at h ⊢
           omega
-    unfold regroup coast at before
     unfold longitudinal at left right
     omega),front_run high distance payload cut slots time]
 
-private theorem terminal_position (distance : Nat) (slots : List Slot) :
-    2*(distance : Int) ≤ longitudinal (finish (firstCut distance) slots).anchor ∧
-      longitudinal (finish (firstCut distance) slots).anchor ≤ 2*(distance : Int)+duration slots := by
+private theorem terminal_longitudinal (distance : Nat) (slots : List Slot) :
+    2*longitudinal (finish (firstCut distance) slots).anchor =
+      4*(distance : Int)+(duration slots : Int)+(slots.length : Int) := by
   rw [finish_anchor,duration_exact]
   simp only [firstCut,longitudinal,add,Prod.fst,Prod.snd,Int.natCast_add,Int.natCast_mul]
   omega
@@ -193,27 +207,12 @@ private theorem excludes_bypass (high : Bool) (distance : Nat) (payload : Bool) 
   simp only [firstCut,transverse,Prod.fst,Prod.snd] at port lane
   omega
 
-private theorem bare_lead (high : Bool) (distance : Nat) (slots : List Slot) (payload : Bool)
-    (term : Terminal high (firstCut distance) slots payload) (later : Nat) (p : Point)
-    (near : within 1 (probe (finish (firstCut distance) slots) later) p) :
-    evolve (rule high) later term.lead p =
-      ((payload && slots.all Slot.present) && orbit false (finish (firstCut distance) slots).anchor later p) := by
-  have exactRead := output high (firstCut distance) slots payload later p near
-  rw [term.split] at exactRead
-  have off : evolve (rule high) later term.unused p = false := by
-    apply Bool.eq_false_iff.mpr
-    intro live
-    have b := term.unusedBound later p live
-    have lower := (probe_geometry (firstCut distance) slots later p near).1
-    omega
-  simpa only [configOr,off,Bool.or_false] using exactRead
-
 private theorem later_run (high : Bool) (distance : Nat) (slots : List Slot) (payload : Bool)
     (cut : FiveInput.OutputCut high distance payload) (term : Terminal high (firstCut distance) slots payload)
-    (space : 128+duration slots ≤ distance) (time : Nat) :
+    (far : 128 ≤ distance) (space : regroup slots+149 ≤ 4*distance) (nonempty : slots ≠ []) (time : Nat) :
     let tail := configOr (evolve (rule high) (regroup slots) cut.rear)
       (configOr (evolve (rule high) (regroup slots) cut.retreat) (evolve (rule high) (coast slots) term.unused))
-    DiagonalBound (2*(distance : Int)-32+↑((time+1)/2 : Nat)) (evolve (rule high) time tail) ∧
+    DiagonalBound (rearLevel distance slots+↑((time+1)/2 : Nat)) (evolve (rule high) time tail) ∧
       evolve (rule high) (regroup slots+time) (joined cut slots) =
         configOr (evolve (rule high) time tail)
           (configOr (evolve (rule high) (regroup slots+time) cut.bypass)
@@ -222,18 +221,26 @@ private theorem later_run (high : Bool) (distance : Nat) (slots : List Slot) (pa
     (configOr (evolve (rule high) (regroup slots) cut.retreat) (evolve (rule high) (coast slots) term.unused))
   let leading := configOr (evolve (rule high) (regroup slots) cut.bypass)
     (evolve (rule high) (coast slots) term.lead)
-  have bound : DiagonalBound (2*(distance : Int)-32) tail := by
+  have finish := terminal_longitudinal distance slots
+  have enough : 71 ≤ duration slots := by
+    cases slots
+    · contradiction
+    · simp only [duration]; omega
+  have coastRoom : (slots.length : Int)+78 ≤ (coast slots : Int)+2*↑(coast slots/2) := by
+    unfold coast
+    omega
+  have bound : DiagonalBound (rearLevel distance slots) tail := by
     intro p live
+    unfold rearLevel
     rcases Bool.or_eq_true_iff.mp live with rear | moving
     · have cap := cut.rearBound (regroup slots) p rear
+      unfold coast
       omega
     · rcases Bool.or_eq_true_iff.mp moving with ret | unused
       · have cap := (cut.retreatBounds (regroup slots) p ret).2
-        unfold regroup coast at cap
+        unfold regroup at cap
         omega
       · have cap := term.unusedBound (coast slots) p unused
-        have endPoint := (terminal_position distance slots).2
-        unfold coast at cap
         omega
   have leading_exact (t : Nat) :
       evolve (rule high) t leading = configOr (evolve (rule high) (regroup slots+t) cut.bypass)
@@ -253,24 +260,25 @@ private theorem later_run (high : Bool) (distance : Nat) (slots : List Slot) (pa
   refine ⟨bound.evolve (supported high) time,?_⟩
   rw [evolve_add,ready,evolve_configOr_diagonalFront (rule high) (supported high) bound time (fun tick early p live => by
     rw [leading_exact] at live
+    unfold rearLevel
     rcases Bool.or_eq_true_iff.mp live with bypass | front
     · have cap := (cut.bypassBounds (regroup slots+tick) p bypass).1
-      unfold regroup coast at cap
+      unfold regroup at cap
       omega
-    · have cap := term.leadBound (coast slots+tick) p front
-      change 2*((distance : Int)+(distance : Int))-38 ≤ 2*longitudinal p-↑(coast slots+tick) at cap
-      unfold coast at cap
+    · have cap := term.leadFlight (coast slots+tick) p front
+      change 2*((distance : Int)+(distance : Int))+↑(duration slots)-38 ≤ 2*longitudinal p-↑(coast slots+tick) at cap
       omega),leading_exact]
 
 private theorem joined_output (high : Bool) (distance : Nat) (slots : List Slot) (payload : Bool)
-    (cut : FiveInput.OutputCut high distance payload) (space : 128+duration slots ≤ distance) (nonempty : slots ≠ [])
+    (cut : FiveInput.OutputCut high distance payload) (far : 128 ≤ distance)
+    (space : regroup slots+149 ≤ 4*distance) (nonempty : slots ≠ [])
     (later : Nat) :
     agreeWithin 1 (probe (finish (firstCut distance) slots) later)
       (evolve (rule high) (duration slots+later) (joined cut slots))
       (fun p => (payload && slots.all Slot.present) && orbit false (finish (firstCut distance) slots).anchor later p) := by
   intro p near
   have lower := (probe_geometry (firstCut distance) slots later p near).1
-  have finish := (terminal_position distance slots).1
+  have finish := terminal_longitudinal distance slots
   have bypass (t : Nat) : evolve (rule high) t cut.bypass p = false :=
     excludes_bypass high distance payload cut slots nonempty later t p near
   by_cases early : later ≤ coast slots
@@ -293,7 +301,7 @@ private theorem joined_output (high : Bool) (distance : Nat) (slots : List Slot)
     have elapsed : later = coast slots+age := by dsimp [age]; omega
     have time : duration slots+later = regroup slots+age := by unfold regroup; omega
     obtain ⟨term⟩ := terminalCut high (firstCut distance) slots payload
-    have late := later_run high distance slots payload cut term space age
+    have late := later_run high distance slots payload cut term far space nonempty age
     dsimp only at late
     rw [time,late.2]
     have gone : evolve (rule high) age
@@ -302,24 +310,106 @@ private theorem joined_output (high : Bool) (distance : Nat) (slots : List Slot)
       apply Bool.eq_false_iff.mpr
       intro hit
       have bound := late.1 p hit
-      unfold coast at elapsed
+      unfold rearLevel at bound
       omega
     simp only [configOr,gone,bypass (regroup slots+age),Bool.false_or]
     rw [← elapsed]
-    exact bare_lead high distance slots payload term later p near
+    exact term.read later p near
 
-/-- The original five-input source and all receivers are placed at time zero.
-    A linear distance reserve allows the returning traffic to fall behind the
-    final leading diagonal. The port is permanent. -/
+/-- The return flight only needs a wait depending on the number of slots.
+    The port remains exact after the wait, even if return traffic collides. -/
+theorem output_of_room (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool)
+    (far : 128 ≤ distance) (space : duration slots+(slots.length+80)/2+149 ≤ 4*distance)
+    (nonempty : slots ≠ []) (later : Nat) :
+    agreeWithin 1 (probe (finish (firstCut distance) slots) later)
+      (evolve (rule high) (49+4*distance+(duration slots+later)) (initial distance slots fourth fifth a b c))
+      (fun p => ((a && b && c && fifth && fourth) && slots.all Slot.present) &&
+        orbit false (finish (firstCut distance) slots).anchor later p) := by
+  obtain ⟨cut,prepared⟩ := start_run high distance slots fourth fifth a b c far
+  rw [evolve_add,prepared]
+  exact joined_output high distance slots _ cut far space nonempty later
+
+/-- The original distance bound also gives a permanent port. -/
 theorem output (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool)
     (space : 128+duration slots ≤ distance) (nonempty : slots ≠ []) (later : Nat) :
     agreeWithin 1 (probe (finish (firstCut distance) slots) later)
       (evolve (rule high) (49+4*distance+(duration slots+later)) (initial distance slots fourth fifth a b c))
       (fun p => ((a && b && c && fifth && fourth) && slots.all Slot.present) &&
         orbit false (finish (firstCut distance) slots).anchor later p) := by
-  obtain ⟨cut,prepared⟩ := start_run high distance slots fourth fifth a b c (by omega)
-  rw [evolve_add,prepared]
-  exact joined_output high distance slots _ cut space nonempty later
+  apply output_of_room high distance slots fourth fifth a b c (by omega) _ nonempty later
+  have size := duration_exact slots
+  omega
+
+/-- The all-present branch can use the original distance at any depth. -/
+theorem output_all_present (high : Bool) (distance : Nat) (slots : List Slot)
+    (far : 128 ≤ distance) (present : slots.all Slot.present = true) (later : Nat) :
+    agreeWithin 1 (probe (finish (firstCut distance) slots) later)
+      (evolve (rule high) (49+4*distance+(duration slots+later)) (initial distance slots true true true true true))
+      (orbit false (finish (firstCut distance) slots).anchor later) := by
+  obtain ⟨rear,bounded,prepared⟩ := start_run_present high distance slots far
+  have diagonalGap : 13+59 ≤ longitudinal (firstCut distance).anchor := by
+    change 13+59 ≤ (distance : Int)+(distance : Int)
+    omega
+  rw [evolve_add,prepared,
+    allPresent_joinBehind high (firstCut distance) slots present rear 13 (bounded 0) diagonalGap]
+  intro p near
+  have noRear : evolve (rule high) (duration slots+later) rear p = false := by
+    apply Bool.eq_false_iff.mpr
+    intro live
+    have lower := (probe_geometry (firstCut distance) slots later p near).1
+    have upper := bounded _ p live
+    have finish := terminal_longitudinal distance slots
+    omega
+  have value := RepeatedGliderRelay.output high (firstCut distance) slots true later p near
+  simpa only [configOr,noRear,Bool.false_or,present,Bool.true_and] using value
+
+/-- A successful prefix increases the longitudinal reserve available to
+    an unrestricted suffix. Both parts are laid out at generation zero. -/
+theorem output_after_prefix (high : Bool) (distance : Nat) (first rest : List Slot)
+    (far : 128 ≤ distance) (present : first.all Slot.present = true)
+    (room : duration rest+(rest.length+6)/2+73 ≤ 4*distance+duration first+first.length)
+    (later : Nat) :
+    agreeWithin 1 (probe (finish (firstCut distance) (first++rest)) later)
+      (evolve (rule high) (49+4*distance+(duration first+(duration rest+later)))
+        (initial distance (first++rest) true true true true true))
+      (fun p => rest.all Slot.present && orbit false (finish (firstCut distance) (first++rest)).anchor later p) := by
+  let start := firstCut distance
+  let middle := finish start first
+  obtain ⟨rear,bounded,prepared⟩ := start_run_present high distance (first++rest) far
+  have gap : 13+59 ≤ longitudinal start.anchor := by
+    change 13+59 ≤ (distance : Int)+(distance : Int)
+    omega
+  have enrolled := presentPrefix_joinBehind high start first rest present rear 13 (bounded 0) gap
+  have remaining (t : Nat) : DiagonalBound 13 (evolve (rule high) t (evolve (rule high) (duration first) rear)) := by
+    rw [← evolve_add]
+    exact bounded _
+  have roomAhead : (duration rest : Int)+↑((rest.length+6)/2 : Nat)+47 ≤ 2*longitudinal middle.anchor-2*13 := by
+    have advance := terminal_longitudinal distance first
+    change 2*longitudinal middle.anchor = _ at advance
+    omega
+  rw [evolve_add,prepared,evolve_add,enrolled,finish_append]
+  simpa only [Bool.true_and] using
+    output_joinBehind high middle rest true (evolve (rule high) (duration first) rear) 13 remaining roomAhead later
+
+/-- A fixed-distance family with arbitrarily many freely selected slots.
+    An enabled prefix with the same timings supplies the required reserve. -/
+theorem output_fixed_distance (high : Bool) (rest : List Slot) (later : Nat) :
+    let first := rest.map (fun slot => {slot with present := true})
+    agreeWithin 1 (probe (finish (firstCut 128) (first++rest)) later)
+      (evolve (rule high) (561+(2*duration rest+later)) (initial 128 (first++rest) true true true true true))
+      (fun p => rest.all Slot.present && orbit false (finish (firstCut 128) (first++rest)).anchor later p) := by
+  dsimp only
+  let first := rest.map (fun slot => {slot with present := true})
+  have size : first.length = rest.length := by simp [first]
+  have present : first.all Slot.present = true := by
+    simp [first,List.all_eq_true]
+  have same : duration first = duration rest := by
+    rw [duration_exact,duration_exact,size]
+    simp [first,List.map_map,Function.comp_def]
+  have room : duration rest+(rest.length+6)/2+73 ≤ 4*128+duration first+first.length := by rw [same,size]; omega
+  have read := output_after_prefix high 128 first rest (by decide) present room later
+  rw [same,show duration rest+(duration rest+later) = 2*duration rest+later by omega] at read
+  exact read
 
 theorem marker_and (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool)
     (space : 128+duration slots ≤ distance) (nonempty : slots ≠ []) (cycles : Nat) :

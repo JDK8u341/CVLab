@@ -4,6 +4,7 @@ import CVLab.ReturnGliderRelay
 import CVLab.FiveInputGliderChain
 import CVLab.ParallelRepeatedGliderRelay
 import CVLab.FiveInputRelayComposition
+import CVLab.RelayDiagonalSpacing
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -72,3 +73,29 @@ example (high fourth fifth a b c extra : Bool) :
 example (high : Bool) : evolve (PlanarRaster.rasterRule high) 4916
     (FiveInputRelayComposition.initial 199 [⟨0,true⟩] true true true true true) (1205,1213) = true :=
   FiveInputRelayComposition.marker_and high 199 [⟨0,true⟩] true true true true true (by decide) (by simp) 1000
+
+private def compactRelays : List Slot := [⟨0,true⟩,⟨3,true⟩,⟨5,true⟩,⟨0,true⟩]
+
+example (high a : Bool) : evolve (PlanarRaster.rasterRule high) 877
+    (FiveInputRelayComposition.initial 128 compactRelays true true a true true) (187,213) = a := by
+  have read := FiveInputRelayComposition.output_of_room high 128 compactRelays true true a true true
+    (by decide) (by decide) (by simp [compactRelays]) 0 (187,213) (by decide)
+  have alive : orbit false (finish (FiveInputRelayComposition.firstCut 128) compactRelays).anchor 0 (187,213) = true := by
+    decide +kernel
+  change _ = (a && true && true && true && true && compactRelays.all Slot.present &&
+    orbit false (finish (FiveInputRelayComposition.firstCut 128) compactRelays).anchor 0 (187,213)) at read
+  rw [alive] at read
+  cases a <;> exact read
+
+private def freeSuffix : List Slot := [⟨0,true⟩,⟨2,false⟩,⟨1,true⟩]
+
+example (high : Bool) :
+    let first := freeSuffix.map (fun slot => {slot with present := true})
+    evolve (PlanarRaster.rasterRule high) 1011
+      (FiveInputRelayComposition.initial 128 (first++freeSuffix) true true true true true) (215,253) = false := by
+  dsimp only
+  exact FiveInputRelayComposition.output_fixed_distance high freeSuffix 0 (215,253) (by decide)
+
+example (high : Bool) : evolve (PlanarRaster.rasterRule high) 2
+    (configOr (finitePattern [(-14,-10),(-13,-10),(-13,-9)]) (finitePattern (glider false).piece.cells)) (-12,-8) = true :=
+  (RelayDiagonalSpacing.phaseZero_read_two_fails high).2.2.1
