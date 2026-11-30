@@ -68,6 +68,11 @@ python experiments/spatial_cut_rank_certificate.py highLife | diff - CVLab/Certi
 python experiments/spatial_three_step_certificate.py scope | diff - CVLab/Certificates/ThreeStepScopeData.lean
 python experiments/spatial_three_step_certificate.py life | diff - CVLab/Certificates/ThreeStepLife.lean
 python experiments/spatial_three_step_certificate.py highLife | diff - CVLab/Certificates/ThreeStepHighLife.lean
+three_step_colors=$(mktemp -d)
+python experiments/spatial_three_color_certificate.py "$three_step_colors"
+diff "$three_step_colors/ThreeStepColorData.lean" CVLab/Certificates/ThreeStepColorData.lean
+diff "$three_step_colors/ThreeStepColorsLife.lean" CVLab/Certificates/ThreeStepColorsLife.lean
+diff "$three_step_colors/ThreeStepColorsHighLife.lean" CVLab/Certificates/ThreeStepColorsHighLife.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean
@@ -82,10 +87,12 @@ lake build CVLab.Certificates.TwoStepCutRankLife
 lake build CVLab.Certificates.TwoStepCutRankHighLife
 lake build CVLab.Certificates.ThreeStepLife
 lake build CVLab.Certificates.ThreeStepHighLife
+lake build CVLab.Certificates.ThreeStepColorsLife
+lake build CVLab.Certificates.ThreeStepColorsHighLife
 lake build
 lake env lean CVLab/Audit.lean
 ```
 
 Python 的模拟和实验只依赖标准库。实验输入固定，全部使用精确整数或位运算，无需随机种子。边界、参数与结果记录在[数学笔记](docs/foundations.md)和[历史文法](docs/hickerson.md)。
 
-首次 Lean 构建需要几分钟。二步最小扫描器和压缩证书可以按以上命令串行重放，以降低峰值内存。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。
+首次 Lean 构建的主要开销是重放有限证书。可以按以上命令串行构建二步和三步证书，以降低峰值内存。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。
