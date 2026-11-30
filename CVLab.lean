@@ -45,6 +45,10 @@ import CVLab.Certificates.StencilGeneration4
 import CVLab.Certificates.StencilGeneration5
 import CVLab.Certificates.StencilGeneration6
 import CVLab.StencilAffineLayout
+import CVLab.StencilVerticalBounds
+import CVLab.StencilVerticalSearch
+import CVLab.StencilVerticalParity
+import CVLab.StencilVerticalPeriods
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat
 import CVLab.RelayDiagonalSpacing

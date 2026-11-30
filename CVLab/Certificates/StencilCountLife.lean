@@ -71,7 +71,7 @@ private def middle : CountTable :=
      #v[0,4,0,0,0,2,0,0,2,0,0,0,0,0,0,0,2,8,0,2,0,3,0,0,3,0,0,0,0,0,0,0],
      #v[4,8,0,0,4,6,0,0,0,4,0,0,0,0,0,0,8,20,4,6,6,9,0,0,0,6,0,0,0,0,0,0]]
 
-private def top : CountTable :=
+def top : CountTable :=
   #v[#v[264,178,112,154,58,71,64,102,112,58,70,64,64,80,185,232,178,104,58,71,71,112,80,106,154,71,64,80,102,106,232,307],
      #v[231,371,217,312,128,183,162,166,79,128,126,162,157,184,376,388,130,226,128,183,156,214,184,185,94,156,157,184,221,256,481,497],
      #v[288,69,129,120,84,82,235,322,157,84,61,235,49,282,282,430,214,63,84,82,67,98,282,382,94,67,49,282,110,397,397,597],
@@ -446,6 +446,19 @@ private theorem topChecks (row : Row5) : checkTableRow false 0 (fromTable middle
   by_cases h28 : row.val < 30
   · exact checkTableRows_sound top28 row (by omega) h28
   exact checkTableRows_sound top30 row (by omega) upper
+
+theorem top_exact :
+    scanCount false 0 (scanCount false 2 (scanCount false 2 (fun _ _ => 1))) = fromTable top := by
+  have exact_bottom : scanCount false 2 (fun _ _ => 1) = fromTable bottom := by
+    funext row column
+    exact checkTableRow_sound false 2 _ _ row (bottomChecks row) column
+  have exact_middle : scanCount false 2 (fromTable bottom) = fromTable middle := by
+    funext row column
+    exact checkTableRow_sound false 2 _ _ row (middleChecks row) column
+  have exact_top : scanCount false 0 (fromTable middle) = fromTable top := by
+    funext row column
+    exact checkTableRow_sound false 0 _ _ row (topChecks row) column
+  rw [exact_bottom,exact_middle,exact_top]
 
 set_option maxRecDepth 16000 in
 theorem count258 : countLayout false = 280539 := by

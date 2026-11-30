@@ -12,13 +12,13 @@ private def rowCell (high : Bool) (a b c : Row5) (x : Fin 3) : Bool :=
   let middle := b.val.testBit (x.val+1)
   rule high middle (triple a x + triple b x + triple c x - bit middle)
 
-private def makeRow (left middle right : Bool) : Row3 :=
+def makeRow (left middle right : Bool) : Row3 :=
   let word := bit left + 2*bit middle + 4*bit right
   ⟨word,by
     dsimp only [word]
     cases left <;> cases middle <;> cases right <;> decide⟩
 
-private def middleRow (high : Bool) (a b c : Row5) : Row3 :=
+def middleRow (high : Bool) (a b c : Row5) : Row3 :=
   makeRow (rowCell high a b c 0) (rowCell high a b c 1) (rowCell high a b c 2)
 
 def sumRows (f : Row5 → Nat) : Nat := ((List.finRange 32).map f).sum
@@ -52,13 +52,13 @@ private theorem sumRows_comm (f : Row5 → Row5 → Nat) :
       simp only [List.map_cons,List.sum_cons,ih,sumOver_add]
   exact evenly rows rows
 
-private def rowFilter (high : Bool) (wanted : Row3) (a b c : Row5) : Nat :=
+def rowFilter (high : Bool) (wanted : Row3) (a b c : Row5) : Nat :=
   bit (middleRow high a b c == wanted)
 
 def scanCount (high : Bool) (wanted : Row3) (old : Row5 → Row5 → Nat) (b c : Row5) : Nat :=
   sumRows fun a => old a b * rowFilter high wanted a b c
 
-private theorem scan_outer (high : Bool) (wanted : Row3) (old : Row5 → Row5 → Nat)
+theorem scan_outer (high : Bool) (wanted : Row3) (old : Row5 → Row5 → Nat)
     (suffix : Row5 → Row5 → Nat) :
     sumRows (fun b => sumRows (fun c => scanCount high wanted old b c * suffix b c)) =
       sumRows (fun a => sumRows (fun b => old a b *
@@ -154,7 +154,7 @@ theorem countLayout_transfer (high : Bool) (first second final : Row5 → Row5 �
   simp only [countLayout]
   rw [transfer 2 _ _ bottom,transfer 2 _ _ middle,transfer 0 _ _ top]
 
-private theorem rowCell_exact (high : Bool) (s : Config) (y : Int) (a b c : Row5) (x : Fin 3)
+theorem rowCell_exact (high : Bool) (s : Config) (y : Int) (a b c : Row5) (x : Fin 3)
     (bottom : ∀ k : Fin 5, s ((k.val : Int)-2,y-1) = a.val.testBit k.val)
     (middle : ∀ k : Fin 5, s ((k.val : Int)-2,y) = b.val.testBit k.val)
     (top : ∀ k : Fin 5, s ((k.val : Int)-2,y+1) = c.val.testBit k.val) :
@@ -194,21 +194,21 @@ private theorem rowCell_exact (high : Bool) (s : Config) (y : Int) (a b c : Row5
   congr 1
   omega
 
-private def outputIndex (row column : Fin 3) : Fin 9 :=
+def outputIndex (row column : Fin 3) : Fin 9 :=
   (#v[(#v[0,1,2] : Vector (Fin 9) 3),#v[3,8,4],#v[5,6,7]] :
     Vector (Vector (Fin 9) 3) 3)[row][column]
 
-private theorem outputOffset (row column : Fin 3) :
+theorem outputOffset (row column : Fin 3) :
     add (0,0) offsets[outputIndex row column] = ((column.val : Int)-1,(row.val : Int)-1) :=
   (by decide : ∀ (row column : Fin 3),
     add (0,0) offsets[outputIndex row column] = ((column.val : Int)-1,(row.val : Int)-1)) row column
 
-private def outputRow (raw : Mask) (r : Fin 3) : Row3 :=
+def outputRow (raw : Mask) (r : Fin 3) : Row3 :=
   makeRow (raw.val.testBit (outputIndex r 0).val) (raw.val.testBit (outputIndex r 1).val)
     (raw.val.testBit (outputIndex r 2).val)
 
 set_option maxRecDepth 16000 in
-private theorem code258_rows (high : Bool) (raw : Mask) :
+theorem code258_rows (high : Bool) (raw : Mask) :
     (representative high raw == 258) = (outputRow raw 0 == 2 && outputRow raw 1 == 2 && outputRow raw 2 == 0) :=
   (by decide +kernel : ∀ (high : Bool) (raw : Mask),
     (representative high raw == 258) = (outputRow raw 0 == 2 && outputRow raw 1 == 2 && outputRow raw 2 == 0)) high raw
@@ -224,7 +224,7 @@ private theorem readOutputRow (high : Bool) (s : Config) (r : Fin 3) (a b c : Ro
     exact rowCell_exact high s _ a b c k bottom middle top
   simp only [outputRow,middleRow,one]
 
-private def rowWord (row : Row5) : BitVec 5 := BitVec.ofFin row
+def rowWord (row : Row5) : BitVec 5 := BitVec.ofFin row
 
 def packRows (a b c d e : Row5) : BitVec 25 :=
   rowWord e ++ rowWord d ++ rowWord c ++ rowWord b ++ rowWord a
@@ -264,10 +264,10 @@ theorem acceptsSquare_rows (high : Bool) (a b c d e : Row5) :
   rw [code258_rows,btm,mid,top]
   rfl
 
-private def withLowRow {n : Nat} (words : List (BitVec n)) : List (BitVec (n+5)) :=
+def withLowRow {n : Nat} (words : List (BitVec n)) : List (BitVec (n+5)) :=
   (List.finRange 32).flatMap fun low => words.map (fun high => high ++ rowWord low)
 
-private theorem concat_split {n : Nat} (word : BitVec (n+5)) :
+theorem concat_split {n : Nat} (word : BitVec (n+5)) :
     word.extractLsb' 5 n ++ word.extractLsb' 0 5 = word := by
   apply BitVec.eq_of_getLsbD_eq
   intro i fit
@@ -292,7 +292,7 @@ private theorem concat_injective {n : Nat} {a b : BitVec n} {c d : BitVec 5}
     have same := congrArg (fun x : BitVec (n+5) => x.getLsbD i) equal
     simpa only [BitVec.getLsbD_append,inside,if_true] using same
 
-private theorem withLowRow_nodup {n : Nat} {words : List (BitVec n)} (unique : words.Nodup) :
+theorem withLowRow_nodup {n : Nat} {words : List (BitVec n)} (unique : words.Nodup) :
     (withLowRow words).Nodup := by
   change List.Pairwise (· ≠ ·) _
   apply List.pairwise_flatMap.mpr
@@ -305,7 +305,7 @@ private theorem withLowRow_nodup {n : Nat} {words : List (BitVec n)} (unique : w
       obtain ⟨_,_,rfl⟩ := List.mem_map.mp right
       exact diff (congrArg BitVec.toFin (concat_injective eq).2)
 
-private theorem withLowRow_full {n : Nat} {words : List (BitVec n)}
+theorem withLowRow_full {n : Nat} {words : List (BitVec n)}
     (all : ∀ w, w ∈ words) (word : BitVec (n+5)) : word ∈ withLowRow words := by
   exact List.mem_flatMap.mpr ⟨(word.extractLsb' 0 5).toFin,mem_finRange _,
     List.mem_map.mpr ⟨word.extractLsb' 5 n,all _,concat_split word⟩⟩
@@ -326,7 +326,7 @@ private theorem allWords25_nodup : allWords25.Nodup :=
 private theorem allWords25_full (word : BitVec 25) : word ∈ allWords25 :=
   withLowRow_full (withLowRow_full (withLowRow_full (withLowRow_full allRows_full))) word
 
-private theorem count_table_view {n : Nat} (words : List (BitVec n)) (ok : BitVec (n+5) → Bool) :
+theorem count_table_view {n : Nat} (words : List (BitVec n)) (ok : BitVec (n+5) → Bool) :
     (withLowRow words).countP ok =
       sumRows (fun low => words.countP (fun upper => ok (upper ++ rowWord low))) := by
   simp only [withLowRow,List.countP_flatMap,List.countP_map,Function.comp_def,sumRows]
@@ -369,7 +369,7 @@ private theorem unique_permutation {α : Type} [DecidableEq α] (a b : List α)
     · rw [List.mem_erase_of_ne eq,← same x,List.mem_cons]
       simp [eq]
 
-private theorem count_complete {n : Nat} (predicate : BitVec n → Bool)
+theorem count_complete {n : Nat} (predicate : BitVec n → Bool)
     (words : List (BitVec n)) (distinct : words.Nodup) (covers : ∀ word, word ∈ words) :
     (acceptingInputs predicate).length = words.countP predicate := by
   let regular := (List.finRange (2^n)).map (fun i => (BitVec.ofFin i : BitVec n))
