@@ -29,6 +29,9 @@ import CVLab.FiveInputStoppedRelay
 import CVLab.ParallelFiveInputSources
 import CVLab.ParallelStoppedChains
 import CVLab.SharpStoppedSpacing
+import CVLab.IndexedChainQueries
+import CVLab.PeriodicContact
+import CVLab.PeriodicContactExamples
 import CVLab.FiveInputRetreat
 import CVLab.RelayDiagonalSpacing
 import CVLab.RelayReturnStop

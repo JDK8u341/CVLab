@@ -142,7 +142,7 @@ private theorem gapFor (high : Bool) (left right : ChainSlot) (time : Nat)
   rw [Int.min_def]
   split <;> assumption
 
-private theorem ordered (high : Bool) (slots : List ChainSlot) (layout : Spaced high slots) (time : Nat)
+theorem bands_ordered (high : Bool) (slots : List ChainSlot) (layout : Spaced high slots) (time : Nat)
     (i j : Fin slots.length) (ahead : i.val < j.val) :
     (slots[i.val].band high time).hi+4 ≤ (slots[j.val].band high time).lo :=
   gapFor high _ _ time ((List.pairwise_iff_getElem.mp layout) i.val j.val i.isLt j.isLt ahead)
@@ -166,7 +166,7 @@ theorem evolution (high : Bool) (slots : List ChainSlot) (layout : Spaced high s
   intro i j hi hj before
   have hi' : i < slots.length := by simpa using hi
   have hj' : j < slots.length := by simpa using hj
-  simpa only [List.getElem_finRange] using ordered high slots layout clock ⟨i,hi'⟩ ⟨j,hj'⟩ before
+  simpa only [List.getElem_finRange] using bands_ordered high slots layout clock ⟨i,hi'⟩ ⟨j,hj'⟩ before
 
 /-- Points outside the certified band skip the entire chain query. -/
 def ChainSlot.query (slot : ChainSlot) (high : Bool) (fill : ChainInputs slot) (time : Nat) : Config := fun p =>
@@ -204,12 +204,12 @@ theorem query_unique (high : Bool) (slots : List ChainSlot) (layout : Spaced hig
     (liveI : (slots[i.val].band high time).contains p) (liveJ : (slots[j.val].band high time).contains p) : i = j := by
   apply Fin.ext
   by_cases earlier : i.val < j.val
-  · have gap := ordered high slots layout time i j earlier
+  · have gap := bands_ordered high slots layout time i j earlier
     have lo := liveJ.1
     have hi := liveI.2
     omega
   · by_cases later : j.val < i.val
-    · have gap := ordered high slots layout time j i later
+    · have gap := bands_ordered high slots layout time j i later
       have lo := liveI.1
       have hi := liveJ.2
       omega
@@ -264,7 +264,7 @@ theorem output (high : Bool) (slots : List ChainSlot) (layout : Spaced high slot
     change transverse p ≤ (FiveInput.sourceBand high time).hi+transverse slot.source.anchor+1
     omega
   have localView := read_overlay_bands views (fun j => slots[j.val].band high time)
-    (fun j => slots[j.val].evolution_band high (inputs j) time) (ordered high slots layout time) i p withinLo withinHi
+    (fun j => slots[j.val].evolution_band high (inputs j) time) (bands_ordered high slots layout time) i p withinLo withinHi
   change overlay ((List.finRange slots.length).map views) p = _
   rw [localView]
   unfold views ChainSlot.seed

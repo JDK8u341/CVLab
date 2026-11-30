@@ -10,6 +10,7 @@ import CVLab.FiveInputStoppedRelay
 import CVLab.ParallelFiveInputSources
 import CVLab.ParallelStoppedChains
 import CVLab.SharpStoppedSpacing
+import CVLab.IndexedChainQueries
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -219,3 +220,13 @@ example : ¬ ParallelStoppedChains.GuaranteesDepthStride true 1000000000000 6000
 example : ¬ ParallelStoppedChains.GuaranteesDepthStride false 7 89 := by
   rw [ParallelStoppedChains.guaranteesDepthStride_iff]
   decide
+
+set_option maxRecDepth 6000 in
+example : IndexedChainQueries.read (IndexedChainQueries.compile true parallelChains parallelChainInputs) 802 (203,191) =
+    true :=
+  (congrFun (IndexedChainQueries.read_exact true parallelChains parallelChainSpacing parallelChainInputs 802) (203,191)).symm.trans
+    (ParallelStoppedChains.output true parallelChains parallelChainSpacing parallelChainInputs
+      ⟨1,by decide⟩ 0 (203,191) (by decide))
+
+example : IndexedChainQueries.read (IndexedChainQueries.compile true [] (fun i => Fin.elim0 i)) 0 (0,0) = false := by
+  decide +kernel
