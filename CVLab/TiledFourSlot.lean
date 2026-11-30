@@ -4,9 +4,9 @@ import CVLab.Locality
 
 namespace CVLab
 
-private def tileOffset {copies : Nat} (stride : Nat) (i : Fin copies) : Point := ((stride : Int) * i.val, 0)
+def tileOffset {copies : Nat} (stride : Nat) (i : Fin copies) : Point := ((stride : Int) * i.val, 0)
 
-private def tileInput (state : Fin 512) (command : Fin 2) : Config :=
+def tileInput (state : Fin 512) (command : Fin 2) : Config :=
   fun p => decodeSites fourSlotBoard.cells state p || decodeSites fourSlotBoard.inlet command p
 
 /-- The only live inputs are the translated owned cells and the independently driven inlet of each tile. -/
@@ -20,10 +20,10 @@ private theorem active_x (p : Point) (active : p ∈ fourSlotBoard.cells ++ four
       (fun q => decide (0 ≤ q.1 ∧ q.1 ≤ 2)) = true := by decide +kernel
   exact of_decide_eq_true (List.all_eq_true.mp checked p active)
 
-private theorem owned_x (p : Point) (owned : p ∈ fourSlotBoard.cells) : 0 ≤ p.1 ∧ p.1 ≤ 2 :=
+theorem fourSlot_owned_x (p : Point) (owned : p ∈ fourSlotBoard.cells) : 0 ≤ p.1 ∧ p.1 ≤ 2 :=
   active_x p (List.mem_append_left _ owned)
 
-private theorem outlet_x (p : Point) (outlet : p ∈ fourSlotBoard.outlet) : 0 ≤ p.1 ∧ p.1 ≤ 2 := by
+theorem fourSlot_outlet_x (p : Point) (outlet : p ∈ fourSlotBoard.outlet) : 0 ≤ p.1 ∧ p.1 ≤ 2 := by
   have checked : fourSlotBoard.outlet.all (fun q => decide (0 ≤ q.1 ∧ q.1 ≤ 2)) = true := by decide +kernel
   exact of_decide_eq_true (List.all_eq_true.mp checked p outlet)
 
@@ -59,7 +59,7 @@ private theorem agreement_near_tile {copies : Nat} (states : Fin copies → Fin 
   · intro live
     exact ⟨i, mem_finRange i, live⟩
 
-private theorem sub_add_offset (p offset : Point) : sub (add p offset) offset = p := by
+theorem sub_add_offset (p offset : Point) : sub (add p offset) offset = p := by
   apply Prod.ext <;> simp [add, sub]
 
 /-- Monolithic planar update on periodically translated tiles. Unowned cells are clamped at each step. -/
@@ -80,7 +80,7 @@ theorem tiledFourSlotMachine_independent (copies : Nat) (rule : Rule) :
     simp only [tiledFourSlotMachine, placedFourSlotMachine, independentMachine, feedbackMachine, fourSlotSource, patchMachine]
     apply encodeSites_congr
     intro p output
-    have atSite := agreement_near_tile states (fun _ => 0) i p (outlet_x p output) (add p (tileOffset 4 i)) (by omega)
+    have atSite := agreement_near_tile states (fun _ => 0) i p (fourSlot_outlet_x p output) (add p (tileOffset 4 i)) (by omega)
     rw [shift, sub_add_offset] at atSite
     have ambientOff : decodeSites fourSlotBoard.inlet (0 : Fin 2) p = false := by
       change (0 : Nat).testBit (fourSlotBoard.inlet.idxOf p) = false
@@ -93,12 +93,47 @@ theorem tiledFourSlotMachine_independent (copies : Nat) (rule : Rule) :
     simp only [tiledFourSlotMachine, placedFourSlotMachine, independentMachine, feedbackMachine, fourSlotSource, patchMachine]
     apply encodeSites_congr
     intro p owned
-    have localStep := step_local rule (agreement_near_tile states commands i p (owned_x p owned))
+    have localStep := step_local rule (agreement_near_tile states commands i p (fourSlot_owned_x p owned))
     rw [step_shift, shift, sub_add_offset] at localStep
     exact localStep
   exact (BoundaryMachine.mk.injEq ..).mpr ⟨funext (fun commands => funext (advances commands)), funext emits⟩
 
 def fourSlotPairValues {α : Type} (left right : α) (tile : Fin 2) : α := if tile = 0 then left else right
+
+/-- At stride three, each occupied horizontal band belongs to exactly one tile. -/
+theorem placedFourSlot_at_tile {copies : Nat} (states : Fin copies → Fin 512) (commands : Fin copies → Fin 2)
+    (i : Fin copies) (p : Point) (inside : 0 ≤ p.1 ∧ p.1 ≤ 2) :
+    placedFourSlotConfig 3 states commands (add p (tileOffset 3 i)) = tileInput (states i) (commands i) p := by
+  apply Bool.eq_iff_iff.mpr
+  unfold placedFourSlotConfig
+  rw [List.any_eq_true]
+  constructor
+  · rintro ⟨j, _, live⟩
+    by_cases same : j = i
+    · simpa only [same, shift, sub_add_offset] using live
+    · have different : (j.val : Int) ≠ (i.val : Int) :=
+        fun eq => same (Fin.ext (Int.ofNat_inj.mp eq))
+      have outside : ¬ (0 ≤ (sub (add p (tileOffset 3 i)) (tileOffset 3 j)).1 ∧
+          (sub (add p (tileOffset 3 i)) (tileOffset 3 j)).1 ≤ 2) := by
+        simp only [sub, add, tileOffset]
+        omega
+      rw [shift, input_off_tile _ _ _ outside] at live
+      contradiction
+  · intro live
+    exact ⟨i, mem_finRange i, by simpa only [shift, sub_add_offset] using live⟩
+
+theorem placedFourSlot_outside_chain {copies : Nat} (states : Fin copies → Fin 512) (commands : Fin copies → Fin 2)
+    (p : Point) (outside : p.1 < 0 ∨ 3 * (copies : Int) ≤ p.1) :
+    placedFourSlotConfig 3 states commands p = false := by
+  apply Bool.eq_false_iff.mpr
+  intro live
+  obtain ⟨j, _, alive⟩ := List.any_eq_true.mp live
+  have off : ¬ (0 ≤ (sub p (tileOffset 3 j)).1 ∧ (sub p (tileOffset 3 j)).1 ≤ 2) := by
+    have bound := j.isLt
+    simp only [sub, tileOffset]
+    omega
+  rw [shift, input_off_tile _ _ _ off] at alive
+  contradiction
 
 /-- Reducing the spacing by one couples the two tiles in one step, witnessed with the drivers off. -/
 theorem adjacentFourSlot_interaction (rule : Rule) (supported : rule = life ∨ rule = highLife) :

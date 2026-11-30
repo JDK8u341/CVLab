@@ -30,6 +30,8 @@ import CVLab.FourSlotWindowResults
 import CVLab.TiledFourSlotResults
 import CVLab.TiledFourSlotLifting
 import CVLab.AdjacentFourSlot
+import CVLab.AdjacentChainHistory
+import CVLab.AdjacentChainLifting
 import CVLab.SeamCounts
 import CVLab.SeamObservation
 import CVLab.GliderFrames
