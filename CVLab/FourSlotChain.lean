@@ -15,7 +15,7 @@ def chainToEast (state : Fin 512) : Fin 4 :=
 def chainRawToWest (state : Fin 512) : Fin 8 :=
   encodeSites chainEastSites (fun q => decodeSites fourSlotBoard.cells state (sub q (3,0)))
 
-private def rowIsEast (p : Point) : Bool := decide (p.1 = 3)
+def rowIsEast (p : Point) : Bool := decide (p.1 = 3)
 
 def chainInputConfig (state : Fin 512) (driver : Fin 2) (fromWest : Fin 4) (fromEast : Fin 8) : Config :=
   selectSites rowIsEast (decodeSites chainEastSites fromEast) fun p =>

@@ -32,6 +32,9 @@ import CVLab.TiledFourSlotLifting
 import CVLab.AdjacentFourSlot
 import CVLab.AdjacentChainHistory
 import CVLab.AdjacentChainLifting
+import CVLab.AdjacentLifeForbidden
+import CVLab.AdjacentHighLifeForbidden
+import CVLab.AdjacentTriple
 import CVLab.SeamCounts
 import CVLab.SeamObservation
 import CVLab.GliderFrames

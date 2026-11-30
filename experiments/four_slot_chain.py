@@ -126,19 +126,29 @@ def check_histories(rule: Rule) -> None:
           "plus a 12-tile history and a drive-hidden example.")
 
 
-def reach_two_tiles(rule: Rule) -> None:
+def reachable_two_tiles(rule: Rule) -> tuple[list[tuple[int, int]], list[tuple[int, ...]]]:
     states = list(product(SEEDS, repeat=2))
-    seen = set(states)
+    indices = {state: i for i, state in enumerate(states)}
     commands = tuple(product(range(2), repeat=2))
-    observations: dict[tuple[int, ...], int] = {}
+    successors = []
     for state in states:
-        visible = tuple(value // 4 for value in state)
-        observations[visible] = observations.get(visible, 0) + 1
+        row = []
         for command in commands:
             target = chain_step(rule, state, command)
-            if target not in seen:
-                seen.add(target)
+            if target not in indices:
+                indices[target] = len(states)
                 states.append(target)
+            row.append(indices[target])
+        successors.append(tuple(dict.fromkeys(row)))
+    return states, successors
+
+
+def reach_two_tiles(rule: Rule) -> None:
+    states, _ = reachable_two_tiles(rule)
+    observations: dict[tuple[int, int], int] = {}
+    for a, b in states:
+        visible = a // 4, b // 4
+        observations[visible] = observations.get(visible, 0) + 1
     print(f"  Two adjacent tiles reach {len(states)} states with {len(observations)} distinct snapshots. "
           f"The largest snapshot class has {max(observations.values())} states.")
 

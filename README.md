@@ -28,6 +28,7 @@ python experiments/forbidden_frontier.py
 python experiments/four_slot_frontier.py
 python experiments/tiled_four_slot.py
 python experiments/four_slot_chain.py
+python experiments/coupled_window_search.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
@@ -42,6 +43,7 @@ python experiments/wire_protocol.py --lean recognizers | diff - CVLab/Certificat
 python experiments/wire_protocol.py --lean windows | diff - CVLab/Certificates/CornerWindows.lean
 python experiments/forbidden_frontier.py --lean | diff - CVLab/Certificates/ForbiddenFrontier.lean
 python experiments/four_slot_frontier.py --lean | diff - CVLab/Certificates/FourSlotFrontier.lean
+python experiments/coupled_window_search.py --lean | diff - CVLab/HighLifeBackwardCertificate.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean
