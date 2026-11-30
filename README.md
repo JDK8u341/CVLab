@@ -144,10 +144,15 @@ python experiments/stopped_relay_network.py
 python experiments/five_input_retreat.py
 python experiments/five_input_retreat.py --lean | diff - CVLab/Certificates/FiveInputRetreatData.lean
 lake env lean experiments/guarded_glider_certificate.lean
+python experiments/stencil_folded_strips.py
+python experiments/stencil_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilEndsLife.lean
+python experiments/stencil_endpoint_certificates.py highlife | cmp - CVLab/Certificates/StencilEndsHighLife.lean
+python experiments/stencil_repeated_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilRepeatedEndsLife.lean
+python experiments/stencil_repeated_endpoint_certificates.py highlife | cmp - CVLab/Certificates/StencilRepeatedEndsHighLife.lean
 lake build
 lake env lean CVLab/Audit.lean
 ```
 
-Python 的模拟和实验只依赖标准库。实验输入固定，全部使用精确整数或位运算，无需随机种子。边界、参数与结果记录在[数学笔记](docs/foundations.md)和[历史文法](docs/hickerson.md)。
+Python 的模拟和实验只依赖标准库，使用精确整数和位运算。采用随机抽样的实验在脚本内固定种子。边界、参数与结果见 [数学笔记](docs/foundations.md) 和 [历史文法](docs/hickerson.md)。
 
 首次 Lean 构建的主要开销是重放有限证书。按上述独立构建目标依次核对二步、三步和宽五证书，可降低峰值内存。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。

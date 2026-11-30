@@ -38,7 +38,7 @@ class Band:
         ]
 
 
-def accepted_rows(allowed: list[list[int]], band: Band, bottom: int) -> list[int]:
+def accepted_rows(allowed: list[list[int]], band: Band, bottom: int, top: int | None = None) -> list[int]:
     reachable = {bottom | (b << 5) for b in ROWS}
     history: list[dict[int, int]] = []
     for target in band.row_targets():
@@ -50,9 +50,8 @@ def accepted_rows(allowed: list[list[int]], band: Band, bottom: int) -> list[int
                 predecessors.setdefault(high, low)
         history.append(predecessors)
         reachable = set(predecessors)
-    assert reachable
     trail = []
-    seam = min(reachable)
+    seam = min(last for last in reachable if top is None or last >> 5 == top)
     for neighbors in reversed(history):
         trail.append(seam >> 5)
         seam = neighbors[seam]

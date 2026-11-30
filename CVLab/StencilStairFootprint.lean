@@ -18,7 +18,7 @@ def address : (stack : StairStack) → Point → Fin stack.width → Point
         have tall := upper.width_ge
         omega⟩
 
-private theorem address_local (stack : StairStack) (origin : Point) (i : Fin stack.width) :
+theorem address_local (stack : StairStack) (origin : Point) (i : Fin stack.width) :
     stack.region origin (stack.address origin i) ∧
       ∀ bits, stack.place origin bits (stack.address origin i) = bits.getLsbD i.val := by
   induction stack generalizing origin with

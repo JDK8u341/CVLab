@@ -42,7 +42,7 @@ private theorem playRows_top (high : Bool) (entry : RowSeam) (fill : List Row5) 
     rcases entry with ⟨a,b⟩
     simpa only [List.getLast?_cons_cons,playRows] using ih (b,row)
 
-private theorem RowFragment.packEndpoints {high : Bool} {entry exit : RowSeam} {word : List Row3}
+theorem RowFragment.packEndpoints {high : Bool} {entry exit : RowSeam} {word : List Row3}
     (fr : RowFragment high entry exit word) :
     ∃ bits : BitVec (5*(word.length+2)), packedSuccess high word bits = true ∧
       bits.extractLsb' 0 5 = rowWord entry.1 ∧

@@ -53,6 +53,7 @@ import CVLab.StencilOverlapSharp
 import CVLab.StencilLooseSeam
 import CVLab.StencilMixedGaps
 import CVLab.StencilStairFootprint
+import CVLab.StencilJointEndpoints
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat
