@@ -49,6 +49,8 @@ import CVLab.StencilVerticalBounds
 import CVLab.StencilVerticalSearch
 import CVLab.StencilVerticalParity
 import CVLab.StencilVerticalPeriods
+import CVLab.StencilOverlapSharp
+import CVLab.StencilLooseSeam
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat
 import CVLab.RelayDiagonalSpacing

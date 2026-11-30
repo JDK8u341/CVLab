@@ -1,6 +1,7 @@
 """Find XOR periods by local projections of an accepted strip language."""
 
 from argparse import ArgumentParser
+from collections.abc import Iterable
 from functools import cache
 from itertools import product
 
@@ -60,15 +61,22 @@ def period_count(projections: list[frozenset[int]]) -> int:
     return sum(counts.values())
 
 
+def advance_seams(triples: Iterable[int], states: frozenset[int], *, backward: bool) -> frozenset[int]:
+    if backward:
+        return frozenset(t & 1023 for t in triples if t >> 5 in states)
+    return frozenset(t >> 5 for t in triples if t & 1023 in states)
+
+
+def advance_block(allowed: list[list[int]], states: frozenset[int], *, backward: bool) -> frozenset[int]:
+    for output in reversed(BLOCK) if backward else BLOCK:
+        states = advance_seams(allowed[output], states, backward=backward)
+    return states
+
+
 def stabilization(allowed: list[list[int]], *, backward: bool) -> int:
     states = SEAMS
     for depth in range(len(SEAMS) + 1):
-        next_states = states
-        for output in reversed(BLOCK) if backward else BLOCK:
-            if backward:
-                next_states = frozenset(t & 1023 for t in allowed[output] if t >> 5 in next_states)
-            else:
-                next_states = frozenset(t >> 5 for t in allowed[output] if t & 1023 in next_states)
+        next_states = advance_block(allowed, states, backward=backward)
         assert next_states <= states
         if next_states == states:
             return depth
@@ -98,6 +106,26 @@ def check_all_lengths(allowed: list[list[int]]) -> tuple[int, int, int]:
     return left, right, bound
 
 
+def check_mixed_gaps(allowed: list[list[int]], left: int, right: int) -> None:
+    # At a block boundary with a free row, both directions recover the
+    # full seam. Hence mixed gaps use the same profiles as pure runs of
+    # gap three. At gaps four and five the constrained triples still
+    # cover every input row.
+    all_triples = range(32768)
+    for backward, depth in ((False, left), (True, right)):
+        states = SEAMS
+        for _ in range(depth + 1):
+            states = advance_block(allowed, states, backward=backward)
+            assert advance_seams(all_triples, states, backward=backward) == SEAMS
+
+    wildcard = len(allowed)
+    extended = [*allowed, list(all_triples)]
+    word = BLOCK
+    for gap in (4, 3, 5, 4, 5, 3):
+        word += (wildcard,) * (gap - 3) + BLOCK
+    assert period_count(extendable_triples(extended, word)) == 1
+
+
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--windows", type=int, default=12)
@@ -108,6 +136,8 @@ def main() -> None:
         print(f"{rule.__name__}: stabilization at {left} forward and {right} backward blocks")
         print(f"  tested all local profiles using lengths 1 through {bound}")
         print("  every local profile has unequal zero and one counts at all 15 bits")
+        check_mixed_gaps(allowed, left, right)
+        print("  free rows reset both seam scans for mixed gaps of length 3, 4 and 5")
         observed = []
         for n in range(1, last + 1):
             projections = extendable_triples(allowed, BLOCK * n)

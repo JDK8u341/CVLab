@@ -5,6 +5,8 @@ namespace CVLab.StencilCompletion
 
 private def atRow (rows : List Row5) (i : Nat) : Row5 := rows[i]?.getD 0
 
+def packTriple (a b c : Row5) : BitVec 15 := rowWord c ++ rowWord b ++ rowWord a
+
 private def rowAdd (a b : Row5) : Row5 := (rowWord a ^^^ rowWord b).toFin
 
 private theorem unpackRows_add (n : Nat) (a b : BitVec (5*n)) :
@@ -30,7 +32,7 @@ private theorem atRow_add (n i : Nat) (a b : BitVec (5*n)) :
     rfl
 
 def localTriple (rows : List Row5) (i : Nat) : BitVec 15 :=
-  rowWord (atRow rows (i+2)) ++ rowWord (atRow rows (i+1)) ++ rowWord (atRow rows i)
+  packTriple (atRow rows i) (atRow rows (i+1)) (atRow rows (i+2))
 
 def readLocalTriple {n : Nat} (i : Nat) (input : BitVec (5*n)) : BitVec 15 :=
   localTriple (unpackRows n input) i
@@ -38,7 +40,53 @@ def readLocalTriple {n : Nat} (i : Nat) (input : BitVec (5*n)) : BitVec 15 :=
 theorem readLocalTriple_xor {n : Nat} (i : Nat) (input delta : BitVec (5*n)) :
     readLocalTriple (n := n) i (input ^^^ delta) =
       readLocalTriple (n := n) i input ^^^ readLocalTriple (n := n) i delta := by
-  simp only [readLocalTriple,localTriple,atRow_add,rowAdd,rowWord,BitVec.ofFin_toFin,← BitVec.xor_append]
+  simp only [readLocalTriple,localTriple,packTriple,atRow_add,rowAdd,rowWord,BitVec.ofFin_toFin,← BitVec.xor_append]
+
+theorem unpackRows_triple (a b c : Row5) :
+    unpackRows 3 (packTriple a b c) = [a,b,c] := by
+  have rowZero : (0 : BitVec 0) ++ rowWord c = rowWord c := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro bit bound
+    have five : bit < 5 := bound
+    rw [BitVec.getLsbD_append,if_pos five]
+  simpa only [packRowList,packTriple,rowZero] using unpackRows_pack [a,b,c]
+
+theorem unpackRows_injective (n : Nat) (a b : BitVec (5*n))
+    (same : unpackRows n a = unpackRows n b) : a = b := by
+  induction n with
+  | zero =>
+    apply BitVec.eq_of_getLsbD_eq
+    intro i tooHigh
+    have noIndex : i < 0 := tooHigh
+    omega
+  | succ n ih =>
+    rw [unpackRows,unpackRows] at same
+    obtain ⟨first,tail⟩ := List.cons.inj same
+    have a0 : a.extractLsb' 0 5 = b.extractLsb' 0 5 := congrArg BitVec.ofFin first
+    have an := ih _ _ tail
+    exact (concat_split (n := 5*n) a).symm.trans
+      ((congr (congrArg BitVec.append an) a0).trans (concat_split (n := 5*n) b))
+
+theorem unpackRows_surj (rows : List Row5) (n : Nat) (h : rows.length = n) :
+    unpackRows n ((packRowList rows).cast (congrArg (5 * ·) h)) = rows := by
+  cases h
+  exact unpackRows_pack rows
+
+theorem triple_surj (input : BitVec 15) : ∃ a b c, packTriple a b c = input := by
+  have length := unpackRows_length 3 input
+  generalize label : unpackRows 3 input = rows at length
+  rcases rows with _ | ⟨a,_ | ⟨b,_ | ⟨c,_ | ⟨d,ds⟩⟩⟩⟩ <;> try simp at length
+  exact ⟨a,b,c,unpackRows_injective 3 _ _ ((unpackRows_triple a b c).trans label.symm)⟩
+
+theorem localTriple_after (high : Bool) (seam : RowSeam) (first rest : List Row5) (c : Row5) :
+    localTriple (seam.1::seam.2::(first++c::rest)) first.length =
+      packTriple (playRows high seam first).2.1 (playRows high seam first).2.2 c := by
+  induction first generalizing seam with
+  | nil => rfl
+  | cons top tail ih =>
+    rcases seam with ⟨a,b⟩
+    simpa only [localTriple,atRow,List.cons_append,List.length_cons,List.getElem?_cons_succ,playRows,
+      show ∀ n : Nat, n+1+2 = (n+2)+1 from fun _ => by omega] using ih (b,top)
 
 def tripleOutput (high : Bool) (triple : BitVec 15) : Row3 :=
   match unpackRows 3 triple with
@@ -51,17 +99,10 @@ private theorem localTriple_output (high : Bool) (rows : List Row5) (i : Nat) :
   let a := atRow rows i
   let b := atRow rows (i+1)
   let c := atRow rows (i+2)
-  have packed : unpackRows 3 (rowWord c ++ rowWord b ++ rowWord a) = [a,b,c] := by
-    have rowZero : (0 : BitVec 0) ++ rowWord c = rowWord c := by
-      apply BitVec.eq_of_getLsbD_eq
-      intro bit bound
-      have five : bit < 5 := bound
-      rw [BitVec.getLsbD_append,if_pos five]
-    simpa only [packRowList,rowZero] using unpackRows_pack [a,b,c]
-  change (match unpackRows 3 (rowWord c ++ rowWord b ++ rowWord a) with
+  change (match unpackRows 3 (packTriple a b c) with
     | [a,b,c] => middleRow high a b c
     | _ => 0) = _
-  rw [packed]
+  rw [unpackRows_triple]
 
 private theorem playRows_atTriple (high : Bool) (entry : RowSeam) (fill : List Row5)
     (i : Nat) (inside : i < fill.length) :
