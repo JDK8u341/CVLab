@@ -54,6 +54,8 @@ import CVLab.StencilLooseSeam
 import CVLab.StencilMixedGaps
 import CVLab.StencilStairFootprint
 import CVLab.StencilJointEndpoints
+import CVLab.StencilRecontact
+import CVLab.CausalSeparatorExamples
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat

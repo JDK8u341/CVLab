@@ -3,20 +3,20 @@ import CVLab.PatchFeedback
 
 namespace CVLab
 
-def regionUnion (left right : List Point) : List Point :=
+@[nospecialize] def regionUnion {α : Type} [BEq α] (left right : List α) : List α :=
   left ++ right.filter (fun p => !left.contains p)
 
-@[simp] theorem mem_regionUnion (left right : List Point) (p : Point) :
+@[simp] theorem mem_regionUnion {α : Type} [BEq α] [LawfulBEq α] (left right : List α) (p : α) :
     p ∈ regionUnion left right ↔ p ∈ left ∨ p ∈ right := by
   simp only [regionUnion,List.mem_append,List.mem_filter,Bool.not_eq_true',List.contains_eq_mem]
   by_cases yes : p ∈ left <;> simp [yes]
 
-private theorem contains_regionUnion (a b : List Point) (p : Point) :
+private theorem contains_regionUnion {α : Type} [BEq α] [LawfulBEq α] (a b : List α) (p : α) :
     (regionUnion a b).contains p = (a.contains p || b.contains p) := by
   apply Bool.eq_iff_iff.mpr
   simp only [Bool.or_eq_true,List.contains_iff_mem,mem_regionUnion]
 
-theorem regionUnion_assoc (a b c : List Point) :
+theorem regionUnion_assoc {α : Type} [BEq α] [LawfulBEq α] (a b c : List α) :
     regionUnion (regionUnion a b) c = regionUnion a (regionUnion b c) := by
   have filterTwice : (c.filter fun p => !(regionUnion a b).contains p) =
       ((c.filter fun p => !b.contains p).filter fun p => !a.contains p) := by
@@ -70,7 +70,7 @@ theorem regionUnion_length (left right meet : List Point) (hi : right.Nodup) (bo
   simp only [regionUnion,List.length_append]
   omega
 
-def regionDepends (sites : List Point) (accept : Config → Bool) : Prop :=
+def regionDepends {α : Type} (sites : List α) (accept : (α → Bool) → Bool) : Prop :=
   ∀ a b, (∀ p ∈ sites, a p = b p) → accept a = accept b
 
 def xorPlane (a b : Config) : Config := fun p => Bool.xor (a p) (b p)
@@ -78,29 +78,29 @@ def xorPlane (a b : Config) : Config := fun p => Bool.xor (a p) (b p)
 def regionRigid (sites : List Point) (accept : Config → Bool) : Prop :=
   ∀ delta, (∀ seed, accept (xorPlane seed delta) = accept seed) → ∀ p ∈ sites, delta p = false
 
-def compatibleRegions (left right : List Point) (a b : Config) : Prop :=
+def compatibleRegions {α : Type} (left right : List α) (a b : α → Bool) : Prop :=
   ∀ p, p ∈ left → p ∈ right → a p = b p
 
-def pasteRegion (left : List Point) (a b : Config) : Config :=
+@[nospecialize] def pasteRegion {α : Type} [DecidableEq α] (left : List α) (a b : α → Bool) : α → Bool :=
   fun p => if p ∈ left then a p else b p
 
-theorem pasteRegion_left (left : List Point) (a b : Config) (p : Point) (inside : p ∈ left) :
+theorem pasteRegion_left {α : Type} [DecidableEq α] (left : List α) (a b : α → Bool) (p : α) (inside : p ∈ left) :
     pasteRegion left a b p = a p := by simp only [pasteRegion,if_pos inside]
 
-theorem pasteRegion_right {left right : List Point} {a b : Config} (agrees : compatibleRegions left right a b)
-    (p : Point) (inside : p ∈ right) : pasteRegion left a b p = b p := by
+theorem pasteRegion_right {α : Type} [DecidableEq α] {left right : List α} {a b : α → Bool}
+    (agrees : compatibleRegions left right a b) (p : α) (inside : p ∈ right) : pasteRegion left a b p = b p := by
   by_cases inLeft : p ∈ left
   · rw [pasteRegion_left left a b p inLeft,agrees p inLeft inside]
   · simp only [pasteRegion,if_neg inLeft]
 
-theorem pasteRegion_accepts {left right : List Point} {f g : Config → Bool}
+theorem pasteRegion_accepts {α : Type} [DecidableEq α] {left right : List α} {f g : (α → Bool) → Bool}
     (lo : regionDepends left f) (hi : regionDepends right g)
-    {a b : Config} (goodA : f a = true) (goodB : g b = true) (same : compatibleRegions left right a b) :
+    {a b : α → Bool} (goodA : f a = true) (goodB : g b = true) (same : compatibleRegions left right a b) :
     (f (pasteRegion left a b) && g (pasteRegion left a b)) = true := by
   rw [lo _ a (pasteRegion_left left a b),hi _ b (pasteRegion_right same),goodA,goodB]
   rfl
 
-theorem regionDepends_and {left right : List Point} {f g : Config → Bool}
+theorem regionDepends_and {α : Type} [BEq α] [LawfulBEq α] {left right : List α} {f g : (α → Bool) → Bool}
     (lo : regionDepends left f) (hi : regionDepends right g) :
     regionDepends (regionUnion left right) (fun s => f s && g s) := by
   intro a b same
