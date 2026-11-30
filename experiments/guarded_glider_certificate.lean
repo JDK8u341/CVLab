@@ -3,6 +3,7 @@ import CVLab.GuardedGliderSlots
 import CVLab.ReturnGliderRelay
 import CVLab.FiveInputGliderChain
 import CVLab.ParallelRepeatedGliderRelay
+import CVLab.FiveInputRelayComposition
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -59,3 +60,15 @@ example (phase : Fin 4) : FiveInput.forwardPhase 7 true true phase = (glider fal
   have phases : ∀ phase : Fin 4, FiveInput.forwardPhase 7 true true phase = (glider false).phaseCells phase := by
     decide +kernel
   exact phases phase
+
+example (high fourth fifth a b c extra : Bool) :
+    evolve (PlanarRaster.rasterRule high) 4000000000120
+      (FiveInputRelayComposition.initial 1000000000000 [⟨0,extra⟩] fourth fifth a b c)
+      (1000000000006,1000000000014) = (a && b && c && fifth && fourth && extra) := by
+  simpa only [List.all_cons,List.all_nil,Bool.and_true] using
+    FiveInputRelayComposition.marker_and high 1000000000000 [⟨0,extra⟩] fourth fifth a b c
+      (by change 199 ≤ 1000000000000; decide) (by simp) 0
+
+example (high : Bool) : evolve (PlanarRaster.rasterRule high) 4916
+    (FiveInputRelayComposition.initial 199 [⟨0,true⟩] true true true true true) (1205,1213) = true :=
+  FiveInputRelayComposition.marker_and high 199 [⟨0,true⟩] true true true true true (by decide) (by simp) 1000

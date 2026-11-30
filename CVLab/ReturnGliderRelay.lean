@@ -71,6 +71,22 @@ theorem receiver_ahead (high : Bool) (distance : Nat) (enabled : Bool) (time : N
     unfold cutTime at early
     omega
 
+/-- An eastward envelope of the fourth input before any contact. -/
+theorem receiver_east (high : Bool) (distance : Nat) (enabled : Bool) (time : Nat) (site : Point)
+    (alive : evolve (PlanarRaster.rasterRule high) time (incomingReceiver distance enabled) site = true) :
+    site.1 ≤ 2*(distance : Int)+6-(time/4 : Nat) := by
+  have phases : ∀ phase : Fin 4, (receiverTravel.phaseCells phase).all (fun p => decide (p.1 ≤ 12)) = true := by
+    decide +kernel
+  rw [receiver_trace] at alive
+  cases enabled
+  · simp [shift,finitePattern] at alive
+  · let phase : Fin 4 := ⟨time%4,by omega⟩
+    have member : sub site (receiverOffset distance-(time/4 : Nat),receiverOffset distance-(time/4 : Nat)) ∈
+        receiverTravel.phaseCells phase := List.contains_iff_mem.mp alive
+    have highX := of_decide_eq_true (List.all_eq_true.mp (phases phase) _ member)
+    simp only [sub,Prod.fst,receiverOffset] at highX
+    omega
+
 theorem receiver_handoff (high : Bool) (distance : Nat) (enabled : Bool) (far : 64 ≤ distance) :
     evolve (PlanarRaster.rasterRule high) (cutTime distance) (incomingReceiver distance enabled) =
       shift ((distance : Int),distance) (finitePattern (if enabled then receiverAtCut else [])) := by

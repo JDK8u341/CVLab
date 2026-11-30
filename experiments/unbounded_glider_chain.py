@@ -1,4 +1,4 @@
-"""Replay the Lean-certified relay from an optional phase-zero source."""
+"""Replay arbitrary-depth relay layouts and their five-input source."""
 
 from itertools import product
 
@@ -46,12 +46,11 @@ def check(rule: Rule, gaps: tuple[int, ...], flags: tuple[bool, ...]) -> None:
     check_terminal(rule, seed, time, anchor, all(flags), 16)
 
 
-def check_earlier_source(rule: Rule) -> None:
-    distance = 128
-    options, time, anchor = relay_seeds(rule, (0,) * 32, 49 + 4 * distance, (distance, distance))
+def check_earlier_source(rule: Rule, distance: int, gaps: tuple[int, ...], late: int = 0) -> None:
+    options, time, anchor = relay_seeds(rule, gaps, 49 + 4 * distance, (distance, distance))
     fourth_seed = translate(initial_receiver(), (shift_for_cut(distance),) * 2)
     first_five = ((flags, fourth, fifth, None) for flags, fourth, fifth in product(BITS, (False, True), (False, True)))
-    one_missing = (((True, True, True), True, True, i) for i in (0, 16, 31))
+    one_missing = (((True, True, True), True, True, i) for i in (0, len(gaps) // 2, len(gaps) - 1))
     for flags, fourth, fifth, missing in (*first_five, *one_missing):
         seed = guarded_initial(flags)
         if fourth:
@@ -59,7 +58,25 @@ def check_earlier_source(rule: Rule) -> None:
         if fifth:
             seed |= FIFTH_SEED
         seed = seed.union(*(cells for i, cells in enumerate(options) if i != missing))
-        check_terminal(rule, seed, time, anchor, all(flags) and fourth and fifth and missing is None, 96)
+        expected = all(flags) and fourth and fifth and missing is None
+        check_terminal(rule, seed, time, anchor, expected, 16 if late else 96)
+        if late:
+            assert late % 4 == 0
+            late_anchor = (anchor[0] + late // 4, anchor[1] + late // 4)
+            check_terminal(rule, seed, time + late, late_anchor, expected, 16)
+
+
+def check_first_return_collision(rule: Rule, distance: int, gaps: tuple[int, ...]) -> None:
+    options, _, _ = relay_seeds(rule, gaps, 49 + 4 * distance, (distance, distance))
+    source = guarded_initial((False, True, False))
+    receivers = frozenset().union(*options)
+    world = source | receivers
+    for tick in range(2945):
+        assert world == source | receivers, (rule, tick)
+        source = step(source, rule=rule)
+        receivers = step(receivers, rule=rule)
+        world = step(world, rule=rule)
+    assert world == source | receivers | {(2, 8)} and (2, 8) not in source | receivers, rule
 
 
 def main() -> None:
@@ -72,8 +89,15 @@ def main() -> None:
         for missing in (None, 0, 1, 17, 32):
             check(rule, (0,) * 32, tuple(i != missing for i in range(33)))
         print(f"{rule.__name__}: full five-input tables and five cases of a 33-input layout")
-        check_earlier_source(rule)
+        check_earlier_source(rule, 128, (0,) * 32)
         print(f"{rule.__name__}: 35 cases with the earlier five-input source and 32 added receivers")
+        gaps = (0, 1, 2)
+        distance = 128 + CONTACT * len(gaps) + 4 * sum(gaps)
+        late = 4 * distance + 256
+        check_earlier_source(rule, distance, gaps, late)
+        print(f"{rule.__name__}: 35 mixed-wait cases at the certified distance {distance}, also checked {late} generations later")
+        check_first_return_collision(rule, distance, gaps)
+        print(f"{rule.__name__}: first mixed birth at (2, 8) in generation 2945")
 
 
 if __name__ == "__main__":

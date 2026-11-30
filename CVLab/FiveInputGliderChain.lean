@@ -246,15 +246,25 @@ private theorem source_before_remote (high : Bool) (input : Fin 8) (fifth : Bool
 private def contact (kind : Fin 3) (fifth fourth : Bool) : List Point :=
   (if fifth then fifthArrival else []) ++ carrier kind ++ (if fourth then ReturnRelay.receiverAtCut else [])
 
+private theorem before_handoff (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance)
+    (time : Nat) (before : time ≤ cutTime distance) :
+    evolve (rule high) time
+        (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) =
+      configOr (evolve (rule high) time (finitePattern (nearSeed input fifth)))
+        (evolve (rule high) time (ReturnRelay.incomingReceiver distance fourth)) := by
+  apply evolve_configOr_until (quiet high)
+  intro tick early p q liveP liveQ near
+  have left := source_before_remote high input fifth distance tick far (by omega) p liveP
+  have right := ReturnRelay.receiver_ahead high distance fourth tick (by omega) (by omega) q liveQ
+  omega
+
 private theorem handoff (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance) :
     evolve (rule high) (cutTime distance)
         (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) =
       configOr (backAt high input fifth distance)
         (shift (diagonal distance) (finitePattern (contact (carrierKind input) (fifthReaches input fifth) fourth))) := by
-  rw [evolve_configOr_until (quiet high) _ _ _ (fun tick early p q liveP liveQ near => by
-    have left := source_before_remote high input fifth distance tick far (by omega) p liveP
-    have right := ReturnRelay.receiver_ahead high distance fourth tick (by omega) (by omega) q liveQ
-    omega),source_handoff high input fifth distance far,ReturnRelay.receiver_handoff high distance fourth (by omega)]
+  rw [before_handoff high input fifth fourth distance far _ (Nat.le_refl _),
+    source_handoff high input fifth distance far,ReturnRelay.receiver_handoff high distance fourth (by omega)]
   funext site
   apply Bool.eq_iff_iff.mpr
   simp only [configOr,Bool.or_eq_true_iff,shift,diagonal,contact,finitePattern,List.contains_iff_mem,List.mem_append,or_assoc]
@@ -268,8 +278,28 @@ set_option maxRecDepth 30000 in
 set_option maxHeartbeats 90000000 in
 private theorem remoteKernel : ∀ (high : Bool) (stream : Fin 3) (fifth fourth : Bool),
     (farPlan stream fifth fourth).checked farRaster high (contact stream fifth fourth) = true ∧
-      farRaster.checksContained high 72 (contact stream fifth fourth) (fun p => decide (-55 ≤ longitudinal p)) = true := by
+      farRaster.checksContained high 72 (contact stream fifth fourth)
+        (fun p => decide (-55 ≤ longitudinal p ∧ p.1 ≤ 16)) = true := by
   decide +kernel
+
+private theorem relay_prefix (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance)
+    (time : Nat) (inside : time ≤ 72) :
+    evolve (rule high) (cutTime distance+time)
+        (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) =
+      configOr (evolve (rule high) time (backAt high input fifth distance))
+        (shift (diagonal distance) (evolve (rule high) time (finitePattern (contact (carrierKind input) (fifthReaches input fifth) fourth)))) := by
+  let stream := carrierKind input
+  let arrives := fifthReaches input fifth
+  rw [evolve_add,handoff high input fifth fourth distance far]
+  have old : DiagonalBound 13 (backAt high input fifth distance) := back_bounds high input fifth distance 0
+  rw [evolve_configOr_diagonalFront (rule high) (supported high) old time (fun tick early site live => by
+    rw [evolve_shift] at live
+    have same : evolve (PlanarRaster.rasterRule high) tick (finitePattern (contact stream arrives fourth))
+        (sub site (diagonal distance)) = true := live
+    have inFrame := (of_decide_eq_true (PlanarRaster.checksContained_sound (remoteKernel high stream arrives fourth).2
+      tick (by omega) _ same)).1
+    simp only [longitudinal,sub,diagonal,Prod.fst,Prod.snd] at inFrame ⊢
+    omega),evolve_shift]
 
 private theorem relay_exact (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance) :
     evolve (rule high) (49+4*distance)
@@ -279,19 +309,54 @@ private theorem relay_exact (high : Bool) (input : Fin 8) (fifth fourth : Bool) 
   let stream := carrierKind input
   let arrives := fifthReaches input fifth
   have time : 49+4*distance = cutTime distance+72 := by unfold cutTime; omega
-  rw [time,evolve_add,handoff high input fifth fourth distance far]
-  have old : DiagonalBound 13 (backAt high input fifth distance) := back_bounds high input fifth distance 0
-  rw [evolve_configOr_diagonalFront (rule high) (supported high) old 72 (fun tick early site live => by
-    rw [evolve_shift] at live
-    have same : evolve (PlanarRaster.rasterRule high) tick (finitePattern (contact stream arrives fourth))
-        (sub site (diagonal distance)) = true := live
-    have inFrame := of_decide_eq_true (PlanarRaster.checksContained_sound (remoteKernel high stream arrives fourth).2
-      tick (by omega) _ same)
-    simp only [longitudinal,sub,diagonal,Prod.fst,Prod.snd] at inFrame ⊢
-    omega),evolve_shift]
+  rw [time,relay_prefix high input fifth fourth distance far 72 (Nat.le_refl _)]
   have stop := PlanarRaster.checksEvolution_sound (Bool.and_eq_true_iff.mp
     (Bool.and_eq_true_iff.mp (remoteKernel high stream arrives fourth).1).1).1
   rw [show evolve (rule high) 72 (finitePattern (contact stream arrives fourth)) = _ from stop]
+
+private theorem indexed_east (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance)
+    (time : Nat) (early : time ≤ 49+4*distance) (site : Point)
+    (live : evolve (rule high) time
+      (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) site = true) :
+    site.1 ≤ (distance : Int)+16 ∨ site.1 ≤ 2*(distance : Int)+6-(time/4 : Nat) := by
+  by_cases before : time ≤ cutTime distance
+  · rw [before_handoff high input fifth fourth distance far time before] at live
+    rcases Bool.or_eq_true_iff.mp live with left | right
+    · have x := source_before_remote high input fifth distance time far before site left
+      exact Or.inl (by omega)
+    · exact Or.inr (ReturnRelay.receiver_east high distance fourth time site right)
+  · let age := time-cutTime distance
+    have elapsed : time = cutTime distance+age := by dsimp [age]; omega
+    have inside : age ≤ 72 := by unfold age cutTime; omega
+    rw [elapsed,relay_prefix high input fifth fourth distance far age inside] at live
+    apply Or.inl
+    rcases Bool.or_eq_true_iff.mp live with left | right
+    · have test : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+          (backwards (nearPlan high input fifth)).all (fun item => decide (item.piece.drift.1 ≤ 0) &&
+            (List.range 4).all (fun phase => (item.phaseCells phase).all (fun p => decide (p.1 ≤ 6)))) = true := by
+        decide +kernel
+      rw [back_trace] at left
+      obtain ⟨item,used,move⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp left)
+      obtain ⟨p,base,rfl⟩ := List.mem_map.mp move
+      obtain ⟨speed,frames⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp (test high input fifth) item used)
+      have shape := of_decide_eq_true (List.all_eq_true.mp
+        (List.all_eq_true.mp frames (age%4) (List.mem_range.mpr (by omega))) p base)
+      have moves := Int.mul_nonpos_of_nonneg_of_nonpos
+        (show 0 ≤ ((cyclesAt high input fifth distance+age/4 : Nat) : Int) by omega) (of_decide_eq_true speed)
+      simp only [PeriodicPiece.view,PeriodicPiece.displacement,add,Prod.fst,Prod.snd]
+      omega
+    · have bound := (of_decide_eq_true (PlanarRaster.checksContained_sound
+        (remoteKernel high (carrierKind input) (fifthReaches input fifth) fourth).2 age inside (sub site (diagonal distance)) right)).2
+      simp only [sub,diagonal,Prod.fst,Prod.snd] at bound
+      omega
+
+/-- The five-input prefix stays west of the later launchers. -/
+theorem beforeOutputEast (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance)
+    (time : Nat) (early : time ≤ 49+4*distance) (site : Point)
+    (live : evolve (rule high) time (initial distance fourth fifth a b c) site = true) :
+    site.1 ≤ (distance : Int)+16 ∨ site.1 ≤ 2*(distance : Int)+6-(time/4 : Nat) := by
+  apply indexed_east high (inputIndex a b c) fifth fourth distance far time early site
+  simpa only [nearSeed,inputIndex_seed] using live
 
 /-- Relative center of the output window at each of the four phases. -/
 def center (phase : Fin 4) : Point := if phase.val < 2 then (-10,-7) else (-9,-7)
@@ -505,6 +570,163 @@ theorem exportFront (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (
           (shift (diagonal ((distance : Int)+cycle)) (finitePattern (forwardPhase (inputIndex a b c) fifth fourth phase))) := by
   simpa only [nearSeed,inputIndex_seed,inputIndex_flag] using
     indexed_front high (inputIndex a b c) fifth fourth distance far
+
+/-- Three independently certified pieces at the five-input output cut.
+    Bounds describe isolated evolution, including all four clock phases. -/
+structure OutputCut (high : Bool) (distance : Nat) (payload : Bool) where
+  rear : Config
+  retreat : Config
+  bypass : Config
+  rearBound : ∀ t, DiagonalBound 13 (evolve (rule high) t rear)
+  retreatBounds : ∀ (t : Nat) p, evolve (rule high) t retreat p = true →
+    4*(distance : Int)-110 ≤ 2*longitudinal p+t ∧ 2*longitudinal p+t ≤ 4*(distance : Int)-40
+  bypassBounds : ∀ (t : Nat) p, evolve (rule high) t bypass p = true →
+    4*(distance : Int)-113 ≤ 2*longitudinal p-t ∧ -2 ≤ transverse p
+  directions : retreat = emptyConfig ∨ (payload = false ∧ bypass = emptyConfig)
+  trueBypass : payload = true → bypass = emptyConfig
+
+private theorem empty_after (high : Bool) (t : Nat) : evolve (rule high) t emptyConfig = emptyConfig := by
+  induction t with
+  | zero => rfl
+  | succ n ih => rw [evolve,ih,step_empty _ (quiet high)]
+
+private theorem far_layer (high : Bool) (stream : Fin 3) (fifth fourth : Bool) (distance time : Nat) :
+    let cert := farPlan stream fifth fourth
+    evolve (rule high) time (shift (diagonal distance) (finitePattern cert.support)) =
+      shift (diagonal distance) (finitePattern (cert.translatedLayer (time/4) (time%4))) := by
+  dsimp only
+  have verified := (remoteKernel high stream fifth fourth).1
+  have ready : evolve (rule high) 72 (finitePattern (contact stream fifth fourth)) =
+      finitePattern (farPlan stream fifth fourth).support :=
+    PlanarRaster.checksEvolution_sound (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp verified).1).1
+  have moved := MovingCutCertificate.evolve_checked_cells verified (time/4) (time%4) (by change time%4 < 4; omega)
+  change evolve (rule high) (72+(4*(time/4)+time%4)) _ = _ at moved
+  rw [evolve_add,ready,show 4*(time/4)+time%4 = time by omega] at moved
+  rw [evolve_shift,moved]
+
+private theorem retreat_flight (high : Bool) (stream : Fin 3) (fifth fourth : Bool) (distance time : Nat)
+    (back : receding (farPlan stream fifth fourth) = true) (site : Point)
+    (live : evolve (rule high) time (shift (diagonal distance) (finitePattern (farPlan stream fifth fourth).support)) site = true) :
+    4*(distance : Int)-110 ≤ 2*longitudinal site+time ∧ 2*longitudinal site+time ≤ 4*(distance : Int)-40 := by
+  have table : ∀ (k : Fin 3) (a b : Bool),
+      let cert := farPlan k a b
+      if receding cert then cert.pieces.all (fun item => (item.piece.drift == (-1,-1)) &&
+        (List.range 4).all (fun phase => (item.phaseCells phase).all (fun p =>
+          decide (-110 ≤ 2*longitudinal p+phase ∧ 2*longitudinal p+phase ≤ -40)))) = true
+      else True := by decide +kernel
+  have shapes := table stream fifth fourth
+  simp only [back,if_pos (rfl : true = true)] at shapes
+  have moved := far_layer high stream fifth fourth distance time
+  dsimp only at moved
+  rw [moved] at live
+  obtain ⟨item,kept,cells⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp live)
+  obtain ⟨p,used,position⟩ := List.mem_map.mp cells
+  obtain ⟨direction,coordinates⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp shapes item kept)
+  have h := of_decide_eq_true (List.all_eq_true.mp
+    (List.all_eq_true.mp coordinates (time%4) (List.mem_range.mpr (by omega))) p used)
+  rw [beq_iff_eq.mp direction] at position
+  have x := congrArg Prod.fst position
+  have y := congrArg Prod.snd position
+  simp only [PeriodicPiece.view,PeriodicPiece.displacement,add,sub,diagonal,Prod.fst,Prod.snd,
+    Int.mul_neg,Int.mul_one] at x y
+  unfold longitudinal at h ⊢
+  omega
+
+private theorem indexed_cut (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance) :
+    ∃ cut : OutputCut high distance (flag input && fifth && fourth),
+      evolve (rule high) (49+4*distance)
+        (configOr (finitePattern (nearSeed input fifth)) (ReturnRelay.incomingReceiver distance fourth)) =
+      configOr cut.rear (configOr cut.retreat (configOr cut.bypass
+        (if flag input && fifth && fourth then shift (diagonal distance) (finitePattern (outputPhase 0)) else emptyConfig))) := by
+  let stream := carrierKind input
+  let arrives := fifthReaches input fifth
+  let cert := farPlan stream arrives fourth
+  let old := evolve (rule high) 72 (backAt high input fifth distance)
+  let localPort := shift (diagonal distance) (finitePattern cert.support)
+  let active := flag input && fifth && fourth
+  have oldBound (t : Nat) : DiagonalBound 13 (evolve (rule high) t old) := by
+    rw [show old = evolve (rule high) 72 (backAt high input fifth distance) from rfl,← evolve_add]
+    exact back_bounds high input fifth distance (72+t)
+  have split := relay_exact high input fifth fourth distance far
+  change evolve (rule high) _ _ = configOr old localPort at split
+  have inactive (t : Nat) (p : Point) (live : evolve (rule high) t emptyConfig p = true) : False := by
+    rw [empty_after] at live
+    cases live
+  by_cases back : receding cert = true
+  · have status := receding_geometry stream arrives fourth
+    change (if receding cert then _ else _) at status
+    simp only [back,if_pos (rfl : true = true)] at status
+    have off : active = false := by
+      have h := status.1
+      change wanted (carrierKind input) (fifthReaches input fifth) fourth = false at h
+      simpa only [want_actual,active] using h
+    let cut : OutputCut high distance active :=
+      ⟨old,localPort,emptyConfig,oldBound,fun t p => retreat_flight high stream arrives fourth distance t back p,
+        fun t p live => False.elim (inactive t p live),Or.inr ⟨off,rfl⟩,fun _ => rfl⟩
+    refine ⟨cut,?_⟩
+    rw [split]
+    change configOr old localPort = configOr old (configOr localPort (configOr emptyConfig
+      (if active then _ else _)))
+    rw [off]
+    funext p
+    simp [configOr,emptyConfig]
+  · have plain : receding cert = false := Bool.eq_false_iff.mpr back
+    by_cases on : active = true
+    · let cut : OutputCut high distance active :=
+        ⟨old,emptyConfig,emptyConfig,oldBound,fun t p live => False.elim (inactive t p live),
+          fun t p live => False.elim (inactive t p live),Or.inl rfl,fun _ => rfl⟩
+      refine ⟨cut,?_⟩
+      rw [split]
+      have exactPhase := forward_after high input fifth fourth distance 0 0 plain
+      change evolve (rule high) (4*0+0) localPort = _ at exactPhase
+      simp only [Nat.mul_zero,Nat.add_zero,Fin.val_zero,evolve,Int.natCast_zero,Int.add_zero] at exactPhase
+      have shape := forwardPort input fifth fourth 0
+      change (if active then _ else _) at shape
+      simp only [on,if_pos (rfl : true = true)] at shape
+      change localPort = shift (diagonal distance) (finitePattern (forwardPhase input fifth fourth 0)) at exactPhase
+      change configOr old localPort = configOr old (configOr emptyConfig (configOr emptyConfig
+        (if active then _ else _)))
+      rw [on,exactPhase,shape]
+      rfl
+    · have off : active = false := Bool.eq_false_iff.mpr on
+      have bound (t : Nat) (p : Point) (live : evolve (rule high) t localPort p = true) :
+          4*(distance : Int)-113 ≤ 2*longitudinal p-t ∧ -2 ≤ transverse p := by
+        have longitudinalBound := nonreceding_bound high stream arrives fourth t distance plain p live
+        refine ⟨by omega,?_⟩
+        let phase : Fin 4 := ⟨t%4,by omega⟩
+        have elapsed : t = 4*(t/4)+(phase : Nat) := by dsimp [phase]; omega
+        rw [elapsed] at live
+        have moved := forward_after high input fifth fourth distance (t/4) phase plain
+        dsimp only at moved
+        rw [moved] at live
+        have shape := forwardPort input fifth fourth phase
+        change (if active then _ else _) at shape
+        simp only [off,Bool.false_eq_true,if_false] at shape
+        have member := List.contains_iff_mem.mp live
+        have lane := of_decide_eq_true (List.all_eq_true.mp shape _ member)
+        simp only [diagonal,transverse,sub,Prod.fst,Prod.snd] at lane ⊢
+        omega
+      let cut : OutputCut high distance active :=
+        ⟨old,emptyConfig,localPort,oldBound,fun t p live => False.elim (inactive t p live),
+          bound,Or.inl rfl,fun yes => by rw [off] at yes; cases yes⟩
+      refine ⟨cut,?_⟩
+      rw [split]
+      change configOr old localPort = configOr old (configOr emptyConfig (configOr localPort
+        (if active then _ else _)))
+      rw [off]
+      funext p
+      simp [configOr,emptyConfig]
+
+/-- The fine cut retains both the direction of the residual carrier and
+    the low rear envelope needed to add receivers before the original run. -/
+theorem outputCut (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance) :
+    ∃ cut : OutputCut high distance (a && b && c && fifth && fourth),
+      evolve (rule high) (49+4*distance) (initial distance fourth fifth a b c) =
+      configOr cut.rear (configOr cut.retreat (configOr cut.bypass
+        (if a && b && c && fifth && fourth then shift (diagonal distance) (finitePattern (outputPhase 0)) else emptyConfig))) := by
+  rw [← inputIndex_flag a b c]
+  simpa only [initial,nearSeed,inputIndex_seed] using
+    indexed_cut high (inputIndex a b c) fifth fourth distance far
 
 private theorem window_longitudinal (phase : Fin 4) (base : Point) (near : within 1 (center phase) base) :
     -21+↑(((phase : Nat)+1)/2 : Nat) < longitudinal base := by

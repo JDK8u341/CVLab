@@ -121,7 +121,8 @@ set_option maxHeartbeats 60000000 in
 private theorem gate_checked : ∀ high : Bool,
     box.checksEvolution high 71 contactCells ((glider false).piece.cells.map (fun p => add p exitDelta)) = true ∧
       box.checksContained high 71 contactCells
-        (fun p => decide (longitudinal p ≤ 50 ∧ -10 ≤ transverse p ∧ transverse p ≤ -1)) = true := by decide +kernel
+        (fun p => decide (longitudinal p ≤ 50 ∧ (-10 ≤ transverse p ∧ transverse p ≤ -1) ∧
+          -19 ≤ longitudinal p)) = true := by decide +kernel
 
 private theorem gate_finish (high : Bool) (anchor : Point) :
     evolve (rule high) 71 (shift anchor (finitePattern contactCells)) = signal (add anchor exitDelta) := by
@@ -131,9 +132,11 @@ private theorem gate_finish (high : Bool) (anchor : Point) :
 private theorem gate_bound (high : Bool) (anchor : Point) (tick : Nat) (early : tick ≤ 71)
     (site : Point) (live : evolve (rule high) tick (shift anchor (finitePattern contactCells)) site = true) :
     longitudinal site ≤ longitudinal anchor+50 ∧
-      transverse anchor-10 ≤ transverse site ∧ transverse site ≤ transverse anchor-1 := by
+      (transverse anchor-10 ≤ transverse site ∧ transverse site ≤ transverse anchor-1) ∧
+      longitudinal anchor-19 ≤ longitudinal site := by
   rw [evolve_shift] at live
-  have h : longitudinal (sub site anchor) ≤ 50 ∧ -10 ≤ transverse (sub site anchor) ∧ transverse (sub site anchor) ≤ -1 :=
+  have h : longitudinal (sub site anchor) ≤ 50 ∧ (-10 ≤ transverse (sub site anchor) ∧ transverse (sub site anchor) ≤ -1) ∧
+      -19 ≤ longitudinal (sub site anchor) :=
     of_decide_eq_true (PlanarRaster.checksContained_sound (gate_checked high).2 tick early _ live)
   simp only [longitudinal,transverse,sub,Prod.fst,Prod.snd] at h ⊢
   omega
@@ -532,7 +535,7 @@ theorem evolution_band (high : Bool) (start : Seam) (slots : List Slot) (payload
             have total : ticks = 4*gap+elapsed := by dsimp [elapsed]; omega
             rw [total,during_stage high start gap tail elapsed (by dsimp [elapsed]; omega)] at live
             rcases Bool.or_eq_true_iff.mp live with acting | resting
-            · have shape := (gate_bound high (start.wait gap).anchor elapsed (by dsimp [elapsed]; omega) site acting).2
+            · have shape := (gate_bound high (start.wait gap).anchor elapsed (by dsimp [elapsed]; omega) site acting).2.1
               rw [wait_transverse] at shape
               unfold lowerBand upperBand
               simp only [List.length_cons,Int.natCast_succ]
@@ -882,5 +885,255 @@ theorem synthesize_complete (high : Bool) {n : Nat} (allowed : Fin (n+1) → Boo
       simp [candidate]
   unfold synthesize
   simp [List.all_eq_true.mpr (fun i _ => use i),result]
+
+theorem schedule_flight (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (ticks : Nat) :
+    evolve (rule high) ticks (controls (schedule start slots) clock) =
+      controls (schedule start slots) (clock+ticks) :=
+  controls_evolve high _ _ (ordered start slots) ticks
+
+theorem control_approach (start : Seam) (slots : List Slot) (clock : Int) (p : Point)
+    (live : controls (schedule start slots) clock p = true) :
+    2*longitudinal start.anchor+93 ≤ 2*longitudinal p+clock-start.clock ∧
+      transverse p ≤ transverse start.anchor-6 := by
+  obtain ⟨rx,used,here⟩ := control_member _ _ _ live
+  have key := key_lower start slots rx used
+  have lane := receiver_lane start slots rx used
+  have bounds := receiver_bounds rx clock p here
+  unfold Seam.key at key bounds
+  omega
+
+private theorem schedule_future (start : Seam) (slots : List Slot) (rx : Receiver) (mem : rx ∈ schedule start slots) :
+    start.anchor.1 ≤ rx.contact.anchor.1 ∧ start.clock ≤ rx.contact.clock := by
+  induction slots generalizing start with
+  | nil => simp [schedule] at mem
+  | cons head tail ih =>
+    rw [schedule,List.mem_cons] at mem
+    rcases mem with rfl | later
+    · simp [Seam.wait,add,diagonal] <;> omega
+    · have position := ih (start.wait head.gap).next later
+      simp only [Seam.next,Seam.wait,exitDelta,add,diagonal,Prod.fst,Prod.snd] at position
+      omega
+
+theorem launchers_east (start : Seam) (slots : List Slot) (clock : Int) (site : Point)
+    (alive : controls (schedule start slots) clock site = true) :
+    start.anchor.1+19+(start.clock-clock)/4 ≤ site.1 := by
+  have phases : ∀ phase : Fin 4, ((glider true).phaseCells phase).all (fun p => decide (19 ≤ p.1)) = true := by
+    decide +kernel
+  obtain ⟨rx,kept,here⟩ := control_member _ _ _ alive
+  have future := schedule_future start slots rx kept
+  unfold Receiver.atClock at here
+  split at here
+  · let time := clock-rx.contact.clock
+    let phase : Fin 4 := ⟨(time%4).toNat,by omega⟩
+    have member : sub site (add rx.contact.anchor (diagonal (velocity true*(time/4)))) ∈
+        (glider true).phaseCells (phase : Nat) := List.contains_iff_mem.mp here
+    have shifted := of_decide_eq_true (List.all_eq_true.mp (phases phase) _ member)
+    simp only [sub,add,diagonal,Prod.fst,velocity,if_pos (rfl : true = true),Int.neg_mul,Int.one_mul] at shifted
+    dsimp [time] at shifted
+    omega
+  · cases here
+
+private theorem lead_lower (start : Seam) (time : Nat) (p : Point)
+    (live : orbit false start.anchor time p = true) : 2*longitudinal start.anchor-38 ≤ 2*longitudinal p-time :=
+  (orbit_geometry false start.anchor time p live).2.2.1
+
+private theorem anchor_growth (start : Seam) (gap : Nat) :
+    longitudinal start.anchor ≤ longitudinal (start.wait gap).next.anchor := by
+  simp [Seam.wait,Seam.next,exitDelta,diagonal,longitudinal,add]
+  omega
+
+/-- Neither pending receivers nor an in-progress contact can fall below
+    this retreating envelope relative to the input cut. -/
+theorem flightLower (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) (tick : Nat)
+    (p : Point) (alive : evolve (rule high) tick (initial start slots payload) p = true) :
+    2*longitudinal start.anchor-38 ≤ 2*longitudinal p+tick := by
+  induction slots generalizing start payload tick with
+  | nil =>
+    cases payload
+    · rw [no_signal,schedule_flight] at alive
+      cases alive
+    · have seed : initial start [] true = signal start.anchor := by
+        funext site
+        simp [initial,schedule,controls,overlay,configOr,emptyConfig]
+      rw [seed,← signal_zero start.anchor,orbit_evolve,Int.zero_add] at alive
+      have bound := lead_lower start tick p alive
+      omega
+  | cons head tail ih =>
+    cases payload
+    · rw [no_signal,schedule_flight] at alive
+      have bound := (control_approach start (head::tail) (start.clock+tick) p alive).1
+      omega
+    · rcases head with ⟨gap,enabled⟩
+      cases enabled
+      · rw [skip_stage] at alive
+        rcases Bool.or_eq_true_iff.mp alive with lead | rest
+        · have bound := lead_lower start tick p lead
+          omega
+        · have bound := (control_approach (start.wait gap).next tail (start.clock+tick) p rest).1
+          have grew := anchor_growth start gap
+          rw [show (start.wait gap).next.clock = start.clock+4*(gap : Int)+71 from rfl] at bound
+          omega
+      · by_cases before : tick ≤ 4*gap
+        · rw [approach_stage high start gap tail tick before] at alive
+          rcases Bool.or_eq_true_iff.mp alive with lead | rest
+          · have bound := lead_lower start tick p lead
+            omega
+          · have bound := (control_approach start (⟨gap,true⟩::tail) (start.clock+tick) p rest).1
+            omega
+        · by_cases during : tick ≤ 4*gap+71
+          · let t := tick-4*gap
+            have chunks : tick = 4*gap+t := by dsimp [t]; omega
+            have range : t ≤ 71 := by dsimp [t]; omega
+            rw [chunks,during_stage high start gap tail t range] at alive
+            rcases Bool.or_eq_true_iff.mp alive with colliding | rest
+            · have bound := (gate_bound high (start.wait gap).anchor t range p colliding).2.2
+              simp only [Seam.wait,diagonal,longitudinal,add,Prod.fst,Prod.snd] at bound ⊢
+              omega
+            · have bound := (control_approach (start.wait gap).next tail ((start.wait gap).clock+t) p rest).1
+              have grew := anchor_growth start gap
+              rw [show (start.wait gap).next.clock = (start.wait gap).clock+71 from rfl] at bound
+              omega
+          · let t := tick-(4*gap+71)
+            have chunks : tick = (4*gap+71)+t := by dsimp [t]; omega
+            rw [chunks,evolve_add,pass_stage] at alive
+            have bound := ih (start.wait gap).next true t alive
+            have grew := anchor_growth start gap
+            omega
+
+private theorem terminal_controls (start : Seam) (slots : List Slot) (clock : Int) (p : Point)
+    (live : controls (schedule start slots) clock p = true) :
+    2*longitudinal p+clock ≤ (finish start slots).key-43 := by
+  obtain ⟨rx,used,here⟩ := control_member _ _ _ live
+  have key := key_upper start slots rx used
+  have bound := (receiver_bounds rx clock p here).2.1
+  omega
+
+private theorem empty_evolves (high : Bool) (time : Nat) : evolve (rule high) time emptyConfig = emptyConfig := by
+  induction time with
+  | zero => rfl
+  | succ n prior => rw [evolve,prior,step_empty _ (quiet high)]
+
+/-- The terminal cut separates the surviving forward carrier, if any,
+    from all unused receivers. Their velocities give bounds at every phase. -/
+structure Terminal (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) where
+  lead : Config
+  unused : Config
+  split : ∀ t, evolve (rule high) (duration slots+t) (initial start slots payload) =
+    configOr (evolve (rule high) t lead) (evolve (rule high) t unused)
+  noLead : payload = false → lead = emptyConfig
+  leadBound : ∀ (t : Nat) p, evolve (rule high) t lead p = true →
+    2*longitudinal start.anchor-38 ≤ 2*longitudinal p-t
+  unusedBound : ∀ (t : Nat) p, evolve (rule high) t unused p = true →
+    2*longitudinal p+t ≤ 2*longitudinal (finish start slots).anchor-43
+
+theorem terminalCut (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) :
+    Nonempty (Terminal high start slots payload) := by
+  induction slots generalizing start payload with
+  | nil =>
+    cases payload
+    · refine ⟨⟨emptyConfig,emptyConfig,?_,fun _ => rfl,?_,?_⟩⟩
+      · intro t
+        have seed : initial start [] false = emptyConfig := rfl
+        rw [seed,show duration []+t = t by simp [duration],empty_evolves]
+        rfl
+      · intro t p live
+        rw [empty_evolves] at live
+        cases live
+      · intro t p live
+        rw [empty_evolves] at live
+        cases live
+    · refine ⟨⟨signal start.anchor,emptyConfig,?_,(fun h => by cases h),?_,?_⟩⟩
+      · intro t
+        have seed : initial start [] true = signal start.anchor := by
+          funext p
+          simp [initial,controls,overlay,schedule,configOr,emptyConfig]
+        rw [seed,show duration []+t = t by simp [duration],empty_evolves]
+        funext p
+        simp [configOr,emptyConfig]
+      · intro t p live
+        rw [← signal_zero start.anchor,orbit_evolve,Int.zero_add] at live
+        exact lead_lower start t p live
+      · intro t p live
+        rw [empty_evolves] at live
+        cases live
+  | cons head tail ih =>
+    cases payload
+    · let slots := head::tail
+      let tip := finish start slots
+      let remaining := controls (schedule start slots) tip.clock
+      refine ⟨⟨emptyConfig,remaining,?_,fun _ => rfl,?_,?_⟩⟩
+      · intro t
+        rw [no_signal,schedule_flight,empty_evolves]
+        change controls (schedule start slots) _ = configOr emptyConfig
+          (evolve (rule high) t (controls (schedule start slots) tip.clock))
+        rw [schedule_flight,show tip.clock = start.clock+duration slots from finish_clock start slots]
+        have time : start.clock+↑(duration slots+t) = start.clock+duration slots+t := by omega
+        rw [time]
+        rfl
+      · intro t p live
+        rw [empty_evolves] at live
+        cases live
+      · intro t p live
+        change evolve (rule high) t (controls (schedule start slots) tip.clock) p = true at live
+        rw [schedule_flight] at live
+        have cap := terminal_controls start slots (tip.clock+t) p live
+        change 2*longitudinal p+(tip.clock+t) ≤ tip.key-43 at cap
+        change 2*longitudinal p+t ≤ 2*longitudinal tip.anchor-43
+        unfold Seam.key at cap
+        omega
+    · rcases head with ⟨gap,on⟩
+      cases on
+      · let slots : List Slot := ⟨gap,false⟩::tail
+        let tip := finish start slots
+        let next := (start.wait gap).next
+        let active := orbit false start.anchor (duration slots)
+        let remaining := controls (schedule next tail) tip.clock
+        refine ⟨⟨active,remaining,?_,(fun h => by cases h),?_,?_⟩⟩
+        · intro t
+          change evolve (rule high) (duration slots+t) _ =
+            configOr (evolve (rule high) t (orbit false start.anchor (duration slots)))
+              (evolve (rule high) t (controls (schedule next tail) tip.clock))
+          rw [skip_stage high start gap tail (duration slots+t),orbit_evolve,schedule_flight,
+            show tip.clock = start.clock+duration slots from finish_clock start slots]
+          have cast : ((duration slots+t : Nat) : Int) = (duration slots : Int)+t := by omega
+          rw [cast,Int.add_assoc]
+        · intro t p live
+          change evolve (rule high) t (orbit false start.anchor (duration slots)) p = true at live
+          rw [orbit_evolve] at live
+          have bound := (orbit_geometry false start.anchor ((duration slots : Int)+t) p live).2.2.1
+          omega
+        · intro t p live
+          change evolve (rule high) t (controls (schedule next tail) tip.clock) p = true at live
+          rw [schedule_flight] at live
+          have extension : controls (schedule start slots) (tip.clock+t) p = true := live
+          have cap := terminal_controls start slots (tip.clock+t) p extension
+          change 2*longitudinal p+(tip.clock+t) ≤ tip.key-43 at cap
+          change 2*longitudinal p+t ≤ 2*longitudinal tip.anchor-43
+          unfold Seam.key at cap
+          omega
+      · let next := (start.wait gap).next
+        obtain ⟨sub⟩ := ih next true
+        refine ⟨⟨sub.lead,sub.unused,?_,(fun h => by cases h),?_,sub.unusedBound⟩⟩
+        · intro t
+          rw [duration,Nat.add_assoc,evolve_add,pass_stage]
+          exact sub.split t
+        · intro t p live
+          have grows := anchor_growth start gap
+          have bound := sub.leadBound t p live
+          change longitudinal start.anchor ≤ longitudinal next.anchor at grows
+          omega
+
+theorem probe_geometry (start : Seam) (slots : List Slot) (later : Nat) (p : Point)
+    (near : within 1 (probe (finish start slots) later) p) :
+    longitudinal (finish start slots).anchor+2*(later/4 : Nat)-19 ≤ longitudinal p ∧
+      transverse p ≤ transverse start.anchor-6*(slots.length : Int) := by
+  constructor
+  · unfold probe at near
+    split at near <;> simp only [add,diagonal,Prod.fst,Prod.snd] at near <;> unfold longitudinal <;> omega
+  · have shape := (probe_band start slots later p near).2
+    have upper := (port_limits (finish start slots) later p near).2
+    rw [finish_anchor] at upper
+    simp only [transverse,add,Prod.fst,Prod.snd] at upper ⊢
+    omega
 
 end CVLab.RepeatedGliderRelay
