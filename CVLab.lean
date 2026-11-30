@@ -34,6 +34,9 @@ import CVLab.PeriodicContact
 import CVLab.PeriodicContactExamples
 import CVLab.TripleGliderContact
 import CVLab.CollisionZoneExamples
+import CVLab.StencilStripExamples
+import CVLab.StencilLayoutExamples
+import CVLab.StencilLayoutComposition
 import CVLab.FiveInputRetreat
 import CVLab.RelayDiagonalSpacing
 import CVLab.RelayReturnStop

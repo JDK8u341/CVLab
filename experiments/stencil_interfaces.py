@@ -1,0 +1,129 @@
+"""Measure one-step completion classes and check their planar compatibility."""
+
+from collections import defaultdict
+from itertools import combinations, product
+from random import Random
+
+from cvlab.life import MOORE_OFFSETS, Cell, Rule, highlife_rule, local_rule, step
+
+OFFSETS = (*MOORE_OFFSETS, (0, 0))
+SATURATED = 511
+SIX_REQUESTS = [((0, 0), SATURATED), ((-2, -2), 0), ((-2, 1), 16),
+                ((1, -2), 64), ((0, 2), 5), ((2, 0), 33)]
+HORIZONTAL_FOUR = [((0, 0), SATURATED), ((-2, 0), 132), ((-1, 0), 194), ((2, 0), 0)]
+
+type Request = tuple[Cell, int]
+
+
+def signature_classes(rule: Rule) -> dict[int, list[int]]:
+    """Group masks by their full response table, independently of the closed form."""
+    outcomes = [rule(bool(mask & 256), (mask & 255).bit_count()) for mask in range(512)]
+    classes: dict[bytes, list[int]] = defaultdict(list)
+    for mask in range(512):
+        classes[bytes(outcomes[mask | extra] for extra in range(512))].append(mask)
+    return {SATURATED if SATURATED in masks else masks[0]: masks for masks in classes.values()}
+
+
+def sites(center: Cell) -> tuple[Cell, ...]:
+    x, y = center
+    return tuple((x + dx, y + dy) for dx, dy in OFFSETS)
+
+
+def bits(mask: int) -> tuple[bool, ...]:
+    return tuple(bool(mask & (1 << index)) for index in range(9))
+
+
+def read(state: set[Cell] | frozenset[Cell], center: Cell) -> int:
+    return sum(1 << i for i, point in enumerate(sites(center)) if point in state)
+
+
+def realize(requests: list[Request], classes: dict[int, list[int]]) -> bool:
+    """Try allowed local masks, enforcing equality on physically shared cells."""
+    constraints = sorted(((sites(center), sorted(classes[label], key=int.bit_count, reverse=True))
+                          for center, label in requests),
+                         key=lambda constraint: len(constraint[1]))
+
+    def fit(index: int, placed: dict[Cell, bool]) -> bool:
+        if index == len(constraints):
+            return True
+        points, masks = constraints[index]
+        known = sum(1 << i for i, point in enumerate(points) if point in placed)
+        live = sum(1 << i for i, point in enumerate(points) if placed.get(point))
+        for mask in masks:
+            if mask & known == live:
+                partial = dict(zip(points, bits(mask), strict=True))
+                if fit(index + 1, placed | partial):
+                    return True
+        return False
+
+    return fit(0, {})
+
+
+def maximal_check(requests: list[Request], classes: dict[int, list[int]]) -> bool:
+    disabled = {
+        point
+        for center, label in requests
+        for i, point in enumerate(sites(center))
+        if label != SATURATED and all(not (mask & (1 << i)) for mask in classes[label])
+    }
+    return all(
+        sum(1 << i for i, point in enumerate(sites(center)) if point not in disabled) in classes[label]
+        for center, label in requests
+    )
+
+
+def horizontal_counts(classes: dict[int, list[int]]) -> tuple[int, int]:
+    code = {mask: label for label, masks in classes.items() for mask in masks}
+    indices = [((dx + 1), dy + 1) for dx, dy in OFFSETS]
+
+    def label(columns: tuple[int, ...]) -> int:
+        return code[sum(((columns[x] >> y) & 1) << i for i, (x, y) in enumerate(indices))]
+
+    return tuple(len({
+        tuple(label(columns[i:i + 3]) for i in range(length))
+        for columns in product(range(8), repeat=length + 2)
+    }) for length in (2, 3))
+
+
+def main() -> None:
+    rng = Random(1729)
+    for rule, counts, triple in (
+        (local_rule, (131, 1102, 7505), (2, SATURATED, 2)),
+        (highlife_rule, (341, 2449, 17435), (18, SATURATED, 10)),
+    ):
+        classes = signature_classes(rule)
+        assert (len(classes), *horizontal_counts(classes)) == counts
+        three_requests = [((i, 0), label) for i, label in enumerate(triple)]
+        assert not realize(three_requests, classes)
+        assert all(realize(list(pair), classes) for pair in combinations(three_requests, 2))
+        assert not realize(SIX_REQUESTS, classes)
+        assert all(realize(list(proper), classes) for proper in combinations(SIX_REQUESTS, 5))
+        deletions = [realize(list(proper), classes) for proper in combinations(HORIZONTAL_FOUR, 3)]
+        assert not realize(HORIZONTAL_FOUR, classes)
+        assert deletions == ([True] * 4 if rule is local_rule else [False, True, False, True])
+        encoded = {mask: label for label, masks in classes.items() for mask in masks}
+        # The next stencil only reads cells in this radius-two square.
+        largest = set(product(range(-2, 3), repeat=2)).difference(sites((1, 1)))
+        witness = {(-2, -2), (0, -2), (-2, 0)}
+        assert read(largest, (1, 1)) == read(witness, (1, 1)) == 0
+        assert encoded[read(step(largest, rule=rule), (0, 0))] == 80
+        assert encoded[read(step(witness, rule=rule), (0, 0))] == 1
+        for _ in range(360):
+            seed = {(x, y) for x, y in product(range(-3, 4), repeat=2) if rng.randrange(2)}
+            requests = []
+            for _ in range(rng.randint(1, 5)):
+                center = (rng.randint(-2, 2), rng.randint(-2, 2))
+                if rng.randrange(3):
+                    label = encoded[read(seed, center)]
+                else:
+                    label = rng.choice(tuple(classes))
+                requests.append((center, label))
+            assert maximal_check(requests, classes) == realize(requests, classes)
+        print(f"{rule.__name__}: {counts[0]} classes, {counts[1]} pairs, {counts[2]} triples")
+        print("  both projection obstructions reproduced; exact solvers agreed on 360 layouts")
+        print(f"  feasible three-request projections of the horizontal four: {sum(deletions)}/4")
+        print("  the one-layer maximal state fails the next layer, which has a three-cell witness")
+
+
+if __name__ == "__main__":
+    main()
