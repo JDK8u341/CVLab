@@ -28,7 +28,7 @@ theorem regionUnion_assoc {α : Type} [BEq α] [LawfulBEq α] (a b c : List α) 
   simp only [regionUnion,List.filter_append,List.append_assoc] at filterTwice ⊢
   rw [filterTwice]
 
-private theorem append_distinct_regions (left right : List Point) (lo : left.Nodup) (hi : right.Nodup)
+private theorem append_distinct_regions {α : Type} (left right : List α) (lo : left.Nodup) (hi : right.Nodup)
     (separate : ∀ p ∈ left, p ∉ right) : (left++right).Nodup := by
   induction left with
   | nil => exact hi
@@ -40,7 +40,8 @@ private theorem append_distinct_regions (left right : List Point) (lo : left.Nod
       exact (List.mem_append.mp either).elim h.1 (separate p List.mem_cons_self)
     · exact ih h.2 (fun q present => separate q (List.mem_cons_of_mem _ present))
 
-theorem regionUnion_distinct (left right : List Point) (lo : left.Nodup) (hi : right.Nodup) :
+theorem regionUnion_distinct {α : Type} [BEq α] [LawfulBEq α] (left right : List α)
+    (lo : left.Nodup) (hi : right.Nodup) :
     (regionUnion left right).Nodup := by
   apply append_distinct_regions left _ lo (hi.filter _)
   intro p known impossible

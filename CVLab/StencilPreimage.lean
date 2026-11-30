@@ -29,7 +29,7 @@ theorem initialSites_size (requests : List TimedRequest) :
   intro query _
   rw [length_coneSquare,show 2*(query.1+1)+1 = 2*query.1+3 by omega]
 
-private theorem offsets_near (i : Fin 9) :
+theorem offsets_near (i : Fin 9) :
     -1 ≤ (offsets[i]).1 ∧ (offsets[i]).1 ≤ 1 ∧ -1 ≤ (offsets[i]).2 ∧ (offsets[i]).2 ≤ 1 :=
   (by decide : ∀ j : Fin 9,
     -1 ≤ (offsets[j]).1 ∧ (offsets[j]).1 ≤ 1 ∧ -1 ≤ (offsets[j]).2 ∧ (offsets[j]).2 ≤ 1) i

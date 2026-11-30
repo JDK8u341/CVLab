@@ -148,6 +148,9 @@ python experiments/stencil_folded_strips.py
 python experiments/stencil_recontact.py
 python experiments/stencil_recontact.py --minimize
 lake env lean experiments/causal_separator_width.lean
+lake env lean experiments/causal_strip.lean
+python experiments/causal_strip_frontier.py
+python experiments/uniform_rows.py
 python experiments/stencil_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilEndsLife.lean
 python experiments/stencil_endpoint_certificates.py highlife | cmp - CVLab/Certificates/StencilEndsHighLife.lean
 python experiments/stencil_repeated_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilRepeatedEndsLife.lean

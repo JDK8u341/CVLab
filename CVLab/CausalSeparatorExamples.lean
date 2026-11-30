@@ -6,7 +6,7 @@ private def sixNeighborInputs : List (SpacetimeSite × Bool) :=
   ((0,(0,0)),false) ::
   (moore.map fun d => ((0,d), decide (d ≠ (1,0) ∧ d ≠ (1,1))))
 
-private def birthPins : List (SpacetimeSite × Bool) :=
+def birthPins : List (SpacetimeSite × Bool) :=
   ((1,(0,0)),true) :: sixNeighborInputs
 
 /-- A compiled space-time query distinguishes B3/S23 from B36/S23. -/

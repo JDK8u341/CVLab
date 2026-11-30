@@ -31,7 +31,7 @@ def covers (tree : CausalSeparator) : Prop :=
 def coversBoundary (tree : CausalSeparator) (boundary : List SpacetimeSite) : Prop :=
   ∀ check ∈ planarObservationChecks (boundary ++ tree.pins.map Prod.fst), check ∈ tree.checks
 
-private def updateClause (r : Rule) (check : SpacetimeSite) : LocalClause SpacetimeSite where
+def updateClause (r : Rule) (check : SpacetimeSite) : LocalClause SpacetimeSite where
   sites := updateSupport check
   accepts := fun trace => trace (check.1+1,check.2) == step r (layer trace check.1) check.2
   localCongr := by
@@ -40,7 +40,7 @@ private def updateClause (r : Rule) (check : SpacetimeSite) : LocalClause Spacet
     simp only [beq_iff_eq]
     exact (SpacetimeSystem r).depends check a b agrees
 
-private def pinClause (site : SpacetimeSite) (value : Bool) : LocalClause SpacetimeSite where
+def pinClause (site : SpacetimeSite) (value : Bool) : LocalClause SpacetimeSite where
   sites := [site]
   accepts := fun trace => trace site == value
   localCongr := by

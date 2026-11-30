@@ -56,6 +56,10 @@ import CVLab.StencilStairFootprint
 import CVLab.StencilJointEndpoints
 import CVLab.StencilRecontact
 import CVLab.CausalSeparatorExamples
+import CVLab.CausalStripExamples
+import CVLab.CausalStencilStrip
+import CVLab.SeparatorAttachmentWidth
+import CVLab.UniformRows
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat

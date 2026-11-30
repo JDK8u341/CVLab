@@ -61,6 +61,11 @@ private theorem length_coneChecksFor (target : SpacetimeSite) :
 def planarObservationChecks (targets : List SpacetimeSite) : List SpacetimeSite :=
   targets.flatMap coneChecksFor
 
+theorem mem_planarObservationChecks (targets : List SpacetimeSite) (check : SpacetimeSite) :
+    check ∈ planarObservationChecks targets ↔ ∃ target ∈ targets,
+      check.1 < target.1 ∧ within (target.1-(check.1+1)) target.2 check.2 := by
+  simp only [planarObservationChecks,List.mem_flatMap,mem_coneChecksFor]
+
 theorem length_planarObservationChecks (targets : List SpacetimeSite) :
     (planarObservationChecks targets).length = (targets.map fun target => polynomialConeUpdates target.1).sum := by
   induction targets with
