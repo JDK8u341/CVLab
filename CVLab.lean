@@ -35,6 +35,9 @@ import CVLab.AdjacentChainLifting
 import CVLab.AdjacentLifeForbidden
 import CVLab.AdjacentHighLifeForbidden
 import CVLab.AdjacentTriple
+import CVLab.AdjacentRawWindows
+import CVLab.LifeChainObstructions
+import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation
 import CVLab.GliderFrames

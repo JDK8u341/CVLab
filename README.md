@@ -29,6 +29,7 @@ python experiments/four_slot_frontier.py
 python experiments/tiled_four_slot.py
 python experiments/four_slot_chain.py
 python experiments/coupled_window_search.py
+python experiments/pruned_window_frontier.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
