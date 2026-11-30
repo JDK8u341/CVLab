@@ -207,34 +207,14 @@ theorem placed_output (high : Bool) (slots : List SourceSlot) (spaced : Spaced (
     omega
   have own : (atSlot slots high time i).contains p :=
     (TransverseBand.move_iff _ slot.anchor p).mpr (probeFits high slot.distance cycle phase time _ rel)
-  have independent : overlay ((List.finRange slots.length).map frames) p = frames i p := by
-    apply Bool.eq_iff_iff.mpr
-    rw [overlay_live]
-    constructor
-    · rintro ⟨frame,mem,live⟩
-      obtain ⟨j,present,rfl⟩ := List.mem_map.mp mem
-      by_cases same : j.val = i.val
-      · rw [Fin.ext same] at live
-        exact live
-      · have theirs : (atSlot slots high time j).contains p := source_slot_support high slots[j.val] (inputs j) time p live
-        have layout := List.pairwise_iff_getElem.mp spaced
-        by_cases earlier : j.val < i.val
-        · have apart := movedBands_apart (high := high)
-            (layout j.val i.val j.isLt i.isLt earlier) time
-          have upper := theirs.2
-          have lower := own.1
-          change (atSlot slots high time j).hi+4 ≤ (atSlot slots high time i).lo at apart
-          omega
-        · have apart := movedBands_apart (high := high)
-            (layout i.val j.val i.isLt j.isLt (by omega)) time
-          have upper := own.2
-          have lower := theirs.1
-          change (atSlot slots high time i).hi+4 ≤ (atSlot slots high time j).lo at apart
-          omega
-    · intro active
-      have member : i ∈ List.finRange slots.length := List.mem_iff_getElem.mpr
-        ⟨i.val,by simp,by simp⟩
-      exact ⟨frames i,List.mem_map.mpr ⟨i,member,rfl⟩,active⟩
+  have ordered : ∀ j k : Fin slots.length, j.val < k.val →
+      (atSlot slots high time j).hi+4 ≤ (atSlot slots high time k).lo := by
+    intro j k ahead
+    exact movedBands_apart (high := high) ((List.pairwise_iff_getElem.mp spaced) j.val k.val j.isLt k.isLt ahead) time
+  have insideLo : (atSlot slots high time i).lo-1 ≤ transverse p := by have h := own.1; omega
+  have insideHi : transverse p ≤ (atSlot slots high time i).hi+1 := by have h := own.2; omega
+  have independent := read_overlay_bands frames (atSlot slots high time) (fun j =>
+    source_slot_support high slots[j.val] (inputs j) time) ordered i p insideLo insideHi
   change overlay ((List.finRange slots.length).map frames) p = _
   rw [independent]
   unfold frames SourceSlot.seed

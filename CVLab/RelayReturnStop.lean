@@ -315,7 +315,8 @@ set_option maxHeartbeats 240000000 in
 private theorem cluster_checked : ∀ (high own next : Bool), (box.checksEvolution high 71 (contactProgram own next)
       ((if own then stopCells else []) ++ (if next then nextStopCells else []) ++ shiftedLead (15,21)) = true) ∧
     box.checksContained high 71 (contactProgram own next) (fun p => decide
-      ((if own then (-28 : Int) else -19) ≤ longitudinal p ∧ longitudinal p ≤ 50 ∧ -15 ≤ transverse p)) = true := by
+      ((if own then (-28 : Int) else -19) ≤ longitudinal p ∧ longitudinal p ≤ 50 ∧ -15 ≤ transverse p ∧
+        (if next then (-15 : Int) else -10) ≤ transverse p ∧ transverse p ≤ -1)) = true := by
   decide +kernel
 
 theorem contact_exit_program (high own next : Bool) : evolve (rule high) 71 (finitePattern (contactProgram own next)) =
@@ -334,7 +335,13 @@ theorem contact_exit (high next : Bool) : evolve (rule high) 71 (finitePattern (
 theorem contact_bounds_program (high own next : Bool) (time : Nat) (early : time ≤ 71) (p : Point)
     (live : evolve (rule high) time (finitePattern (contactProgram own next)) p = true) :
     (if own then (-28 : Int) else -19) ≤ longitudinal p ∧ longitudinal p ≤ 50 ∧ -15 ≤ transverse p :=
-  of_decide_eq_true (PlanarRaster.checksContained_sound (cluster_checked high own next).2 time early p live)
+  let h := of_decide_eq_true (PlanarRaster.checksContained_sound (cluster_checked high own next).2 time early p live)
+  ⟨h.1,h.2.1,h.2.2.1⟩
+
+theorem contact_lanes (high own next : Bool) (time : Nat) (early : time ≤ 71) (p : Point)
+    (live : evolve (rule high) time (finitePattern (contactProgram own next)) p = true) :
+    (if next then (-15 : Int) else -10) ≤ transverse p ∧ transverse p ≤ -1 :=
+  (of_decide_eq_true (PlanarRaster.checksContained_sound (cluster_checked high own next).2 time early p live)).2.2.2
 
 theorem contact_bounds (high next : Bool) (time : Nat) (early : time ≤ 71) (p : Point)
     (live : evolve (rule high) time (finitePattern (contactCluster next)) p = true) :

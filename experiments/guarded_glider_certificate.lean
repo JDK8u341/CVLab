@@ -8,6 +8,7 @@ import CVLab.RelayDiagonalSpacing
 import CVLab.StoppedRelayNetwork
 import CVLab.FiveInputStoppedRelay
 import CVLab.ParallelFiveInputSources
+import CVLab.ParallelStoppedChains
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -186,3 +187,22 @@ example : evolve life 4000000000049 (ParallelFiveInputSources.placedSeed paralle
 example : ¬ ParallelFiveInputSources.GuaranteesStride true 26 := by
   rw [ParallelFiveInputSources.guaranteesStride_iff]
   decide
+
+private def parallelChains : List ParallelStoppedChains.ChainSlot :=
+  [⟨⟨(0,0),163,by decide⟩,[0,3]⟩,⟨⟨(32,0),128,by decide⟩,[0,1,6]⟩]
+
+private def parallelChainInputs : ParallelStoppedChains.Fillings parallelChains := fun i =>
+  ⟨⟨true,true,i.val == 1,true,true⟩,fun _ => true⟩
+
+private theorem parallelChainSpacing : ParallelStoppedChains.Spaced true parallelChains :=
+  (ParallelStoppedChains.checkSpacing_exact true parallelChains).mp (by decide +kernel)
+
+set_option maxRecDepth 6000 in
+example : evolve highLife 802 (ParallelStoppedChains.initial parallelChains parallelChainInputs) (203,191) = true :=
+  ParallelStoppedChains.output true parallelChains parallelChainSpacing parallelChainInputs
+    ⟨1,by decide⟩ 0 (203,191) (by decide)
+
+set_option maxRecDepth 6000 in
+example : evolve highLife 855 (ParallelStoppedChains.initial parallelChains parallelChainInputs) (187,201) = false :=
+  ParallelStoppedChains.output true parallelChains parallelChainSpacing parallelChainInputs
+    ⟨0,by decide⟩ 0 (187,201) (by decide)

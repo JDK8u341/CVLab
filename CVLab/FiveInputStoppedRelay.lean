@@ -357,6 +357,77 @@ theorem queryAt_exact (high : Bool) (distance : Nat) (slots : List Slot) (fourth
     rw [elapsed] at answer
     exact answer
 
+/-- An entire chain has a phase-dependent source envelope and a depth
+    reserve for its stations. Both envelopes are relative to its anchor. -/
+def chainBand (high : Bool) (depth time : Nat) : TransverseBand :=
+  let source := FiveInput.sourceBand high time
+  ⟨min source.lo (-6*(depth : Int)-4),source.hi⟩
+
+private theorem chainBand_source {high : Bool} {time depth : Nat} {p : Point}
+    (source : (FiveInput.sourceBand high time).contains p) : (chainBand high depth time).contains p :=
+  TransverseBand.weaken (Int.min_le_left _ _) (Int.le_refl _) source
+
+private theorem chainBand_network {high : Bool} {time depth : Nat} {p : Point}
+    (lower : -6*(depth : Int)-4 ≤ transverse p) (upper : transverse p ≤ -1) :
+    (chainBand high depth time).contains p := by
+  have top : (-1 : Int) ≤ (FiveInput.sourceCoreBand high).hi := by cases high <;> decide
+  exact ⟨Int.le_trans (Int.min_le_right _ _) lower,
+    Int.le_trans upper (Int.le_trans top (FiveInput.sourceBand.core_bounds high time).2)⟩
+
+theorem evolution_band (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool)
+    (far : 128 ≤ distance) (time : Nat) :
+    (chainBand high slots.length time).Bounded
+      (evolve (rule high) time (FiveInput.stoppedInitial distance slots fourth fifth a b c)) := by
+  let seam := 49+4*distance
+  let start := FiveInput.stoppedSeam distance
+  let input := inputIndex a b c
+  intro p live
+  rw [queryAt_exact high distance slots fourth fifth a b c far time,queryAt] at live
+  by_cases sourcePrefix : time < seam
+  · rw [if_pos sourcePrefix] at live
+    have where_ := FiveInput.stoppedPrefix_band high distance slots fourth fifth a b c time (by omega) p live
+    have lo := where_.1
+    have hi := where_.2
+    change min (FiveInput.sourceCoreBand high).lo (-6*(slots.length : Int)-4) ≤ transverse p at lo
+    change transverse p ≤ (FiveInput.sourceCoreBand high).hi at hi
+    have source := FiveInput.sourceBand.core_bounds high time
+    have wider : (chainBand high slots.length time).lo ≤
+        min (FiveInput.sourceCoreBand high).lo (-6*(slots.length : Int)-4) :=
+      Int.le_min.mpr ⟨Int.le_trans (Int.min_le_left _ _) source.1,Int.min_le_right _ _⟩
+    exact ⟨Int.le_trans wider lo,Int.le_trans hi source.2⟩
+  · rw [if_neg sourcePrefix,query] at live
+    let age := time-seam
+    rcases Bool.or_eq_true_iff.mp live with source | network
+    · apply chainBand_source
+      change (if FiveInput.hasRetreat fourth fifth a b c = true ∧ FiveInput.retreatDelay distance < age then
+          configOr (FiveInput.normalizedRetreatFrame high input fifth (age-FiveInput.retreatDelay distance))
+            (FiveInput.westFrame high input fifth distance (age-FiveInput.retreatDelay distance))
+        else configOr (FiveInput.rearFrame high input fifth distance age)
+          (if a && b && c && fifth && fourth then emptyConfig else FiveInput.frontFrame input fifth fourth distance age)) p = true
+        at source
+      split at source
+      · rename_i chosen
+        let localAge := age-FiveInput.retreatDelay distance
+        rcases Bool.or_eq_true_iff.mp source with collision | old
+        · have align : time%8 = (1+localAge)%8 := by dsimp [localAge,age,seam,FiveInput.retreatDelay] at *; omega
+          rw [FiveInput.sourceBand.clock_eq high align]
+          change FiveInput.normalizedRetreatFrame high input fifth localAge p = true at collision
+          rw [← FiveInput.normalizedRetreatFrame_exact] at collision
+          exact FiveInput.normalizedRetreat_band high input fifth localAge p collision
+        · exact FiveInput.sourceBand.of_core time (FiveInput.westFrame_band high input fifth distance localAge p old)
+      · apply FiveInput.sourceBand.of_core time
+        rcases Bool.or_eq_true_iff.mp source with old | front
+        · exact FiveInput.rearFrame_band high input fifth distance age p old
+        · split at front
+          · cases front
+          · exact FiveInput.frontFrame_band high input fifth fourth distance age p front
+    · rw [← StoppedRelayNetwork.querySlots_exact] at network
+      obtain ⟨lo,hi⟩ := StoppedRelayNetwork.evolution_band high start slots _ age p network
+      have lane := (seam_geometry distance).2
+      change transverse start.anchor = 0 at lane
+      simp only [RepeatedGliderRelay.lowerBand,RepeatedGliderRelay.upperBand,lane,Int.zero_sub] at lo hi
+      exact chainBand_network lo hi
+
 def sourceAssignments : List (Bool × Bool × Bool × Bool × Bool) :=
   [false,true].flatMap fun fourth => [false,true].flatMap fun fifth =>
     [false,true].flatMap fun a => [false,true].flatMap fun b => [false,true].map fun c =>

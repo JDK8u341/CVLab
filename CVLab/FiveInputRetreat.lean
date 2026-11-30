@@ -110,7 +110,7 @@ theorem RetreatHandoff.source_bound {high : Bool} {distance : Nat} {input : Fin 
 def sourcePhaseBand (high : Bool) (phase : Fin 8) : TransverseBand :=
   if high then ⟨-17,6⟩ else
     ([⟨-50,35⟩,⟨-51,35⟩,⟨-51,35⟩,⟨-52,33⟩,⟨-52,33⟩,⟨-52,33⟩,⟨-49,34⟩,⟨-50,34⟩] :
-      List TransverseBand)[phase.val]'(by simpa using phase.isLt)
+      List TransverseBand)[phase.val]'(by change phase.val < 8; exact phase.isLt)
 
 def sourceBand (high : Bool) (clock : Nat) : TransverseBand :=
   sourcePhaseBand high ⟨clock%8,by omega⟩
@@ -131,11 +131,16 @@ private theorem coreInside : ∀ (high : Bool) (phase : Fin 8),
       (sourceCoreBand high).hi ≤ (sourcePhaseBand high phase).hi := by
   decide +kernel
 
+theorem sourceBand.core_bounds (high : Bool) (time : Nat) :
+    (sourceBand high time).lo ≤ (sourceCoreBand high).lo ∧
+      (sourceCoreBand high).hi ≤ (sourceBand high time).hi :=
+  coreInside high _
+
 theorem sourceBand.of_core {high : Bool} {p : Point} (time : Nat) (inside : (sourceCoreBand high).contains p) :
     (sourceBand high time).contains p :=
   TransverseBand.weaken (coreInside high _).1 (coreInside high _).2 inside
 
-private theorem sourceBand.clock_eq (high : Bool) {a b : Nat} (same : a%8 = b%8) :
+theorem sourceBand.clock_eq (high : Bool) {a b : Nat} (same : a%8 = b%8) :
     sourceBand high a = sourceBand high b := by
   unfold sourceBand
   congr 1

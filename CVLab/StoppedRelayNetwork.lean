@@ -1035,6 +1035,133 @@ theorem querySlots_exact (high : Bool) (start : Seam) (slots : List Slot) (paylo
                 evolve_add,pass_slot,previous_stop high start gap _ _ (fun n _ p live =>
                   lower high (start.wait gap).next tail true n p live),ih]
 
+/-- The return network never leaves the depth-dependent corridor of
+    the forward protocol. The bound is independent of gaps and clocks. -/
+private theorem station_minLane (start : Seam) (slots : List Slot) (station : Station)
+    (live : station ∈ plan start slots) :
+    transverse start.anchor-6*((slots.length : Int)-1) ≤ transverse station.seam.anchor := by
+  induction slots generalizing start with
+  | nil => simp [plan] at live
+  | cons head tail ih =>
+    simp only [plan,List.mem_cons] at live
+    rcases live with rfl | later
+    · simp only [List.length_cons,Int.natCast_succ]
+      omega
+    · have rest := ih (start.wait head.gap).next later
+      have next := (advance start head.gap).2.1
+      simp only [List.length_cons,Int.natCast_succ]
+      omega
+
+theorem trace_band (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (p : Point)
+    (live : trace high start slots clock p = true) :
+    lowerBand start slots ≤ transverse p ∧ transverse p ≤ upperBand start := by
+  obtain ⟨cfg,used,here⟩ := overlay_live.mp live
+  obtain ⟨station,member,rfl⟩ := List.mem_map.mp used
+  have range := (station.atClock_bounds high clock p here).1
+  have lo := station_minLane start slots station member
+  have hi := (fromStart start slots station member).2.1
+  unfold lowerBand upperBand
+  omega
+
+theorem pending_band (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (p : Point)
+    (live : pending high start slots clock p = true) :
+    lowerBand start slots ≤ transverse p ∧ transverse p ≤ upperBand start := by
+  cases slots with
+  | nil => cases live
+  | cons head tail =>
+    change configOr ((Receiver.mk (start.wait head.gap) head.present).atClock clock)
+      (trace high (start.wait head.gap).next tail clock) p = true at live
+    have waitLane := (wait_geometry start head.gap).2.1
+    have nextLane := (advance start head.gap).2.1
+    rcases Bool.or_eq_true_iff.mp live with first | rest
+    · have range := (receiver_bounds ⟨start.wait head.gap,head.present⟩ clock p first).2.2
+      change transverse (start.wait head.gap).anchor-9 ≤ transverse p ∧
+        transverse p ≤ transverse (start.wait head.gap).anchor-6 at range
+      simp only [lowerBand,upperBand,List.length_cons,Int.natCast_succ]
+      omega
+    · obtain ⟨lo,hi⟩ := trace_band high (start.wait head.gap).next tail clock p rest
+      simp only [lowerBand,upperBand,List.length_cons,Int.natCast_succ] at lo hi ⊢
+      omega
+
+private theorem body_band (high : Bool) (start : Seam) (gap : Nat) (tail : List Slot)
+    (time : Nat) (early : time ≤ 71) (p : Point) (live : bodyAt high start gap tail time p = true) :
+    lowerBand start (⟨gap,true⟩::tail) ≤ transverse p ∧ transverse p ≤ upperBand start := by
+  have lane := (wait_geometry start gap).2.1
+  have localBand (own : Bool)
+      (contactLive : shift (start.wait gap).anchor (contactProgramFrame high own (!tail.isEmpty) time) p = true) :
+      lowerBand start (⟨gap,true⟩::tail) ≤ transverse p ∧ transverse p ≤ upperBand start := by
+    rw [← contactProgramFrame_exact high own (!tail.isEmpty) time early] at contactLive
+    have bounds := contact_lanes high own (!tail.isEmpty) time early (sub p (start.wait gap).anchor) contactLive
+    unfold transverse at bounds lane
+    unfold sub at bounds
+    simp only [Prod.fst,Prod.snd] at bounds
+    cases tail <;> simp only [lowerBand,upperBand,List.length_cons,List.length_nil,Int.natCast_succ,
+      List.isEmpty_nil,List.isEmpty_cons,Bool.not_true,Bool.not_false,Bool.false_eq_true,if_false,if_true] at bounds ⊢ <;>
+      unfold transverse <;> omega
+  by_cases noWait : gap = 0
+  · rw [bodyAt,if_pos noWait] at live
+    exact localBand true live
+  · rw [bodyAt,if_neg noWait] at live
+    rcases Bool.or_eq_true_iff.mp live with stop | contact
+    · have bounds := (stopAt_bounds start p stop)
+      simp only [lowerBand,upperBand,List.length_cons,Int.natCast_succ]
+      omega
+    · exact localBand false contact
+
+theorem evolution_band (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) (time : Nat) (p : Point)
+    (live : evolve (rule high) time (initial start slots payload) p = true) :
+    lowerBand start slots ≤ transverse p ∧ transverse p ≤ upperBand start := by
+  rw [querySlots_exact] at live
+  induction slots generalizing start payload time with
+  | nil =>
+    cases payload
+    · cases live
+    · obtain ⟨lo,hi,_,_⟩ := orbit_geometry false start.anchor time p live
+      simpa [lowerBand,upperBand] using And.intro lo hi
+  | cons head tail ih =>
+    rcases head with ⟨gap,bit⟩
+    let next := (start.wait gap).next
+    have lane := (advance start gap).2.1
+    have old (initialLive : configOr (stopAt start) (orbit false start.anchor time) p = true) :
+        lowerBand start (⟨gap,bit⟩::tail) ≤ transverse p ∧ transverse p ≤ upperBand start := by
+      rcases Bool.or_eq_true_iff.mp initialLive with stop | carrier
+      · have limits := stopAt_bounds start p stop
+        simp only [lowerBand,upperBand,List.length_cons,Int.natCast_succ]
+        omega
+      · obtain ⟨lo,hi,_,_⟩ := orbit_geometry false start.anchor time p carrier
+        simp only [lowerBand,upperBand,List.length_cons,Int.natCast_succ]
+        omega
+    have transfer {flag : Bool}
+        (fits : lowerBand next tail ≤ transverse p ∧ transverse p ≤ upperBand next) :
+        lowerBand start (⟨gap,flag⟩::tail) ≤ transverse p ∧ transverse p ≤ upperBand start := by
+      change transverse next.anchor = transverse start.anchor-6 at lane
+      simp only [lowerBand,upperBand,List.length_cons,Int.natCast_succ] at fits ⊢
+      omega
+    cases payload
+    · rw [querySlots,traceAt_exact] at live
+      exact trace_band high start _ _ p live
+    · cases bit
+      · rw [querySlots,traceAt_exact] at live
+        rcases Bool.or_eq_true_iff.mp live with here | after
+        · exact old here
+        · exact transfer (trace_band high next tail _ p after)
+      · rw [querySlots] at live
+        by_cases running : time ≤ 4*gap
+        · rw [if_pos running,pendingAt_exact] at live
+          rcases Bool.or_eq_true_iff.mp live with here | after
+          · exact old here
+          · exact pending_band high start _ _ p after
+        · rw [if_neg running] at live
+          by_cases meeting : time ≤ 4*gap+71
+          · rw [if_pos meeting,pendingAt_exact] at live
+            rcases Bool.or_eq_true_iff.mp live with here | after
+            · exact body_band high start gap tail _ (by omega) p here
+            · exact transfer (pending_band high next tail _ p after)
+          · rw [if_neg meeting] at live
+            rcases Bool.or_eq_true_iff.mp live with here | after
+            · exact old (Bool.or_eq_true_iff.mpr (Or.inl here))
+            · exact transfer (ih next true _ after)
+
 def query (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (time : Nat) : Config :=
   querySlots high start (zeroSlots bits) payload time
 

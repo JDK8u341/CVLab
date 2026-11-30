@@ -97,4 +97,66 @@ theorem evolve_overlay_bands {α : Type} {rule : Rule} (supported : rule = life 
         TransverseBand.oppositeCorners gap (bounds a memA tick) (bounds b memB tick)) (apart tick))
     rw [evolve,ih,step_overlay_oppositeCorners supported _ separated,List.map_map] <;> rfl
 
+/-- A read within one unit of its assigned band cannot see a different
+    component when the bands pass the composition check. -/
+theorem read_overlay_bands {n : Nat} (views : Fin n → Config) (bands : Fin n → TransverseBand)
+    (bounds : ∀ i, (bands i).Bounded (views i))
+    (ahead : ∀ i j : Fin n, i.val < j.val → (bands i).hi+4 ≤ (bands j).lo)
+    (i : Fin n) (p : Point) (lo : (bands i).lo-1 ≤ transverse p) (hi : transverse p ≤ (bands i).hi+1) :
+    overlay ((List.finRange n).map views) p = views i p := by
+  apply Bool.eq_iff_iff.mpr
+  rw [overlay_live]
+  constructor
+  · rintro ⟨config,mem,live⟩
+    obtain ⟨j,_,rfl⟩ := List.mem_map.mp mem
+    by_cases same : j.val = i.val
+    · rw [Fin.ext same] at live
+      exact live
+    · have here := bounds j p live
+      by_cases earlier : j.val < i.val
+      · have gap := ahead j i earlier
+        exact False.elim (by have h := here.2; omega)
+      · have gap := ahead i j (by omega)
+        exact False.elim (by have h := here.1; omega)
+  · intro active
+    have member : i ∈ List.finRange n := List.mem_iff_getElem.mpr
+      ⟨i.val,by simp,by simp⟩
+    exact ⟨views i,List.mem_map.mpr ⟨i,member,rfl⟩,active⟩
+
+theorem overlay_groups {α : Type} (groups : List (List α)) (view : α → Config) :
+    overlay (groups.flatten.map view) = overlay (groups.map fun group => overlay (group.map view)) := by
+  funext p
+  apply Bool.eq_iff_iff.mpr
+  rw [overlay_live,overlay_live]
+  constructor
+  · rintro ⟨_,member,live⟩
+    obtain ⟨a,found,rfl⟩ := List.mem_map.mp member
+    obtain ⟨group,inGroups,inGroup⟩ := List.mem_flatten.mp found
+    exact ⟨_,List.mem_map.mpr ⟨group,inGroups,rfl⟩,
+      overlay_live.mpr ⟨_,List.mem_map.mpr ⟨a,inGroup,rfl⟩,live⟩⟩
+  · rintro ⟨_,member,live⟩
+    obtain ⟨group,inGroups,rfl⟩ := List.mem_map.mp member
+    obtain ⟨_,inside,here⟩ := overlay_live.mp live
+    obtain ⟨a,inGroup,rfl⟩ := List.mem_map.mp inside
+    exact ⟨_,List.mem_map.mpr ⟨a,List.mem_flatten.mpr ⟨group,inGroups,inGroup⟩,rfl⟩,here⟩
+
+/-- Nested grouping does not change the plane trace. Inside each group
+    the same pairwise checks certify its separately computed evolution. -/
+theorem evolve_grouped_bands {α : Type} {rule : Rule} (supported : rule = life ∨ rule = highLife)
+    (groups : List (List α)) (initial : α → Config) (band : α → Nat → TransverseBand)
+    (bounds : ∀ a ∈ groups.flatten, ∀ tick, (band a tick).Bounded (evolve rule tick (initial a)))
+    (apart : ∀ tick, groups.flatten.Pairwise (fun a b => (band a tick).hi+4 ≤ (band b tick).lo))
+    (tick : Nat) :
+    evolve rule tick (overlay (groups.map fun group => overlay (group.map initial))) =
+      overlay (groups.map fun group => evolve rule tick (overlay (group.map initial))) := by
+  rw [← overlay_groups groups initial,evolve_overlay_bands supported groups.flatten initial band bounds apart,
+    overlay_groups]
+  apply congrArg overlay
+  apply List.map_congr_left
+  intro group mem
+  symm
+  have included := List.sublist_flatten_of_mem mem
+  exact evolve_overlay_bands supported group initial band (fun a seen => bounds a (included.subset seen))
+    (fun t => (apart t).sublist included) tick
+
 end CVLab

@@ -163,6 +163,52 @@ def check_original_outputs(rule: Rule) -> None:
                 check_terminal(rule, seed, finish + late, late_tip, wanted, 16)
 
 
+def check_parallel_chains(rule: Rule) -> None:
+    high = rule is RULES[1]
+    stride = 27 if high else 90
+    mixed_waits = (0, 1, 5, 0, 2, 0, 3, 0, 0, 1)
+    spacing = max(stride, 6 * len(mixed_waits) + (14 if high else 43))
+    layouts = (
+        (163, (False, True, True), True, (0, 3), (0, 0)),
+        (128, (True, True, True), True, mixed_waits, (spacing + 30, 30)),
+        (129, (True, True, True), False, (), (spacing + stride + 38, 38)),
+    )
+    isolated = []
+    for distance, bits, fourth, gaps, anchor in layouts:
+        start = 49 + 4 * distance
+        receivers, _, _ = relay_seeds(rule, gaps, start, (distance, distance))
+        seed = original_source(distance, bits, fourth, True) | return_devices(distance, gaps, 32)
+        isolated.append(translate(seed.union(*receivers), anchor))
+    joint = frozenset().union(*isolated)
+    for time in range(1901):
+        assert joint == frozenset().union(*isolated), (rule, time)
+        joint = step(joint, rule=rule)
+        isolated = [step(chain, rule=rule) for chain in isolated]
+
+
+def check_depth_spacing_failure(rule: Rule) -> None:
+    if rule is RULES[1]:
+        left = original_source(512, (False, False, False), True, False)
+        depth, offset, tick, extra = 3, (675, 644), 770, {(836, 828)}
+    else:
+        left = original_source(163, (False, True, True), True, True)
+        depth, offset, tick, extra = 10, (-289, -391), 1433, {(18, -18), (19, -18)}
+    distance = 128
+    waits = (0,) * depth
+    receivers, _, _ = relay_seeds(rule, waits, 49 + 4 * distance, (distance, distance))
+    right = original_source(distance, (True, True, True), True, True) | return_devices(distance, waits, 32)
+    right = translate(right.union(*receivers), offset)
+    together = left | right
+    for time in range(tick + 1):
+        isolated = left | right
+        if time < tick:
+            assert together == isolated, (rule, time)
+        else:
+            assert together == isolated | extra and not isolated & extra
+        together, left, right = step(together, rule=rule), step(left, rule=rule), step(right, rule=rule)
+    print(f"{rule.__name__}: depth {depth} first mixed at stride {offset[0] - offset[1]}, tick {tick}")
+
+
 def main() -> None:
     for rule in RULES:
         check_queries(rule)
@@ -173,6 +219,9 @@ def main() -> None:
         print(f"{rule.__name__}: all 32 original source inputs matched through the mixed-wait handoff")
         check_original_outputs(rule)
         print(f"{rule.__name__}: 128 original source and receiver assignments matched at distance 128")
+        check_parallel_chains(rule)
+        print(f"{rule.__name__}: complete plane states matched for three parallel chains through tick 1900")
+        check_depth_spacing_failure(rule)
 
 
 if __name__ == "__main__":

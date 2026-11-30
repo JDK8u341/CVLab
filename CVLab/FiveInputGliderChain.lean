@@ -1403,6 +1403,54 @@ theorem sourcePrefix_band (high : Bool) (distance : Nat) (fourth fifth a b c : B
     simp only [stoppedContact,Bool.false_eq_true,if_false,List.append_nil] at channel
     exact (oldBand high input fifth distance age).union (channel.shiftDiagonal distance)
 
+/-- Before the source seam, the source code fits its fixed corridor and
+    stations fit the usual relay corridor, including during grafting. -/
+theorem stoppedPrefix_band (high : Bool) (distance : Nat) (slots : List RepeatedGliderRelay.Slot)
+    (fourth fifth a b c : Bool) (time : Nat) (early : time ≤ 49+4*distance) :
+    (⟨min (sourceCoreBand high).lo (-6*(slots.length : Int)-4),(sourceCoreBand high).hi⟩ :
+      TransverseBand).Bounded (preHandoffFrame high distance slots fourth fifth a b c time) := by
+  let start := stoppedSeam distance
+  let input := inputIndex a b c
+  let profile : TransverseBand := ⟨min (sourceCoreBand high).lo (-6*(slots.length : Int)-4),(sourceCoreBand high).hi⟩
+  have lane : transverse start.anchor = 0 := by simp [start,stoppedSeam,transverse]
+  have surround {p : Point} (core : (sourceCoreBand high).contains p) : profile.contains p :=
+    TransverseBand.weaken (Int.min_le_left _ _) (Int.le_refl _) core
+  have network {p : Point} (inside : RepeatedGliderRelay.lowerBand start slots ≤ transverse p ∧
+      transverse p ≤ RepeatedGliderRelay.upperBand start) : profile.contains p := by
+    have top : (-1 : Int) ≤ (sourceCoreBand high).hi := by cases high <;> decide
+    have lo := Int.min_le_right (sourceCoreBand high).lo (-6*(slots.length : Int)-4)
+    simp only [RepeatedGliderRelay.lowerBand,RepeatedGliderRelay.upperBand,lane,Int.zero_sub] at inside
+    change min (sourceCoreBand high).lo (-6*(slots.length : Int)-4) ≤ transverse p ∧
+      transverse p ≤ (sourceCoreBand high).hi
+    omega
+  intro p live
+  unfold preHandoffFrame plantedPrefixFrame at live
+  dsimp only at live
+  by_cases before : time < cutTime distance
+  · rw [if_pos before] at live
+    rcases Bool.or_eq_true_iff.mp live with source | rest
+    · rcases Bool.or_eq_true_iff.mp source with near | fourthRx
+      · rw [← MovingCutCertificate.frame_exact (near_checked high input fifth)
+          (by rw [(localClock high input fifth).2.1]; decide) time] at near
+        exact surround (nearBand high input fifth time p near)
+      · rw [← ReturnRelay.receiverFrame_exact high] at fourthRx
+        exact surround (incomingBand high fourth distance time p fourthRx)
+    · rw [StoppedRelayNetwork.traceAt_exact] at rest
+      exact network (StoppedRelayNetwork.trace_band high start slots _ p rest)
+  · rw [if_neg before] at live
+    let age := time-cutTime distance
+    have room : age ≤ 72 := by dsimp [age,cutTime]; omega
+    rcases Bool.or_eq_true_iff.mp live with rear | rest
+    · rw [← back_trace high input fifth distance age] at rear
+      exact surround (oldBand high input fifth distance age p rear)
+    · rcases Bool.or_eq_true_iff.mp rest with localContact | pending
+      · rw [← PlanarRaster.replayFrame_exact (stoppedKernel high (carrierKind input) (fifthReaches input fifth)
+          fourth (!slots.isEmpty)).1 age room] at localContact
+        exact surround ((contactBand high (carrierKind input) (fifthReaches input fifth)
+          fourth (!slots.isEmpty) age room).shiftDiagonal distance p localContact)
+      · rw [StoppedRelayNetwork.pendingAt_exact] at pending
+        exact network (StoppedRelayNetwork.pending_band high start slots _ p pending)
+
 /-- Without a separate retreat, both source pieces keep their certified
     periodic trajectories after the distant seam. -/
 theorem sourceClear_exact (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance)
