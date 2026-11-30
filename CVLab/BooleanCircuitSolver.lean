@@ -571,6 +571,83 @@ theorem projectedPlanar_iff {rule : Rule} (encoding : LocalPolynomialRule rule)
         circuit.layoutCondition.eval trace = true :=
   (projected_satisfiable_iff circuit).trans (layout_iff encoding supported circuit).symm
 
+private def flipInputs (gate : CircuitGate names) : CircuitGate names :=
+  {gate with left := gate.right, right := gate.left}
+
+private def orientedGate (reverse : CircuitGate names → Bool) (gate : CircuitGate names) : CircuitGate names :=
+  if reverse gate then flipInputs gate else gate
+
+/-- The selector of an AND may be chosen at either input. Reorienting the
+    gate only changes the split used by the solver, even with shared signals. -/
+def orient (circuit : BooleanCircuit names) (reverse : CircuitGate names → Bool) : BooleanCircuit names :=
+  {circuit with gates := circuit.gates.map (orientedGate reverse)}
+
+theorem orient_models_iff (circuit : BooleanCircuit names) (reverse : CircuitGate names → Bool)
+    (bits : Fin names → Bool) :
+    (circuit.orient reverse).models bits ↔ circuit.models bits := by
+  have asList (one : BooleanCircuit names) :
+      one.models bits ↔ holdsGates one.gates bits ∧
+        ∀ name value, (name,value) ∈ one.fixed → bits name = value := by
+    constructor
+    · intro models
+      refine ⟨?_,models.2⟩
+      intro gate member
+      obtain ⟨index,bound,rfl⟩ := List.mem_iff_getElem.mp member
+      exact models.1 ⟨index,bound⟩
+    · rintro ⟨gates,pins⟩
+      exact ⟨fun index => gates _ (List.getElem_mem index.isLt),pins⟩
+  have gate_eq (gate : CircuitGate names) :
+      bits (orientedGate reverse gate).output =
+        (orientedGate reverse gate).operation.eval (bits (orientedGate reverse gate).left)
+          (bits (orientedGate reverse gate).right) ↔
+      bits gate.output = gate.operation.eval (bits gate.left) (bits gate.right) := by
+    cases selected : reverse gate
+    · simp [orientedGate,selected]
+    · cases kind : gate.operation
+      · simp [orientedGate,selected,flipInputs,kind,BinaryGate.eval,Bool.and_comm]
+      · simp [orientedGate,selected,flipInputs,kind,BinaryGate.eval,Bool.xor_comm]
+  rw [asList,asList]
+  apply and_congr_left'
+  constructor
+  · intro scheduled gate known
+    exact (gate_eq gate).mp (scheduled _ (List.mem_map.mpr ⟨gate,known,rfl⟩))
+  · intro original gate known
+    obtain ⟨prior,member,rfl⟩ := List.mem_map.mp known
+    exact (gate_eq prior).mpr (original prior member)
+
+theorem projected_orient_found (circuit : BooleanCircuit names) (reverse : CircuitGate names → Bool) :
+    ((circuit.orient reverse).projectedSolveStats.1).found = circuit.projectedSolveStats.1.found := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [projected_satisfiable_iff,orient_models_iff]
+
+/-- Choosing allowed coordinates on all left inputs after reorientation is
+    exactly the vertex-cover condition on the AND operand pairs. -/
+theorem orientSelectors_iff (circuit : BooleanCircuit names) (allowed : Fin names → Bool) :
+    (∃ reverse : CircuitGate names → Bool, ∀ gate ∈ (circuit.orient reverse).gates,
+      gate.operation = .and → allowed gate.left = true) ↔
+    ∀ gate ∈ circuit.gates, gate.operation = .and →
+      allowed gate.left = true ∨ allowed gate.right = true := by
+  constructor
+  · rintro ⟨reverse,uses⟩ gate listed kind
+    have inLayout : orientedGate reverse gate ∈ (circuit.orient reverse).gates :=
+      List.mem_map.mpr ⟨gate,listed,rfl⟩
+    have kept := uses _ inLayout (by
+      cases switch : reverse gate <;> simp [orientedGate,switch,flipInputs,kind])
+    cases switch : reverse gate
+    · exact Or.inl (by simpa [orientedGate,switch] using kept)
+    · exact Or.inr (by simpa [orientedGate,switch,flipInputs] using kept)
+  · intro covers
+    let reverse (gate : CircuitGate names) := !(allowed gate.left)
+    refine ⟨reverse,?_⟩
+    intro after listed active
+    obtain ⟨gate,belongs,rfl⟩ := List.mem_map.mp listed
+    cases read : allowed gate.left with
+    | false =>
+      have andGate : gate.operation = .and := by simpa [orientedGate,reverse,read,flipInputs] using active
+      have other := (covers gate belongs andGate).resolve_left (by simp [read])
+      simpa [orientedGate,reverse,read,flipInputs] using other
+    | true => simp [orientedGate,reverse,read]
+
 end BooleanCircuit
 
 end CVLab

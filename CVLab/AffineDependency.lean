@@ -299,6 +299,43 @@ theorem projectionBasis_length (table : AffineSeamTable size) (observations : Li
   simpa only [projectionBasis,List.length_nil,Nat.zero_add] using
     extendProjectionBasis_length table [] observations
 
+/-- Independent coordinates survive projection-basis selection exactly
+    once each. This identifies the split variables in the free-boundary case. -/
+theorem initialCoordinateBasis_iff (observations : List (Fin size)) (name : Fin size) :
+    AffinePort.coordinate name ∈ (initial size).projectionBasis (observations.map AffinePort.coordinate) ↔
+      name ∈ observations := by
+  let requested := observations.map AffinePort.coordinate
+  let basis := (initial size).projectionBasis requested
+  have includes := (projectionBasis_exact (initial size) requested)
+  let pulse (port : Fin size) := decide (port = name)
+  have read (bits : Fin size → Bool) : (initial size).realizable bits := by
+    refine ⟨bits,?_⟩
+    intro port
+    simp [initial,row,AffinePort.eval_variable]
+  have different (other : Fin size) (agrees : AffinePort.coordinate other = AffinePort.coordinate name) :
+      other = name := by
+    have hit := congrArg (fun row => AffinePort.eval row pulse) agrees
+    simp only [AffinePort.eval_variable,pulse,decide_true,decide_eq_true_eq] at hit
+    exact hit
+  change AffinePort.coordinate name ∈ basis ↔ _
+  constructor
+  · intro present
+    obtain ⟨other,listed,agrees⟩ := List.mem_map.mp (includes.2.2 _ present)
+    exact different other agrees ▸ listed
+  · intro wanted
+    apply Classical.byContradiction
+    intro hidden
+    have forbids (row : AffinePort size) (listed : row ∈ basis) :
+        row.eval (fun _ => false) = row.eval pulse := by
+      obtain ⟨other,_,rfl⟩ := List.mem_map.mp (includes.2.2 _ listed)
+      have away : other ≠ name := fun equal => hidden (equal ▸ listed)
+      rw [AffinePort.eval_variable,AffinePort.eval_variable]
+      simp [pulse,away]
+    have same := includes.2.1 (AffinePort.coordinate name) (List.mem_map.mpr ⟨name,wanted,rfl⟩)
+      _ _ (read (fun _ => false)) (read pulse) forbids
+    rw [AffinePort.eval_variable,AffinePort.eval_variable] at same
+    simp [pulse] at same
+
 end AffineSeamTable
 
 end CVLab

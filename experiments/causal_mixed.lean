@@ -48,3 +48,14 @@ def tiedSelectors (count : Nat) : BooleanCircuit (count+2) :=
 #eval [1,2,4,8,16].map fun count =>
   let result := (tiedSelectors count).projectedSolveStats
   [count,result.2,result.1.attempts]
+
+def selectorStar (count : Nat) : BooleanCircuit (count+1) :=
+  let center := Fin.last count
+  let gates : List (CircuitGate (count+1)) := (List.finRange count).map fun name =>
+    ⟨.and,name.castSucc,center,name.castSucc⟩
+  ⟨gates,[]⟩
+
+-- Each row is [AND gates, leaves-first selectors, center-first selectors].
+#eval [2,4,8,16].map fun count =>
+  let star := selectorStar count
+  [count,star.projectedSolveStats.2,(star.orient (fun _ => true)).projectedSolveStats.2]
