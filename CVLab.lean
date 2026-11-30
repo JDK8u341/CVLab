@@ -4,6 +4,7 @@ import CVLab.PlanarFrontDegree
 import CVLab.PolynomialCone
 import CVLab.CausalSynthesis
 import CVLab.SparsePinnedCausal
+import CVLab.SignedCausalExamples
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality
