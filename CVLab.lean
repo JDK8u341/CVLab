@@ -1,4 +1,7 @@
 import CVLab.Algebra
+import CVLab.PlaneLinearObstruction
+import CVLab.PolynomialCone
+import CVLab.CausalSynthesis
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality
