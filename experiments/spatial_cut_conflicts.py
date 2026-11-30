@@ -31,7 +31,21 @@ def transpose(tables: Transfers) -> Transfers:
     return reversed_rows
 
 
-def conflict_clique(rule: Rule) -> tuple[int, int, int, int, list[int], int]:
+def acceptance_rank(lefts: list[int], rights: list[int]) -> int:
+    """Rank over GF(2) of the matrix testing exact compatibility of two contexts."""
+    pivots = {}
+    for right in rights:
+        row = sum(1 << index for index, left in enumerate(lefts) if left & right)
+        while row:
+            leading = row.bit_length() - 1
+            if leading not in pivots:
+                pivots[leading] = row
+                break
+            row ^= pivots[leading]
+    return len(pivots)
+
+
+def conflict_clique(rule: Rule) -> tuple[int, int, int, int, list[int], int, int]:
     left_boundary, right_boundary, tables = port_tables(rule, 2)
     lefts = context_masks(left_boundary, transpose(tables))
     rights = context_masks(right_boundary, tables)
@@ -64,12 +78,14 @@ def conflict_clique(rule: Rule) -> tuple[int, int, int, int, list[int], int]:
         clique.append(port)
         candidates &= neighbors[port]
     selected = {witnesses[p, q] for p, q in product(clique, clique) if p < q}
-    return useful.bit_count(), len(lefts), len(rights), len(witnesses), clique, len(selected)
+    rank = acceptance_rank(list(lefts), list(rights))
+    return useful.bit_count(), len(lefts), len(rights), len(witnesses), clique, len(selected), rank
 
 
 if __name__ == "__main__":
     for name, _, rule in RULES:
-        useful, left, right, conflicts, clique, certificates = conflict_clique(rule)
+        useful, left, right, conflicts, clique, certificates, rank = conflict_clique(rule)
         print(f"{name}: {useful} useful ports, {left} left and {right} right context sets, "
-              f"{conflicts} incompatible pairs. A clique of {len(clique)} ports uses {certificates} word pairs.")
+              f"{conflicts} incompatible pairs. A clique of {len(clique)} ports uses {certificates} word pairs. "
+              f"The GF(2) rank of the compatibility matrix is {rank}.")
         print(clique)

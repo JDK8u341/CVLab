@@ -43,3 +43,5 @@ Python 枚举所有稀疏种子、双向消息和隐藏驱动，构造了一至�
 Lean 还核验了二步快照 `[2,24,94,65,16,0]` 可由 HighLife 产生，Life 会拒绝。Python 的乘积搜索遍历了 695 对可达观察器状态，在该范围得到二步语言严格包含关系及最短分离的候选证书。Lean 当前核对了具体分离快照。[分离证书](../CVLab/TwoStepErasureResults.lean) · [乘积搜索](../experiments/spatial_endpoint_duration.py)
 
 对于固定一条切口，Lean 证明精确重编码等价于给冲突图正确着色。两个历史若能各自满足一边的语境，而这两个语境不存在共同的接缝历史，就不能共用一个编码。独立 Python 实验枚举了完整的左右语境候选集。每条规则有 50 个端口可同时从右边界到达并延伸到左边界。其中有一组 26 个端口，两两合并都会给某个原本不成立的左右语境提供错误的匹配。具体的 50 和 26 仍待 Lean 核验。[冲突图定理](../CVLab/CutContextCode.lean) · [语境冲突实验](../experiments/spatial_cut_conflicts.py)
+
+同一实验把左右语境的精确可拼接性写成布尔矩阵。一条记录对应一侧的候选端口集合，两边集合有公共端口时矩阵元素为 1。按 GF(2) 消元得到的秩是 Life 的 113 与 HighLife 的 111。这衡量线性表示所需的维数，仍是待内核核验的实验结果。[语境矩阵与秩](../experiments/spatial_cut_conflicts.py)

@@ -117,7 +117,7 @@ def compare_two_step() -> None:
             if after not in words:
                 words[after] = word + (label,)
                 waiting.append(after)
-    print(f"Two-step comparison over {len(waiting)} paired states in scanning order.")
+    print(f"Two-step comparison over {len(waiting)} paired states. Words are listed from left to right.")
     print(f"Shortest Life-only word: {life_only}; shortest HighLife-only word: {high_life_only}.")
 
 
