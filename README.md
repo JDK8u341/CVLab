@@ -126,7 +126,8 @@ lake build CVLab.QuietVerticalWidthFiveTable
 lake build CVLab.QuietVerticalWidthFive
 lake build CVLab.QuietVerticalShortest
 lake build CVLab.QuietVerticalPoolRank
-lake build CVLab.QuietVerticalPoolSupport CVLab.PlaneLinearObstruction CVLab.PolynomialCone CVLab.CausalSynthesis CVLab.PlanarFrontDegree CVLab.SparsePinnedCausal CVLab.SignedCausalExamples CVLab.SignedFragments CVLab.SignedSeamSolver CVLab.AffineCausalGate
+lake build CVLab.QuietVerticalPoolSupport CVLab.PlaneLinearObstruction CVLab.PolynomialCone CVLab.CausalSynthesis CVLab.PlanarFrontDegree CVLab.SparsePinnedCausal CVLab.SignedCausalExamples CVLab.SignedFragments CVLab.SignedSeamSolver CVLab.AffineCausalGate CVLab.BooleanCircuitSolver
+lake env lean experiments/causal_mixed.lean
 lake build
 lake env lean CVLab/Audit.lean
 ```

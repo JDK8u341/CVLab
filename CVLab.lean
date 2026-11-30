@@ -8,6 +8,7 @@ import CVLab.SignedCausalExamples
 import CVLab.SignedFragments
 import CVLab.SignedSeamSolver
 import CVLab.AffineCausalGate
+import CVLab.BooleanCircuitSolver
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality

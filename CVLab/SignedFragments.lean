@@ -2,7 +2,7 @@ import CVLab.SignedSeamGraph
 
 namespace CVLab
 
-universe u v w x z
+universe u v w x y z m
 
 /-- A fragment exposes typed ports of an internal signed constraint graph. -/
 structure SignedFragment (Port : Type u) where
@@ -102,6 +102,69 @@ theorem glue_compress_iff {Slot : Type w} {ChildPort : Slot → Type u} {OuterPo
     (glue (fun slot => (children slot).compress) ties outer).realizable values ↔
       (glue children ties outer).realizable values :=
   glue_congr _ _ (fun slot => (children slot).compress_iff (consistent slot)) ties outer values
+
+def flattenPort {Parent : Type w} {Child : Parent → Type y} {LeafPort : ∀ parent, Child parent → Type u}
+    (parent : Parent) (port : Sigma (LeafPort parent)) :
+    Sigma (fun slot : Sigma Child => LeafPort slot.1 slot.2) :=
+  ⟨⟨parent,port.1⟩,port.2⟩
+
+def flattenTies {Parent : Type w} {Child : Parent → Type y} {LeafPort : ∀ parent, Child parent → Type u}
+    {MiddlePort : Parent → Type m}
+    (inside : ∀ parent, SignedSeamGraph (Sigma (LeafPort parent)))
+    (exports : ∀ parent, MiddlePort parent → Sigma (LeafPort parent))
+    (outside : SignedSeamGraph (Sigma MiddlePort)) :
+    SignedSeamGraph (Sigma (fun slot : Sigma Child => LeafPort slot.1 slot.2)) :=
+  fun a b sign =>
+    (∃ parent first second, inside parent first second sign ∧
+      a = flattenPort parent first ∧ b = flattenPort parent second) ∨
+    ∃ first second, outside first second sign ∧
+      a = flattenPort first.1 (exports first.1 first.2) ∧ b = flattenPort second.1 (exports second.1 second.2)
+
+/-- Flattening a nested typed gluing preserves its entire visible relation.
+    Internal ties are retained, and outer ties follow the child's exports. -/
+theorem glue_nested_iff {Parent : Type w} {Child : Parent → Type y}
+    {LeafPort : ∀ parent, Child parent → Type u} {MiddlePort : Parent → Type m} {Out : Type x}
+    (leaves : ∀ parent child, SignedFragment.{u,v} (LeafPort parent child))
+    (inside : ∀ parent, SignedSeamGraph (Sigma (LeafPort parent)))
+    (exports : ∀ parent, MiddlePort parent → Sigma (LeafPort parent))
+    (outside : SignedSeamGraph (Sigma MiddlePort))
+    (outer : Out → Sigma MiddlePort) (values : Out → Bool) :
+    (glue (fun parent => glue (leaves parent) (inside parent) (exports parent)) outside outer).realizable values ↔
+    (glue (fun slot : Sigma Child => leaves slot.1 slot.2)
+      (flattenTies inside exports outside)
+      (fun port => flattenPort (outer port).1 (exports (outer port).1 (outer port).2))).realizable values := by
+  rw [glue_iff,glue_iff]
+  constructor
+  · rintro ⟨middle,inner,outerWiring,observed⟩
+    have witness (parent : Parent) :=
+      (glue_iff (leaves parent) (inside parent) (exports parent) _).mp (inner parent)
+    let interface (port : Sigma (fun slot : Sigma Child => LeafPort slot.1 slot.2)) :=
+      (Classical.choose (witness port.1.1)) ⟨port.1.2,port.2⟩
+    have fits (parent : Parent) := Classical.choose_spec (witness parent)
+    have exposes (port : Sigma MiddlePort) :
+        interface (flattenPort port.1 (exports port.1 port.2)) = middle port := (fits port.1).2.2 port.2
+    refine ⟨interface,?_,?_,?_⟩
+    · intro slot
+      exact (fits slot.1).1 slot.2
+    · rintro a b sign (⟨parent,first,second,tie,rfl,rfl⟩ | ⟨first,second,tie,rfl,rfl⟩)
+      · exact (fits parent).2.1 first second sign tie
+      · rw [exposes first,exposes second]
+        exact outerWiring first second sign tie
+    · intro port
+      exact (exposes (outer port)).trans (observed port)
+  · rintro ⟨interface,leavesFit,joined,observed⟩
+    let middle (port : Sigma MiddlePort) :=
+      interface (flattenPort port.1 (exports port.1 port.2))
+    refine ⟨middle,?_,?_,observed⟩
+    · intro parent
+      apply (glue_iff (leaves parent) (inside parent) (exports parent) _).mpr
+      refine ⟨fun port => interface (flattenPort parent port),?_,?_,fun _ => rfl⟩
+      · intro child
+        exact leavesFit ⟨parent,child⟩
+      · intro a b sign tie
+        exact joined _ _ _ (Or.inl ⟨parent,a,b,tie,rfl,rfl⟩)
+    · intro a b sign tie
+      exact joined _ _ _ (Or.inr ⟨a,b,tie,rfl,rfl⟩)
 
 end SignedFragment
 
