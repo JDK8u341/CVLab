@@ -86,3 +86,5 @@ Life 和 HighLife 的二步相邻链已经通过 Lean 的 26 色证书。两条�
 在三步相邻链上，Lean 已用这一方法验证 Life 和 HighLife 的物理转移。两条规则共用一个 292 历史的前向范围和一个 165 历史的保留索引。生成器从这 292 个右侧历史选出需要核对的局部状态及入境消息，再按时间递推计算末态。两张裁剪后的局部表均与各自的二维模型等价，所得扫描器对任意链长都精确。[Life 物理证书](../CVLab/Certificates/ThreeStepLife.lean) · [HighLife 物理证书](../CVLab/Certificates/ThreeStepHighLife.lean) · [生成器](../experiments/spatial_three_step_certificate.py)
 
 对着色后的扫描器，候选集合的推进、颜色映射与非空接受检查都保持并集。若起始候选集可由一组生成元并出，每个生成元的后继仍能并出，且颜色映射在这些生成元上保持推进和接受条件，那么着色扫描器对任意词长都精确。Lean 已证明这套验证方法。它可以核对生成元及其后继而不必枚举整个可达乘积图。[按并集验证的定理](../CVLab/EndpointUnionSpan.lean) · [有限证书检查器](../CVLab/EndpointUnionReplay.lean)
+
+同样的办法可用于有多个输入槽位的片段。一个有限局部证书表给每个槽位单独的端口类型，每行选择各槽位的一个历史并给出一个输出历史。Lean 证明，这种证书表的输出候选集合对每个输入槽位分别保持并集。只需在各槽位生成元的笛卡尔积上核对压缩前后的结果，定理就能覆盖每个槽位由其生成元并出的任意候选集。[多槽并集验证](../CVLab/MultislotUnion.lean)

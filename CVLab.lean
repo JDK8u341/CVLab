@@ -60,6 +60,7 @@ import CVLab.Certificates.ThreeStepLife
 import CVLab.Certificates.ThreeStepHighLife
 import CVLab.EndpointUnionReplay
 import CVLab.EndpointUnionPaths
+import CVLab.MultislotUnion
 import CVLab.CutBooleanLifting
 import CVLab.Certificates.TwoStepCutRankLife
 import CVLab.Certificates.TwoStepCutRankHighLife
