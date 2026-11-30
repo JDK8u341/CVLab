@@ -34,6 +34,7 @@ python experiments/seam_past_rank.py
 python experiments/spatial_endpoint_cube.py
 python experiments/spatial_endpoint_automaton.py
 python experiments/spatial_temporal_endpoint.py
+python experiments/spatial_endpoint_duration.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
