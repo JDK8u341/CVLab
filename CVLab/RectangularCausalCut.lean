@@ -122,7 +122,7 @@ def supports (cell : SpacetimeSite) : Action → Prop
 def witnessed (span height time : Nat) (side : Action → Prop) (cell : SpacetimeSite) : Prop :=
   ∃ a, goodAction span height time a ∧ side a ∧ supports cell a
 
-private theorem supports_clause (r : Rule) (a : Action) (cell : SpacetimeSite) :
+theorem supports_clause (r : Rule) (a : Action) (cell : SpacetimeSite) :
     cell ∈ (a.clause r).sites ↔ supports cell a := by
   cases a
   · rfl
@@ -162,12 +162,12 @@ def Expected (h time : Nat) (p : SpacetimeSite) : Prop :=
       (x = 2 ∧ -1 ≤ y ∧ y < (h : Int)) ∨ (x = 0 ∧ (h : Int)-2 ≤ y ∧ y ≤ (h : Int)))) ∨
   (t = time ∧ x = 1 ∧ 0 ≤ y ∧ y ≤ (h : Int)-2)
 
-private def Access (span h time : Nat) (k p : SpacetimeSite) : Prop :=
+def Access (span h time : Nat) (k p : SpacetimeSite) : Prop :=
   (Active span h time k ∧ p.1=k.1 ∧ within 1 k.2 p.2) ∨
     (Active span h time k ∧ p=(k.1+1,k.2)) ∨
     (k.1=time ∧ 0 ≤ k.2.1 ∧ k.2.1 < (span : Int) ∧ 0 ≤ k.2.2 ∧ k.2.2 < (h : Int) ∧ p=k)
 
-private theorem access (span h time : Nat) (a : Action) (p : SpacetimeSite)
+theorem access (span h time : Nat) (a : Action) (p : SpacetimeSite)
     (good : goodAction span h time a) (atSite : supports p a) :
     Access span h time (anchor a) p := by
   cases a with
@@ -278,10 +278,10 @@ theorem exact_cut (r : Rule) (span h time : Nat) (wide : 3 ≤ span) (tall : 2 �
     (p : SpacetimeSite) : p ∈ cells r span h time ↔ Expected h time p :=
   ⟨cells_upper r span h time wide tall next p,cells_lower r span h time wide tall next p⟩
 
-private def sectionCells (time : Nat) (x lower : Int) (height : Nat) : List SpacetimeSite :=
+def sectionCells (time : Nat) (x lower : Int) (height : Nat) : List SpacetimeSite :=
   (List.range height).map fun (i : Nat) => (time,(x,lower+(i : Int)))
 
-private theorem section_mem (time : Nat) (x lower : Int) (height : Nat) (p : SpacetimeSite) :
+theorem section_mem (time : Nat) (x lower : Int) (height : Nat) (p : SpacetimeSite) :
     p ∈ sectionCells time x lower height ↔
       p.1 = time ∧ p.2.1 = x ∧ lower ≤ p.2.2 ∧ p.2.2 < lower+(height : Int) := by
   simp only [sectionCells,List.mem_map,List.mem_range]
@@ -304,7 +304,7 @@ private theorem section_mem (time : Nat) (x lower : Int) (height : Nat) (p : Spa
     change lower + (row : Int) = v
     omega
 
-private theorem section_distinct (time : Nat) (x lower : Int) (height : Nat) :
+theorem section_distinct (time : Nat) (x lower : Int) (height : Nat) :
     (sectionCells time x lower height).Nodup := by
   apply List.pairwise_map.mpr
   exact (List.nodup_range).imp (fun different eq => different (by
@@ -312,7 +312,7 @@ private theorem section_distinct (time : Nat) (x lower : Int) (height : Nat) :
     simp only [Prod.snd] at row
     omega))
 
-private theorem flatten_distinct {α β : Type} (rows : List α) (family : α → List β)
+theorem flatten_distinct {α β : Type} (rows : List α) (family : α → List β)
     (contained : ∀ a ∈ rows, (family a).Nodup)
     (apart : rows.Pairwise (fun a b => ∀ p ∈ family a, p ∉ family b)) :
     (rows.flatMap family).Nodup := by
@@ -476,7 +476,7 @@ theorem width_of_cut (r : Rule) (span h time : Nat) (wide : 3 ≤ span) (tall : 
     (nodup_length_of_subset _ _ cutDistinct (fun p => (same p).mp))
     (nodup_length_of_subset _ _ (enumerateCut_distinct h time) (fun p => (same p).mpr))
 
-private theorem suffix_distinct (r : Rule) (earlier later : List Action) (ports : List SpacetimeSite)
+theorem suffix_distinct (r : Rule) (earlier later : List Action) (ports : List SpacetimeSite)
     (distinct : ports.Nodup) : (ColumnSweep.suffixBoundary (Action.clause r) earlier later ports).Nodup := by
   induction earlier generalizing ports with
   | nil => exact distinct

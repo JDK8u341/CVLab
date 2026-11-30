@@ -150,6 +150,7 @@ python experiments/stencil_recontact.py --minimize
 lake env lean experiments/causal_separator_width.lean
 lake env lean experiments/causal_strip.lean
 python experiments/causal_strip_frontier.py
+lake env lean experiments/rectangular_sweep_width.lean
 python experiments/uniform_rows.py
 python experiments/periodic_columns.py
 lake env lean experiments/periodic_columns.lean

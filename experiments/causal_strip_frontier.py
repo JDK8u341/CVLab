@@ -25,7 +25,10 @@ def scan_cuts(span: int, height: int, horizon: int) -> tuple[int, set[Site]]:
     frontier: set[Site] = set()
     widest = 0
     marked = set()
-    cut = (1, horizon - 2, -1) if height == 1 and horizon >= 2 else (1, horizon - 1, height - 2)
+    if height >= 2:
+        cut = (1, horizon - 1, height - 2)
+    else:
+        cut = (1, 0, 0) if horizon == 1 else (1, horizon - 2, -1)
     for key, scope in actions:
         for site in scope:
             future[site] -= 1
@@ -42,6 +45,8 @@ def scan_cuts(span: int, height: int, horizon: int) -> tuple[int, set[Site]]:
 
 def expected_cut(height: int, horizon: int) -> set[Site]:
     if height == 1:
+        if horizon == 1:
+            return {(0, x, y) for x, y in product((1, 2), range(-1, 2))} | {(1, 1, 0)}
         split = horizon - 2
         return (
             {
@@ -75,14 +80,27 @@ if __name__ == "__main__":
             per_column = (horizon + 1) * (height + horizon)
             expected = 7 if (height, horizon) == (1, 1) else 2 * per_column - height + 1
             assert width == expected
-            if (height, horizon) != (1, 1):
-                assert cut == expected_cut(height, horizon)
-                assert len(cut) == width
+            assert cut == expected_cut(height, horizon)
+            assert len(cut) == width
             for span in (3, 8):
                 other_width, other = scan_cuts(span, height, horizon)
                 assert other_width == width
                 assert other == cut
             widths.append(width)
         print(f"height {height}: {widths}")
-    print("exact sites at 72 cuts matched the proven formula")
-    print("exact sites at 21 height-one cuts matched a candidate formula")
+    print("maxima and exact sites of 96 attaining cuts agree with the proven widths")
+    for span in (1, 2):
+        for height, horizon in product(range(1, 6), range(1, 7)):
+            measured, _ = scan_cuts(span, height, horizon)
+            wide_formula = 2 * (horizon + 1) * (height + horizon) - height + 1
+            if span == 1:
+                if horizon == 1:
+                    candidate = 1 if height == 1 else height + 5
+                else:
+                    candidate = wide_formula - max(1, height - 1)
+            elif horizon == 1:
+                candidate = wide_formula - 1
+            else:
+                candidate = wide_formula
+            assert measured == candidate, (span, height, horizon, measured, candidate)
+    print("60 narrow rectangles agree with candidate formulas for spans one and two")

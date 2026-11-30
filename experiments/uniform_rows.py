@@ -53,6 +53,18 @@ def dependence_degree(code: int, time: int) -> int:
     )
 
 
+def symmetric_preimages(code: int, time: int) -> list[int]:
+    """Encode a symmetric seed by its values at distances 0 through time."""
+    accepted = []
+    for seed in range(1 << (time + 1)):
+        rows = [seed >> abs(y) & 1 for y in range(-time, time + 1)]
+        for _ in range(time):
+            rows = [code >> (4 * a + 2 * b + c) & 1 for a, b, c in zip(rows, rows[1:], rows[2:])]
+        if rows[0]:
+            accepted.append(seed)
+    return accepted
+
+
 if __name__ == "__main__":
     for active_rule, code in ((local_rule, 22), (highlife_rule, 54)):
         compare_plane(active_rule, code, 12)
@@ -60,3 +72,10 @@ if __name__ == "__main__":
         expected = list(range(3, 18, 2)) if code == 22 else [2, *range(3, 16, 2)]
         assert degrees == expected
         print(f"rule {code} agrees with {active_rule.__name__} for 12 steps; degrees {degrees}")
+    for time in range(13):
+        alternating_seed = sum(1 << i for i in range(0, time + 1, 2))
+        assert symmetric_preimages(22, time) == [alternating_seed]
+    print("rule 22 has a unique symmetric preimage through generation 12")
+    counts = [len(symmetric_preimages(54, time)) for time in range(1, 13)]
+    assert all(count % 2 == 0 for count in counts)
+    print(f"rule 54 symmetric preimage counts: {counts}")
