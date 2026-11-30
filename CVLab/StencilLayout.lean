@@ -234,7 +234,7 @@ private theorem pickZeroSources (high : Bool) (requests : List Request) (sites :
     exact (requiredZeros_exact high owners site).mpr
       ⟨owner s,List.mem_map.mpr ⟨s,List.mem_attach _ _,rfl⟩,j,forced,whereAt⟩
 
-private theorem forced_at {high : Bool} {requests : List Request} {state : Config}
+theorem Fits.forced_at {high : Bool} {requests : List Request} {state : Config}
     (legal : Fits high requests state) (entry : Request) (listed : entry ∈ requests)
     (i : Fin 9) (b : Bool) (forced : requiredBit high entry.2 i = some b) :
     state (add entry.1 offsets[i]) = b := by
@@ -249,7 +249,7 @@ private theorem respectsZeros {high : Bool} {requests : List Request} {state : C
     (legal : Fits high requests state) {site : Point} (dead : site ∈ requiredZeros high requests) :
     state site = false := by
   obtain ⟨entry,listed,i,value,rfl⟩ := (requiredZeros_exact high requests site).mp dead
-  exact forced_at legal entry listed i false value
+  exact legal.forced_at entry listed i false value
 
 private theorem zeros_subset (high : Bool) {fromRequests toRequests : List Request}
     (included : ∀ r ∈ fromRequests, r ∈ toRequests) {site : Point} :
@@ -358,10 +358,47 @@ theorem layout_six_iff (high : Bool) (requests : List Request) :
           intro dead
           obtain ⟨localState,locally,off⟩ := fromSmall entry listed [site] (by simp)
             (fun p mem => (List.mem_singleton.mp mem).symm ▸ dead)
-          have on := forced_at (requests := [entry]) (fun r mem => by
+          have on := Fits.forced_at (requests := [entry]) (fun r mem => by
             rw [List.mem_singleton.mp mem]
             exact locally) entry (by simp) i true forced
           have different := (off site (by simp)).symm.trans on
           cases different
+
+/-- Once all pairs can be realized, the maximal candidate satisfies every
+    explicit label. Each saturated request can then be tested separately. -/
+theorem checkLayout_from_pairs {high : Bool} {requests : List Request}
+    (pairs : ∀ a ∈ requests, ∀ b ∈ requests, checkLayout high [a,b] = true)
+    (full : ∀ entry ∈ requests, entry.2 = 511 →
+      representative high (readMask entry.1 (largestState high requests)) = 511) :
+    checkLayout high requests = true := by
+  apply List.all_eq_true.mpr
+  intro entry listed
+  apply beq_iff_eq.mpr
+  by_cases saturated : entry.2 = 511
+  · exact (full entry listed saturated).trans saturated.symm
+  · obtain ⟨state,valid⟩ := (checkLayout_iff ..).mp (pairs entry listed entry listed)
+    have canonical := representative_idempotent high (readMask entry.1 state)
+    rw [valid entry (by simp)] at canonical
+    suffices same : representative high (readMask entry.1 (largestState high requests)) =
+        representative high entry.2 from same.trans canonical
+    apply explicit_code (fun bad => saturated (canonical.symm.trans bad))
+    intro i bit fixed
+    rw [canonical] at fixed
+    rw [readMask_bit]
+    let site := add entry.1 offsets[i]
+    change (!(requiredZeros high requests).contains site) = bit
+    cases bit
+    · have dead : (requiredZeros high requests).contains site = true :=
+        (requiredZeros_exact high requests site).mpr ⟨entry,listed,i,fixed,rfl⟩
+      rw [dead]
+      rfl
+    · rw [Bool.not_eq_true',Bool.eq_false_iff]
+      intro dead
+      obtain ⟨other,there,j,dark,atSite⟩ := (requiredZeros_exact high requests site).mp dead
+      obtain ⟨witness,both⟩ := (checkLayout_iff ..).mp (pairs entry listed other there)
+      have written := both.forced_at other (by simp) j false dark
+      have read := both.forced_at entry (by simp) i true fixed
+      rw [atSite] at written
+      exact Bool.noConfusion (written.symm.trans read)
 
 end CVLab.StencilCompletion

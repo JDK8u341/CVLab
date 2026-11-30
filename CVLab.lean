@@ -37,6 +37,8 @@ import CVLab.CollisionZoneExamples
 import CVLab.StencilStripExamples
 import CVLab.StencilLayoutExamples
 import CVLab.StencilLayoutComposition
+import CVLab.HorizontalStencilArity
+import CVLab.StencilPreimageExamples
 import CVLab.FiveInputRetreat
 import CVLab.RelayDiagonalSpacing
 import CVLab.RelayReturnStop

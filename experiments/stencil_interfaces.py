@@ -11,6 +11,8 @@ SATURATED = 511
 SIX_REQUESTS = [((0, 0), SATURATED), ((-2, -2), 0), ((-2, 1), 16),
                 ((1, -2), 64), ((0, 2), 5), ((2, 0), 33)]
 HORIZONTAL_FOUR = [((0, 0), SATURATED), ((-2, 0), 132), ((-1, 0), 194), ((2, 0), 0)]
+PREIMAGE_WITNESSES = (6, 5, 3, 7, 133, 7, 7, 7, 7, 133, 7, 7, 7, 7, 133,
+                      97, 97, 97, 193, 4225, 3073, 3073, 3073, 6145, 20483)
 
 type Request = tuple[Cell, int]
 
@@ -85,6 +87,21 @@ def horizontal_counts(classes: dict[int, list[int]]) -> tuple[int, int]:
     }) for length in (2, 3))
 
 
+def horizontal_cover(highlife: bool) -> None:
+    target = set(OFFSETS)
+    kinds = (set(), target) if highlife else (set(), set(MOORE_OFFSETS), target)
+    most = 0
+    for choices in product(kinds, repeat=4):
+        cover = [{(x + delta, y) for x, y in shape} & target
+                 for delta, shape in zip((-2, -1, 1, 2), choices, strict=True)]
+        complete = set().union(*cover)
+        need = next(size for size in range(5) if any(
+            set().union(*chosen) == complete for chosen in combinations(cover, size)
+        ))
+        most = max(most, need)
+    assert most == (2 if highlife else 3)
+
+
 def main() -> None:
     rng = Random(1729)
     for rule, counts, triple in (
@@ -93,6 +110,7 @@ def main() -> None:
     ):
         classes = signature_classes(rule)
         assert (len(classes), *horizontal_counts(classes)) == counts
+        horizontal_cover(rule is highlife_rule)
         three_requests = [((i, 0), label) for i, label in enumerate(triple)]
         assert not realize(three_requests, classes)
         assert all(realize(list(pair), classes) for pair in combinations(three_requests, 2))
@@ -108,6 +126,16 @@ def main() -> None:
         assert read(largest, (1, 1)) == read(witness, (1, 1)) == 0
         assert encoded[read(step(largest, rule=rule), (0, 0))] == 80
         assert encoded[read(step(witness, rule=rule), (0, 0))] == 1
+        quiet = set(sites((-1, -1)))
+        # Clearing the initial square fixes the affected birth bit,
+        # regardless of any cells outside that square.
+        assert not ((-1, -1) in step(largest - quiet, rule=rule))
+        square = [(x, y) for y in range(-2, 3) for x in range(-2, 3)]
+        for i, mask in enumerate(PREIMAGE_WITNESSES):
+            seed = {point for j, point in enumerate(square) if mask & (1 << j)}
+            before = encoded[read(step(seed, rule=rule), (0, 0))]
+            after = encoded[read(step(seed ^ {square[i]}, rule=rule), (0, 0))]
+            assert (before == 1) != (after == 1)
         for _ in range(360):
             seed = {(x, y) for x, y in product(range(-3, 4), repeat=2) if rng.randrange(2)}
             requests = []
@@ -123,6 +151,7 @@ def main() -> None:
         print("  both projection obstructions reproduced; exact solvers agreed on 360 layouts")
         print(f"  feasible three-request projections of the horizontal four: {sum(deletions)}/4")
         print("  the one-layer maximal state fails the next layer, which has a three-cell witness")
+        print("  all 25 time-zero cells are essential for the same future label")
 
 
 if __name__ == "__main__":
