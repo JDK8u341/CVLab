@@ -71,6 +71,7 @@ import CVLab.RepeatedMiddleLifting
 import CVLab.IsolatedMiddleCounting
 import CVLab.IsolatedMiddleLifting
 import CVLab.QuietRowTemporalLifting
+import CVLab.QuietRowRuleSeparation
 import CVLab.InterleavedRowGrammar
 import CVLab.CutBooleanLifting
 import CVLab.Certificates.TwoStepCutRankLife

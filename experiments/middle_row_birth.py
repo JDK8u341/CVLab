@@ -114,12 +114,38 @@ def quiet_future_ranks(width: int, steps: int, rule: Rule) -> list[int]:
     return ranks
 
 
+def fifth_generation_terms(rule: Rule) -> list[tuple[int, ...]]:
+    """Expand the fifth-generation readout on the allowed seven-column words."""
+    masks = [sum(int(bit) << i for i, bit in enumerate(word)) for word in gap_free_words(7)]
+    coefficients = []
+    for mask in sorted(masks, key=lambda value: (value.bit_count(), value)):
+        board = frozenset((i - 3, y) for i in range(7) if mask >> i & 1 for y in range(3))
+        for _ in range(3):
+            board = step(board, rule=rule)
+        previous = sum((term & mask) == term for term in coefficients) % 2
+        if ((0, 0) in board) != bool(previous):
+            coefficients.append(mask)
+    return [tuple(i - 3 for i in range(7) if term >> i & 1) for term in coefficients]
+
+
 def verify_diagonal_gaps(gaps: int, word: tuple[bool, ...]) -> None:
     pair = synthesize(word, isolated=True)
     source = frozenset((x, 2 * i) for i in range(gaps + 1) for x, y in pair if y == 2 * (i % 2))
     target = frozenset((x, 2 * i + 1) for i in range(gaps) for x, bit in enumerate(word) if bit)
     for rule in (local_rule, highlife_rule):
         assert step(source, rule=rule) == target
+
+
+def verify_quiet_rule_separation() -> None:
+    source = synthesize((True,) * 9, isolated=True)
+    common = frozenset((x, y) for x in range(1, 8) for y in range(3))
+    for rule, expected in ((local_rule, False), (highlife_rule, True)):
+        second = step(step(source, rule=rule), rule=rule)
+        assert second == common
+        after = second
+        for _ in range(4):
+            after = step(after, rule=rule)
+        assert ((4, 0) in after) == expected
 
 
 def joint_prefix_levels(through: int) -> list[tuple[int, int, tuple[int, ...] | None]]:
@@ -188,6 +214,7 @@ if __name__ == "__main__":
     parser.add_argument("--isolated", action="store_true")
     parser.add_argument("--future-width", type=int)
     parser.add_argument("--future-steps", type=int, default=10)
+    parser.add_argument("--fifth-polynomial", action="store_true")
     parser.add_argument("--diagonal-gaps", type=int)
     parser.add_argument("--joint-through", type=int)
     args = parser.parse_args()
@@ -205,6 +232,8 @@ if __name__ == "__main__":
         print(f"Fully isolated witnesses checked for {trials} words in both rules")
         print("Isolated output class counts by width =",
               [isolated_output_count(width) for width in range(args.verify_up_to + 1)])
+        verify_quiet_rule_separation()
+        print("Verified the common second-generation state and the sixth-generation rule separation")
     if args.feedback_copies is not None:
         verify_parallel_feedback(args.feedback_copies)
         print(f"Verified all {1 << args.feedback_copies} initial states of the feedback family in both rules")
@@ -216,6 +245,9 @@ if __name__ == "__main__":
         for name, rule in (("Life", local_rule), ("HighLife", highlife_rule)):
             ranks = quiet_future_ranks(args.future_width, args.future_steps, rule)
             print(f"{name} quiet-family cumulative ranks from generation two = {ranks}")
+    if args.fifth_polynomial:
+        for name, rule in (("Life", local_rule), ("HighLife", highlife_rule)):
+            print(f"{name} fifth-generation monomial supports = {fifth_generation_terms(rule)}")
     if args.joint_through is not None:
         print("Joint prefixes (length, distinct pools, excluded representative) =",
               joint_prefix_levels(args.joint_through))
