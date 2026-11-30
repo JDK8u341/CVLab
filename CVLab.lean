@@ -32,6 +32,7 @@ import CVLab.SharpStoppedSpacing
 import CVLab.IndexedChainQueries
 import CVLab.PeriodicContact
 import CVLab.PeriodicContactExamples
+import CVLab.TripleGliderContact
 import CVLab.FiveInputRetreat
 import CVLab.RelayDiagonalSpacing
 import CVLab.RelayReturnStop

@@ -66,7 +66,25 @@ def check_contacts(rule: Rule) -> None:
     print(f"{rule.__name__}: contact bounds, first mixed updates, and re-emission reproduced")
 
 
+def check_triple_contact(rule: Rule) -> None:
+    seeds = (
+        frozenset({(-1, 2), (-1, 3), (0, 1), (0, 2), (1, 3)}),
+        frozenset({(1, -2), (1, -1), (2, -3), (2, -2), (3, -1)}),
+        frozenset({(-3, -1), (-2, -3), (-2, -2), (-1, -2), (-1, -1)}),
+    )
+    for seed, drift in zip(seeds, ((-1, -1), (-1, -1), (1, -1))):
+        assert frames(seed, rule, 4)[4] == translate(seed, drift)
+    separate = [step(seed, rule=rule) for seed in seeds]
+    for first, second in ((0, 1), (0, 2), (1, 2)):
+        assert step(seeds[first] | seeds[second], rule=rule) == separate[first] | separate[second]
+    expected = frozenset().union(*separate)
+    assert (0, 0) not in expected
+    assert step(frozenset().union(*seeds), rule=rule) == expected | {(0, 0)}
+    print(f"{rule.__name__}: three pair tests passed, with one extra birth in the joint update")
+
+
 if __name__ == "__main__":
     check_intervals()
     for rule in RULES:
         check_contacts(rule)
+        check_triple_contact(rule)
