@@ -3,6 +3,20 @@ import CVLab.PackedPlanarReplay
 
 namespace CVLab
 
+/-- Point evaluation of a bounded packed replay. -/
+def PlanarRaster.replayFrame (box : PlanarRaster) (sixBirth : Bool) (time : Nat) (input : List Point) : Config :=
+  (box.replay sixBirth time (box.encode input)).elim emptyConfig box.read
+
+theorem PlanarRaster.replayFrame_exact {box : PlanarRaster} {sixBirth : Bool} {input output : List Point} {last : Nat}
+    (verified : box.checksEvolution sixBirth last input output = true) (time : Nat) (early : time ≤ last) :
+    evolve (PlanarRaster.rasterRule sixBirth) time (finitePattern input) = box.replayFrame sixBirth time input := by
+  unfold PlanarRaster.checksEvolution at verified
+  obtain ⟨⟨fits,_⟩,accepted⟩ := Bool.and_eq_true_iff.mp verified |>.imp Bool.and_eq_true_iff.mp id
+  obtain ⟨word,seen⟩ := box.replay_prefix sixBirth early (beq_iff_eq.mp accepted)
+  have walk := box.replay_exact sixBirth time _ _ seen
+  rw [box.encode_exact _ (fun p mem => of_decide_eq_true (List.all_eq_true.mp fits p mem))] at walk
+  simpa only [PlanarRaster.replayFrame,seen,Option.elim_some] using walk
+
 /-- The phase support of a separated periodic piece is proved once. Later
     cycles use its displacement without stepping intermediate layers. -/
 structure PeriodicPieceCertificate where
@@ -172,6 +186,31 @@ theorem evolve_checked_cells {box : PlanarRaster} {sixBirth : Bool} {initial : L
       finitePattern (cert.translatedLayer cycles phase) := by
   rw [cert.evolve_checked passed cycles phase (Nat.le_of_lt inside)]
   exact overlay_cellLayer (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp passed).1).2 cycles phase inside
+
+/-- Compute a point of a certified trace by bounded replay before the
+    cut, and by translation of the recorded phase afterwards. -/
+def frame (cert : MovingCutCertificate) (box : PlanarRaster) (sixBirth : Bool)
+    (input : List Point) (time : Nat) : Config :=
+  if time < cert.cut then box.replayFrame sixBirth time input
+  else finitePattern (cert.translatedLayer ((time-cert.cut)/cert.period) ((time-cert.cut)%cert.period))
+
+theorem frame_exact {box : PlanarRaster} {sixBirth : Bool} {input : List Point} {cert : MovingCutCertificate}
+    (passed : cert.checked box sixBirth input = true) (positive : 0 < cert.period) (time : Nat) :
+    evolve (PlanarRaster.rasterRule sixBirth) time (finitePattern input) = cert.frame box sixBirth input time := by
+  by_cases early : time < cert.cut
+  · have verified := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp passed).1).1
+    rw [frame,if_pos early]
+    exact PlanarRaster.replayFrame_exact verified time (Nat.le_of_lt early)
+  · let age := time-cert.cut
+    have spent := Nat.mod_add_div age cert.period
+    have elapsed : time = cert.cut+(cert.period*(age/cert.period)+age%cert.period) := by
+      dsimp [age] at spent ⊢
+      omega
+    rw [frame,if_neg early]
+    calc
+      _ = evolve (PlanarRaster.rasterRule sixBirth) (cert.cut+(cert.period*(age/cert.period)+age%cert.period))
+          (finitePattern input) := congrArg (fun t => evolve (PlanarRaster.rasterRule sixBirth) t (finitePattern input)) elapsed
+      _ = _ := evolve_checked_cells passed _ _ (Nat.mod_lt _ positive)
 
 theorem evolve_subtracks_cells {box : PlanarRaster} {sixBirth : Bool} {initial : List Point} {cert : MovingCutCertificate}
     (passed : cert.checked box sixBirth initial = true) {pieces : List PeriodicPieceCertificate}

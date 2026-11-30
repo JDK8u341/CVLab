@@ -43,6 +43,35 @@ private theorem false_join (high : Bool) (distance : Nat) (cut : FiveInput.Outpu
   unfold transverse at left right lane
   omega
 
+private theorem false_split (high : Bool) (distance : Nat) (cut : FiveInput.OutputCut high distance false)
+    (slots : List Slot) (far : 128 ≤ distance) (time : Nat) :
+    let start := FiveInput.stoppedSeam distance
+    evolve (rule high) time (configOr cut.rear (configOr cut.bypass (StoppedRelayNetwork.initial start slots false))) =
+      configOr (evolve (rule high) time cut.rear) (configOr (evolve (rule high) time cut.bypass)
+        (evolve (rule high) time (StoppedRelayNetwork.initial start slots false))) := by
+  let start := FiveInput.stoppedSeam distance
+  have advance := (seam_geometry distance).1
+  change longitudinal start.anchor = _ at advance
+  dsimp only
+  rw [evolve_configOr_until (quiet high) _ _ time (fun tick early p q liveP liveQ near => by
+    have left := cut.rearBound tick p liveP
+    rw [false_join high distance cut slots tick] at liveQ
+    rcases Bool.or_eq_true_iff.mp liveQ with bypass | network
+    · have beyond := (cut.bypassBounds tick q bypass).1
+      unfold longitudinal at left beyond
+      omega
+    · have beyond := StoppedRelayNetwork.lower high start slots false tick q network
+      unfold longitudinal at left beyond advance
+      omega),false_join high distance cut slots time]
+
+private theorem rear_clear (high : Bool) (distance : Nat) {payload : Bool}
+    (cut : FiveInput.OutputCut high distance payload) (far : 128 ≤ distance) (t : Nat) :
+    DiagonalBound (longitudinal (FiveInput.stoppedSeam distance).anchor-33) (evolve (rule high) t cut.rear) := by
+  intro p live
+  have behind := cut.rearBound t p live
+  have advance := (seam_geometry distance).1
+  omega
+
 private theorem post_output (high : Bool) (distance : Nat) {payload : Bool}
     (cut : FiveInput.OutputCut high distance payload) (slots : List Slot) (far : 128 ≤ distance)
     (added : slots ≠ []) (later : Nat) :
@@ -58,20 +87,7 @@ private theorem post_output (high : Bool) (distance : Nat) {payload : Bool}
   dsimp only
   cases payload
   · let total := duration slots+later
-    have split : evolve (rule high) total (configOr cut.rear (configOr cut.bypass (StoppedRelayNetwork.initial start slots false))) =
-        configOr (evolve (rule high) total cut.rear) (configOr (evolve (rule high) total cut.bypass)
-          (evolve (rule high) total (StoppedRelayNetwork.initial start slots false))) := by
-      rw [evolve_configOr_until (quiet high) _ _ total (fun tick early p q liveP liveQ near => by
-        have left := cut.rearBound tick p liveP
-        rw [false_join high distance cut slots tick] at liveQ
-        rcases Bool.or_eq_true_iff.mp liveQ with bypass | network
-        · have beyond := (cut.bypassBounds tick q bypass).1
-          unfold longitudinal at left beyond
-          omega
-        · have beyond := StoppedRelayNetwork.lower high start slots false tick q network
-          unfold longitudinal at left beyond advance
-          omega),false_join high distance cut slots total]
-    rw [show duration slots+later = total from rfl,split]
+    rw [show duration slots+later = total from rfl,false_split high distance cut slots far total]
     intro p near
     have edge := probe_geometry start slots later p near
     have endpoint := finish_longitudinal start slots
@@ -88,13 +104,23 @@ private theorem post_output (high : Bool) (distance : Nat) {payload : Bool}
       omega
     have point := StoppedRelayNetwork.output high start slots false later p near
     simpa only [configOr,noRear,noBypass,Bool.false_or] using point
-  · have clean := cut.trueBypass rfl
-    rw [clean]
-    have bound (time : Nat) : DiagonalBound (longitudinal start.anchor-33) (evolve (rule high) time cut.rear) := by
-      intro p live
-      have behind := cut.rearBound time p live
-      omega
-    exact StoppedRelayNetwork.output_joinBehind high start slots true cut.rear bound later
+  · rw [cut.trueBypass rfl]
+    exact StoppedRelayNetwork.output_joinBehind high start slots true cut.rear (rear_clear high distance cut far) later
+
+private theorem noRetreat_handoff (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool)
+    (far : 128 ≤ distance) (cut : FiveInput.OutputCut high distance (a && b && c && fifth && fourth))
+    (decoded : evolve (rule high) (49+4*distance) (FiveInput.initial distance fourth fifth a b c) =
+      configOr cut.rear (configOr cut.bypass
+        (if a && b && c && fifth && fourth then
+          shift ((distance : Int),(distance : Int)) (finitePattern (FiveInput.outputPhase 0)) else emptyConfig))) :
+    let start := FiveInput.stoppedSeam distance
+    evolve (rule high) (49+4*distance) (FiveInput.stoppedInitial distance slots fourth fifth a b c) =
+      configOr cut.rear (configOr cut.bypass (StoppedRelayNetwork.initial start slots (a && b && c && fifth && fourth))) := by
+  let start := FiveInput.stoppedSeam distance
+  have matchPhase : FiveInput.outputPhase 0 = (glider false).piece.cells := by decide +kernel
+  rw [FiveInput.stopped_handoff high distance slots fourth fifth a b c far,decoded,matchPhase]
+  funext p
+  simp [start,FiveInput.stoppedSeam,StoppedRelayNetwork.initial,signal,configOr,emptyConfig,Bool.or_assoc] <;> rfl
 
 /-- The original source and the stopped chain share their generation-zero
     plane. A source without a retreating residual gives a permanent port
@@ -108,13 +134,7 @@ theorem output (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth 
       (fun p => ((a && b && c && fifth && fourth) && slots.all Slot.present) && orbit false (finish start slots).anchor later p) := by
   let start := FiveInput.stoppedSeam distance
   obtain ⟨cut,_,decoded⟩ := FiveInput.outputCut_noRetreat high distance fourth fifth a b c far clear
-  have matchPhase : FiveInput.outputPhase 0 = (glider false).piece.cells := by decide +kernel
-  have seam : evolve (rule high) (49+4*distance) (FiveInput.stoppedInitial distance slots fourth fifth a b c) =
-      configOr cut.rear (configOr cut.bypass (StoppedRelayNetwork.initial start slots (a && b && c && fifth && fourth))) := by
-    rw [FiveInput.stopped_handoff high distance slots fourth fifth a b c far,decoded,matchPhase]
-    funext p
-    simp [start,FiveInput.stoppedSeam,StoppedRelayNetwork.initial,signal,configOr,emptyConfig,Bool.or_assoc] <;> rfl
-  rw [evolve_add,seam]
+  rw [evolve_add,noRetreat_handoff high distance slots fourth fifth a b c far cut decoded]
   exact post_output high distance cut slots far added later
 
 private theorem retreat_join (high : Bool) (distance : Nat) (input : Fin 8) (fifth : Bool)
@@ -166,7 +186,7 @@ theorem retreat_evolve (high : Bool) (distance : Nat) (slots : List Slot) (fourt
     evolve (rule high) (49+4*distance+time) (FiveInput.stoppedInitial distance slots fourth fifth a b c) =
       configOr (evolve (rule high) (49+4*distance+time) (FiveInput.initial distance fourth fifth a b c))
         (evolve (rule high) time (StoppedRelayNetwork.initial (FiveInput.stoppedSeam distance) slots false)) := by
-  obtain ⟨_,cut,decoded⟩ := FiveInput.retreatHandoff high distance fourth fifth a b c far present
+  obtain ⟨_,cut,_,_,_,decoded⟩ := FiveInput.retreatHandoff high distance fourth fifth a b c far present
   rw [evolve_add (rule high) _ time (FiveInput.stoppedInitial distance slots fourth fifth a b c),
     FiveInput.stopped_handoff high distance slots fourth fifth a b c far,
     evolve_add (rule high) _ time (FiveInput.initial distance fourth fifth a b c),decoded]
@@ -225,7 +245,7 @@ theorem output_all (high : Bool) (distance : Nat) (slots : List Slot) (fourth fi
     cases back : FiveInput.hasRetreat fourth fifth a b c with
     | false => exact output high distance slots fourth fifth a b c far (by simp [slots]) later back
     | true =>
-      obtain ⟨off,cut,decoded⟩ := FiveInput.retreatHandoff high distance fourth fifth a b c far back
+      obtain ⟨off,cut,_,_,_,decoded⟩ := FiveInput.retreatHandoff high distance fourth fifth a b c far back
       let time := duration slots+later
       rw [retreat_evolve high distance slots fourth fifth a b c far back time,
         evolve_add (rule high) _ time (FiveInput.initial distance fourth fifth a b c),decoded,off]
@@ -241,6 +261,101 @@ theorem output_all (high : Bool) (distance : Nat) (slots : List Slot) (fourth fi
         omega
       have point := StoppedRelayNetwork.output high start slots false later p near
       simpa only [configOr,noSource,Bool.false_or,Bool.false_and] using point
+
+private theorem query_join (high : Bool) (distance : Nat) {payload : Bool}
+    (cut : FiveInput.OutputCut high distance payload) (slots : List Slot) (far : 128 ≤ distance)
+    (time : Nat) (rear front : Config) (rearRead : evolve (rule high) time cut.rear = rear)
+    (bypassRead : evolve (rule high) time cut.bypass = if payload then emptyConfig else front) :
+    let start := FiveInput.stoppedSeam distance
+    evolve (rule high) time (configOr cut.rear (configOr cut.bypass (StoppedRelayNetwork.initial start slots payload))) =
+      configOr (configOr rear (if payload then emptyConfig else front))
+        (StoppedRelayNetwork.querySlots high start slots payload time) := by
+  let start := FiveInput.stoppedSeam distance
+  dsimp only
+  cases payload with
+  | false =>
+    rw [false_split high distance cut slots far time,rearRead,bypassRead,StoppedRelayNetwork.querySlots_exact]
+    funext p
+    simp only [configOr,Bool.or_assoc,Bool.false_eq_true,if_false,start]
+  | true =>
+    rw [cut.trueBypass rfl]
+    change evolve (rule high) time (configOr cut.rear (StoppedRelayNetwork.initial start slots true)) = _
+    rw [StoppedRelayNetwork.joinBehind high start slots true cut.rear (rear_clear high distance cut far),rearRead]
+    funext p
+    simp [configOr,emptyConfig,start]
+
+/-- Whole-plane point evaluator for the original source and stopped
+    chain after their handoff. Flight uses translated phase data. The
+    only replays are the bounded source collision and a local station. -/
+def query (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool) (time : Nat) : Config :=
+  let input := inputIndex a b c
+  let payload := a && b && c && fifth && fourth
+  let source :=
+    if FiveInput.hasRetreat fourth fifth a b c = true ∧ FiveInput.retreatDelay distance < time then
+      let age := time-FiveInput.retreatDelay distance
+      configOr (FiveInput.normalizedRetreatFrame high input fifth age) (FiveInput.westFrame high input fifth distance age)
+    else
+      configOr (FiveInput.rearFrame high input fifth distance time)
+        (if payload then emptyConfig else FiveInput.frontFrame input fifth fourth distance time)
+  configOr source (StoppedRelayNetwork.querySlots high (FiveInput.stoppedSeam distance) slots payload time)
+
+theorem query_exact (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool)
+    (far : 128 ≤ distance) (time : Nat) :
+    evolve (rule high) (49+4*distance+time) (FiveInput.stoppedInitial distance slots fourth fifth a b c) =
+      query high distance slots fourth fifth a b c time := by
+  let payload := a && b && c && fifth && fourth
+  let start := FiveInput.stoppedSeam distance
+  cases back : FiveInput.hasRetreat fourth fifth a b c with
+  | false =>
+    obtain ⟨cut,_,rear,bypass,decoded⟩ := FiveInput.outputCut_noRetreat_frames high distance fourth fifth a b c far back
+    have seam := noRetreat_handoff high distance slots fourth fifth a b c far cut decoded
+    have noCut : ¬ (FiveInput.hasRetreat fourth fifth a b c = true ∧ FiveInput.retreatDelay distance < time) := by simp [back]
+    rw [evolve_add,seam,query]
+    dsimp only
+    simp only [if_neg noCut]
+    change evolve (rule high) time (configOr cut.rear (configOr cut.bypass (StoppedRelayNetwork.initial start slots payload))) =
+      configOr (configOr (FiveInput.rearFrame high (inputIndex a b c) fifth distance time)
+        (if payload then emptyConfig else FiveInput.frontFrame (inputIndex a b c) fifth fourth distance time))
+        (StoppedRelayNetwork.querySlots high start slots payload time)
+    exact query_join high distance cut slots far time _ _ (rear time) (bypass time)
+  | true =>
+    obtain ⟨off,cut,rear,retreat,west,decoded⟩ := FiveInput.retreatHandoff high distance fourth fifth a b c far back
+    rw [retreat_evolve high distance slots fourth fifth a b c far back time,
+      evolve_add (rule high) _ time (FiveInput.initial distance fourth fifth a b c),decoded,
+      StoppedRelayNetwork.querySlots_exact,query]
+    dsimp only
+    rw [off]
+    by_cases early : time ≤ FiveInput.retreatDelay distance
+    · have noCut : ¬ (FiveInput.hasRetreat fourth fifth a b c = true ∧ FiveInput.retreatDelay distance < time) := by omega
+      rw [if_neg noCut,cut.before_normalize far time early,rear,retreat] <;> rfl
+    · let age := time-FiveInput.retreatDelay distance
+      have later : FiveInput.hasRetreat fourth fifth a b c = true ∧ FiveInput.retreatDelay distance < time :=
+        ⟨back,by omega⟩
+      have elapsed : time = FiveInput.retreatDelay distance+age := by dsimp [age]; omega
+      have source := cut.after_normalize far age
+      rw [← elapsed,FiveInput.normalizedRetreatFrame_exact,west] at source
+      rw [if_pos later,source]
+
+/-- Whole-plane point query from generation zero, including all source,
+    relay and retreat transients. -/
+def queryAt (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool) (time : Nat) : Config :=
+  let seam := 49+4*distance
+  if time < seam then FiveInput.preHandoffFrame high distance slots fourth fifth a b c time
+  else query high distance slots fourth fifth a b c (time-seam)
+
+theorem queryAt_exact (high : Bool) (distance : Nat) (slots : List Slot) (fourth fifth a b c : Bool)
+    (far : 128 ≤ distance) (time : Nat) :
+    evolve (rule high) time (FiveInput.stoppedInitial distance slots fourth fifth a b c) =
+      queryAt high distance slots fourth fifth a b c time := by
+  let seam := 49+4*distance
+  by_cases early : time < seam
+  · rw [queryAt,if_pos early]
+    exact FiveInput.preHandoffFrame_exact high distance slots fourth fifth a b c far time (by omega)
+  · rw [queryAt,if_neg early]
+    have answer := query_exact high distance slots fourth fifth a b c far (time-seam)
+    have elapsed : 49+4*distance+(time-seam) = time := by dsimp [seam] at early ⊢; omega
+    rw [elapsed] at answer
+    exact answer
 
 def sourceAssignments : List (Bool × Bool × Bool × Bool × Bool) :=
   [false,true].flatMap fun fourth => [false,true].flatMap fun fifth =>

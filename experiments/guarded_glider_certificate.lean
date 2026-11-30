@@ -137,3 +137,26 @@ example (high : Bool) : evolve (PlanarRaster.rasterRule high) 8000000001920
 example (high : Bool) : evolve (PlanarRaster.rasterRule high) 561
     (FiveInput.stoppedInitial 128 [] true true true true true) (119,121) = true :=
   FiveInputStoppedRelay.output_all high 128 [] true true true true true (by decide) 0 (119,121) (by decide)
+
+private def queriedSlots : List Slot := [⟨0,true⟩,⟨5,true⟩]
+
+example : evolve life 104 (FiveInput.stoppedInitial 128 queriedSlots true true false true true) (-2,13) = true := by
+  have exactFrame := congrFun (FiveInputStoppedRelay.queryAt_exact false 128 queriedSlots true true false true true (by decide) 104) (-2,13)
+  exact exactFrame.trans (by decide +kernel)
+
+example : evolve highLife 500 (FiveInput.stoppedInitial 128 queriedSlots true true true true true) (122,124) = true := by
+  have exactFrame := congrFun (FiveInputStoppedRelay.queryAt_exact true 128 queriedSlots true true true true true (by decide) 500) (122,124)
+  exact exactFrame.trans (by decide +kernel)
+
+example : evolve highLife 600 (FiveInput.stoppedInitial 128 queriedSlots true true true true true) (128,129) = true := by
+  have exactFrame := congrFun (FiveInputStoppedRelay.queryAt_exact true 128 queriedSlots true true true true true (by decide) 600) (128,129)
+  exact exactFrame.trans (by decide +kernel)
+
+example : evolve life 1500 (FiveInput.stoppedInitial 128 queriedSlots true true false true true) (-35,8) = true := by
+  have exactFrame := congrFun (FiveInputStoppedRelay.queryAt_exact false 128 queriedSlots true true false true true (by decide) 1500) (-35,8)
+  exact exactFrame.trans (by decide +kernel)
+
+example : evolve life 8000000000632
+    (FiveInput.stoppedInitial 1000000000000 distantSlot true true true true true) (2000000000134,2000000000142) = true := by
+  have exactFrame := congrFun (FiveInputStoppedRelay.queryAt_exact false 1000000000000 distantSlot true true true true true (by decide) 8000000000632) (2000000000134,2000000000142)
+  exact exactFrame.trans (by decide +kernel)

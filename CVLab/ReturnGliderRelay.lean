@@ -34,6 +34,11 @@ def incomingReceiver (distance : Nat) (enabled : Bool) : Config :=
 def initial (distance : Nat) (enabled a b c : Bool) : Config :=
   configOr (guardedInitial a b c) (incomingReceiver distance enabled)
 
+/-- The fourth input's free flight, by displacement and phase. -/
+def receiverFrame (distance : Nat) (enabled : Bool) (time : Nat) : Config :=
+  shift (receiverOffset distance-(time/4 : Nat),receiverOffset distance-(time/4 : Nat))
+    (finitePattern (if enabled then receiverTravel.phaseCells (time%4) else []))
+
 private theorem receiver_trace (high : Bool) (distance : Nat) (enabled : Bool) (time : Nat) :
     evolve (PlanarRaster.rasterRule high) time (incomingReceiver distance enabled) =
       shift (receiverOffset distance-(time/4 : Nat),receiverOffset distance-(time/4 : Nat))
@@ -53,6 +58,11 @@ private theorem receiver_trace (high : Bool) (distance : Nat) (enabled : Bool) (
     rw [← timeSplit] at trace
     rw [trace,← shift_add,show receiverTravel.piece.drift = (-1,-1) from rfl]
     simp [add,PeriodicPiece.displacement,Int.sub_eq_add_neg]
+
+theorem receiverFrame_exact (high : Bool) (distance : Nat) (enabled : Bool) (time : Nat) :
+    evolve (PlanarRaster.rasterRule high) time (incomingReceiver distance enabled) =
+      receiverFrame distance enabled time :=
+  receiver_trace high distance enabled time
 
 theorem receiver_ahead (high : Bool) (distance : Nat) (enabled : Bool) (time : Nat)
     (far : 64 ≤ distance) (early : time ≤ cutTime distance) (site : Point)

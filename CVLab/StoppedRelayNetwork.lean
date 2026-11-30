@@ -962,13 +962,14 @@ theorem traceAt_exact (high : Bool) (start : Seam) (slots : List Slot) (clock : 
   funext p
   exact laneRead_exact high clock p _ (ordered start slots)
 
-private def pendingAt (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) : Config :=
+/-- Point query for the remaining receivers and all but the first stop. -/
+def pendingAt (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) : Config :=
   match slots with
   | [] => emptyConfig
   | head::tail => configOr ((Receiver.mk (start.wait head.gap) head.present).atClock clock)
     (traceAt high (start.wait head.gap).next tail clock)
 
-private theorem pendingAt_exact (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) :
+theorem pendingAt_exact (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) :
     pendingAt high start slots clock = pending high start slots clock := by
   cases slots <;> simp [pendingAt,pending,traceAt_exact]
 

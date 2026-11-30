@@ -50,6 +50,20 @@ theorem normalizedRetreat_bounds (high : Bool) (input : Fin 8) (fifth : Bool) (t
     dsimp [cycles] at xShift lShift ⊢
     omega
 
+/-- Evaluate the normalized return collision with a replay only before
+    the certified periodic cut. -/
+def normalizedRetreatFrame (high : Bool) (input : Fin 8) (fifth : Bool) (time : Nat) : Config :=
+  (retreatResult high input fifth).frame retreatBox high (normalizedRetreat high input fifth) time
+
+theorem normalizedRetreatFrame_exact (high : Bool) (input : Fin 8) (fifth : Bool) (time : Nat) :
+    evolve (rule high) time (finitePattern (normalizedRetreat high input fifth)) =
+      normalizedRetreatFrame high input fifth time := by
+  have ⟨passed,period,_,_⟩ := checkedRetreat high input fifth
+  exact MovingCutCertificate.frame_exact passed (by omega) time
+
+theorem retreat_cut_bound : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+    (retreatResult high input fifth).cut ≤ 642 := by decide +kernel
+
 theorem life011Retreat_cut : (retreatResult false 3 true).cut = 642 := rfl
 
 /-- Beyond the normalized cut, the old westbound tracks and the local
@@ -90,5 +104,118 @@ theorem RetreatHandoff.source_bound {high : Bool} {distance : Nat} {input : Fin 
       omega
     · have h := (cut.westBounds age p old).2
       omega
+
+private def inset : Point := (56,-33)
+private def witness : Point := (18,-18)
+private def witnessSeed (distance : Nat) : Config := initial distance true true false true true
+private def leftSlice : List Point := [(17,-17),(18,-17)]
+private def rightSlice : List Point := [(19,-19)]
+
+private def collisionSlice (age : Nat) : Config :=
+  evolve life age (finitePattern (normalizedRetreat false 3 true))
+
+private theorem sourceSlice (distance age : Nat) (far : 128 ≤ distance) (p : Point)
+    (clear : 60-2*(distance : Int)-(age/4 : Nat) < p.1) :
+    evolve life (49+4*distance+(retreatDelay distance+age)) (witnessSeed distance) p =
+      collisionSlice age p := by
+  have back : hasRetreat true true false true true = true := by decide +kernel
+  obtain ⟨_,cut,_,_,_,decoded⟩ := retreatHandoff false distance true true false true true far back
+  change evolve (PlanarRaster.rasterRule false) _ (initial distance true true false true true) p = _
+  rw [evolve_add,decoded,cut.after_normalize far age]
+  have absent : evolve (PlanarRaster.rasterRule false) age cut.west p = false := by
+    apply Bool.eq_false_iff.mpr
+    intro live
+    have bound := (cut.westBounds age p live).1
+    omega
+  change configOr (collisionSlice age) (evolve life age cut.west) p = collisionSlice age p
+  change evolve life age cut.west p = false at absent
+  simp [configOr,absent]
+
+private def around : List Point :=
+  [(17,-19),(17,-18),(17,-17),(18,-19),(18,-18),(18,-17),(19,-19),(19,-18),(19,-17)]
+
+private theorem in_around (p : Point) (near : within 1 witness p) : p ∈ around := by
+  rcases p with ⟨x,y⟩
+  have hx : x = 17 ∨ x = 18 ∨ x = 19 := by unfold witness at near; omega
+  have hy : y = -19 ∨ y = -18 ∨ y = -17 := by unfold witness at near; omega
+  rcases hx with rfl | rfl | rfl <;> rcases hy with rfl | rfl | rfl <;> decide
+
+private def leftDemand : List (Point × Bool) :=
+  around.map fun p => (p,finitePattern leftSlice p)
+
+private def rightDemand : List (Point × Bool) :=
+  around.map fun p => (sub p inset,finitePattern rightSlice p)
+
+set_option maxRecDepth 30000 in
+set_option maxHeartbeats 120000000 in
+private theorem slices :
+    retreatBox.checksSlice false 240 (normalizedRetreat false 3 true) leftDemand = true ∧
+      retreatBox.checksSlice false 520 (normalizedRetreat false 3 true) rightDemand = true ∧
+      retreatBox.checksSlice false 241 (normalizedRetreat false 3 true) [(witness,false)] = true ∧
+      retreatBox.checksSlice false 521 (normalizedRetreat false 3 true) [(sub witness inset,false)] = true := by
+  decide +kernel
+
+/-- If the two Life sources are still independent at generation 1433,
+    their next step has a mixed birth in the recorded stencil. -/
+theorem stride89_mixed_birth_life :
+    let first := initial 163 true true false true true
+    let second := shift (56,-33) (initial 128 true true false true true)
+    evolve life 1433 (configOr first second) = configOr (evolve life 1433 first) (evolve life 1433 second) →
+      evolve life 1434 (configOr first second) (18,-18) = true ∧
+      evolve life 1434 first (18,-18) = false ∧ evolve life 1434 second (18,-18) = false := by
+  dsimp only
+  intro seam
+  change evolve life 1433 (configOr (witnessSeed 163) (shift inset (witnessSeed 128))) =
+    configOr (evolve life 1433 (witnessSeed 163)) (evolve life 1433 (shift inset (witnessSeed 128))) at seam
+  have before :
+      agreeWithin 1 witness
+        (configOr (evolve life 1433 (witnessSeed 163)) (evolve life 1433 (shift inset (witnessSeed 128))))
+        (configOr (finitePattern leftSlice) (finitePattern rightSlice)) := by
+    intro p near
+    change within 1 witness p at near
+    have leftClear : (60-2*(163 : Int)-(240/4 : Nat)) < p.1 := by unfold witness at near; omega
+    have rightClear : (60-2*(128 : Int)-(520/4 : Nat)) < (sub p inset).1 := by
+      unfold witness at near
+      simp [sub,inset]
+      omega
+    have left := sourceSlice 163 240 (by decide) p leftClear
+    have right := sourceSlice 128 520 (by decide) (sub p inset) rightClear
+    change evolve life 1433 (witnessSeed 163) p = _ at left
+    change evolve life 1433 (witnessSeed 128) (sub p inset) = _ at right
+    have first := PlanarRaster.checksSlice_sound slices.1 (p,finitePattern leftSlice p)
+      (List.mem_map.mpr ⟨p,in_around p near,rfl⟩)
+    have second := PlanarRaster.checksSlice_sound slices.2.1 (sub p inset,finitePattern rightSlice p)
+      (List.mem_map.mpr ⟨p,in_around p near,rfl⟩)
+    rw [evolve_shift]
+    change ((evolve life 1433 (witnessSeed 163) p) || (evolve life 1433 (witnessSeed 128) (sub p inset))) =
+      (finitePattern leftSlice p || finitePattern rightSlice p)
+    rw [left,right]
+    change collisionSlice 240 p = finitePattern leftSlice p at first
+    change collisionSlice 520 (sub p inset) = finitePattern rightSlice p at second
+    rw [first,second]
+  have new : step life (configOr (finitePattern leftSlice) (finitePattern rightSlice)) witness = true := by decide +kernel
+  refine ⟨?_,?_,?_⟩
+  · change step life (evolve life 1433 (configOr (witnessSeed 163) (shift inset (witnessSeed 128)))) witness = true
+    rw [seam,step_local life before,new]
+  · have left := sourceSlice 163 241 (by decide) witness (by decide)
+    have checked := PlanarRaster.checksSlice_sound slices.2.2.1 (witness,false) (by simp)
+    exact left.trans checked
+  · rw [evolve_shift]
+    have right := sourceSlice 128 521 (by decide) (sub witness inset) (by decide)
+    have checked := PlanarRaster.checksSlice_sound slices.2.2.2 (sub witness inset,false) (by simp)
+    exact right.trans checked
+
+/-- A transverse stride of 89 cannot ensure independent evolution of
+    Life sources at arbitrary launch distances. -/
+theorem stride89_mixes_life :
+    let first := initial 163 true true false true true
+    let second := shift (56,-33) (initial 128 true true false true true)
+    ¬ ∀ time, evolve life time (configOr first second) = configOr (evolve life time first) (evolve life time second) := by
+  dsimp only
+  intro independent
+  have ⟨new,absentLeft,absentRight⟩ := stride89_mixed_birth_life (independent 1433)
+  have same := congrFun (independent 1434) (18,-18)
+  rw [new] at same
+  simp [configOr,absentLeft,absentRight] at same
 
 end CVLab.GuardedGliderOutput.FiveInput
