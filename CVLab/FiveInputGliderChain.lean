@@ -791,15 +791,16 @@ private theorem far_layer (high : Bool) (stream : Fin 3) (fifth fourth : Bool) (
   rw [evolve_add,ready,show 4*(time/4)+time%4 = time by omega] at moved
   rw [evolve_shift,moved]
 
-private theorem retreat_flight (high : Bool) (stream : Fin 3) (fifth fourth : Bool) (distance time : Nat)
+private theorem retreat_flight_lane (high : Bool) (stream : Fin 3) (fifth fourth : Bool) (distance time : Nat)
     (back : receding (farPlan stream fifth fourth) = true) (site : Point)
     (live : evolve (rule high) time (shift (diagonal distance) (finitePattern (farPlan stream fifth fourth).support)) site = true) :
-    4*(distance : Int)-110 ≤ 2*longitudinal site+time ∧ 2*longitudinal site+time ≤ 4*(distance : Int)-40 := by
+    4*(distance : Int)-110 ≤ 2*longitudinal site+time ∧ 2*longitudinal site+time ≤ 4*(distance : Int)-40 ∧
+      -3 ≤ transverse site := by
   have table : ∀ (k : Fin 3) (a b : Bool),
       let cert := farPlan k a b
       if receding cert then cert.pieces.all (fun item => (item.piece.drift == (-1,-1)) &&
         (List.range 4).all (fun phase => (item.phaseCells phase).all (fun p =>
-          decide (-110 ≤ 2*longitudinal p+phase ∧ 2*longitudinal p+phase ≤ -40)))) = true
+          decide (-110 ≤ 2*longitudinal p+phase ∧ 2*longitudinal p+phase ≤ -40 ∧ -3 ≤ transverse p)))) = true
       else True := by decide +kernel
   have shapes := table stream fifth fourth
   simp only [back,if_pos (rfl : true = true)] at shapes
@@ -816,7 +817,7 @@ private theorem retreat_flight (high : Bool) (stream : Fin 3) (fifth fourth : Bo
   have y := congrArg Prod.snd position
   simp only [PeriodicPiece.view,PeriodicPiece.displacement,add,sub,diagonal,Prod.fst,Prod.snd,
     Int.mul_neg,Int.mul_one] at x y
-  unfold longitudinal at h ⊢
+  unfold longitudinal transverse at h ⊢
   omega
 
 private theorem indexed_cut (high : Bool) (input : Fin 8) (fifth fourth : Bool) (distance : Nat) (far : 128 ≤ distance) :
@@ -849,7 +850,9 @@ private theorem indexed_cut (high : Bool) (input : Fin 8) (fifth fourth : Bool) 
       change wanted (carrierKind input) (fifthReaches input fifth) fourth = false at h
       simpa only [want_actual,active] using h
     let cut : OutputCut high distance active :=
-      ⟨old,localPort,emptyConfig,oldBound,fun t p => retreat_flight high stream arrives fourth distance t back p,
+      ⟨old,localPort,emptyConfig,oldBound,fun t p live => by
+          obtain ⟨lo,hi,_⟩ := retreat_flight_lane high stream arrives fourth distance t back p live
+          exact ⟨lo,hi⟩,
         fun t p live => False.elim (inactive t p live),Or.inr ⟨off,rfl⟩,fun _ => rfl⟩
     refine ⟨cut,?_,?_⟩
     · intro no
@@ -934,6 +937,239 @@ def normalizedRetreat (high : Bool) (input : Fin 8) (fifth : Bool) : List Point 
     ((nearPlan high input fifth).pieces.filter (fun part => part.piece.drift == (0,0))).flatMap
       (fun part => part.phaseCells 0) ++ arrival.support.map (fun p => add p (40,40))
   else []
+
+/-- The return front reaches the fixed reference layout after this many
+    generations from the source seam. -/
+def retreatDelay (distance : Nat) : Nat := 4*(distance-40)
+
+structure RetreatHandoff (high : Bool) (distance : Nat) (seed : List Point) where
+  rear : Config
+  retreat : Config
+  west : Config
+  rearBound : ∀ t, DiagonalBound 13 (evolve (rule high) t rear)
+  retreatBounds : ∀ (t : Nat) p, evolve (rule high) t retreat p = true →
+    4*(distance : Int)-110 ≤ 2*longitudinal p+t ∧
+      2*longitudinal p+t ≤ 4*(distance : Int)-40 ∧ -3 ≤ transverse p
+  westBounds : ∀ (t : Nat) p, evolve (rule high) t west p = true →
+    p.1 ≤ 60-2*(distance : Int)-(t/4 : Nat) ∧ longitudinal p ≤ 13
+  normalize : evolve (rule high) (retreatDelay distance) (configOr rear retreat) =
+    configOr (finitePattern seed) west
+
+private theorem separate_retreat (high : Bool) (distance : Nat) (far : 128 ≤ distance) (rear retreat : Config)
+    (oldBound : ∀ t, DiagonalBound 13 (evolve (rule high) t rear))
+    (backBound : ∀ (t : Nat) p, evolve (rule high) t retreat p = true →
+      4*(distance : Int)-110 ≤ 2*longitudinal p+t)
+    (time : Nat) (early : time ≤ retreatDelay distance) :
+    evolve (rule high) time (configOr rear retreat) =
+      configOr (evolve (rule high) time rear) (evolve (rule high) time retreat) := by
+  apply evolve_configOr_until (quiet high)
+  intro tick before p q liveP liveQ near
+  have lo := oldBound tick p liveP
+  have hi := backBound tick q liveQ
+  unfold retreatDelay at early
+  unfold longitudinal at lo hi
+  omega
+
+theorem RetreatHandoff.before_normalize {high : Bool} {distance : Nat} {seed : List Point}
+    (handoff : RetreatHandoff high distance seed) (far : 128 ≤ distance)
+    (time : Nat) (early : time ≤ retreatDelay distance) :
+    evolve (rule high) time (configOr handoff.rear handoff.retreat) =
+      configOr (evolve (rule high) time handoff.rear) (evolve (rule high) time handoff.retreat) :=
+  separate_retreat high distance far _ _ handoff.rearBound (fun t p live => (handoff.retreatBounds t p live).1)
+    time early
+
+private def stayTracks (cert : MovingCutCertificate) : List PeriodicPieceCertificate :=
+  cert.pieces.filter fun item => item.piece.drift == (0,0)
+
+private def westTracks (cert : MovingCutCertificate) : List PeriodicPieceCertificate :=
+  cert.pieces.filter fun item => item.piece.drift == (-1,-1)
+
+private theorem rear_shape : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+    (nearPlan high input fifth).pieces.all (fun item =>
+      (item.piece.drift == forward) || (item.piece.drift == (0,0)) || (item.piece.drift == (-1,-1))) = true := by
+  decide +kernel
+
+private theorem back_partition (high : Bool) (input : Fin 8) (fifth : Bool) (cycles : Nat) :
+    let cert := nearPlan high input fifth
+    finitePattern (layer (backwards cert) cycles 0) =
+      configOr (finitePattern ((stayTracks cert).flatMap fun item => item.phaseCells 0))
+        (finitePattern (layer (westTracks cert) cycles 0)) := by
+  let cert := nearPlan high input fifth
+  have exclude : ∀ item ∈ cert.pieces, item.piece.drift ≠ forward →
+      item.piece.drift = (0,0) ∨ item.piece.drift = (-1,-1) := by
+    intro item kept no
+    have drift := List.all_eq_true.mp (rear_shape high input fifth) item kept
+    simpa only [Bool.or_eq_true_iff,beq_iff_eq,no,false_or] using drift
+  have stay (item : PeriodicPieceCertificate) (zero : item.piece.drift = (0,0)) (base : Point) :
+      PeriodicPiece.view item.piece.drift cycles base = base := by
+    rw [zero]
+    apply Prod.ext <;> simp [PeriodicPiece.view,PeriodicPiece.displacement,add]
+  change finitePattern (layer (backwards cert) cycles 0) = _
+  funext p
+  apply Bool.eq_iff_iff.mpr
+  simp only [finitePattern,List.contains_iff_mem,configOr,Bool.or_eq_true_iff,backwards,stayTracks,westTracks,
+    layer,List.mem_flatMap,List.mem_filter,List.mem_map,beq_iff_eq,Bool.not_eq_true']
+  constructor
+  · rintro ⟨item,⟨kept,no⟩,base,phase,rfl⟩
+    have different : item.piece.drift ≠ forward := by
+      intro eq
+      have impossible : (true : Bool) = false := (beq_iff_eq.mpr eq).symm.trans no
+      cases impossible
+    rcases exclude item kept different with zero | west
+    · exact Or.inl ⟨item,⟨kept,zero⟩,by rwa [stay item zero]⟩
+    · exact Or.inr ⟨item,⟨kept,west⟩,base,phase,rfl⟩
+  · rintro (⟨item,⟨kept,zero⟩,phase⟩ | ⟨item,⟨kept,west⟩,base,phase,same⟩)
+    · exact ⟨item,⟨kept,by simp [zero,forward]⟩,p,phase,stay item zero p⟩
+    · exact ⟨item,⟨kept,by simp [west,forward]⟩,base,phase,same⟩
+
+private def westAt (high : Bool) (input : Fin 8) (fifth : Bool) (cycles : Nat) : Config :=
+  evolve (rule high) (4*cycles)
+    (overlay ((westTracks (nearPlan high input fifth)).map fun item => finitePattern item.piece.cells))
+
+private theorem west_trace (high : Bool) (input : Fin 8) (fifth : Bool) (cycles time : Nat) :
+    evolve (rule high) time (westAt high input fifth cycles) =
+      finitePattern (layer (westTracks (nearPlan high input fifth)) (cycles+time/4) (time%4)) := by
+  rw [westAt,← evolve_add]
+  have period := (localClock high input fifth).2.1
+  have elapsed : 4*cycles+time = (nearPlan high input fifth).period*(cycles+time/4)+time%4 := by
+    rw [period]
+    omega
+  rw [elapsed]
+  exact MovingCutCertificate.evolve_subtracks_cells (near_checked high input fifth) List.filter_sublist _ _
+    (by rw [period]; omega)
+
+private theorem west_bounds (high : Bool) (input : Fin 8) (fifth : Bool) (cycles time : Nat) (p : Point)
+    (live : evolve (rule high) time (westAt high input fifth cycles) p = true) :
+    p.1 ≤ 6-(cycles : Int)-(time/4 : Nat) ∧ longitudinal p ≤ 13 := by
+  have table : ∀ (high : Bool) (input : Fin 8) (fifth : Bool),
+      (westTracks (nearPlan high input fifth)).all (fun item =>
+        (List.range 4).all (fun phase => (item.phaseCells phase).all (fun q =>
+          decide (q.1 ≤ 6 ∧ longitudinal q ≤ 13)))) = true := by decide +kernel
+  rw [west_trace] at live
+  obtain ⟨item,kept,atPhase⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp live)
+  obtain ⟨base,listed,rfl⟩ := List.mem_map.mp atPhase
+  have rows := List.all_eq_true.mp (table high input fifth) item kept
+  have bound := of_decide_eq_true (List.all_eq_true.mp
+    (List.all_eq_true.mp rows _ (List.mem_range.mpr (by omega : time%4 < 4))) base listed)
+  have direction := beq_iff_eq.mp (List.mem_filter.mp kept).2
+  rw [direction]
+  simp only [PeriodicPiece.view,PeriodicPiece.displacement,add,longitudinal,Prod.fst,Prod.snd,
+    Int.mul_neg,Int.mul_one] at bound ⊢
+  omega
+
+private theorem retreat_aligned (high : Bool) (stream : Fin 3) (arrives : Bool) (distance : Nat)
+    (far : 128 ≤ distance) (back : receding (farPlan stream arrives true) = true) :
+    let cert := farPlan stream arrives true
+    evolve (rule high) (retreatDelay distance) (shift (diagonal distance) (finitePattern cert.support)) =
+      finitePattern (cert.support.map fun p => add p (40,40)) := by
+  let cert := farPlan stream arrives true
+  have table : ∀ (stream : Fin 3) (arrives : Bool),
+      let cert := farPlan stream arrives true
+      if receding cert then cert.pieces.all (fun item =>
+        (item.piece.drift == (-1,-1)) && (item.phaseCells 0 == item.piece.cells)) = true else True := by
+    decide +kernel
+  have rows := table stream arrives
+  simp only [back,if_pos (rfl : true = true)] at rows
+  change evolve (rule high) (retreatDelay distance) (shift (diagonal distance) (finitePattern cert.support)) = _
+  rw [far_layer]
+  have phase : retreatDelay distance % 4 = 0 := by unfold retreatDelay; omega
+  have cycles : retreatDelay distance / 4 = distance-40 := by unfold retreatDelay; omega
+  rw [phase,cycles]
+  have position (base p : Point) :
+      PeriodicPiece.view (-1,-1) (distance-40) base = sub p (diagonal distance) ↔ add base (40,40) = p := by
+    simp only [Prod.ext_iff,PeriodicPiece.view,PeriodicPiece.displacement,add,sub,diagonal,Prod.fst,Prod.snd,
+      Int.mul_neg,Int.mul_one]
+    omega
+  funext p
+  apply Bool.eq_iff_iff.mpr
+  simp only [shift,finitePattern,List.contains_iff_mem,MovingCutCertificate.translatedLayer,
+    MovingCutCertificate.support,List.mem_map,List.mem_flatMap]
+  constructor
+  · rintro ⟨item,kept,base,present,atSite⟩
+    obtain ⟨direction,first⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp rows item kept)
+    rw [beq_iff_eq.mp direction] at atSite
+    rw [beq_iff_eq.mp first] at present
+    exact ⟨base,⟨item,kept,present⟩,(position base p).mp atSite⟩
+  · rintro ⟨base,⟨item,kept,present⟩,atSite⟩
+    obtain ⟨direction,first⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp rows item kept)
+    refine ⟨item,kept,base,?_,?_⟩
+    · rwa [beq_iff_eq.mp first]
+    · rw [beq_iff_eq.mp direction]
+      exact (position base p).mpr atSite
+
+/-- An actual retreating source reaches the normalized collision with
+    its westbound tracks already separated. The distance can be arbitrary. -/
+theorem retreatHandoff (high : Bool) (distance : Nat) (fourth fifth a b c : Bool)
+    (far : 128 ≤ distance) (present : hasRetreat fourth fifth a b c = true) :
+    (a && b && c && fifth && fourth) = false ∧
+      ∃ cut : RetreatHandoff high distance (normalizedRetreat high (inputIndex a b c) fifth),
+        evolve (rule high) (49+4*distance) (initial distance fourth fifth a b c) =
+          configOr cut.rear cut.retreat := by
+  let input := inputIndex a b c
+  have four : fourth = true := by
+    have no : ∀ (input : Fin 8) (fifth : Bool),
+        receding (farPlan (carrierKind input) (fifthReaches input fifth) false) = false := by decide +kernel
+    cases fourth
+    · change receding (farPlan (carrierKind input) (fifthReaches input fifth) false) = true at present
+      rw [no] at present
+      cases present
+    · rfl
+  subst fourth
+  let stream := carrierKind input
+  let arrives := fifthReaches input fifth
+  let cert := farPlan stream arrives true
+  have back : receding cert = true := present
+  have inactive := receding_geometry stream arrives true
+  change (if receding cert then _ else _) at inactive
+  simp only [back,if_pos (rfl : true = true)] at inactive
+  have off := inactive.1
+  rw [want_actual,inputIndex_flag] at off
+  refine ⟨off,?_⟩
+  let old := evolve (rule high) 72 (backAt high input fifth distance)
+  let localPort := shift (diagonal distance) (finitePattern cert.support)
+  let delay := retreatDelay distance
+  let n := cyclesAt high input fifth distance+(72+delay)/4
+  have past (t : Nat) : DiagonalBound 13 (evolve (rule high) t old) := by
+    rw [show old = evolve (rule high) 72 (backAt high input fifth distance) from rfl,← evolve_add]
+    exact back_bounds high input fifth distance (72+t)
+  have coming (t : Nat) (p : Point) (live : evolve (rule high) t localPort p = true) :
+      4*(distance : Int)-110 ≤ 2*longitudinal p+t ∧
+        2*longitudinal p+t ≤ 4*(distance : Int)-40 ∧ -3 ≤ transverse p :=
+    retreat_flight_lane high stream arrives true distance t back p live
+  have enough : 2*distance-54 ≤ n := by
+    have clock := (localClock high input fifth).2.2
+    dsimp [n,cyclesAt,delay,retreatDelay]
+    omega
+  let west := westAt high input fifth n
+  have permanent (t : Nat) (p : Point) (live : evolve (rule high) t west p = true) :
+      p.1 ≤ 60-2*(distance : Int)-(t/4 : Nat) ∧ longitudinal p ≤ 13 := by
+    have point := west_bounds high input fifth n t p live
+    exact ⟨by omega,point.2⟩
+  have phase : (72+delay)%4 = 0 := by dsimp [delay,retreatDelay]; omega
+  have static : evolve (rule high) delay old =
+      configOr (finitePattern ((stayTracks (nearPlan high input fifth)).flatMap fun item => item.phaseCells 0)) west := by
+    rw [show old = evolve (rule high) 72 (backAt high input fifth distance) from rfl,← evolve_add,back_trace,phase]
+    change finitePattern (layer (backwards (nearPlan high input fifth)) n 0) = _
+    have motion := west_trace high input fifth n 0
+    simp only [evolve,Nat.zero_div,Nat.add_zero,Nat.zero_mod] at motion
+    change west = _ at motion
+    rw [motion]
+    exact back_partition high input fifth n
+  have aligned := retreat_aligned high stream arrives distance far back
+  change evolve (rule high) delay localPort = _ at aligned
+  have normalize : evolve (rule high) delay (configOr old localPort) =
+      configOr (finitePattern (normalizedRetreat high input fifth)) west := by
+    rw [separate_retreat high distance far old localPort past (fun t p live => (coming t p live).1)
+      delay (Nat.le_refl _),static,aligned]
+    unfold normalizedRetreat
+    change _ = configOr (finitePattern (if receding cert then _ else _)) west
+    simp only [back,if_pos (rfl : true = true),if_true]
+    funext p
+    apply Bool.eq_iff_iff.mpr
+    simp only [configOr,Bool.or_eq_true_iff,finitePattern,List.contains_iff_mem,List.mem_append,stayTracks]
+    exact or_right_comm
+  refine ⟨⟨old,localPort,west,past,coming,permanent,normalize⟩,?_⟩
+  simpa only [initial,nearSeed,inputIndex_seed] using relay_exact high (inputIndex a b c) fifth true distance far
 
 theorem outputCut_noRetreat (high : Bool) (distance : Nat) (fourth fifth a b c : Bool) (far : 128 ≤ distance)
     (quietReturn : hasRetreat fourth fifth a b c = false) :

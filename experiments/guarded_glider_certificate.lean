@@ -122,3 +122,18 @@ example (high : Bool) : evolve (PlanarRaster.rasterRule high) 4000000000632
     (FiveInput.stoppedInitial 128 distantSlot true true true true true) (1000000000134,1000000000142) = true :=
   FiveInputStoppedRelay.output high 128 distantSlot true true true true true (by decide) (by simp [distantSlot]) 0
     (by decide +kernel) (1000000000134,1000000000142) (by decide)
+
+example : evolve life 2432
+    (FiveInput.stoppedInitial 128 [⟨0,true⟩] true true false true true) (584,592) = false :=
+  FiveInputStoppedRelay.output_all false 128 [⟨0,true⟩] true true false true true (by decide) 1800
+    (584,592) (by decide)
+
+example (high : Bool) : evolve (PlanarRaster.rasterRule high) 8000000001920
+    (FiveInput.stoppedInitial 1000000000000 distantSlot true true false true true)
+    (2000000000456,2000000000464) = false :=
+  FiveInputStoppedRelay.output_all high 1000000000000 distantSlot true true false true true (by decide) 1800
+    (2000000000456,2000000000464) (by decide)
+
+example (high : Bool) : evolve (PlanarRaster.rasterRule high) 561
+    (FiveInput.stoppedInitial 128 [] true true true true true) (119,121) = true :=
+  FiveInputStoppedRelay.output_all high 128 [] true true true true true (by decide) 0 (119,121) (by decide)

@@ -511,6 +511,18 @@ theorem trace_bounds (high : Bool) (start : Seam) (slots : List Slot) (clock : I
   dsimp only at bounds
   omega
 
+/-- A return trace cell is either inside the recessed lane or beyond the
+    incoming characteristic of the first seam. -/
+theorem trace_recessed (high : Bool) (start : Seam) (slots : List Slot) (clock : Int) (p : Point)
+    (live : trace high start slots clock p = true) :
+    transverse p ≤ transverse start.anchor-7 ∨ start.key+87 ≤ 2*longitudinal p+clock := by
+  obtain ⟨cfg,used,here⟩ := overlay_live.mp live
+  obtain ⟨s,member,rfl⟩ := List.mem_map.mp used
+  have order := fromStart start slots s member
+  have bounds := (s.atClock_bounds high clock p here).2.2.2
+  unfold Station.key at bounds
+  omega
+
 private theorem stop_signal_evolve (high : Bool) (start : Seam) (time : Nat) :
     evolve (rule high) time (configOr (stopAt start) (signal start.anchor)) =
       configOr (stopAt start) (orbit false start.anchor time) := by
