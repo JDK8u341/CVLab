@@ -73,7 +73,11 @@ import CVLab.IsolatedMiddleLifting
 import CVLab.QuietRowTemporalLifting
 import CVLab.QuietRowRuleSeparation
 import CVLab.InterleavedRowGrammar
-import CVLab.JointQuietForbidden
+import CVLab.JointQuietShortest
+import CVLab.QuietBandWitness
+import CVLab.QuietVerticalObstructions
+import CVLab.QuietVerticalWidthFour
+import CVLab.QuietVerticalSignatures
 import CVLab.CutBooleanLifting
 import CVLab.Certificates.TwoStepCutRankLife
 import CVLab.Certificates.TwoStepCutRankHighLife

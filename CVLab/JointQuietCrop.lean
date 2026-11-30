@@ -35,23 +35,8 @@ theorem jointWindowAccepts_realizes (word : List JointQuietLabel) (accepted : Jo
       (∀ i x, x < -1 ∨ (word.length : Int) < x → rows i x = false) ∧
       ∀ rule : Rule, (rule = life ∨ rule = highLife) → JointQuietCrop rule word rows := by
   obtain ⟨finish,present⟩ := accepted
-  obtain ⟨start,_,suffix,path⟩ := windowRun_has_path jointQuietEdge finish _ word present
-  let data := start.1 :: start.2 :: suffix
-  let column := finiteRowWord data (-1) (0 : JointQuietColumn)
+  obtain ⟨column,far,edge⟩ := windowRun_finite_columns jointQuietEdge 0 0 word finish present
   let rows : JointQuietParents := fun i x => jointQuietInputBit (column x) i.val
-  have length : data.length = word.length+2 := by
-    simp only [data,List.length_cons,path.amounts_length]
-  have far (x : Int) (outside : x < -1 ∨ (word.length : Int) < x) : column x = 0 := by
-    exact finiteRowWord_dead data (-1) x 0 (by omega)
-  have read (x : Int) (i : Nat) (position : x = (i : Int)-1) : column x = data[i]?.getD 0 := by
-    have index : (x-(-1)).toNat = i := by omega
-    simp only [column,finiteRowWord,if_pos (by omega : (-1 : Int) ≤ x),index]
-  have edge (j : Fin word.length) : jointQuietEdge (column ((j.val : Int)-1)) (column (j.val : Int))
-      (column ((j.val : Int)+1)) word[j.val] = true := by
-    rw [read _ j.val rfl, read _ (j.val+1) (by omega), read _ (j.val+2) (by omega)]
-    have checked := path.edge_at 0 0 j.isLt
-    dsimp only at checked
-    rwa [List.getElem?_eq_getElem j.isLt,Option.getD_some] at checked
   have decoded (x) : jointQuietColumns rows x = column x := jointQuietColumns_decode column x
   refine ⟨rows, ?_, ?_⟩
   · intro i x outside

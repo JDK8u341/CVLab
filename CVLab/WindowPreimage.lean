@@ -233,4 +233,34 @@ theorem WindowPath.edge_at {columns : Nat} {Label : Type} {accepts : TypedColumn
     | zero => exact edge
     | succ index => exact ih (Nat.lt_of_succ_lt_succ inside)
 
+/-- A path over complete initial columns determines a finite strip of columns.
+    There is one available column on each side of the observed interval. -/
+theorem windowRun_finite_columns {columns : Nat} {Label : Type}
+    (edge : TypedColumnWindowConstraint columns Label) (blank : Fin columns) (fallback : Label)
+    (word : List Label) (finish : WindowPair columns)
+    (accepted : finish ∈ windowRun edge (windowPairs columns) word) :
+    ∃ col : Int → Fin columns,
+      (∀ x, x < -1 ∨ (word.length : Int) < x → col x = blank) ∧
+      (∀ j : Fin word.length, edge (col ((j.val : Int)-1)) (col j.val)
+        (col ((j.val : Int)+1)) word[j.val] = true) := by
+  obtain ⟨start,_,suffix,path⟩ := windowRun_has_path edge finish _ word accepted
+  let data := start.1 :: start.2 :: suffix
+  let col (x : Int) := if -1 ≤ x then data[(x+1).toNat]?.getD blank else blank
+  have length : data.length = word.length+2 := by
+    simp only [data,List.length_cons,path.amounts_length]
+  have read (x : Int) (i : Nat) (atIndex : x = (i : Int)-1) : col x = data[i]?.getD blank := by
+    have toNat : (x+1).toNat = i := by omega
+    simp only [col,if_pos (by omega : (-1 : Int) ≤ x),toNat]
+  refine ⟨col,?_ ,?_⟩
+  · intro x outside
+    rcases outside with early | late
+    · simp [col, show ¬ (-1 ≤ x) by omega]
+    · simp only [col,if_pos (by omega : (-1 : Int) ≤ x),
+        List.getElem?_eq_none (by omega : data.length ≤ (x+1).toNat),Option.getD_none]
+  · intro j
+    rw [read _ j.val rfl, read _ (j.val+1) (by omega), read _ (j.val+2) (by omega)]
+    have checked := path.edge_at blank fallback j.isLt
+    dsimp only at checked
+    rwa [List.getElem?_eq_getElem j.isLt,Option.getD_some] at checked
+
 end CVLab
