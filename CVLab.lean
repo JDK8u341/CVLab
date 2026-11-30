@@ -51,6 +51,9 @@ import CVLab.StencilVerticalParity
 import CVLab.StencilVerticalPeriods
 import CVLab.StencilOverlapSharp
 import CVLab.StencilLooseSeam
+import CVLab.StencilMixedGaps
+import CVLab.StencilStairFootprint
+import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat
 import CVLab.RelayDiagonalSpacing
