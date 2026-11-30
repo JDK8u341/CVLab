@@ -1,6 +1,7 @@
 import CVLab.Certificates.TwoStepSpatialLife
 import CVLab.Certificates.TwoStepSpatialHighLife
 import CVLab.TwoStepPortErasure
+import CVLab.EndpointCutContext
 
 namespace CVLab
 
@@ -40,5 +41,17 @@ theorem twoStepSpatial_rules_differ :
   rw [← lifeExact, ← highExact]
   decide +kernel
 
+def twoStepPortTable (rule : Rule) : PortTable :=
+  if rule false 6 then highLifeTwoStepSamples.columns else lifeTwoStepSamples.columns
+
+/-- An arbitrary split of the two-step planar language is an exact join of the two physical contexts. -/
+theorem twoStepPlanar_viaCut (rule : Rule) (supported : rule = life ∨ rule = highLife) (right left : List (Fin 128)) :
+    TwoStepPlanarRight rule (right ++ left) ↔
+      SharedPort (EndpointLeftContext (twoStepPortTable rule) twoStepLeftBoundary)
+        (EndpointRightContext (twoStepPortTable rule) twoStepRightBoundary) left right := by
+  have joins := endpointContexts_exact (twoStepPortTable rule) twoStepLeftBoundary twoStepRightBoundary right left
+  rcases supported with rfl | rfl
+  · exact (lifeTwoStepMachine_exact (right ++ left)).symm.trans joins
+  · exact (highLifeTwoStepMachine_exact (right ++ left)).symm.trans joins
 
 end CVLab
