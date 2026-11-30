@@ -70,6 +70,8 @@ import CVLab.MiddleRowAlgebraRank
 import CVLab.RepeatedMiddleLifting
 import CVLab.IsolatedMiddleCounting
 import CVLab.IsolatedMiddleLifting
+import CVLab.QuietRowTemporalLifting
+import CVLab.InterleavedRowGrammar
 import CVLab.CutBooleanLifting
 import CVLab.Certificates.TwoStepCutRankLife
 import CVLab.Certificates.TwoStepCutRankHighLife

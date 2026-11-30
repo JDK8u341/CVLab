@@ -43,6 +43,8 @@ python experiments/star_branch_behavior.py
 python experiments/free_row_orbits.py --trace-width 11
 python experiments/free_row_orbits.py --rank-lean-output /tmp/FreeRowRank24.lean
 python experiments/middle_row_birth.py --isolated --word 11001001 --feedback-copies 8 --rank-through 8
+python experiments/middle_row_birth.py --verify-up-to 0 --future-width 10
+python experiments/middle_row_birth.py --verify-up-to 0 --word 11001001 --diagonal-gaps 5 --joint-through 8
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py

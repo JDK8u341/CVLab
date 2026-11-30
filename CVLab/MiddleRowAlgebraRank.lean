@@ -1,5 +1,6 @@
 import CVLab.MiddleRowAlgebra
 import CVLab.RankDimension
+import CVLab.ObservationPivots
 
 namespace CVLab
 
@@ -295,31 +296,8 @@ private theorem probes_ordered (width : Nat) (enough : 3 ≤ width) : (allProbes
       rcases edgeCases with rfl | rfl <;> simp [leftProbe, rightProbe]
   exact probeThird_short _ support length j
 
-private def probePivot {width : Nat} (probe : MiddleRankProbe width) : PivotRow :=
-  ⟨(probeTest probe).val,tabulate probe.observe,0⟩
-
-private theorem probePivot_read {width : Nat} (sample feature : MiddleRankProbe width) :
-    (probePivot feature).row.testBit (probePivot sample).pivot = feature.observe (probeTest sample) :=
-  congrFun (tabulate_observation feature.observe) (probeTest sample)
-
-private theorem probes_triangular {width : Nat} (probes : List (MiddleRankProbe width))
-    (diagonal : ∀ p ∈ probes, p.observe (probeTest p) = true) (ordered : probes.Pairwise ProbeOrder) :
-    triangular (2^width) (probes.map probePivot) = true := by
-  induction probes with
-  | nil => rfl
-  | cons head rest ih =>
-    have direction := List.pairwise_cons.mp ordered
-    simp only [List.map_cons, triangular, Bool.and_eq_true_iff, decide_eq_true_eq]
-    have fits : (probePivot head).pivot < 2^width := (probeTest head).isLt
-    have bitSet : (probePivot head).row.testBit (probePivot head).pivot = true := by
-      rw [probePivot_read, diagonal _ List.mem_cons_self]
-    have noLater : (rest.map probePivot).all (fun q => !q.row.testBit (probePivot head).pivot) = true := by
-      apply List.all_eq_true.mpr
-      intro later included
-      obtain ⟨source,within,rfl⟩ := List.mem_map.mp included
-      rw [probePivot_read, direction.1 source within]
-      rfl
-    exact ⟨⟨⟨fits,bitSet⟩,noLater⟩,ih (fun p member => diagonal p (List.mem_cons_of_mem _ member)) direction.2⟩
+private def probePivot {width : Nat} : MiddleRankProbe width → PivotRow :=
+  observationPivot probeTest MiddleRankProbe.observe
 
 /-- Width at least three gives exactly 3*width-1 GF(2) features for the complete
     one-step interface, including contexts with an initially live observed center. -/
@@ -331,7 +309,8 @@ theorem middleLinear_rank_exact (rule : Rule) (supported : rule = life ∨ rule 
   intro features keeps
   let basis := (allProbes width).map probePivot
   have triangles : triangular (2^width) basis = true :=
-    probes_triangular _ (probes_diagonal enough) (probes_ordered width enough)
+    observationPivots_triangular probeTest MiddleRankProbe.observe _
+      (probes_diagonal enough) (probes_ordered width enough)
   have size : basis.length = 3*width-1 := by
     rw [← middleLinearFeatures_size width enough]
     simp only [basis, List.length_map, middleLinearFeatures, ← probe_layout width]

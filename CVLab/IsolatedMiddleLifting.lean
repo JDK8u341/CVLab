@@ -1,6 +1,7 @@
 import CVLab.IsolatedMiddleOutputs
 import CVLab.MiddleRowReachability
 import CVLab.RankDimension
+import CVLab.ObservationPivots
 
 namespace CVLab
 
@@ -43,33 +44,8 @@ private theorem isolatedObservationProbe_detects (rule : Rule) (supported : rule
   simp only [Bool.and_eq_true_iff, decide_eq_true_eq, Fin.ext_iff]
   omega
 
-private def isolatedPivot (rule : Rule) {interior : Nat} (i : Fin interior) : PivotRow :=
-  ⟨(isolatedObservationProbe i).val, tabulate (isolatedMiddleRead rule i),0⟩
-
-private theorem isolatedPivots_triangular (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    {interior : Nat} (items : List (Fin interior)) (distinct : items.Nodup) :
-    triangular (2^(interior+2)) (items.map (isolatedPivot rule)) = true := by
-  induction items with
-  | nil => rfl
-  | cons head tail ih =>
-    have separation := List.pairwise_cons.mp distinct
-    have fits : (isolatedPivot rule head).pivot < 2^(interior+2) := (isolatedObservationProbe head).isLt
-    have onDiagonal : (isolatedPivot rule head).row.testBit (isolatedPivot rule head).pivot = true := by
-      change rowObservation (2^(interior+2)) (tabulate (isolatedMiddleRead rule head))
-        (isolatedObservationProbe head) = true
-      rw [tabulate_observation, isolatedObservationProbe_detects rule supported]
-      simp
-    have beyond : (tail.map (isolatedPivot rule)).all
-        (fun q => !q.row.testBit (isolatedPivot rule head).pivot) = true := by
-      apply List.all_eq_true.mpr
-      intro q included
-      obtain ⟨i,found,rfl⟩ := List.mem_map.mp included
-      change (!(rowObservation (2^(interior+2)) (tabulate (isolatedMiddleRead rule i))
-        (isolatedObservationProbe head))) = true
-      rw [tabulate_observation, isolatedObservationProbe_detects rule supported]
-      simp [separation.1 i found]
-    simp only [List.map_cons, triangular, Bool.and_eq_true_iff, decide_eq_true_eq]
-    exact ⟨⟨⟨fits,onDiagonal⟩,beyond⟩,ih separation.2⟩
+private def isolatedPivot (rule : Rule) {interior : Nat} : Fin interior → PivotRow :=
+  observationPivot isolatedObservationProbe (isolatedMiddleRead rule)
 
 /-- For the quiet reachable family, observing every interior column one step later
     has GF(2) dimension exactly equal to the number of interior columns. -/
@@ -88,7 +64,10 @@ theorem isolatedMiddle_linear_exact (rule : Rule) (supported : rule = life ∨ r
   · intro features reads
     let basis := (List.finRange interior).map (isolatedPivot rule)
     have triangles : triangular (2^(interior+2)) basis = true :=
-      isolatedPivots_triangular rule supported _ (finRange_distinct _)
+      observationPivots_triangular isolatedObservationProbe (isolatedMiddleRead rule) _
+        (fun i _ => by simp [isolatedObservationProbe_detects rule supported])
+        ((finRange_distinct interior).imp fun different => by
+          rw [isolatedObservationProbe_detects rule supported, decide_eq_false different])
     have lower := rank_le_linear_features (2^(interior+2)) basis features triangles
     have allRows (row : PivotRow) (listed : row ∈ basis) :
         rowSpan (2^(interior+2)) features (rowObservation (2^(interior+2)) row.row) := by
