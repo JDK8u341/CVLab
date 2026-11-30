@@ -48,6 +48,9 @@ import CVLab.SpatialRuleSeparation
 import CVLab.SpatialTemporalExamples
 import CVLab.CutContextCode
 import CVLab.RepeatedCutCode
+import CVLab.SeamRecoding
+import CVLab.PartialEndpointColors
+import CVLab.EndpointColorReplay
 import CVLab.TwoStepErasureResults
 import CVLab.Certificates.TwoStepSpatialLifeGraph
 import CVLab.Certificates.TwoStepSpatialHighLifeGraph
