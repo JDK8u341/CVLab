@@ -163,6 +163,14 @@ def check_original_outputs(rule: Rule) -> None:
                 check_terminal(rule, seed, finish + late, late_tip, wanted, 16)
 
 
+def planted_chain(rule: Rule, distance: int, bits: tuple[bool, bool, bool], fourth: bool,
+                  gaps: tuple[int, ...]) -> tuple[Pattern, int, Cell]:
+    start = 49 + 4 * distance
+    receivers, finish, tip = relay_seeds(rule, gaps, start, (distance, distance))
+    seed = original_source(distance, bits, fourth, True) | return_devices(distance, gaps, 32)
+    return seed.union(*receivers), finish, tip
+
+
 def check_parallel_chains(rule: Rule) -> None:
     high = rule is RULES[1]
     stride = 27 if high else 90
@@ -175,10 +183,8 @@ def check_parallel_chains(rule: Rule) -> None:
     )
     isolated = []
     for distance, bits, fourth, gaps, anchor in layouts:
-        start = 49 + 4 * distance
-        receivers, _, _ = relay_seeds(rule, gaps, start, (distance, distance))
-        seed = original_source(distance, bits, fourth, True) | return_devices(distance, gaps, 32)
-        isolated.append(translate(seed.union(*receivers), anchor))
+        seed, _, _ = planted_chain(rule, distance, bits, fourth, gaps)
+        isolated.append(translate(seed, anchor))
     joint = frozenset().union(*isolated)
     for time in range(1901):
         assert joint == frozenset().union(*isolated), (rule, time)
@@ -193,11 +199,8 @@ def check_depth_spacing_failure(rule: Rule) -> None:
     else:
         left = original_source(163, (False, True, True), True, True)
         depth, offset, tick, extra = 10, (-289, -391), 1433, {(18, -18), (19, -18)}
-    distance = 128
-    waits = (0,) * depth
-    receivers, _, _ = relay_seeds(rule, waits, 49 + 4 * distance, (distance, distance))
-    right = original_source(distance, (True, True, True), True, True) | return_devices(distance, waits, 32)
-    right = translate(right.union(*receivers), offset)
+    right, _, _ = planted_chain(rule, 128, (True, True, True), True, (0,) * depth)
+    right = translate(right, offset)
     together = left | right
     for time in range(tick + 1):
         isolated = left | right
@@ -207,6 +210,41 @@ def check_depth_spacing_failure(rule: Rule) -> None:
             assert together == isolated | extra and not isolated & extra
         together, left, right = step(together, rule=rule), step(left, rule=rule), step(right, rule=rule)
     print(f"{rule.__name__}: depth {depth} first mixed at stride {offset[0] - offset[1]}, tick {tick}")
+
+
+def check_depth_family(rule: Rule) -> None:
+    high = rule is RULES[1]
+    first_depth = 3 if high else 8
+    depths = (*range(first_depth, first_depth + 8), 24)
+    for depth in depths:
+        right, finish, tip = planted_chain(rule, 128, (True, True, True), True, (0,) * depth)
+        if high:
+            # Pair the last contact at age 66 with the incoming fourth carrier.
+            distance = 512 + 71 * depth
+            clock = finish - CONTACT + 66
+            incoming = 2 * distance - 6 - clock // 4
+            dx, dy = (8, -11) if depth % 4 == 0 else (7, -12)
+            offset = (incoming + dx - (tip[0] - EXIT_SHIFT[0]), incoming + dy - (tip[1] - EXIT_SHIFT[1]))
+            left = original_source(distance, (False, False, False), True, False)
+            assert offset[0] - offset[1] == 6 * depth + 13
+        else:
+            # Pair normalized return age 239 with the terminal carrier.
+            distance = 128 + 9 * depth
+            clock = 8 * distance + 128
+            cycles = (clock - finish) // 4
+            offset = (29 - tip[0] - cycles, -13 - tip[1] - cycles)
+            left = original_source(distance, (False, True, True), True, True)
+            assert offset[0] - offset[1] == 6 * depth + 42
+        right = translate(right, offset)
+        joint = left | right
+        for time in range(clock + 2):
+            isolated = left | right
+            if time <= clock:
+                assert joint == isolated, (rule, depth, time)
+            else:
+                assert joint - isolated, (rule, depth, time)
+            left, right, joint = step(left, rule=rule), step(right, rule=rule), step(joint, rule=rule)
+    print(f"{rule.__name__}: a birth one layer below the spacing bound at all {len(depths)} tested depths")
 
 
 def main() -> None:
@@ -222,6 +260,7 @@ def main() -> None:
         check_parallel_chains(rule)
         print(f"{rule.__name__}: complete plane states matched for three parallel chains through tick 1900")
         check_depth_spacing_failure(rule)
+        check_depth_family(rule)
 
 
 if __name__ == "__main__":
