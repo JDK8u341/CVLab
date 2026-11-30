@@ -34,6 +34,15 @@ def Determines (table : AffineSeamTable size) (observations : List (AffinePort s
   ∀ a b, table.realizable a → table.realizable b →
     (∀ row ∈ observations, row.eval a = row.eval b) → target.eval a = target.eval b
 
+theorem determines_of_mem {table : AffineSeamTable size} {observations : List (AffinePort size)}
+    {target : AffinePort size} (member : target ∈ observations) : table.Determines observations target :=
+  fun _ _ _ _ agrees => agrees target member
+
+theorem Determines.trans {table : AffineSeamTable size} {base intermediate : List (AffinePort size)}
+    {target : AffinePort size} (last : table.Determines intermediate target)
+    (reads : ∀ row ∈ intermediate, table.Determines base row) : table.Determines base target :=
+  fun a b fitsA fitsB agrees => last a b fitsA fitsB (fun row member => reads row member a b fitsA fitsB agrees)
+
 private def reference (table : AffineSeamTable size) : Fin size → Bool :=
   fun port => (table.row port).eval (fun _ => false)
 
@@ -60,6 +69,40 @@ theorem determines_fiber (table : AffineSeamTable size) (observations : List (Af
     have sameTarget := Bool.xor_left_inj.mp beforeCancel
     have law : ∀ a b : Bool, Bool.xor a b = false → a = b := by decide
     exact law _ _ sameTarget
+
+/-- Exchange for affine readouts. If adding one readout determines a new
+    readout, adding the new readout also determines the one exchanged. -/
+theorem determines_exchange (table : AffineSeamTable size) (base : List (AffinePort size))
+    (added target : AffinePort size) (novel : ¬ table.Determines base target)
+    (now : table.Determines (added :: base) target) : table.Determines (target :: base) added := by
+  classical
+  have varying : ∃ values, table.realizable values ∧
+      (∀ row ∈ base, row.eval values = row.eval table.reference) ∧
+      target.eval values ≠ target.eval table.reference := by
+    apply Classical.byContradiction
+    intro noWitness
+    apply novel
+    apply (determines_fiber table base target table.reference_realizable).mpr
+    intro values allowed agrees
+    exact Classical.byContradiction (fun differs => noWitness ⟨values,allowed,agrees,differs⟩)
+  obtain ⟨witness,valid,sameBase,differentTarget⟩ := varying
+  have differentAdded : added.eval witness ≠ added.eval table.reference := by
+    intro equal
+    apply differentTarget
+    exact now witness table.reference valid table.reference_realizable (fun row member =>
+      (List.mem_cons.mp member).elim (fun e => e ▸ equal) (sameBase row))
+  apply (determines_fiber table (target :: base) added table.reference_realizable).mpr
+  intro values allowed agrees
+  apply Classical.byContradiction
+  intro different
+  have sameAdded : added.eval values = added.eval witness := by
+    have two : ∀ a b c : Bool, a ≠ c → b ≠ c → a = b := by decide
+    exact two _ _ _ different differentAdded
+  have sameTarget := now values witness allowed valid (fun row member => by
+    rcases List.mem_cons.mp member with rfl | inside
+    · exact sameAdded
+    · exact (agrees row (List.mem_cons_of_mem _ inside)).trans (sameBase row inside).symm)
+  exact differentTarget (sameTarget.symm.trans (agrees target List.mem_cons_self))
 
 private theorem constant_iff (row : AffinePort size) :
     row.pivot = none ↔ ∀ env, row.eval env = row.offset := by
@@ -153,7 +196,7 @@ def IndependentlyAssignable (table : AffineSeamTable size) (selected : List (Aff
     ∃ values, table.realizable values ∧
       ∀ row member, row.eval values = wanted ⟨row,member⟩
 
-private theorem independentlyAssignable_add (table : AffineSeamTable size)
+theorem independentlyAssignable_add (table : AffineSeamTable size)
     (selected : List (AffinePort size)) (target : AffinePort size)
     (free : ¬ table.Determines selected target) (previous : table.IndependentlyAssignable selected) :
     table.IndependentlyAssignable (target :: selected) := by
@@ -182,6 +225,96 @@ private theorem independentlyAssignable_add (table : AffineSeamTable size)
   rcases List.mem_cons.mp member with rfl | inside
   · exact new
   · exact (same row inside).trans (old row inside)
+
+theorem independentlyAssignable_nil (table : AffineSeamTable size) : table.IndependentlyAssignable [] := by
+  intro _
+  exact ⟨table.reference, table.reference_realizable, fun _ member => nomatch member⟩
+
+theorem not_determines_of_independent (table : AffineSeamTable size) {rows base : List (AffinePort size)}
+    {target : AffinePort size} (free : table.IndependentlyAssignable rows) (targetIn : target ∈ rows)
+    (inside : ∀ row ∈ base, row ∈ rows) (distinct : target ∉ base) : ¬ table.Determines base target := by
+  classical
+  obtain ⟨zero,fitsZero,zeroReads⟩ := free (fun _ => false)
+  obtain ⟨pulse,fitsPulse,pulseReads⟩ := free (fun row => decide (row.val = target))
+  intro determines
+  have agrees (row : AffinePort size) (known : row ∈ base) : row.eval zero = row.eval pulse := by
+    have other : row ≠ target := fun eq => distinct (eq ▸ known)
+    rw [zeroReads row (inside row known),pulseReads row (inside row known)]
+    simp [other]
+  have same := determines zero pulse fitsZero fitsPulse agrees
+  rw [zeroReads target targetIn,pulseReads target targetIn] at same
+  simp at same
+
+private theorem replace_generator (table : AffineSeamTable size) (base generators : List (AffinePort size))
+    (target : AffinePort size) (novel : ¬ table.Determines base target)
+    (spans : table.Determines (base ++ generators) target) :
+    ∃ rest, rest.length + 1 = generators.length ∧
+      ∀ row ∈ base ++ generators, table.Determines ((target :: base) ++ rest) row := by
+  induction generators generalizing base with
+  | nil => exact False.elim (novel (by simpa using spans))
+  | cons head tail ih =>
+    by_cases found : table.Determines (head :: base) target
+    · have displaced := table.determines_exchange base head target novel found
+      refine ⟨tail,rfl,?_⟩
+      intro row member
+      rcases List.mem_append.mp member with inside | latter
+      · exact determines_of_mem (List.mem_cons_of_mem _ (List.mem_append_left _ inside))
+      · rcases List.mem_cons.mp latter with rfl | later
+        · exact displaced.trans (fun x listed => determines_of_mem (List.mem_append_left _ listed))
+        · exact determines_of_mem (List.mem_append_right _ later)
+    · have place (row : AffinePort size) (member : row ∈ base ++ head :: tail) :
+          row ∈ (head :: base) ++ tail := by
+        simp only [List.mem_append,List.mem_cons] at member ⊢
+        rcases member with before | here | after
+        · exact Or.inl (Or.inr before)
+        · exact Or.inl (Or.inl here)
+        · exact Or.inr after
+      have moved : table.Determines ((head :: base) ++ tail) target :=
+        spans.trans (fun row listed => determines_of_mem (place row listed))
+      obtain ⟨rest,len,reads⟩ := ih (head :: base) found moved
+      refine ⟨head :: rest,by simpa only [List.length_cons] using congrArg (· + 1) len,?_⟩
+      intro row member
+      apply (reads row (place row member)).trans
+      intro x listed
+      apply determines_of_mem
+      simp only [List.mem_append,List.mem_cons] at listed ⊢
+      rcases listed with (same | headIn | before) | after
+      · exact Or.inl (Or.inl same)
+      · exact Or.inr (Or.inl headIn)
+      · exact Or.inl (Or.inr before)
+      · exact Or.inr (Or.inr after)
+
+/-- An independent set cannot be determined by a shorter list. This
+    exchange proof never enumerates assignments to the ambient variables. -/
+theorem independent_length_le_generators (table : AffineSeamTable size)
+    (independent generators : List (AffinePort size)) (distinct : independent.Nodup)
+    (free : table.IndependentlyAssignable independent)
+    (spans : ∀ row ∈ independent, table.Determines generators row) :
+    independent.length ≤ generators.length := by
+  have aux (base targets available : List (AffinePort size)) (distinct : targets.Nodup)
+      (chosen : ∀ row ∈ base, row ∈ independent) (wanted : ∀ row ∈ targets, row ∈ independent)
+      (separate : ∀ row ∈ targets, row ∉ base)
+      (spans : ∀ row ∈ targets, table.Determines (base ++ available) row) :
+      targets.length ≤ available.length := by
+    induction targets generalizing base available with
+    | nil => simp
+    | cons row tail ih =>
+      have novel := table.not_determines_of_independent free
+        (wanted row List.mem_cons_self) chosen (separate row List.mem_cons_self)
+      obtain ⟨rest,len,reads⟩ := table.replace_generator base available row novel
+        (spans row List.mem_cons_self)
+      have remains : tail.length ≤ rest.length := ih (row :: base) rest
+        (List.nodup_cons.mp distinct).2
+        (fun x member => (List.mem_cons.mp member).elim (fun e => e ▸ wanted row List.mem_cons_self) (chosen x))
+        (fun x member => wanted x (List.mem_cons_of_mem _ member))
+        (fun x member inside => (List.mem_cons.mp inside).elim
+          (fun e => (List.nodup_cons.mp distinct).1 (e ▸ member))
+          (separate x (List.mem_cons_of_mem _ member)))
+        (fun x member => (spans x (List.mem_cons_of_mem _ member)).trans reads)
+      simp only [List.length_cons]
+      omega
+  exact aux [] independent generators distinct (fun _ member => nomatch member)
+    (fun _ member => member) (fun _ _ member => nomatch member) spans
 
 private def extendProjectionBasis (table : AffineSeamTable size) (selected : List (AffinePort size)) :
     List (AffinePort size) → List (AffinePort size)
@@ -298,6 +431,14 @@ theorem projectionBasis_length (table : AffineSeamTable size) (observations : Li
     (table.projectionBasis observations).length ≤ observations.length := by
   simpa only [projectionBasis,List.length_nil,Nat.zero_add] using
     extendProjectionBasis_length table [] observations
+
+theorem projectionBasis_minimal (table : AffineSeamTable size)
+    (observations generators : List (AffinePort size))
+    (spans : ∀ row ∈ observations, table.Determines generators row) :
+    (table.projectionBasis observations).length ≤ generators.length := by
+  obtain ⟨free,_,included⟩ := table.projectionBasis_exact observations
+  exact table.independent_length_le_generators _ _ (table.projectionBasis_nodup observations) free
+    (fun row member => spans row (included row member))
 
 /-- Independent coordinates survive projection-basis selection exactly
     once each. This identifies the split variables in the free-boundary case. -/

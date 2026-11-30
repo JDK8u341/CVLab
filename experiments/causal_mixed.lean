@@ -59,3 +59,34 @@ def selectorStar (count : Nat) : BooleanCircuit (count+1) :=
 #eval [2,4,8,16].map fun count =>
   let star := selectorStar count
   [count,star.projectedSolveStats.2,(star.orient (fun _ => true)).projectedSolveStats.2]
+
+/-- The operand graph consists of disjoint edges. The second ends are
+    different names, each equal to the XOR of two independent inputs. -/
+def affineMatching (count : Nat) : BooleanCircuit (2*count+2) :=
+  let sharedA : Fin (2*count+2) := ⟨2*count,by omega⟩
+  let sharedB : Fin (2*count+2) := ⟨2*count+1,by omega⟩
+  let free (index : Fin count) : Fin (2*count+2) := ⟨index.val,by have := index.isLt; omega⟩
+  let alias (index : Fin count) : Fin (2*count+2) := ⟨count+index.val,by have := index.isLt; omega⟩
+  let copies := (List.finRange count).map fun index =>
+    CircuitGate.mk .xor sharedA sharedB (alias index)
+  let products := (List.finRange count).map fun index =>
+    CircuitGate.mk .and (free index) (alias index) (free index)
+  ⟨copies ++ products,[]⟩
+
+-- Each row is [AND gates, original rank, optimized rank, cover visits, attempts].
+#eval [2,4,8,16].map fun count =>
+  let circuit := affineMatching count
+  let result := circuit.optimalSolveStats
+  [count,circuit.projectedSolveStats.2,result.rank,result.coverVisits,result.search.attempts]
+
+/-- Three right operands are a, b and a XOR b. They are pairwise distinct
+    linear directions. Two readouts suffice, and one does not. -/
+def threeDirections : BooleanCircuit 6 :=
+  ⟨[⟨.xor,0,1,2⟩,⟨.and,3,0,3⟩,⟨.and,4,1,4⟩,⟨.and,5,2,5⟩],[]⟩
+
+example : (threeDirections.budgetedSolve 1).isSome = false := by decide +kernel
+example : threeDirections.optimalSolveStats.rank = 2 := by decide +kernel
+example : threeDirections.optimalSolveStats.search.found = true := by decide +kernel
+example : (affineMatching 3).optimalSolveStats.rank = 1 := by decide +kernel
+example : ((delayedContradiction 3).budgetedSolve 0).map (fun answer => answer.1.found) = some false := by
+  decide +kernel

@@ -1,4 +1,4 @@
-import CVLab.AffineDependency
+import CVLab.AffineSelectorCover
 import CVLab.CausalCircuitEmbedding
 
 namespace CVLab
@@ -462,7 +462,8 @@ theorem searchProjected_attempts_bound (table : AffineSeamTable names) (gates : 
     · simpa [starts] using boundBoth
     · simpa [starts] using boundLow
 
-private def affineSystem (circuit : BooleanCircuit names) : List (AffinePort names) :=
+/-- The equations imposed by pinned names and XOR gates. -/
+def affineSystem (circuit : BooleanCircuit names) : List (AffinePort names) :=
   circuit.pinEquations ++ (circuit.gates.filter isAffineGate).map parityEquation
 
 private def residualGates (circuit : BooleanCircuit names) : List (CircuitGate names) :=
@@ -515,7 +516,8 @@ private theorem systems_iff (circuit : BooleanCircuit names) (bits : Fin names �
     · intro gate member
       exact each gate (List.mem_filter.mp member).1
 
-private def selectorRows (circuit : BooleanCircuit names) : List (AffinePort names) :=
+/-- Coordinate readouts at the currently chosen AND inputs. -/
+def selectorRows (circuit : BooleanCircuit names) : List (AffinePort names) :=
   circuit.residualGates.map fun gate => AffinePort.coordinate gate.left
 
 /-- First solve the affine subsystem, then choose independent left inputs
@@ -582,6 +584,25 @@ private def orientedGate (reverse : CircuitGate names → Bool) (gate : CircuitG
 def orient (circuit : BooleanCircuit names) (reverse : CircuitGate names → Bool) : BooleanCircuit names :=
   {circuit with gates := circuit.gates.map (orientedGate reverse)}
 
+private theorem holds_oriented_iff (gates : List (CircuitGate names)) (reverse : CircuitGate names → Bool)
+    (bits : Fin names → Bool) : holdsGates (gates.map (orientedGate reverse)) bits ↔ holdsGates gates bits := by
+  have gate_eq (gate : CircuitGate names) :
+      bits (orientedGate reverse gate).output =
+        (orientedGate reverse gate).operation.eval (bits (orientedGate reverse gate).left)
+          (bits (orientedGate reverse gate).right) ↔
+      bits gate.output = gate.operation.eval (bits gate.left) (bits gate.right) := by
+    cases selected : reverse gate
+    · simp [orientedGate,selected]
+    · cases kind : gate.operation
+      · simp [orientedGate,selected,flipInputs,kind,BinaryGate.eval,Bool.and_comm]
+      · simp [orientedGate,selected,flipInputs,kind,BinaryGate.eval,Bool.xor_comm]
+  constructor
+  · intro scheduled gate known
+    exact (gate_eq gate).mp (scheduled _ (List.mem_map.mpr ⟨gate,known,rfl⟩))
+  · intro original gate known
+    obtain ⟨prior,member,rfl⟩ := List.mem_map.mp known
+    exact (gate_eq prior).mpr (original prior member)
+
 theorem orient_models_iff (circuit : BooleanCircuit names) (reverse : CircuitGate names → Bool)
     (bits : Fin names → Bool) :
     (circuit.orient reverse).models bits ↔ circuit.models bits := by
@@ -596,24 +617,8 @@ theorem orient_models_iff (circuit : BooleanCircuit names) (reverse : CircuitGat
       exact models.1 ⟨index,bound⟩
     · rintro ⟨gates,pins⟩
       exact ⟨fun index => gates _ (List.getElem_mem index.isLt),pins⟩
-  have gate_eq (gate : CircuitGate names) :
-      bits (orientedGate reverse gate).output =
-        (orientedGate reverse gate).operation.eval (bits (orientedGate reverse gate).left)
-          (bits (orientedGate reverse gate).right) ↔
-      bits gate.output = gate.operation.eval (bits gate.left) (bits gate.right) := by
-    cases selected : reverse gate
-    · simp [orientedGate,selected]
-    · cases kind : gate.operation
-      · simp [orientedGate,selected,flipInputs,kind,BinaryGate.eval,Bool.and_comm]
-      · simp [orientedGate,selected,flipInputs,kind,BinaryGate.eval,Bool.xor_comm]
   rw [asList,asList]
-  apply and_congr_left'
-  constructor
-  · intro scheduled gate known
-    exact (gate_eq gate).mp (scheduled _ (List.mem_map.mpr ⟨gate,known,rfl⟩))
-  · intro original gate known
-    obtain ⟨prior,member,rfl⟩ := List.mem_map.mp known
-    exact (gate_eq prior).mpr (original prior member)
+  exact and_congr_left' (holds_oriented_iff circuit.gates reverse bits)
 
 theorem projected_orient_found (circuit : BooleanCircuit names) (reverse : CircuitGate names → Bool) :
     ((circuit.orient reverse).projectedSolveStats.1).found = circuit.projectedSolveStats.1.found := by
@@ -647,6 +652,200 @@ theorem orientSelectors_iff (circuit : BooleanCircuit names) (allowed : Fin name
       have other := (covers gate belongs andGate).resolve_left (by simp [read])
       simpa [orientedGate,reverse,read,flipInputs] using other
     | true => simp [orientedGate,reverse,read]
+
+def selectorPairs (circuit : BooleanCircuit names) : List (SelectorPair names) :=
+  circuit.residualGates.map fun gate =>
+    (AffinePort.coordinate gate.left,AffinePort.coordinate gate.right)
+
+private theorem residual_iff (circuit : BooleanCircuit names) (gate : CircuitGate names) :
+    gate ∈ circuit.residualGates ↔ gate ∈ circuit.gates ∧ gate.operation = .and := by
+  cases kind : gate.operation <;> simp [residualGates,isAffineGate,kind]
+
+private theorem coversPairs_iff (circuit : BooleanCircuit names) (table : AffineSeamTable names)
+    (basis : List (AffinePort names)) :
+    table.CoversSelectors basis circuit.selectorPairs ↔
+      ∀ gate ∈ circuit.gates, gate.operation = .and →
+        table.Determines basis (AffinePort.coordinate gate.left) ∨
+          table.Determines basis (AffinePort.coordinate gate.right) := by
+  constructor
+  · intro covered gate listed kind
+    exact covered _ (List.mem_map.mpr ⟨gate,(circuit.residual_iff gate).mpr ⟨listed,kind⟩,rfl⟩)
+  · intro covered edge listed
+    obtain ⟨gate,actual,rfl⟩ := List.mem_map.mp listed
+    obtain ⟨listed,kind⟩ := (circuit.residual_iff gate).mp actual
+    exact covered gate listed kind
+
+private theorem knowsRows_iff (circuit : BooleanCircuit names) (table : AffineSeamTable names)
+    (basis : List (AffinePort names)) :
+    (∀ row ∈ circuit.selectorRows, table.Determines basis row) ↔
+      ∀ gate ∈ circuit.gates, gate.operation = .and → table.Determines basis (AffinePort.coordinate gate.left) := by
+  constructor
+  · intro reads gate listed kind
+    exact reads _ (List.mem_map.mpr ⟨gate,(circuit.residual_iff gate).mpr ⟨listed,kind⟩,rfl⟩)
+  · intro reads row listed
+    obtain ⟨gate,actual,rfl⟩ := List.mem_map.mp listed
+    obtain ⟨listed,kind⟩ := (circuit.residual_iff gate).mp actual
+    exact reads gate listed kind
+
+private theorem covers_iff_orient (circuit : BooleanCircuit names) (table : AffineSeamTable names)
+    (basis : List (AffinePort names)) :
+    table.CoversSelectors basis circuit.selectorPairs ↔
+      ∃ reverse, ∀ row ∈ (circuit.orient reverse).selectorRows, table.Determines basis row := by
+  have equivalent := circuit.orientSelectors_iff (fun name => table.determines basis (AffinePort.coordinate name))
+  simpa only [AffineSeamTable.determines_iff,← knowsRows_iff,← coversPairs_iff] using equivalent.symm
+
+/-- A selector cover of the stated size exists exactly when some orientation
+    attains that projection rank on the given affine solution space. -/
+theorem selectorCover_rank_iff (circuit : BooleanCircuit names) (table : AffineSeamTable names) (budget : Nat) :
+    (table.searchSelectorCover circuit.selectorPairs budget []).basis.isSome = true ↔
+      ∃ reverse, (table.projectionBasis (circuit.orient reverse).selectorRows).length ≤ budget := by
+  rw [table.searchSelectorCover_iff]
+  constructor
+  · rintro ⟨basis,width,covered⟩
+    obtain ⟨reverse,reads⟩ := (circuit.covers_iff_orient table basis).mp covered
+    exact ⟨reverse,Nat.le_trans (table.projectionBasis_minimal _ _ reads) width⟩
+  · rintro ⟨reverse,width⟩
+    let rows := (circuit.orient reverse).selectorRows
+    exact ⟨table.projectionBasis rows,width,
+      (circuit.covers_iff_orient table _).mpr ⟨reverse,(table.projectionBasis_exact rows).2.1⟩⟩
+
+private def coverOrientation (table : AffineSeamTable names) (basis : List (AffinePort names))
+    (gate : CircuitGate names) : Bool :=
+  !(table.determines basis (AffinePort.coordinate gate.left))
+
+private theorem coverOrientedDetermines (circuit : BooleanCircuit names) (table : AffineSeamTable names)
+    (basis : List (AffinePort names)) (covered : table.CoversSelectors basis circuit.selectorPairs) :
+    selectorsDetermine table basis (circuit.residualGates.map (orientedGate (coverOrientation table basis))) := by
+  intro gate listed _
+  obtain ⟨prior,actual,rfl⟩ := List.mem_map.mp listed
+  obtain ⟨listed,kind⟩ := (circuit.residual_iff prior).mp actual
+  have allows := (circuit.coversPairs_iff table basis).mp covered prior listed kind
+  cases known : table.determines basis (AffinePort.coordinate prior.left)
+  · have right := allows.resolve_left (fun left =>
+      Bool.noConfusion (known.symm.trans ((table.determines_iff basis _).mpr left)))
+    simpa [orientedGate,coverOrientation,flipInputs,known] using right
+  · simpa [orientedGate,coverOrientation,known] using (table.determines_iff basis _).mp known
+
+private def searchWithCover (circuit : BooleanCircuit names) (table : AffineSeamTable names)
+    (basis : List (AffinePort names)) : SearchResult :=
+  searchProjected table (circuit.residualGates.map (orientedGate (coverOrientation table basis))) basis
+
+private theorem searchWithCover_exact (circuit : BooleanCircuit names) (table : AffineSeamTable names)
+    (compiled : AffineSeamTable.solve names circuit.affineSystem = some table) (basis : List (AffinePort names))
+    (covered : table.CoversSelectors basis circuit.selectorPairs) :
+    ((circuit.searchWithCover table basis).found = true ↔ ∃ bits, circuit.models bits) ∧
+      (circuit.searchWithCover table basis).attempts+2 ≤ (2*nonlinearCount circuit.gates+2)*2^basis.length := by
+  constructor
+  · have represents (bits : Fin names → Bool) : table.realizable bits ↔ equationsHold circuit.affineSystem bits := by
+      simpa [compiled,equationsHold] using AffineSeamTable.solve_iff names circuit.affineSystem bits
+    simp only [searchWithCover,searchProjected_iff,represents,holds_oriented_iff,systems_iff]
+  · have enough := circuit.coverOrientedDetermines table basis covered
+    simpa only [searchWithCover,List.length_map,residualLength] using searchProjected_attempts_bound table _ basis enough
+
+private theorem noModels_of_affineFailure (circuit : BooleanCircuit names)
+    (failed : AffineSeamTable.solve names circuit.affineSystem = none) :
+    ¬ ∃ bits, circuit.models bits := by
+  rintro ⟨bits,valid⟩
+  have allowed := ((systems_iff circuit bits).mpr valid).1
+  obtain ⟨_,computed,_⟩ := (AffineSeamTable.solve_iff names circuit.affineSystem bits).mpr allowed
+  rw [failed] at computed
+  contradiction
+
+/-- An insufficient rank budget yields none. A returned answer is a
+    satisfiability result, including false when the affine subsystem fails. -/
+@[nospecialize] def budgetedSolve (circuit : BooleanCircuit names) (budget : Nat) : Option (SearchResult × Nat) :=
+  match AffineSeamTable.solve names circuit.affineSystem with
+  | none => some (⟨false,0⟩,0)
+  | some table =>
+    ((table.searchSelectorCover circuit.selectorPairs budget []).basis).map fun basis =>
+      (circuit.searchWithCover table basis,basis.length)
+
+theorem budgetedSolve_available_iff (circuit : BooleanCircuit names) (budget : Nat)
+    {table : AffineSeamTable names}
+    (compiled : AffineSeamTable.solve names circuit.affineSystem = some table) :
+    (circuit.budgetedSolve budget).isSome = true ↔
+      ∃ reverse, (table.projectionBasis (circuit.orient reverse).selectorRows).length ≤ budget := by
+  rw [← circuit.selectorCover_rank_iff table budget,budgetedSolve,compiled]
+  change (Option.map _ (table.searchSelectorCover circuit.selectorPairs budget []).basis).isSome = true ↔ _
+  cases (table.searchSelectorCover circuit.selectorPairs budget []).basis <;> rfl
+
+theorem budgetedSolve_exact (circuit : BooleanCircuit names) (budget : Nat) {answer : SearchResult × Nat}
+    (run : circuit.budgetedSolve budget = some answer) :
+    (answer.1.found = true ↔ ∃ bits, circuit.models bits) ∧
+      answer.2 ≤ budget ∧ answer.1.attempts+2 ≤ (2*nonlinearCount circuit.gates+2)*2^answer.2 := by
+  unfold budgetedSolve at run
+  cases compiled : AffineSeamTable.solve names circuit.affineSystem with
+  | none =>
+    simp only [compiled,Option.some.injEq] at run
+    subst answer
+    simp [circuit.noModels_of_affineFailure compiled]
+  | some table =>
+    cases cover : (table.searchSelectorCover circuit.selectorPairs budget []).basis with
+    | none => simp [compiled,cover] at run
+    | some basis =>
+      simp only [compiled,cover] at run
+      cases run
+      obtain ⟨width,covered,_,_⟩ := table.searchSelectorCover_solution circuit.selectorPairs budget basis cover
+      have ⟨exactDecision,cost⟩ := circuit.searchWithCover_exact table compiled basis covered
+      exact ⟨exactDecision,width,cost⟩
+
+theorem budgetedPlanar_iff {rule : Rule} (encoding : LocalPolynomialRule rule)
+    (supported : rule = life ∨ rule = highLife) (circuit : BooleanCircuit names) (budget : Nat)
+    {answer : SearchResult × Nat} (run : circuit.budgetedSolve budget = some answer) :
+    answer.1.found = true ↔
+      ∃ trace, (SpacetimeSystem rule).ValidOn (fun gate => gate ∈ circuit.layoutChecks) trace ∧
+        circuit.layoutCondition.eval trace = true :=
+  (circuit.budgetedSolve_exact budget run).1.trans (layout_iff encoding supported circuit).symm
+
+structure OptimalSearchResult where
+  search : SearchResult
+  rank : Nat
+  coverVisits : Nat
+
+/-- Optimize the independent selectors after solving the affine subsystem.
+    The two counters distinguish selection from the satisfiability search. -/
+@[nospecialize] def optimalSolveStats (circuit : BooleanCircuit names) : OptimalSearchResult :=
+  match AffineSeamTable.solve names circuit.affineSystem with
+  | none => ⟨⟨false,0⟩,0,0⟩
+  | some table =>
+    let cover := table.minimumSelectorCover circuit.selectorPairs
+    let basis := cover.basis.getD []
+    ⟨circuit.searchWithCover table basis,basis.length,cover.visited⟩
+
+theorem optimalSolveStats_exact (circuit : BooleanCircuit names) :
+    let result := circuit.optimalSolveStats
+    (result.search.found = true ↔ ∃ bits, circuit.models bits) ∧
+      result.coverVisits+2 ≤ 2^(result.rank+2) ∧
+      result.search.attempts+2 ≤ (2*nonlinearCount circuit.gates+2)*2^result.rank := by
+  unfold optimalSolveStats
+  cases compiled : AffineSeamTable.solve names circuit.affineSystem with
+  | none => simp [circuit.noModels_of_affineFailure compiled]
+  | some table =>
+    obtain ⟨basis,valid,covered,_,visits⟩ := table.minimumSelectorCover_exact circuit.selectorPairs
+    obtain ⟨decides,cost⟩ := circuit.searchWithCover_exact table compiled basis covered
+    simpa [valid] using And.intro decides (And.intro visits cost)
+
+theorem optimalSolveStats_minimizes (circuit : BooleanCircuit names) {table : AffineSeamTable names}
+    (compiled : AffineSeamTable.solve names circuit.affineSystem = some table) :
+    let rank := circuit.optimalSolveStats.rank
+    (∃ reverse, (table.projectionBasis (circuit.orient reverse).selectorRows).length = rank) ∧
+    (∀ reverse, rank ≤ (table.projectionBasis (circuit.orient reverse).selectorRows).length) := by
+  obtain ⟨basis,valid,covered,minimal,_⟩ := table.minimumSelectorCover_exact circuit.selectorPairs
+  have lower (reverse : CircuitGate names → Bool) :
+      basis.length ≤ (table.projectionBasis (circuit.orient reverse).selectorRows).length := by
+    let rows := (circuit.orient reverse).selectorRows
+    exact minimal _ ((circuit.covers_iff_orient table _).mpr ⟨reverse,(table.projectionBasis_exact rows).2.1⟩)
+  obtain ⟨reverse,reads⟩ := (circuit.covers_iff_orient table basis).mp covered
+  have equal : (table.projectionBasis (circuit.orient reverse).selectorRows).length = basis.length :=
+    Nat.le_antisymm (table.projectionBasis_minimal _ _ reads) (lower reverse)
+  simpa [optimalSolveStats,compiled,valid] using And.intro (Exists.intro reverse equal) lower
+
+theorem optimalPlanar_iff {rule : Rule} (encoding : LocalPolynomialRule rule)
+    (supported : rule = life ∨ rule = highLife) (circuit : BooleanCircuit names) :
+    circuit.optimalSolveStats.search.found = true ↔
+      ∃ trace, (SpacetimeSystem rule).ValidOn (fun gate => gate ∈ circuit.layoutChecks) trace ∧
+        circuit.layoutCondition.eval trace = true :=
+  (circuit.optimalSolveStats_exact).1.trans (layout_iff encoding supported circuit).symm
 
 end BooleanCircuit
 
