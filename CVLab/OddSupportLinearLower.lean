@@ -61,10 +61,13 @@ theorem no_period_of_odd_support {n : Nat} (predicate : BitVec n → Bool)
   have evens := involution_even move again moved _ ((finRange_distinct _).filter _) closed
   exact Nat.noConfusion (odd.symm.trans evens)
 
-/-- Postprocessing any affine GF(2) sketch of an odd-support predicate
-    requires at least one summary bit per original input bit. -/
-theorem odd_support_affine_readout_lower {n m : Nat} (predicate : BitVec n → Bool)
-    (odd : (acceptingInputs predicate).length % 2 = 1) (encode : BitVec n → BitVec m)
+def NoXorPeriod {n : Nat} (predicate : BitVec n → Bool) : Prop :=
+  ∀ delta, (∀ x, predicate (x ^^^ delta) = predicate x) → delta = 0
+
+/-- A function with no nonzero XOR period cannot factor through a
+    noninjective affine map. -/
+theorem no_period_affine_readout_lower {n m : Nat} (predicate : BitVec n → Bool)
+    (rigid : NoXorPeriod predicate) (encode : BitVec n → BitVec m)
     (affine : ∀ x y, encode (x ^^^ y) = encode x ^^^ encode y ^^^ encode 0)
     (decode : BitVec m → Bool) (reads : ∀ x, decode (encode x) = predicate x) : n ≤ m := by
   have injective (x y : BitVec n) (same : encode x = encode y) : x = y := by
@@ -74,7 +77,7 @@ theorem odd_support_affine_readout_lower {n m : Nat} (predicate : BitVec n → B
       rw [affine x y,same,BitVec.xor_self,BitVec.zero_xor]
     have unchanged (input : BitVec n) : predicate (input ^^^ delta) = predicate input := by
       rw [← reads,affine input delta,hidden,BitVec.xor_assoc,BitVec.xor_self,BitVec.xor_zero,reads]
-    have gone := no_period_of_odd_support predicate odd delta unchanged
+    have gone := rigid delta unchanged
     exact (BitVec.xor_right_inj x).mp (BitVec.xor_self.trans gone.symm)
   let embed (i : Fin (2^n)) : Fin (2^m) := (encode (BitVec.ofFin i)).toFin
   have unique : ((List.finRange (2^n)).map embed).Nodup := by
@@ -84,5 +87,13 @@ theorem odd_support_affine_readout_lower {n m : Nat} (predicate : BitVec n → B
   have bound := nodup_length_of_subset _ (List.finRange (2^m)) unique (fun i _ => mem_finRange i)
   simp only [List.length_map,List.length_finRange] at bound
   exact (Nat.pow_le_pow_iff_right (by decide : 1 < 2)).mp bound
+
+/-- Postprocessing any affine GF(2) sketch of an odd-support predicate
+    requires at least one summary bit per original input bit. -/
+theorem odd_support_affine_readout_lower {n m : Nat} (predicate : BitVec n → Bool)
+    (odd : (acceptingInputs predicate).length % 2 = 1) (encode : BitVec n → BitVec m)
+    (affine : ∀ x y, encode (x ^^^ y) = encode x ^^^ encode y ^^^ encode 0)
+    (decode : BitVec m → Bool) (reads : ∀ x, decode (encode x) = predicate x) : n ≤ m :=
+  no_period_affine_readout_lower predicate (no_period_of_odd_support predicate odd) encode affine decode reads
 
 end CVLab

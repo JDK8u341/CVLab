@@ -39,6 +39,13 @@ import CVLab.StencilLayoutExamples
 import CVLab.StencilLayoutComposition
 import CVLab.HorizontalStencilArity
 import CVLab.StencilPreimageClauses
+import CVLab.Certificates.StencilGeneration2
+import CVLab.Certificates.StencilGeneration3
+import CVLab.Certificates.StencilGeneration4
+import CVLab.Certificates.StencilGeneration5
+import CVLab.Certificates.StencilGeneration6
+import CVLab.StencilAffineLayout
+import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat
 import CVLab.RelayDiagonalSpacing
 import CVLab.RelayReturnStop

@@ -30,7 +30,7 @@ private theorem nonempty_width {box : PlanarRaster} {p : Point} (inside : box.co
   change inRect box.origin box.width box.height p at inside
   omega
 
-private theorem index_injective {box : PlanarRaster} {p q : Point} (hp : box.contains p) (hq : box.contains q)
+theorem index_injective {box : PlanarRaster} {p q : Point} (hp : box.contains p) (hq : box.contains q)
     (same : box.index p = box.index q) : p = q := by
   have positive := nonempty_width hp
   change inRect box.origin box.width box.height p at hp
@@ -43,7 +43,7 @@ private theorem index_injective {box : PlanarRaster} {p q : Point} (hp : box.con
   simp [index,Nat.add_mul_div_left _ _ positive,Nat.div_eq_of_lt xp,Nat.div_eq_of_lt xq] at y
   exact Prod.ext (by omega) (by omega)
 
-private theorem index_lt {box : PlanarRaster} {p : Point} (inside : box.contains p) : box.index p < box.capacity := by
+theorem index_lt {box : PlanarRaster} {p : Point} (inside : box.contains p) : box.index p < box.capacity := by
   change inRect box.origin box.width box.height p at inside
   let x := (p.1-box.origin.1).toNat
   let y := (p.2-box.origin.2).toNat
@@ -171,7 +171,7 @@ def stepWord (box : PlanarRaster) (sixBirth : Bool) (word : BitVec box.capacity)
 
 def rasterRule (sixBirth : Bool) : Rule := if sixBirth then highLife else life
 
-private theorem stepWord_inside (box : PlanarRaster) (sixBirth : Bool) (word : BitVec box.capacity)
+theorem stepWord_inside (box : PlanarRaster) (sixBirth : Bool) (word : BitVec box.capacity)
     (site : Point) (center : box.contains site) (neighbors : ∀ d ∈ moore, box.contains (add site d)) :
     box.read (box.stepWord sixBirth word) site = step (rasterRule sixBirth) (box.read word) site := by
   let point := box.index site
