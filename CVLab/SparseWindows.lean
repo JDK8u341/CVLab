@@ -73,24 +73,41 @@ variable (letters : Whole → List Symbol)
       if joint.emit next.joint then retainSparseWindow catalogue locate next
       else !(joint.emit next.suffix && projected.emit next.projected)
 
-@[nospecialize] def checkSparseWindowRoots (catalogue : Array (SparseWindowNode Whole Projected))
+@[nospecialize] def checkSparseWindowRootsOn (catalogue : Array (SparseWindowNode Whole Projected))
     (locate : SparseWindowNode Whole Projected → Option Nat) (bound : Nat)
-    (wholeStart : Whole) (projectionStart : Projected) : Bool :=
+    (wholeStart : Whole) (projectionStart : Projected) (firstLetters : List Symbol) : Bool :=
   let rec extend (fuel : Nat) (node : SparseWindowNode Whole Projected) : Bool :=
     match fuel with
     | 0 => retainSparseWindow catalogue locate node
     | steps + 1 => (letters node.joint).all fun symbol =>
       let next := sparseWindowStep joint projected view node symbol
       !joint.emit next.joint || extend steps next
-  (letters wholeStart).all fun first =>
+  firstLetters.all fun first =>
     let firstNode := sparseWindowAt joint projected view wholeStart projectionStart [first]
     !joint.emit firstNode.joint || extend (bound - 1) firstNode
+
+def checkSparseWindowRoots (catalogue : Array (SparseWindowNode Whole Projected))
+    (locate : SparseWindowNode Whole Projected → Option Nat) (bound : Nat)
+    (wholeStart : Whole) (projectionStart : Projected) : Bool :=
+  checkSparseWindowRootsOn joint projected view letters catalogue locate bound wholeStart projectionStart (letters wholeStart)
+
+theorem checkSparseWindowRoots_cover (catalogue : Array (SparseWindowNode Whole Projected))
+    (locate : SparseWindowNode Whole Projected → Option Nat) (bound : Nat) (wholeStart : Whole) (projectionStart : Projected)
+    (blocks : List (List Symbol))
+    (cover : ∀ first ∈ letters wholeStart, ∃ block ∈ blocks, first ∈ block)
+    (checked : ∀ block ∈ blocks,
+      checkSparseWindowRootsOn joint projected view letters catalogue locate bound wholeStart projectionStart block = true) :
+    checkSparseWindowRoots joint projected view letters catalogue locate bound wholeStart projectionStart = true := by
+  apply List.all_eq_true.mpr
+  intro first member
+  obtain ⟨block, listed, found⟩ := cover first member
+  exact List.all_eq_true.mp (checked block listed) first found
 
 private theorem extends_kept (covers : ∀ state symbol, joint.emit (joint.advance symbol state) = true → symbol ∈ letters state)
     (catalogue : Array (SparseWindowNode Whole Projected)) (locate : SparseWindowNode Whole Projected → Option Nat)
     (wholeStart : Whole) (projectionStart : Projected) (word more : List Symbol) (nonempty : word ≠ [])
     (every : ∀ part : List Symbol, part <+: more → joint.emit (joint.run wholeStart (word ++ part)) = true)
-    (checked : checkSparseWindowRoots.extend joint projected view letters catalogue locate more.length
+    (checked : checkSparseWindowRootsOn.extend joint projected view letters catalogue locate more.length
       (sparseWindowAt joint projected view wholeStart projectionStart word) = true) :
     retainSparseWindow catalogue locate (sparseWindowAt joint projected view wholeStart projectionStart (word ++ more)) = true := by
   induction more generalizing word with
@@ -105,7 +122,7 @@ private theorem extends_kept (covers : ∀ state symbol, joint.emit (joint.advan
       exact every [first] ⟨rest, rfl⟩
     have allowed : first ∈ letters node.joint := covers _ _ safe
     have row := List.all_eq_true.mp checked first allowed
-    have remaining : checkSparseWindowRoots.extend joint projected view letters catalogue locate rest.length next = true := by
+    have remaining : checkSparseWindowRootsOn.extend joint projected view letters catalogue locate rest.length next = true := by
       simpa [next, node, safe] using row
     have newPrefixes (part : List Symbol) (isPrefix : part <+: rest) :
         joint.emit (joint.run wholeStart ((word ++ [first]) ++ part)) = true := by
@@ -129,9 +146,9 @@ private theorem sparse_checked_root (covers : ∀ state symbol, joint.emit (join
     have live : joint.emit node.joint = true := legal [first] ⟨rest, rfl⟩
     have root := List.all_eq_true.mp checked first (covers _ _ live)
     have fuel : bound - 1 = rest.length := by simp only [List.length_cons] at size; omega
-    have extension : checkSparseWindowRoots.extend joint projected view letters catalogue locate rest.length node = true := by
+    have extension : checkSparseWindowRootsOn.extend joint projected view letters catalogue locate rest.length node = true := by
       change (!joint.emit node.joint ||
-        checkSparseWindowRoots.extend joint projected view letters catalogue locate (bound - 1) node) = true at root
+        checkSparseWindowRootsOn.extend joint projected view letters catalogue locate (bound - 1) node) = true at root
       simpa [fuel, live] using root
     exact extends_kept joint projected view letters covers catalogue locate wholeStart projectionStart [first] rest (by simp)
       (fun p inside => legal ([first] ++ p) (by obtain ⟨tail, rfl⟩ := inside; exact ⟨tail, rfl⟩)) extension

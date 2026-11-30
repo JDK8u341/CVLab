@@ -18,7 +18,7 @@ def ReachCertificateContains (state : State) : Bool :=
   | none => false
   | some row => decide (row.state = state)
 
-private theorem checkedReachContains (state : State)
+theorem checkedReachContains (state : State)
     (found : ReachCertificateContains table locate state = true) : state ∈ table.toList.map ReachCertificateRow.state := by
   unfold ReachCertificateContains at found
   cases location : locate state with
@@ -31,6 +31,29 @@ private theorem checkedReachContains (state : State)
     | some row =>
       have reports : row.state = state := by simpa only [entry, decide_eq_true_eq] using found
       exact List.mem_map.mpr ⟨row, Array.mem_toList.mpr (Array.mem_of_getElem? entry), reports⟩
+
+@[nospecialize] def checkReachIndex : Bool :=
+  table.toList.all fun row => ReachCertificateContains table locate row.state
+
+theorem checkReachIndex_exact (checked : checkReachIndex table locate = true) (state : State) :
+    ReachCertificateContains table locate state = true ↔ state ∈ table.toList.map ReachCertificateRow.state := by
+  refine ⟨checkedReachContains table locate state, ?_⟩
+  rintro present
+  obtain ⟨row, member, rfl⟩ := List.mem_map.mp present
+  exact List.all_eq_true.mp checked row member
+
+/-- Restrict a geometric candidate list to states recognized by the certified index and the given observation. -/
+@[nospecialize] def reachIndexFibre {Symbol : Type} [DecidableEq Symbol]
+    (read : State → Symbol) (candidates : Symbol → List State) (symbol : Symbol) : List State :=
+  (candidates symbol).filter fun state => ReachCertificateContains table locate state && decide (read state = symbol)
+
+theorem reachIndexFibre_exact {Symbol : Type} [DecidableEq Symbol] (read : State → Symbol)
+    (candidates : Symbol → List State) (covers : ∀ state, state ∈ candidates (read state))
+    (checked : checkReachIndex table locate = true) (symbol : Symbol) (state : State) :
+    state ∈ reachIndexFibre table locate read candidates symbol ↔
+      state ∈ table.toList.map ReachCertificateRow.state ∧ read state = symbol := by
+  simp only [reachIndexFibre, List.mem_filter, Bool.and_eq_true, checkReachIndex_exact table locate checked, decide_eq_true_eq]
+  exact ⟨And.right, fun both => ⟨both.2 ▸ covers state, both⟩⟩
 
 private def checkReachRow (i : Nat) (row : ReachCertificateRow State (Fin inputs)) : Bool :=
   (match row.origin with

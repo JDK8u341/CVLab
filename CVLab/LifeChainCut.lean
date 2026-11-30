@@ -1,5 +1,6 @@
 import CVLab.AdjacentLifeForbidden
 import CVLab.FourSlotStencil
+import CVLab.ChainPadding
 
 namespace CVLab
 
@@ -36,20 +37,8 @@ private theorem next_second {α : Type} (extra : Nat) (fallback : α) (source : 
   have fits : 2 < extra + 3 := by omega
   simp [chainNext, chainSecond, chainThird, fits]
 
-def unpackChainDrive {n : Nat} (drive : Fin (2 ^ n)) (i : Fin n) : Fin 2 :=
-  if drive.val.testBit i.val then 1 else 0
-
-def packChainDrive {n : Nat} (drive : Fin n → Fin 2) : Fin (2 ^ n) :=
-  ⟨packBits (fun i => if fits : i < n then (drive ⟨i,fits⟩).val.testBit 0 else false) 0 n, packBits_bound _ n⟩
-
-theorem unpackChainDrive_pack {n : Nat} (drive : Fin n → Fin 2) : unpackChainDrive (packChainDrive drive) = drive := by
-  funext i
-  have sensible : ∀ x : Fin 2, (if x.val.testBit 0 then (1 : Fin 2) else 0) = x := by decide
-  simpa [unpackChainDrive, packChainDrive, testBit_packBits, i.isLt] using sensible (drive i)
-
-def packedLifeChain (extra : Nat) : BoundaryMachine (LifeChainState extra) (Fin (2 ^ (extra + 3))) (LifeChainSnapshot extra) where
-  emit := (placedFourSlotMachine (extra + 3) 3 life).emit
-  advance drive := (placedFourSlotMachine (extra + 3) 3 life).advance (unpackChainDrive drive)
+def packedLifeChain (extra : Nat) : BoundaryMachine (LifeChainState extra) (Fin (2 ^ (extra + 3))) (LifeChainSnapshot extra) :=
+  packedFourSlotChain life (extra + 3)
 
 def padAdjacentDrive (extra : Nat) (drive : Fin 4) : Fin (2 ^ (extra + 3)) :=
   packChainDrive (padAdjacentPair extra 0 (adjacentLeftDrive drive, adjacentRightDrive drive))
