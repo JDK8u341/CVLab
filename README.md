@@ -64,6 +64,10 @@ python experiments/quiet_shortest_height.py --lean "$quiet_certificate_dir/Quiet
 diff "$quiet_certificate_dir/QuietWidthFiveShortest.lean" CVLab/Certificates/QuietWidthFiveShortest.lean
 python experiments/quiet_pool_rank.py --lean "$quiet_certificate_dir/QuietWidthFivePoolRank.lean"
 diff "$quiet_certificate_dir/QuietWidthFivePoolRank.lean" CVLab/Certificates/QuietWidthFivePoolRank.lean
+python experiments/quiet_pool_supports.py --out "$quiet_certificate_dir/QuietWidthFiveSupports.lean" --checks-out "$quiet_certificate_dir/QuietWidthFiveSupportChecks.lean"
+diff "$quiet_certificate_dir/QuietWidthFiveSupports.lean" CVLab/Certificates/QuietWidthFiveSupports.lean
+diff "$quiet_certificate_dir/QuietWidthFiveSupportChecks.lean" CVLab/Certificates/QuietWidthFiveSupportChecks.lean
+python experiments/quiet_pool_supports.py --width 6 --width 7
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py

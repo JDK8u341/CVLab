@@ -84,6 +84,8 @@ import CVLab.QuietRawWordCount
 import CVLab.QuietVerticalSignatureQuotient
 import CVLab.QuietVerticalShortest
 import CVLab.QuietVerticalPoolRank
+import CVLab.QuietVerticalPoolSupport
+import CVLab.MaskSupportRank
 import CVLab.QuietVerticalEndpoints
 import CVLab.QuietVerticalFutureRank
 import CVLab.CutBooleanLifting

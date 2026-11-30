@@ -115,16 +115,16 @@ def lean_lookup_def(output, name, values):
     output.write(f"private def {name} ({index} : Nat) : Nat :=\n{lean_lookup(values)}\n\n")
 
 
-def checker(output, name, expression, size):
+def checker(output, name, expression, size, proof_chunk=PROOF_CHUNK):
     """Write a balanced proof tree so kernels can replay short closed checks."""
     output.write(f"private def {name}Check : Nat → Bool := {expression}\n\n")
 
     def verify(start, count):
         part = f"{name}_{start}_{count}"
-        if count <= PROOF_CHUNK:
+        if count <= proof_chunk:
             proof = "checkRange_of_bool (by decide +kernel)"
         else:
-            first = (count // (2 * PROOF_CHUNK) or 1) * PROOF_CHUNK
+            first = (count // (2 * proof_chunk) or 1) * proof_chunk
             left = verify(start, first)
             right = verify(start + first, count - first)
             proof = f"checkRange_join {left} {right}"
