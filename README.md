@@ -21,6 +21,7 @@ python experiments/compare_seam_interfaces.py
 python experiments/controlled_boundary.py
 python experiments/nested_feedback.py
 python experiments/controlled_lift.py
+python experiments/corner_feedback.py
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
@@ -28,6 +29,8 @@ python experiments/two_row_low_degree.py
 python experiments/two_row_cubic.py
 python experiments/two_row_lift.py --lean | diff - CVLab/Certificates/TwoRowLift.lean
 python experiments/controlled_lift.py --lean | diff - CVLab/Certificates/ControlledLift.lean
+python experiments/corner_feedback.py --lean open | diff - CVLab/Certificates/CornerOpen.lean
+python experiments/corner_feedback.py --lean closed | diff - CVLab/Certificates/CornerClosed.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean
