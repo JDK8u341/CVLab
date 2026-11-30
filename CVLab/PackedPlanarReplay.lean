@@ -393,6 +393,79 @@ theorem checksSlice_sound {box : PlanarRaster} {sixBirth : Bool} {time : Nat} {i
     rw [← box.encode_exact input fits,box.replay_exact sixBirth time _ _ run]
     exact beq_iff_eq.mp (List.all_eq_true.mp checked readout member)
 
+@[nospecialize] private def containedWords (box : PlanarRaster) (sixBirth : Bool)
+    (edge core forbidden : BitVec box.capacity) : Nat → BitVec box.capacity → Bool
+  | 0, word => (word &&& forbidden) == 0
+  | time+1, word => ((word &&& forbidden) == 0) && ((word &&& edge) == 0) &&
+      box.containedWords sixBirth edge core forbidden time (box.stepWord sixBirth word &&& core)
+
+private theorem live_in_mask {box : PlanarRaster} {word : BitVec box.capacity} {use : Point → Bool} {p : Point}
+    (clear : (word &&& box.mask (fun q => !use q)) = 0) (active : box.read word p = true) : use p = true := by
+  have ⟨inside,lives⟩ := Bool.and_eq_true_iff.mp active
+  have excluded := box.mask_read (fun q => !use q) p (of_decide_eq_true inside)
+  have bits := congrArg (fun (v : BitVec box.capacity) => v.getLsbD (box.index p)) clear
+  change (word &&& box.mask (fun q => !use q)).getLsbD (box.index p) = (0#box.capacity).getLsbD (box.index p) at bits
+  simp only [BitVec.getLsbD_and,BitVec.getLsbD_zero,lives,excluded,Bool.true_and] at bits
+  cases chosen : use p <;> simp [chosen] at bits ⊢
+
+private theorem containedWords_sound (box : PlanarRaster) (sixBirth : Bool) (use : Point → Bool)
+    (time : Nat) (word : BitVec box.capacity)
+    (verified : box.containedWords sixBirth box.edgeMask (box.interiorMask 1) (box.mask (fun p => !use p)) time word = true) :
+    ∀ tick ≤ time, ∀ p, evolve (rasterRule sixBirth) tick (box.read word) p = true → use p = true := by
+  induction time generalizing word with
+  | zero =>
+    intro tick bound p active
+    have zero : tick = 0 := by omega
+    subst tick
+    exact live_in_mask (beq_iff_eq.mp verified) active
+  | succ time ih =>
+    have ⟨⟨current,safe⟩,remainder⟩ := Bool.and_eq_true_iff.mp verified |>.imp Bool.and_eq_true_iff.mp id
+    intro tick bound p active
+    cases tick with
+    | zero =>
+      exact live_in_mask (beq_iff_eq.mp current) active
+    | succ tick =>
+      have finish := ih _ remainder tick (by omega) p
+      apply finish
+      rw [box.stepClip_exact _ _ (beq_iff_eq.mp safe)]
+      have count := congrFun (evolve_add (rasterRule sixBirth) 1 tick (box.read word)) p
+      rw [show 1+tick = tick+1 by omega] at count
+      exact count.symm.trans active
+
+/-- Check an invariant support mask throughout a finite prefix, using a
+    single replay. The interface may be any executable property of a site. -/
+@[nospecialize] def checksContained (box : PlanarRaster) (sixBirth : Bool) (time : Nat)
+    (input : List Point) (use : Point → Bool) : Bool :=
+  input.all (fun p => decide (box.contains p)) &&
+    box.containedWords sixBirth box.edgeMask (box.interiorMask 1) (box.mask (fun p => !use p)) time (box.encode input)
+
+theorem checksContained_sound {box : PlanarRaster} {sixBirth : Bool} {time : Nat} {input : List Point}
+    {use : Point → Bool} (passed : box.checksContained sixBirth time input use = true) :
+    ∀ tick ≤ time, ∀ p, evolve (rasterRule sixBirth) tick (finitePattern input) p = true → use p = true := by
+  have ⟨inputFits,run⟩ := Bool.and_eq_true_iff.mp passed
+  rw [← box.encode_exact input (fun p member => of_decide_eq_true (List.all_eq_true.mp inputFits p member))]
+  exact box.containedWords_sound sixBirth use time (box.encode input) run
+
+@[nospecialize] def checksContainedFrom (box : PlanarRaster) (sixBirth : Bool) (start time : Nat)
+    (input : List Point) (use : Point → Bool) : Bool :=
+  input.all (fun p => decide (box.contains p)) &&
+    ((box.replay sixBirth start (box.encode input)).any fun word =>
+      box.containedWords sixBirth box.edgeMask (box.interiorMask 1) (box.mask (fun p => !use p)) time word)
+
+theorem checksContainedFrom_sound {box : PlanarRaster} {sixBirth : Bool} {start time : Nat} {input : List Point}
+    {use : Point → Bool} (passed : box.checksContainedFrom sixBirth start time input use = true) :
+    ∀ tick ≤ time, ∀ p, evolve (rasterRule sixBirth) (start+tick) (finitePattern input) p = true → use p = true := by
+  have ⟨fits,seen⟩ := Bool.and_eq_true_iff.mp passed
+  cases run : box.replay sixBirth start (box.encode input) with
+  | none => simp [run,Option.any] at seen
+  | some boundary =>
+    have verified : box.containedWords sixBirth box.edgeMask (box.interiorMask 1) (box.mask (fun p => !use p))
+        time boundary = true := by simpa only [run,Option.any] using seen
+    rw [← box.encode_exact input (fun p member => of_decide_eq_true (List.all_eq_true.mp fits p member))]
+    intro tick bound p active
+    rw [evolve_add,box.replay_exact sixBirth start _ _ run] at active
+    exact box.containedWords_sound _ _ _ _ verified tick bound p active
+
 end PlanarRaster
 
 end CVLab

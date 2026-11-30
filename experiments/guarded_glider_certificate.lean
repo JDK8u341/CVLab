@@ -13,11 +13,11 @@ example (rule : Rule) (supported : rule = life ∨ rule = highLife) :
       (1000000000002,1000000000003) = false :=
   distantReceiver_and rule supported 1000000000000 true true false true (by decide)
 
-private def placed (slot : Fin 3) : ParallelSlot := ⟨205*(slot.val : Int),true,true,slot != 1⟩
+private def placed (slot : Fin 3) : ParallelSlot := ⟨(24*(slot.val : Int),0),true,true,slot != 1⟩
 
 private theorem spaced : PlacedApart placed := by
-  have all : ∀ a b : Fin 3, a ≠ b →
-      (placed a).anchor+204 < (placed b).anchor ∨ (placed b).anchor+204 < (placed a).anchor := by decide +kernel
+  have all : ∀ a b : Fin 3, a < b →
+      transverseCoord (placed a).anchor+24 ≤ transverseCoord (placed b).anchor := by decide +kernel
   exact all
 
 example (rule : Rule) (supported : rule = life ∨ rule = highLife) (cycle : Nat) (late : 2 ≤ cycle) :

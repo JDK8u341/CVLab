@@ -105,6 +105,8 @@ def verify(rule: Rule, seed: Pattern, wanted: bool, plan) -> None:
     settled, pieces = plan
     world = seed
     for time in range(161):
+        low = -15 if time < 4 else -17
+        assert all(low <= x - y <= low + 20 for x, y in world)
         if time >= 9 and time % PHASES == 1:
             cycle = (time - 9) // PHASES
             assert ((cycle + 1, cycle + 1) in world) == wanted
@@ -130,6 +132,10 @@ def main() -> None:
             plan = find_cut(seed, all(flags), rule)
             verify(rule, seed, all(flags), plan)
             results[(bool(high), index)] = plan
+        left = initial((False, True, False))
+        right = translate(initial((False, False, False)), (11, -12))
+        assert (6, -1) in step(left | right, rule=rule)
+        assert (6, -1) not in (step(left, rule=rule) | step(right, rule=rule))
         if not arguments.lean:
             times = [9 + PHASES * results[(bool(high), index)][0] for index in range(8)]
             print(f"{rule.__name__}: checked 161 steps per input, settled cuts {times}")
