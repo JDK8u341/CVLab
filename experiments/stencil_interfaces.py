@@ -102,6 +102,42 @@ def horizontal_cover(highlife: bool) -> None:
     assert most == (2 if highlife else 3)
 
 
+def count_square_preimages(rule: Rule, bottom: int, middle: int, top: int) -> int:
+    """Count 5-by-5 input blocks using only the last pair of input rows."""
+    rows = range(32)
+
+    def update_row(a: int, b: int, c: int) -> int:
+        result = 0
+        for x in range(1, 4):
+            live = bool(b & (1 << x))
+            neighbors = sum(((row >> (x - 1)) & 7).bit_count() for row in (a, b, c)) - live
+            result |= rule(live, neighbors) << (x - 1)
+        return result
+
+    counts = {(a, b): 1 for a, b in product(rows, repeat=2)}
+    for target in (bottom, middle, top):
+        following: dict[tuple[int, int], int] = defaultdict(int)
+        for (a, b), count in counts.items():
+            for c in rows:
+                if update_row(a, b, c) == target:
+                    following[b, c] += count
+        counts = following
+    return sum(counts.values())
+
+
+def verify_clause_layout(rule: Rule, encoded: dict[int, int]) -> None:
+    fixed = {(-2, -2), (-1, -2)}
+    pins = ((-1, -1), (0, 0), (0, -2))
+    clauses = [(0, 1, 2), (0, 2, 3), (1, 2, 3)]
+    for values in product((False, True), repeat=4):
+        seeds = [fixed | {site for site, name in zip(pins, names, strict=True) if values[name]}
+                 for names in clauses]
+        seed = {(x + 5 * i, y) for i, cells in enumerate(seeds) for x, y in cells}
+        successor = step(seed, rule=rule)
+        observed = [encoded[read(successor, (5 * i, 0))] == 1 for i in range(len(clauses))]
+        assert observed == [sum(values[name] for name in clause) == 1 for clause in clauses]
+
+
 def main() -> None:
     rng = Random(1729)
     for rule, counts, triple in (
@@ -120,6 +156,10 @@ def main() -> None:
         assert not realize(HORIZONTAL_FOUR, classes)
         assert deletions == ([True] * 4 if rule is local_rule else [False, True, False, True])
         encoded = {mask: label for label, masks in classes.items() for mask in masks}
+        assert classes[258] == [258]
+        preimages = count_square_preimages(rule, 2, 2, 0)
+        assert preimages == (280_539 if rule is local_rule else 190_943)
+        verify_clause_layout(rule, encoded)
         # The next stencil only reads cells in this radius-two square.
         largest = set(product(range(-2, 3), repeat=2)).difference(sites((1, 1)))
         witness = {(-2, -2), (0, -2), (-2, 0)}
@@ -152,6 +192,8 @@ def main() -> None:
         print(f"  feasible three-request projections of the horizontal four: {sum(deletions)}/4")
         print("  the one-layer maximal state fails the next layer, which has a three-cell witness")
         print("  all 25 time-zero cells are essential for the same future label")
+        print(f"  label 258 has {preimages:,} square preimages by two-row transfer")
+        print("  three translated clauses share four named Boolean values")
 
 
 if __name__ == "__main__":
