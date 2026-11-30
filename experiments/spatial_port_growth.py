@@ -4,7 +4,7 @@ import argparse
 from collections.abc import Callable, Iterable
 
 from corner_feedback import RULES
-from spatial_cut_conflicts import compare_all_cuts, context_masks, greedy_clique, transpose
+from spatial_cut_conflicts import binary_rank, compare_all_cuts, context_masks, greedy_clique, transpose
 from spatial_endpoint_duration import Transfers, members, port_tables
 
 
@@ -35,7 +35,7 @@ def support(left: int, right: int, tables: Transfers) -> tuple[int, int, int, in
     return len(starts), len(finishes), useful, sum(mask.bit_count() for mask in forwards.values())
 
 
-def conflicts(lefts: list[int], rights: list[int], useful: int) -> dict[int, int]:
+def compatibility(lefts: list[int], rights: list[int], useful: int) -> tuple[dict[int, int], list[int]]:
     """Index right contexts by port. A union gives all the matches of one left context."""
     ports = members(useful)
     incidence = {p: bytearray((len(rights) + 7) // 8) for p in ports}
@@ -43,15 +43,23 @@ def conflicts(lefts: list[int], rights: list[int], useful: int) -> dict[int, int
         for p in members(mask):
             incidence[p][index // 8] |= 1 << (index % 8)
     right_contexts = {p: int.from_bytes(bits, "little") for p, bits in incidence.items()}
+    rows = []
+    for mask in lefts:
+        compatible = 0
+        for p in members(mask):
+            compatible |= right_contexts[p]
+        rows.append(compatible)
+    return right_contexts, rows
+
+
+def conflict_edges(lefts: list[int], rights: list[int], rows: list[int],
+                   right_contexts: dict[int, int]) -> dict[int, int]:
+    ports = list(right_contexts)
     all_right = (1 << len(rights)) - 1
     incompatible = dict.fromkeys(ports, 0)
-    for mask in lefts:
-        visible = members(mask)
-        compatible = 0
-        for p in visible:
-            compatible |= right_contexts[p]
+    for mask, compatible in zip(lefts, rows, strict=True):
         rejected = all_right ^ compatible
-        for p in visible:
+        for p in members(mask):
             incompatible[p] |= rejected
     edges = dict.fromkeys(ports, 0)
     for p, rejected in incompatible.items():
@@ -60,6 +68,11 @@ def conflicts(lefts: list[int], rights: list[int], useful: int) -> dict[int, int
                 edges[p] |= 1 << q
                 edges[q] |= 1 << p
     return edges
+
+
+def conflicts(lefts: list[int], rights: list[int], useful: int) -> dict[int, int]:
+    right_contexts, rows = compatibility(lefts, rights, useful)
+    return conflict_edges(lefts, rights, rows, right_contexts)
 
 
 def greedy_coloring(edges: dict[int, int], remaining: int) -> list[int]:
@@ -81,7 +94,8 @@ def report_conflicts(left: int, right: int, tables: Transfers, useful: int) -> d
     # Trimming preserves the existence of a common port of any two contexts.
     lefts = sorted({mask & useful for mask in context_masks(left, transpose(tables))})
     rights = sorted({mask & useful for mask in context_masks(right, tables)})
-    edges = conflicts(lefts, rights, useful)
+    right_contexts, rows = compatibility(lefts, rights, useful)
+    edges = conflict_edges(lefts, rights, rows, right_contexts)
     clique = greedy_clique(edges, useful)
     palette = greedy_coloring(edges, useful)
     assert len(clique) <= len(palette)
@@ -89,6 +103,8 @@ def report_conflicts(left: int, right: int, tables: Transfers, useful: int) -> d
     print(f"  {len(lefts)} left and {len(rights)} right trimmed contexts, "
           f"{sum(mask.bit_count() for mask in edges.values()) // 2} conflicts. "
           f"Single-cut color count between {len(clique)} and {len(palette)}.", flush=True)
+    print(f"  GF(2) rank of compatibility {binary_rank(rows)}. "
+          f"Raw candidate-mask ranks are {binary_rank(lefts)} on the left and {binary_rank(rights)} on the right.", flush=True)
     visited, word = compare_all_cuts(left, right, tables, palette)
     if word is None:
         print(f"  The greedy {len(palette)}-color palette agrees at all cuts over {visited} paired states.", flush=True)

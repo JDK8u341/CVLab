@@ -58,6 +58,9 @@ import CVLab.TwoStepColorPaths
 import CVLab.ThreeStepReplay
 import CVLab.EndpointUnionReplay
 import CVLab.EndpointUnionPaths
+import CVLab.CutBooleanLifting
+import CVLab.Certificates.TwoStepCutRankLife
+import CVLab.Certificates.TwoStepCutRankHighLife
 import CVLab.SparseWindowExamples
 import CVLab.SeamCounts
 import CVLab.SeamObservation

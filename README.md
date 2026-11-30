@@ -63,6 +63,8 @@ python experiments/spatial_endpoint_two_step_certificate.py life --graph | diff 
 python experiments/spatial_endpoint_two_step_certificate.py highLife --graph | diff - CVLab/Certificates/TwoStepSpatialHighLifeGraph.lean
 python experiments/spatial_color_certificate.py life | diff - CVLab/Certificates/TwoStepColorsLife.lean
 python experiments/spatial_color_certificate.py highLife | diff - CVLab/Certificates/TwoStepColorsHighLife.lean
+python experiments/spatial_cut_rank_certificate.py life | diff - CVLab/Certificates/TwoStepCutRankLife.lean
+python experiments/spatial_cut_rank_certificate.py highLife | diff - CVLab/Certificates/TwoStepCutRankHighLife.lean
 python experiments/controlled_boundary.py --lean | diff - CVLab/Certificates/ControlledStripData.lean
 python experiments/generate_lean_examples.py | diff - CVLab/Examples.lean
 python experiments/generate_lean_rank.py dead | diff - CVLab/Certificates/DeadBoard.lean
@@ -73,6 +75,8 @@ lake build CVLab.Certificates.TwoStepSpatialHighLifeGraph
 lake build CVLab.Certificates.TwoStepSpatialLifeGraph
 lake build CVLab.Certificates.TwoStepColorsLife
 lake build CVLab.Certificates.TwoStepColorsHighLife
+lake build CVLab.Certificates.TwoStepCutRankLife
+lake build CVLab.Certificates.TwoStepCutRankHighLife
 lake build
 lake env lean CVLab/Audit.lean
 ```

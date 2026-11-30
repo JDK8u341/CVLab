@@ -1,5 +1,6 @@
 """Find two-step boundary histories that cannot share a local gluing code."""
 
+from collections.abc import Iterable
 from functools import cache
 from itertools import product
 
@@ -32,11 +33,9 @@ def transpose(tables: Transfers) -> Transfers:
     return reversed_rows
 
 
-def acceptance_rank(lefts: list[int], rights: list[int]) -> int:
-    """Rank over GF(2) of the matrix testing exact compatibility of two contexts."""
+def binary_rank(rows: Iterable[int]) -> int:
     pivots = {}
-    for right in rights:
-        row = sum(1 << index for index, left in enumerate(lefts) if left & right)
+    for row in rows:
         while row:
             leading = row.bit_length() - 1
             if leading not in pivots:
@@ -44,6 +43,11 @@ def acceptance_rank(lefts: list[int], rights: list[int]) -> int:
                 break
             row ^= pivots[leading]
     return len(pivots)
+
+
+def acceptance_rank(lefts: list[int], rights: list[int]) -> int:
+    """Rank over GF(2) of the matrix testing exact compatibility of two contexts."""
+    return binary_rank(sum(1 << index for index, left in enumerate(lefts) if left & right) for right in rights)
 
 
 def minimum_coloring(neighbors: dict[int, int], vertices: int) -> list[int]:
