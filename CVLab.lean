@@ -79,6 +79,7 @@ import CVLab.QuietVerticalObstructions
 import CVLab.QuietVerticalWidthFour
 import CVLab.QuietVerticalSignatures
 import CVLab.QuietVerticalFollowerClasses
+import CVLab.QuietVerticalInterfaceSize
 import CVLab.QuietVerticalEndpoints
 import CVLab.QuietVerticalFutureRank
 import CVLab.CutBooleanLifting
