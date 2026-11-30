@@ -13,6 +13,7 @@ import CVLab.PlanarGuardedSwap
 import CVLab.PlanarCutLowerBounds
 import CVLab.PlanarSwapCascade
 import CVLab.DiagonalGliderLanes
+import CVLab.DiagonalEaterGrid
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality

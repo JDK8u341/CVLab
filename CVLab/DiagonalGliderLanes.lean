@@ -4,16 +4,16 @@ import CVLab.BooleanPolynomial
 
 namespace CVLab
 
-private def transverse (p : Point) : Int := p.1-p.2
+def transverse (p : Point) : Int := p.1-p.2
 
-private def laneAt (p : Point) : Int := (transverse p + 2) / 7
+def laneAt (p : Point) : Int := (transverse p + 2) / 7
 
-private def FitsLanes (family : Int → Config) : Prop :=
+def FitsLanes (family : Int → Config) : Prop :=
   ∀ lane site, family lane site = true → 7*lane-2 ≤ transverse site ∧ transverse site ≤ 7*lane+1
 
-private def laneOverlay (family : Int → Config) : Config := fun p => family (laneAt p) p
+def laneOverlay (family : Int → Config) : Config := fun p => family (laneAt p) p
 
-private theorem lane_unique (family : Int → Config) (fits : FitsLanes family) (lane : Int) (site : Point)
+theorem lane_unique (family : Int → Config) (fits : FitsLanes family) (lane : Int) (site : Point)
     (alive : family lane site = true) : laneAt site = lane := by
   have range := fits lane site alive
   unfold laneAt
@@ -101,7 +101,7 @@ private theorem step_ownedStencil (rule : Rule) (supported : rule = life ∨ rul
 
 /-- A gap of four in transverse coordinate between two live bands can
     only let a Moore square see their opposite corners, which stay dead. -/
-private theorem step_laneOverlay (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem step_laneOverlay (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (family : Int → Config) (fits : FitsLanes family) (nextFits : FitsLanes (fun i => step rule (family i))) :
     step rule (laneOverlay family) = laneOverlay (fun i => step rule (family i)) := by
   classical
@@ -139,7 +139,7 @@ private theorem step_laneOverlay (rule : Rule) (supported : rule = life ∨ rule
     intro site near alive
     exact corners site near (reads _ site alive)
 
-private def pulsePhase : Fin 4 → List Point
+def pulsePhase : Fin 4 → List Point
   | 0 => glider0
   | 1 => glider1
   | 2 => glider2
@@ -152,7 +152,7 @@ private theorem pulsePhase_band (phase : Fin 4) (site : Point) (alive : finitePa
     decide +kernel
   exact of_decide_eq_true (List.all_eq_true.mp (check phase) site (List.contains_iff_mem.mp alive))
 
-private theorem synchronizedAtTime {State : Type} (rule : Rule) (decode : State → Fin 4 → Config)
+theorem synchronizedAtTime {State : Type} (rule : Rule) (decode : State → Fin 4 → Config)
     (move : State → Int → State)
     (cycles : ∀ count (state : State), evolve rule (4*count) (decode state 0) = decode (move state count) 0)
     (steps : ∀ state, step rule (decode state 0) = decode state 1 ∧
@@ -340,10 +340,10 @@ theorem diagonal_spacing_six_interacts (rule : Rule) (supported : rule = life �
       step rule right (2,-1) = false := by
   rcases supported with rfl | rfl <;> decide +kernel
 
-private def phaseStart (phase : Fin 4) : Int := if phase.val < 2 then 1 else 2
-private def longitudinal (p : Point) : Int := p.1+p.2
+def phaseStart (phase : Fin 4) : Int := if phase.val < 2 then 1 else 2
+def longitudinal (p : Point) : Int := p.1+p.2
 
-private theorem pulsePhase_long (phase : Fin 4) (site : Point)
+theorem pulsePhase_long (phase : Fin 4) (site : Point)
     (alive : finitePattern (pulsePhase phase) site = true) :
     phaseStart phase ≤ longitudinal site ∧ longitudinal site ≤ phaseStart phase+3 := by
   have all : ∀ phase : Fin 4, (pulsePhase phase).all
@@ -381,73 +381,126 @@ private theorem uniqueRow (grid : DiagonalGliderGrid) (phase : Fin 4) (lane row 
   unfold rowAt
   omega
 
-private def laneFamily (grid : DiagonalGliderGrid) (phase : Fin 4) (lane : Int) : Config :=
+def laneFamily (grid : DiagonalGliderGrid) (phase : Fin 4) (lane : Int) : Config :=
   fun site => (grid.rowTrain (grid.rowAt phase lane site)).lanePattern phase lane site
 
-private theorem fits (grid : DiagonalGliderGrid) (phase : Fin 4) : FitsLanes (grid.laneFamily phase) := by
+theorem fitsLanes (grid : DiagonalGliderGrid) (phase : Fin 4) : FitsLanes (grid.laneFamily phase) := by
   intro lane site alive
   exact ((grid.rowTrain (grid.rowAt phase lane site)).fits phase) lane site alive
+
+/-- The footprint of a single physical slot, including its payload bit. -/
+def slotPattern (grid : DiagonalGliderGrid) (phase : Fin 4) (lane row : Int) : Config :=
+  (grid.rowTrain row).lanePattern phase lane
+
+theorem slotPattern_apply (grid : DiagonalGliderGrid) (phase : Fin 4) (lane row : Int) (site : Point) :
+    grid.slotPattern phase lane row site = (grid.data lane row &&
+      shift (7*lane+(grid.alignment lane+4*row),grid.alignment lane+4*row) (finitePattern (pulsePhase phase)) site) := rfl
+
+theorem laneFamily_live (grid : DiagonalGliderGrid) (phase : Fin 4) (lane : Int) (site : Point)
+    (active : grid.laneFamily phase lane site = true) :
+    ∃ row, grid.data lane row = true ∧
+      (7*lane+2*grid.alignment lane+phaseStart phase+8*row ≤ longitudinal site ∧
+        longitudinal site ≤ 7*lane+2*grid.alignment lane+phaseStart phase+8*row+3) := by
+  let row := grid.rowAt phase lane site
+  exact ⟨row,(Bool.and_eq_true_iff.mp active).1,grid.row_band phase lane row site active⟩
+
+theorem laneFamily_or (left right : DiagonalGliderGrid) (same : left.alignment = right.alignment)
+    (phase : Fin 4) (lane : Int) :
+    ({left with data := fun i j => left.data i j || right.data i j} : DiagonalGliderGrid).laneFamily phase lane =
+      configOr (left.laneFamily phase lane) (right.laneFamily phase lane) := by
+  cases left
+  cases right
+  cases same
+  funext site
+  simp only [laneFamily,rowAt,rowTrain,DiagonalGliderTrain.lanePattern,DiagonalGliderTrain.origin,configOr]
+  exact (by decide : ∀ a b c : Bool, ((a || b) && c) = ((a && c) || (b && c))) _ _ _
+
+theorem laneFamily_only (grid : DiagonalGliderGrid) (phase : Fin 4) (lane row : Int) :
+    ({grid with data := fun i j => (j == row) && grid.data i j} : DiagonalGliderGrid).laneFamily phase lane =
+      grid.slotPattern phase lane row := by
+  funext site
+  let chosen := grid.rowAt phase lane site
+  change (((chosen == row) && grid.data lane chosen) &&
+    shift (7*lane+(grid.alignment lane+4*chosen),grid.alignment lane+4*chosen) (finitePattern (pulsePhase phase)) site) =
+      grid.slotPattern phase lane row site
+  by_cases same : chosen = row
+  · simp [same,slotPattern_apply]
+  · have dead : grid.slotPattern phase lane row site = false := by
+      apply Bool.eq_false_iff.mpr
+      exact fun alive => same (grid.uniqueRow phase lane row site alive)
+    rw [beq_eq_false_iff_ne.mpr same, Bool.false_and,Bool.false_and,dead]
 
 def decode (grid : DiagonalGliderGrid) (phase : Fin 4) : Config := laneOverlay (grid.laneFamily phase)
 
 def move (grid : DiagonalGliderGrid) (amount : Int) : DiagonalGliderGrid :=
   {grid with alignment := fun lane => grid.alignment lane+amount}
 
-private theorem step_grid_from_rows (rule : Rule) (supported : rule = life ∨ rule = highLife)
+private theorem step_lanes_from_rows (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (grid next : DiagonalGliderGrid) (phase target : Fin 4)
     (transfers : ∀ row lane, step rule ((grid.rowTrain row).lanePattern phase lane) =
       (next.rowTrain row).lanePattern target lane) :
-    step rule (grid.decode phase) = next.decode target := by
+    ∀ lane, step rule (grid.laneFamily phase lane) = next.laneFamily target lane := by
   classical
-  have stepped (lane : Int) : step rule (grid.laneFamily phase lane) = next.laneFamily target lane := by
-    funext center
-    let family (row : Int) := (grid.rowTrain row).lanePattern phase lane
-    let owner := grid.rowAt phase lane
-    let nextOwner := next.rowAt target lane
-    have after (row : Int) (site : Point) (alive : step rule (family row) site = true) : nextOwner site = row := by
-      exact next.uniqueRow target lane row site (by simpa only [family,transfers] using alive)
-    have one : ∃ row, ∀ site, within 1 center site → family (owner site) site = true → owner site = row := by
-      by_cases seen : ∃ site, within 1 center site ∧ family (owner site) site = true
-      · obtain ⟨first,near,alive⟩ := seen
-        refine ⟨owner first,?_⟩
-        intro site close knows
-        have firstBand := grid.row_band phase lane (owner first) first alive
-        have secondBand := grid.row_band phase lane (owner site) site knows
-        unfold longitudinal at firstBand secondBand
-        omega
-      · exact ⟨0,fun site near alive => False.elim (seen ⟨site,near,alive⟩)⟩
-    obtain ⟨row,only⟩ := one
-    have localStep := step_ownedStencil rule supported family owner nextOwner (grid.uniqueRow phase lane)
-      after center row only
-    exact localStep.trans (congrFun (transfers (nextOwner center) lane) center)
-  have lifted : (fun lane => step rule (grid.laneFamily phase lane)) = next.laneFamily target := funext stepped
-  have bound : FitsLanes (fun lane => step rule (grid.laneFamily phase lane)) := lifted ▸ next.fits target
-  unfold decode
-  rw [step_laneOverlay rule supported _ (grid.fits phase) bound,lifted]
+  intro lane
+  funext center
+  let family (row : Int) := (grid.rowTrain row).lanePattern phase lane
+  let owner := grid.rowAt phase lane
+  let nextOwner := next.rowAt target lane
+  have after (row : Int) (site : Point) (alive : step rule (family row) site = true) : nextOwner site = row := by
+    exact next.uniqueRow target lane row site (by simpa only [family,transfers] using alive)
+  have one : ∃ row, ∀ site, within 1 center site → family (owner site) site = true → owner site = row := by
+    by_cases seen : ∃ site, within 1 center site ∧ family (owner site) site = true
+    · obtain ⟨first,near,alive⟩ := seen
+      refine ⟨owner first,?_⟩
+      intro site close knows
+      have firstBand := grid.row_band phase lane (owner first) first alive
+      have secondBand := grid.row_band phase lane (owner site) site knows
+      unfold longitudinal at firstBand secondBand
+      omega
+    · exact ⟨0,fun site near alive => False.elim (seen ⟨site,near,alive⟩)⟩
+  obtain ⟨row,only⟩ := one
+  have localStep := step_ownedStencil rule supported family owner nextOwner (grid.uniqueRow phase lane)
+    after center row only
+  exact localStep.trans (congrFun (transfers (nextOwner center) lane) center)
 
-private theorem step_phases (rule : Rule) (supported : rule = life ∨ rule = highLife) (grid : DiagonalGliderGrid) :
-    step rule (grid.decode 0) = grid.decode 1 ∧
-    step rule (grid.decode 1) = grid.decode 2 ∧
-    step rule (grid.decode 2) = grid.decode 3 ∧
-    step rule (grid.decode 3) = (grid.move 1).decode 0 := by
+theorem lanePhases (rule : Rule) (supported : rule = life ∨ rule = highLife) (grid : DiagonalGliderGrid) :
+    (∀ lane, step rule (grid.laneFamily 0 lane) = grid.laneFamily 1 lane) ∧
+    (∀ lane, step rule (grid.laneFamily 1 lane) = grid.laneFamily 2 lane) ∧
+    (∀ lane, step rule (grid.laneFamily 2 lane) = grid.laneFamily 3 lane) ∧
+    ∀ lane, step rule (grid.laneFamily 3 lane) = (grid.move 1).laneFamily 0 lane := by
   obtain ⟨one,two,three,four⟩ := shared_glider_steps supported
   have quiet : rule false 0 = false := by rcases supported with rfl | rfl <;> decide
   have identity (input : Config) : shift (0,0) input = input := by funext p; simp [shift,sub]
   have intermediate (phase target : Fin 4)
       (stepFor : step rule (finitePattern (pulsePhase phase)) = finitePattern (pulsePhase target)) :
-      step rule (grid.decode phase) = grid.decode target := by
-    apply step_grid_from_rows rule supported
+      ∀ lane, step rule (grid.laneFamily phase lane) = grid.laneFamily target lane := by
+    apply step_lanes_from_rows rule supported
     intro row
     exact DiagonalGliderTrain.lane_step rule quiet _ _ phase target (0,0) (by rw [identity,stepFor])
       (grid.rowTrain row).origin_same rfl
   refine ⟨intermediate 0 1 one,intermediate 1 2 two,intermediate 2 3 three,?_⟩
-  apply step_grid_from_rows rule supported
+  apply step_lanes_from_rows rule supported
   intro row
   apply DiagonalGliderTrain.lane_step rule quiet _ _ 3 0 (1,1) four
   · intro lane
     simp [DiagonalGliderTrain.origin,rowTrain,move,add]
     omega
   · rfl
+
+private theorem step_phases (rule : Rule) (supported : rule = life ∨ rule = highLife) (grid : DiagonalGliderGrid) :
+    step rule (grid.decode 0) = grid.decode 1 ∧
+    step rule (grid.decode 1) = grid.decode 2 ∧
+    step rule (grid.decode 2) = grid.decode 3 ∧
+    step rule (grid.decode 3) = (grid.move 1).decode 0 := by
+  have across (phase target : Fin 4) (next : DiagonalGliderGrid)
+      (steps : ∀ lane, step rule (grid.laneFamily phase lane) = next.laneFamily target lane) :
+      step rule (grid.decode phase) = next.decode target := by
+    have lifted := funext steps
+    have bound : FitsLanes (fun lane => step rule (grid.laneFamily phase lane)) := lifted ▸ next.fitsLanes target
+    unfold decode
+    rw [step_laneOverlay rule supported _ (grid.fitsLanes phase) bound,lifted]
+  obtain ⟨one,two,three,four⟩ := grid.lanePhases rule supported
+  exact ⟨across 0 1 grid one,across 1 2 grid two,across 2 3 grid three,across 3 0 (grid.move 1) four⟩
 
 theorem fourTicks (rule : Rule) (supported : rule = life ∨ rule = highLife) (grid : DiagonalGliderGrid) :
     evolve rule 4 (grid.decode 0) = (grid.move 1).decode 0 := by
@@ -565,12 +618,19 @@ theorem dataEvolution_xor (rule : Rule) (supported : rule = life ∨ rule = high
   simp only [atTime rule supported,move]
   exact decode_xor _ _ _ _
 
-private def phaseKey (alignment : Int → Int) (phase : Fin 4) (site : Point) : Option (Int × Int) :=
+def phaseKey (alignment : Int → Int) (phase : Fin 4) (site : Point) : Option (Int × Int) :=
   let geometry : DiagonalGliderGrid := ⟨alignment,fun _ _ => false⟩
   let lane := laneAt site
   let row := geometry.rowAt phase lane site
   if finitePattern (pulsePhase phase) (sub site ((geometry.rowTrain row).origin lane))
     then some (lane,row) else none
+
+theorem phaseKey_lane (alignment : Int → Int) (phase : Fin 4) (site : Point) (name : Int × Int)
+    (key : phaseKey alignment phase site = some name) : name.1 = laneAt site := by
+  dsimp only [phaseKey] at key
+  split at key
+  · exact congrArg Prod.fst (Option.some.inj key).symm
+  · contradiction
 
 /-- At any time the readout either is dead or reads one persistent
     payload bit. Queries on different slices use the same slot names. -/
@@ -580,7 +640,7 @@ def observationKey (alignment : Int → Int) (probe : Nat × Point) : Option (In
   let phase : Fin 4 := ⟨time % 4,Nat.mod_lt _ (by decide)⟩
   phaseKey alignment phase (sub probe.2 (cycles,cycles))
 
-private theorem phaseKey_exact (grid : DiagonalGliderGrid) (phase : Fin 4) (site : Point) :
+theorem phaseKey_exact (grid : DiagonalGliderGrid) (phase : Fin 4) (site : Point) :
     (phaseKey grid.alignment phase site).elim false (fun name => grid.data name.1 name.2) = grid.decode phase site := by
   simp only [phaseKey,decode,laneOverlay,laneFamily,DiagonalGliderTrain.lanePattern,DiagonalGliderTrain.origin,
     rowAt,rowTrain,shift]

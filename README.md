@@ -132,6 +132,8 @@ python experiments/guarded_swap.py
 python experiments/temporal_swap.py
 python experiments/diagonal_glider_grid.py
 lake env lean experiments/diagonal_grid_certificate.lean
+python experiments/diagonal_eater_grid.py
+lake env lean experiments/diagonal_eater_certificate.lean
 lake build
 lake env lean CVLab/Audit.lean
 ```
