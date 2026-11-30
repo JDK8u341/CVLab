@@ -7,7 +7,7 @@ private def flipX (p : Point) : Point := (-p.1,p.2)
 private def flipDiagonal (p : Point) : Point := (p.2,p.1)
 private def flipAntiDiagonal (p : Point) : Point := (-p.2,-p.1)
 
-private theorem evolve_reindex (rule : Rule) (transform : Point → Point)
+theorem evolve_reindex (rule : Rule) (transform : Point → Point)
     (addition : ∀ p d, transform (add p d) = add (transform p) (transform d))
     (offsets : (moore.map transform).Perm moore) (time : Nat) (input : Config) :
     evolve rule time (input ∘ transform) = evolve rule time input ∘ transform := by
