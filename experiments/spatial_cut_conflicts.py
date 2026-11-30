@@ -1,5 +1,6 @@
 """Find two-step boundary histories that cannot share a local gluing code."""
 
+from functools import cache
 from itertools import product
 
 from corner_feedback import RULES
@@ -45,7 +46,45 @@ def acceptance_rank(lefts: list[int], rights: list[int]) -> int:
     return len(pivots)
 
 
-def conflict_clique(rule: Rule) -> tuple[int, int, int, int, list[int], int, int]:
+def minimum_colors(neighbors: dict[int, int], vertices: int) -> int:
+    # Every class lies in a component of the complement graph.
+    remaining = vertices
+    total = 0
+    while remaining:
+        component = 0
+        pending = remaining & -remaining
+        while pending:
+            component |= pending
+            after = 0
+            for port in members(pending):
+                after |= vertices & ~neighbors[port]
+            pending = after & ~component
+        remaining &= ~component
+        ports = members(component)
+        local = [sum(1 << j for j, other in enumerate(ports) if neighbors[p] & (1 << other)) for p in ports]
+
+        @cache
+        def independent(mask: int) -> bool:
+            return all(not (local[i] & mask) for i in members(mask))
+
+        @cache
+        def color(mask: int) -> int:
+            if not mask:
+                return 0
+            best = mask.bit_count()
+            first = mask & -mask
+            choice = mask
+            while choice:
+                if (choice & first) and independent(choice):
+                    best = min(best, 1 + color(mask ^ choice))
+                choice = (choice - 1) & mask
+            return best
+
+        total += color((1 << len(ports)) - 1)
+    return total
+
+
+def conflict_clique(rule: Rule) -> tuple[int, int, int, int, list[int], int, int, int]:
     left_boundary, right_boundary, tables = port_tables(rule, 2)
     lefts = context_masks(left_boundary, transpose(tables))
     rights = context_masks(right_boundary, tables)
@@ -79,13 +118,14 @@ def conflict_clique(rule: Rule) -> tuple[int, int, int, int, list[int], int, int
         candidates &= neighbors[port]
     selected = {witnesses[p, q] for p, q in product(clique, clique) if p < q}
     rank = acceptance_rank(list(lefts), list(rights))
-    return useful.bit_count(), len(lefts), len(rights), len(witnesses), clique, len(selected), rank
+    coloring = minimum_colors(neighbors, useful)
+    return useful.bit_count(), len(lefts), len(rights), len(witnesses), clique, len(selected), rank, coloring
 
 
 if __name__ == "__main__":
     for name, _, rule in RULES:
-        useful, left, right, conflicts, clique, certificates, rank = conflict_clique(rule)
+        useful, left, right, conflicts, clique, certificates, rank, coloring = conflict_clique(rule)
         print(f"{name}: {useful} useful ports, {left} left and {right} right context sets, "
               f"{conflicts} incompatible pairs. A clique of {len(clique)} ports uses {certificates} word pairs. "
-              f"The GF(2) rank of the compatibility matrix is {rank}.")
+              f"The induced graph needs {coloring} colors. The GF(2) compatibility rank is {rank}.")
         print(clique)
