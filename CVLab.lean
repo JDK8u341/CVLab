@@ -12,6 +12,7 @@ import CVLab.BooleanCircuitSolver
 import CVLab.PlanarGuardedSwap
 import CVLab.PlanarCutLowerBounds
 import CVLab.PlanarSwapCascade
+import CVLab.DiagonalGliderLanes
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality

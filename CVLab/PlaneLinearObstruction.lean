@@ -37,7 +37,7 @@ private theorem supported_quiet {rule : Rule} (supported : rule = life ∨ rule 
     rule false 0 = false := by
   rcases supported with rfl | rfl <;> decide
 
-private theorem shared_glider_steps {rule : Rule} (supported : rule = life ∨ rule = highLife) :
+theorem shared_glider_steps {rule : Rule} (supported : rule = life ∨ rule = highLife) :
     step rule (finitePattern glider0) = finitePattern glider1 ∧
     step rule (finitePattern glider1) = finitePattern glider2 ∧
     step rule (finitePattern glider2) = finitePattern glider3 ∧
