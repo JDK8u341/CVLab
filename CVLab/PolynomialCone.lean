@@ -101,6 +101,54 @@ theorem polynomialConeCell_sound {rule : Rule} (encoding : LocalPolynomialRule r
   change evolve rule time input (conePoint center 0 0 0) = _
   rw [same]
 
+private def directConeLayer (rule : Rule) (center : Point) {radius : Nat}
+    (previous : PolynomialConeGrid (radius+1)) : PolynomialConeGrid radius :=
+  polynomialConeSample center radius (step rule (coneGridRead center previous))
+
+private theorem directConeLayer_sound (rule : Rule) (center : Point) (radius : Nat) (input : Config) :
+    directConeLayer rule center (polynomialConeSample center (radius+1) input) =
+      polynomialConeSample center radius (step rule input) := by
+  apply Vector.ext
+  intro i hi
+  apply Vector.ext
+  intro j hj
+  simp only [directConeLayer,polynomialConeSample,Vector.getElem_ofFn]
+  apply step_local rule
+  intro point close
+  apply coneGridRead_sample
+  have inside := conePoint_inside center radius ⟨i,hi⟩ ⟨j,hj⟩
+  omega
+
+private def directConeRun (rule : Rule) (center : Point) (radius : Nat) :
+    (time : Nat) → PolynomialConeGrid (radius+time) → PolynomialConeGrid radius
+  | 0, grid => grid
+  | t+1, grid => directConeRun rule center radius t (directConeLayer rule center grid)
+
+private theorem directConeRun_sound (rule : Rule) (center : Point) (radius time : Nat) (input : Config) :
+    directConeRun rule center radius time (polynomialConeSample center (radius+time) input) =
+      polynomialConeSample center radius (evolve rule time input) := by
+  induction time generalizing input with
+  | zero => rfl
+  | succ time ih =>
+    rw [directConeRun]
+    change directConeRun rule center radius time
+      (directConeLayer rule center (polynomialConeSample center ((radius+time)+1) input)) = _
+    rw [directConeLayer_sound,ih]
+    have steps := evolve_add rule 1 time input
+    rw [Nat.add_comm 1 time] at steps
+    exact congrArg (polynomialConeSample center radius) steps.symm
+
+/-- Observe a whole square at the indicated time. This evaluator reuses
+    each row of the previous layer and calls the given counting rule directly. -/
+def directConeConfig (rule : Rule) (center : Point) (radius time : Nat) (input : Config) : Config :=
+  coneGridRead center (directConeRun rule center radius time (polynomialConeSample center (radius+time) input))
+
+theorem directConeConfig_sound (rule : Rule) (center : Point) (radius time : Nat) (input : Config) :
+    agreeWithin radius center (directConeConfig rule center radius time input) (evolve rule time input) := by
+  intro site close
+  rw [directConeConfig,directConeRun_sound]
+  exact coneGridRead_sample _ _ _ _ close
+
 /-- Number of local update nodes in the shared cone for one queried cell.
     The time-zero layer consists of input variables only. -/
 def polynomialConeUpdates : Nat → Nat

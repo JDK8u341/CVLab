@@ -129,6 +129,7 @@ lake build CVLab.QuietVerticalPoolRank
 lake build CVLab.QuietVerticalPoolSupport CVLab.PlaneLinearObstruction CVLab.PolynomialCone CVLab.CausalSynthesis CVLab.PlanarFrontDegree CVLab.SparsePinnedCausal CVLab.SignedCausalExamples CVLab.SignedFragments CVLab.SignedSeamSolver CVLab.AffineCausalGate CVLab.BooleanCircuitSolver
 lake env lean experiments/causal_mixed.lean
 python experiments/guarded_swap.py
+python experiments/temporal_swap.py
 lake build
 lake env lean CVLab/Audit.lean
 ```

@@ -1,4 +1,4 @@
-import CVLab.SpacetimeFrames
+import CVLab.PlanarTemporalCut
 
 namespace CVLab
 
@@ -110,6 +110,46 @@ theorem guardedSwap_boundary_iff (rule : Rule) (supported : rule = life ∨ rule
   · rintro ⟨left,right⟩
     exact ⟨guardedSwapSeed a b,fun _ _ => rfl,fun _ _ => rfl,
       swaps.1.trans left.symm,swaps.2.trans right.symm⟩
+
+private def addedGuard (seed : Config) : Config :=
+  fun point => (point == (-4,-2)) || seed point
+
+/-- One extra live cell outside the original footprint produces the same
+    two exit bits at time two but a different left readout at time three. -/
+theorem guardedSwap_twoBitCutInsufficient (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    ∃ initial altered : Config,
+      agreeWithin 2 (-1,0) initial (guardedSwapSeed false false) ∧
+      agreeWithin 2 (2,0) initial (guardedSwapSeed false false) ∧
+      agreeWithin 2 (-1,0) altered (guardedSwapSeed false false) ∧
+      agreeWithin 2 (2,0) altered (guardedSwapSeed false false) ∧
+      evolve rule 2 initial (-1,0) = evolve rule 2 altered (-1,0) ∧
+      evolve rule 2 initial (2,0) = evolve rule 2 altered (2,0) ∧
+      evolve rule 3 initial (-1,0) ≠ evolve rule 3 altered (-1,0) := by
+  let seed := guardedSwapSeed false false
+  have agreesWest : agreeWithin 2 (-1,0) (addedGuard seed) seed := by
+    intro point near
+    have different : point ≠ (-4,-2) := by rintro rfl; omega
+    simp [addedGuard,different]
+  have agreesEast : agreeWithin 2 (2,0) (addedGuard seed) seed := by
+    intro point near
+    have different : point ≠ (-4,-2) := by rintro rfl; omega
+    simp [addedGuard,different]
+  refine ⟨seed,addedGuard seed,fun _ _ => rfl,fun _ _ => rfl,agreesWest,agreesEast,
+    (evolve_local rule 2 agreesWest).symm,(evolve_local rule 2 agreesEast).symm,?_⟩
+  change (evolve rule 3 seed (-1,0)) ≠ evolve rule 3 (addedGuard seed) (-1,0)
+  rcases supported with rfl | rfl <;> decide +kernel
+
+theorem guardedSwap_noUniversalTwoBitCut (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    ¬ SufficientCut rule [(1,(-1,0))] (fun point => point = (-1,0) ∨ point = (2,0)) := by
+  rintro sufficient
+  obtain ⟨initial,altered,_,_,_,_,sameWest,sameEast,different⟩ := guardedSwap_twoBitCutInsufficient rule supported
+  have agrees : ∀ point, point = ((-1,0) : Point) ∨ point = (2,0) →
+      evolve rule 2 initial point = evolve rule 2 altered point := by
+    rintro _ (rfl | rfl)
+    · exact sameWest
+    · exact sameEast
+  have suffix := sufficient (evolve rule 2 initial) (evolve rule 2 altered) agrees (1,(-1,0)) List.mem_cons_self
+  simpa only [← evolve_add] using different suffix
 
 structure GuardedSwapSlot where
   origin : Point
