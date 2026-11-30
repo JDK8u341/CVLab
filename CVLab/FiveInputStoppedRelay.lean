@@ -200,10 +200,6 @@ private theorem output_zero (high : Bool) (distance : Nat) (fourth fifth a b c :
       (fun p => (a && b && c && fifth && fourth) && orbit false start.anchor later p) := by
   let phase : Fin 4 := ⟨later%4,by omega⟩
   have atPhase : 4*(later/4)+(phase : Nat) = later := by dsimp [phase]; omega
-  have noSlots : FiveInput.stoppedInitial distance [] fourth fifth a b c = FiveInput.initial distance fourth fifth a b c := by
-    funext p
-    simp [FiveInput.stoppedInitial,StoppedRelayNetwork.stops,StoppedRelayNetwork.plan,schedule,controls,overlay,
-      configOr,emptyConfig]
   have phaseTable : ∀ p : Fin 4, FiveInput.outputPhase p = (glider false).phaseCells (p : Nat) := by
     decide +kernel
   have sameProbe : FiveInput.outputCenter distance (later/4) phase = probe (FiveInput.stoppedSeam distance) later := by
@@ -219,7 +215,7 @@ private theorem output_zero (high : Bool) (distance : Nat) (fourth fifth a b c :
     rw [cycles,index]
     change shift (_,_) _ = shift ((distance : Int)+1*(later/4 : Nat),(distance : Int)+1*(later/4 : Nat)) _
     simp only [Int.one_mul]
-  rw [noSlots]
+  rw [FiveInput.stoppedInitial_nil]
   have read := FiveInput.outputWindow (rule high) (supported high) distance (later/4) phase fourth fifth a b c far
   rw [atPhase,sameProbe] at read
   change agreeWithin 1 _ _ (fun p => (a && b && c && fifth && fourth) &&
@@ -335,6 +331,18 @@ theorem query_exact (high : Bool) (distance : Nat) (slots : List Slot) (fourth f
       have source := cut.after_normalize far age
       rw [← elapsed,FiveInput.normalizedRetreatFrame_exact,west] at source
       rw [if_pos later,source]
+
+/-- With all source inputs present, only the rear source tracks remain
+    outside the stopped protocol after the seam. -/
+theorem fullInput_exact (high : Bool) (distance : Nat) (slots : List Slot) (far : 128 ≤ distance) (time : Nat) :
+    evolve (rule high) (49+4*distance+time) (FiveInput.stoppedInitial distance slots true true true true true) =
+      configOr (FiveInput.rearFrame high 7 true distance time)
+        (evolve (rule high) time (StoppedRelayNetwork.initial (FiveInput.stoppedSeam distance) slots true)) := by
+  rw [query_exact high distance slots true true true true true far time,query,
+    ← StoppedRelayNetwork.querySlots_exact]
+  have none : FiveInput.hasRetreat true true true true true = false := by decide +kernel
+  funext p
+  simp [none,inputIndex,configOr,emptyConfig]
 
 /-- Whole-plane point query from generation zero, including all source,
     relay and retreat transients. -/

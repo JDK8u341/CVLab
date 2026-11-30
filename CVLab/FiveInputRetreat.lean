@@ -250,6 +250,16 @@ private theorem sourceSlice (distance age : Nat) (far : 128 ≤ distance) (p : P
   change evolve life age cut.west p = false at absent
   simp [configOr,absent]
 
+/-- The late Life return on branch 011 is read in normalized coordinates
+    once it has permanently separated from its older westbound tracks. -/
+theorem return011Frame (distance age : Nat) (far : 128 ≤ distance) (p : Point)
+    (clear : 60-2*(distance : Int)-(age/4 : Nat) < p.1) :
+    evolve life (49+4*distance+(retreatDelay distance+age)) (initial distance true true false true true) p =
+      normalizedRetreatFrame false 3 true age p := by
+  have same := sourceSlice distance age far p clear
+  rw [← normalizedRetreatFrame_exact]
+  exact same
+
 private def around : List Point :=
   [(17,-19),(17,-18),(17,-17),(18,-19),(18,-18),(18,-17),(19,-19),(19,-18),(19,-17)]
 

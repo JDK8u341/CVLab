@@ -838,6 +838,77 @@ theorem lower (high : Bool) (start : Seam) (slots : List Slot) (payload : Bool) 
             · have lo := ih next true later p nextLive
               omega
 
+/-- Passing an enabled prefix leaves its absorbers behind, and the suffix
+    starts with a clean signal at the advanced seam. -/
+theorem passedPrefix_exact (high : Bool) (start : Seam) (first rest : List Slot)
+    (enabled : first.all Slot.present = true) (age : Nat) :
+    evolve (rule high) (duration first+age) (initial start (first++rest) true) =
+      configOr (stops start first) (evolve (rule high) age (initial (finish start first) rest true)) := by
+  induction first generalizing start with
+  | nil =>
+    funext p
+    simp [duration,finish,stops,plan,overlay,emptyConfig,configOr]
+  | cons head tail ih =>
+    rcases head with ⟨gap,bit⟩
+    have bits : bit = true ∧ tail.all Slot.present = true := by
+      simpa only [List.all_cons,Slot.present,Bool.and_eq_true_iff] using enabled
+    obtain ⟨rfl,on⟩ := bits
+    let next := (start.wait gap).next
+    simp only [duration,List.cons_append,finish]
+    rw [Nat.add_assoc (4*gap+71),evolve_add,pass_slot,previous_stop high start gap _ _ (fun t _ p live =>
+      lower high next (tail++rest) true t p live),ih next on]
+    funext p
+    simp only [stops,plan,List.map_cons,overlay,List.foldr_cons,configOr,Bool.or_assoc]
+    rfl
+
+theorem terminal_exact (high : Bool) (start : Seam) (slots : List Slot)
+    (enabled : slots.all Slot.present = true) (age : Nat) :
+    evolve (rule high) (duration slots+age) (initial start slots true) =
+      configOr (stops start slots) (orbit false (finish start slots).anchor age) := by
+  simpa only [List.append_nil,no_slots] using passedPrefix_exact high start slots [] enabled age
+
+/-- Every absorber belonging to a prefix lies behind the next seam. -/
+theorem stops_behind_finish (start : Seam) (slots : List Slot) :
+    DiagonalBound (longitudinal (finish start slots).anchor-58) (stops start slots) := by
+  intro p live
+  induction slots generalizing start with
+  | nil => cases live
+  | cons head tail ih =>
+    let next := (start.wait head.gap).next
+    have nextLong : longitudinal next.anchor = longitudinal start.anchor+2*(head.gap : Int)+36 :=
+      (advance start head.gap).1
+    change configOr (stopAt start) (stops next tail) p = true at live
+    change longitudinal p ≤ longitudinal (finish next tail).anchor-58
+    rcases Bool.or_eq_true_iff.mp live with headLive | tailLive
+    · have rear := (stopAt_bounds start p headLive).2.2.2
+      have finishLong := finish_longitudinal next tail
+      omega
+    · exact ih next tailLive
+
+theorem disabled_trace (high : Bool) (start : Seam) (slots : List Slot) (clock : Int)
+    (disabled : slots.all (fun slot => !slot.present) = true) :
+    trace high start slots clock = stops start slots := by
+  induction slots generalizing start with
+  | nil => rfl
+  | cons head tail ih =>
+    rcases head with ⟨gap,bit⟩
+    have bits : (!bit) = true ∧ tail.all (fun slot => !slot.present) = true := by
+      simpa only [List.all_cons,Slot.present,Bool.and_eq_true_iff] using disabled
+    have off : bit = false := by
+      cases bit
+      · rfl
+      · have impossible := bits.1
+        cases impossible
+    subst bit
+    let next := (start.wait gap).next
+    change configOr (stopAt start) (trace high next tail clock) = configOr (stopAt start) (stops next tail)
+    rw [ih next bits.2]
+
+theorem disabled_exact (high : Bool) (start : Seam) (slots : List Slot) (time : Nat)
+    (disabled : slots.all (fun slot => !slot.present) = true) :
+    evolve (rule high) time (initial start slots false) = stops start slots := by
+  rw [no_payload,disabled_trace high start slots _ disabled]
+
 theorem zeroWait_lower (high : Bool) (start : Seam) (bits : List Bool) (payload : Bool) (time : Nat) (p : Point)
     (live : evolve (rule high) time (initial start (zeroSlots bits) payload) p = true) :
     longitudinal start.anchor-28 ≤ longitudinal p :=
@@ -1034,6 +1105,20 @@ theorem querySlots_exact (high : Bool) (start : Seam) (slots : List Slot) (paylo
                   congrArg (fun t => evolve (rule high) t (initial start (⟨gap,true⟩::tail) true)) elapsed,
                 evolve_add,pass_slot,previous_stop high start gap _ _ (fun n _ p live =>
                   lower high (start.wait gap).next tail true n p live),ih]
+
+theorem lastContact_exact (high : Bool) (start : Seam) (first : List Slot)
+    (enabled : first.all Slot.present = true) (age : Nat) (during : age ≤ 71) :
+    evolve (rule high) (duration first+age) (initial start (first++[⟨0,true⟩]) true) =
+      configOr (stops start first) (shift (finish start first).anchor (contactProgramFrame high true false age)) := by
+  rw [passedPrefix_exact high start first [⟨0,true⟩] enabled]
+  have localStep := contact_evolve high (finish start first) 0 [] age during
+  simp only [Nat.mul_zero,Nat.zero_add,wait_zero,pending] at localStep
+  rw [bodyAt_exact high (finish start first) 0 [] age during,
+    bodyAt,if_pos rfl,wait_zero] at localStep
+  rw [localStep]
+  funext p
+  change (_ || (_ || false)) = (_ || _)
+  simp
 
 /-- The return network never leaves the depth-dependent corridor of
     the forward protocol. The bound is independent of gaps and clocks. -/

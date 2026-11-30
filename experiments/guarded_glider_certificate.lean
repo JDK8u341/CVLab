@@ -9,6 +9,7 @@ import CVLab.StoppedRelayNetwork
 import CVLab.FiveInputStoppedRelay
 import CVLab.ParallelFiveInputSources
 import CVLab.ParallelStoppedChains
+import CVLab.SharpStoppedSpacing
 
 open CVLab CVLab.GuardedGliderOutput
 
@@ -206,3 +207,15 @@ set_option maxRecDepth 6000 in
 example : evolve highLife 855 (ParallelStoppedChains.initial parallelChains parallelChainInputs) (187,201) = false :=
   ParallelStoppedChains.output true parallelChains parallelChainSpacing parallelChainInputs
     ⟨0,by decide⟩ 0 (187,201) (by decide)
+
+example : ParallelStoppedChains.GuaranteesDepthStride false 1000000000000 6000000000043 := by
+  rw [ParallelStoppedChains.guaranteesDepthStride_iff]
+  decide
+
+example : ¬ ParallelStoppedChains.GuaranteesDepthStride true 1000000000000 6000000000013 := by
+  rw [ParallelStoppedChains.guaranteesDepthStride_iff]
+  decide
+
+example : ¬ ParallelStoppedChains.GuaranteesDepthStride false 7 89 := by
+  rw [ParallelStoppedChains.guaranteesDepthStride_iff]
+  decide

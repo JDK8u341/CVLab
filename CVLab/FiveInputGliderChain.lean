@@ -424,6 +424,12 @@ def stoppedInitial (distance : Nat) (slots : List RepeatedGliderRelay.Slot) (fou
     (configOr (StoppedRelayNetwork.stops (stoppedSeam distance) slots)
       (RepeatedGliderRelay.controls (RepeatedGliderRelay.schedule (stoppedSeam distance) slots) 0))
 
+theorem stoppedInitial_nil (distance : Nat) (fourth fifth a b c : Bool) :
+    stoppedInitial distance [] fourth fifth a b c = initial distance fourth fifth a b c := by
+  funext p
+  simp [stoppedInitial,StoppedRelayNetwork.stops,StoppedRelayNetwork.plan,
+    RepeatedGliderRelay.schedule,RepeatedGliderRelay.controls,overlay,configOr,emptyConfig]
+
 private def plantedPrefixFrame (high : Bool) (distance : Nat) (slots : List RepeatedGliderRelay.Slot)
     (input : Fin 8) (fifth fourth : Bool) (time : Nat) : Config :=
   let start := stoppedSeam distance
@@ -567,6 +573,46 @@ theorem preHandoffFrame_exact (high : Bool) (distance : Nat) (slots : List Repea
   rw [← StoppedRelayNetwork.trace_before high (stoppedSeam distance) slots 0 start]
   simpa only [preHandoffFrame,initial,nearSeed,inputIndex_seed] using
     planted_prefix high distance slots (inputIndex a b c) fifth fourth far time inside
+
+/-- Before the remote contact, the disabled extensions only contribute
+    their stationary absorbers. -/
+theorem disabled_before_contact (high : Bool) (distance : Nat) (slots : List RepeatedGliderRelay.Slot)
+    (fourth fifth a b c : Bool) (far : 128 ≤ distance) (time : Nat) (early : time < cutTime distance)
+    (off : slots.all (fun slot => !slot.present) = true) :
+    evolve (rule high) time (stoppedInitial distance slots fourth fifth a b c) =
+      configOr (evolve (rule high) time (initial distance fourth fifth a b c))
+        (StoppedRelayNetwork.stops (stoppedSeam distance) slots) := by
+  let input := inputIndex a b c
+  let anchor := stoppedSeam distance
+  rw [preHandoffFrame_exact high distance slots fourth fifth a b c far time (by unfold cutTime at early; omega),
+    preHandoffFrame,plantedPrefixFrame,if_pos early,StoppedRelayNetwork.traceAt_exact,
+    StoppedRelayNetwork.disabled_trace high anchor slots _ off]
+  have near := (localClock high input fifth).2.1
+  have exactNear := MovingCutCertificate.frame_exact (near_checked high input fifth) (by rw [near]; decide) time
+  have original := before_handoff high input fifth fourth distance far time (by omega)
+  rw [exactNear,ReturnRelay.receiverFrame_exact] at original
+  have source := original.symm
+  simpa only [input,anchor,initial,nearSeed,inputIndex_seed] using
+    congrArg (fun f => configOr f (StoppedRelayNetwork.stops anchor slots)) source
+
+/-- East of the source's near tracks and prior to contact, only the
+    fourth receiver can contribute to the selected point. -/
+theorem receiverRead_ahead (high : Bool) (distance : Nat) (fourth fifth a b c : Bool)
+    (far : 128 ≤ distance) (time : Nat) (early : time ≤ cutTime distance)
+    (p : Point) (east : (distance : Int) < p.1) :
+    evolve (rule high) time (initial distance fourth fifth a b c) p =
+      ReturnRelay.receiverFrame distance fourth time p := by
+  have split := before_handoff high (inputIndex a b c) fifth fourth distance far time early
+  have notNear : evolve (rule high) time (finitePattern (nearSeed (inputIndex a b c) fifth)) p = false := by
+    apply Bool.eq_false_iff.mpr
+    intro live
+    have bound := source_before_remote high (inputIndex a b c) fifth distance time far early p live
+    omega
+  rw [ReturnRelay.receiverFrame_exact] at split
+  rw [show initial distance fourth fifth a b c = configOr (finitePattern (nearSeed (inputIndex a b c) fifth))
+    (ReturnRelay.incomingReceiver distance fourth) by simp only [initial,nearSeed,inputIndex_seed]]
+  have value := congrFun split p
+  simpa only [configOr,notNear,Bool.false_or] using value
 
 private theorem planted_indexed (high : Bool) (distance : Nat) (slots : List RepeatedGliderRelay.Slot)
     (input : Fin 8) (fifth fourth : Bool) (far : 128 ≤ distance) :
@@ -876,6 +922,11 @@ private theorem rearFrame_exact (high : Bool) (input : Fin 8) (fifth : Bool) (di
     evolve (rule high) time (evolve (rule high) 72 (backAt high input fifth distance)) =
       rearFrame high input fifth distance time := by
   rw [← evolve_add,back_trace,rearFrame]
+
+theorem rearFrame_longitudinal (high : Bool) (input : Fin 8) (fifth : Bool) (distance age : Nat) :
+    DiagonalBound 13 (rearFrame high input fifth distance age) := by
+  rw [← rearFrame_exact high input fifth distance age,← evolve_add]
+  exact back_bounds high input fifth distance (72+age)
 
 private theorem retreat_flight_lane (high : Bool) (stream : Fin 3) (fifth fourth : Bool) (distance time : Nat)
     (back : receding (farPlan stream fifth fourth) = true) (site : Point)

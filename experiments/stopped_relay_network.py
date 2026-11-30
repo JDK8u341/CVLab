@@ -247,6 +247,26 @@ def check_depth_family(rule: Rule) -> None:
     print(f"{rule.__name__}: a birth one layer below the spacing bound at all {len(depths)} tested depths")
 
 
+def check_disabled_depth_family(rule: Rule) -> None:
+    if rule is RULES[1]:
+        left_seed = original_source(128, (False, False, False), True, False)
+        right_seed = original_source(128, (False, False, True), False, False)
+        offset, first_birth, end_depth, site = (263, 237), 17, 3, (256, 249)
+    else:
+        left_seed = original_source(163, (False, True, True), True, True)
+        right_seed = original_source(128, (False, True, True), True, True)
+        offset, first_birth, end_depth, site = (56, -33), 1434, 8, (18, -18)
+    for depth in range(end_depth):
+        left = left_seed
+        right = translate(right_seed | return_devices(128, (0,) * depth, 32), offset)
+        joint = left | right
+        for time in range(first_birth):
+            assert joint == left | right, (rule, depth, time)
+            left, right, joint = step(left, rule=rule), step(right, rule=rule), step(joint, rule=rule)
+        assert site in joint - (left | right), (rule, depth)
+    print(f"{rule.__name__}: the same spacing failure persists with 0 through {end_depth - 1} disabled slots")
+
+
 def main() -> None:
     for rule in RULES:
         check_queries(rule)
@@ -261,6 +281,7 @@ def main() -> None:
         print(f"{rule.__name__}: complete plane states matched for three parallel chains through tick 1900")
         check_depth_spacing_failure(rule)
         check_depth_family(rule)
+        check_disabled_depth_family(rule)
 
 
 if __name__ == "__main__":
