@@ -1,4 +1,4 @@
-import CVLab.AffineSeamSolver
+import CVLab.AffineDependency
 import CVLab.CausalCircuitEmbedding
 
 namespace CVLab
@@ -276,6 +276,300 @@ theorem decidePlanar_iff {rule : Rule} (encoding : LocalPolynomialRule rule)
       ∃ trace, (SpacetimeSystem rule).ValidOn (fun gate => gate ∈ circuit.layoutChecks) trace ∧
         circuit.layoutCondition.eval trace = true :=
   (decideSatisfiable_iff circuit).trans (layout_iff encoding supported circuit).symm
+
+private def selectorsDetermine (table : AffineSeamTable names) (basis : List (AffinePort names))
+    (gates : List (CircuitGate names)) : Prop :=
+  ∀ gate ∈ gates, gate.operation = .and → table.Determines basis (AffinePort.coordinate gate.left)
+
+private theorem feasibleReference (table : AffineSeamTable names) :
+    ∃ values, table.realizable values :=
+  ⟨fun port => (table.row port).eval (fun _ => false),fun _ => false,fun _ => rfl⟩
+
+private theorem search_forced_bound (table : AffineSeamTable names) (gates : List (CircuitGate names))
+    (forced : selectorsDetermine table [] gates) :
+    (searchStats table gates).attempts ≤ 2*gates.length := by
+  induction gates generalizing table with
+  | nil => simp [searchStats]
+  | cons gate rest ih =>
+    let attempt (equations : List (AffinePort names)) :=
+      tryAffineStep (table.imposeAll equations) (fun next => searchStats next rest)
+    have cost (equations : List (AffinePort names)) : (attempt equations).attempts ≤ 2*rest.length+1 := by
+      cases t : table.imposeAll equations with
+      | none => simp [attempt,tryAffineStep,t]
+      | some next =>
+        have subset {values} (ok : next.realizable values) : table.realizable values :=
+          ((AffineSeamTable.imposeAll_iff table equations values).mp ⟨next,t,ok⟩).1
+        have forcedRest : selectorsDetermine next [] rest := by
+          intro other listed nonlin a b fa fb agreement
+          exact forced other (List.mem_cons_of_mem _ listed) nonlin a b (subset fa) (subset fb) agreement
+        have continued := ih next forcedRest
+        simpa [attempt,t,tryAffineStep] using Nat.add_le_add_right continued 1
+    let low := attempt (lowEquations gate)
+    let high := attempt (highEquations gate)
+    change (if low.found then low else if gate.operation == .and then
+      ⟨high.found,low.attempts+high.attempts⟩ else low).attempts ≤ 2*(rest.length+1)
+    have reduced : low.attempts ≤ 2*(rest.length+1) := by
+      have v : low.attempts ≤ 2*rest.length+1 := cost _
+      omega
+    cases enters : low.found with
+    | true => simpa [enters] using reduced
+    | false =>
+      cases operator : gate.operation with
+      | xor => simpa [enters,operator] using reduced
+      | and =>
+        have oneEmpty : table.imposeAll (lowEquations gate) = none ∨
+            table.imposeAll (highEquations gate) = none := by
+          cases before : table.imposeAll (lowEquations gate) with
+          | none => exact Or.inl rfl
+          | some t0 =>
+            cases after : table.imposeAll (highEquations gate) with
+            | none => exact Or.inr rfl
+            | some t1 =>
+              obtain ⟨a,admittedA⟩ := feasibleReference t0
+              obtain ⟨b,admittedB⟩ := feasibleReference t1
+              have lo := (AffineSeamTable.imposeAll_iff table _ a).mp ⟨t0,before,admittedA⟩
+              have hi := (AffineSeamTable.imposeAll_iff table _ b).mp ⟨t1,after,admittedB⟩
+              have valA := lo.2 (pinEquation gate.left false) (by simp [lowEquations,operator])
+              have valB := hi.2 (pinEquation gate.left true) (by simp [highEquations])
+              have same := forced gate List.mem_cons_self operator a b lo.1 hi.1 (by simp)
+              simp only [AffinePort.eval_variable] at same
+              have zero : a gate.left = false := by
+                simpa only [pinEquation,AffinePort.eval_add,AffinePort.eval_variable,AffinePort.eval_constant,
+                  Bool.xor_false] using valA
+              have one : b gate.left = true := by
+                simp only [pinEquation,AffinePort.eval_add,AffinePort.eval_variable,AffinePort.eval_constant,
+                  Bool.xor_true] at valB
+                cases h : b gate.left <;> simp_all
+              rw [zero,one] at same
+              contradiction
+        have count : low.attempts+high.attempts ≤ 2*(rest.length+1) := by
+          rcases oneEmpty with a | b
+          · have once : low.attempts = 1 := by simp [low,attempt,a,tryAffineStep]
+            have other : high.attempts ≤ 2*rest.length+1 := cost _
+            omega
+          · have once : high.attempts = 1 := by simp [high,attempt,b,tryAffineStep]
+            have other : low.attempts ≤ 2*rest.length+1 := cost _
+            omega
+        simpa [enters,operator] using count
+
+private def selectorEquation (row : AffinePort names) (bit : Bool) : AffinePort names :=
+  row.add (AffinePort.constant names bit)
+
+private theorem selectorEquation_iff (row : AffinePort names) (bit : Bool) (values : Fin names → Bool) :
+    (selectorEquation row bit).eval values = false ↔ row.eval values = bit := by
+  simp only [selectorEquation,AffinePort.eval_add,AffinePort.eval_constant]
+  cases row.eval values <;> cases bit <;> decide
+
+/-- Branch on the chosen affine readouts before processing the residual
+    gates. The terminal search has forced selectors when the basis is exact. -/
+def searchProjected (table : AffineSeamTable names) (gates : List (CircuitGate names)) :
+    List (AffinePort names) → SearchResult
+  | [] => searchStats table gates
+  | row :: tail =>
+    let low := tryAffineStep (table.impose (selectorEquation row false)) (fun t => searchProjected t gates tail)
+    if low.found then low else
+      let high := tryAffineStep (table.impose (selectorEquation row true)) (fun t => searchProjected t gates tail)
+      ⟨high.found,low.attempts+high.attempts⟩
+
+theorem searchProjected_iff (table : AffineSeamTable names) (gates : List (CircuitGate names))
+    (basis : List (AffinePort names)) :
+    (searchProjected table gates basis).found = true ↔
+      ∃ values, table.realizable values ∧ holdsGates gates values := by
+  induction basis generalizing table with
+  | nil => exact search_iff table gates
+  | cons row tail ih =>
+    let attempt (b : Bool) :=
+      tryAffineStep (table.impose (selectorEquation row b)) (fun t => searchProjected t gates tail)
+    have trial (b : Bool) : (attempt b).found = true ↔
+        ∃ values, table.realizable values ∧ holdsGates gates values ∧ row.eval values = b := by
+      cases exactResult : table.impose (selectorEquation row b) with
+      | none =>
+        simp only [attempt,exactResult,tryAffineStep,Bool.false_eq_true,false_iff]
+        rintro ⟨values,admitted,_,agrees⟩
+        obtain ⟨_,same,_⟩ := (AffineSeamTable.impose_iff table _ values).mpr
+          ⟨admitted,(selectorEquation_iff row b values).mpr agrees⟩
+        rw [exactResult] at same
+        contradiction
+      | some next =>
+        have relation (values : Fin names → Bool) :
+            next.realizable values ↔ table.realizable values ∧ row.eval values = b := by
+          simpa [exactResult,selectorEquation_iff] using
+            AffineSeamTable.impose_iff table (selectorEquation row b) values
+        simp only [attempt,exactResult,tryAffineStep,ih,relation]
+        apply exists_congr
+        intro values
+        exact ⟨fun ⟨⟨already,reads⟩,passes⟩ => ⟨already,passes,reads⟩,
+          fun ⟨already,passes,reads⟩ => ⟨⟨already,reads⟩,passes⟩⟩
+    have formula : (searchProjected table gates (row :: tail)).found = ((attempt false).found || (attempt true).found) := by
+      change (if (attempt false).found then (attempt false)
+        else ⟨(attempt true).found,(attempt false).attempts+(attempt true).attempts⟩).found = _
+      cases low : (attempt false).found <;> simp [low]
+    rw [formula,Bool.or_eq_true,trial false,trial true]
+    constructor
+    · rintro (⟨values,feasible,valid,_⟩ | ⟨values,feasible,valid,_⟩) <;> exact ⟨values,feasible,valid⟩
+    · rintro ⟨values,feasible,valid⟩
+      cases b : row.eval values
+      · exact Or.inl ⟨values,feasible,valid,b⟩
+      · exact Or.inr ⟨values,feasible,valid,b⟩
+
+private theorem selectorsDetermined_after {table next : AffineSeamTable names} (gates : List (CircuitGate names))
+    (row : AffinePort names) (tail : List (AffinePort names)) (bit : Bool)
+    (imposed : table.impose (selectorEquation row bit) = some next)
+    (determines : selectorsDetermine table (row :: tail) gates) :
+    selectorsDetermine next tail gates := by
+  intro gate listed nonlin a b wa wb eqTail
+  have one := (AffineSeamTable.impose_iff table _ a).mp ⟨next,imposed,wa⟩
+  have two := (AffineSeamTable.impose_iff table _ b).mp ⟨next,imposed,wb⟩
+  apply determines gate listed nonlin a b one.1 two.1
+  intro other known
+  rcases List.mem_cons.mp known with rfl | smaller
+  · exact ((selectorEquation_iff _ _ _).mp one.2).trans ((selectorEquation_iff _ _ _).mp two.2).symm
+  · exact eqTail other smaller
+
+theorem searchProjected_attempts_bound (table : AffineSeamTable names) (gates : List (CircuitGate names))
+    (basis : List (AffinePort names)) (determines : selectorsDetermine table basis gates) :
+    (searchProjected table gates basis).attempts + 2 ≤ (2*gates.length+2)*2^basis.length := by
+  induction basis generalizing table with
+  | nil =>
+    have counted := search_forced_bound table gates determines
+    simp only [searchProjected,List.length_nil,Nat.pow_zero,Nat.mul_one]
+    omega
+  | cons row tail ih =>
+    let cap := (2*gates.length+2)*2^tail.length
+    let attempt (b : Bool) :=
+      tryAffineStep (table.impose (selectorEquation row b)) (fun t => searchProjected t gates tail)
+    have positive : 2 ≤ cap := by
+      have power : 1 ≤ 2^tail.length := Nat.two_pow_pos _
+      have expand := Nat.mul_le_mul_left (2*gates.length+2) power
+      dsimp [cap]
+      omega
+    have cost (bit : Bool) : (attempt bit).attempts+1 ≤ cap := by
+      cases compiled : table.impose (selectorEquation row bit) with
+      | none => simpa [attempt,compiled,tryAffineStep] using positive
+      | some next =>
+        have bound := ih next (selectorsDetermined_after gates row tail bit compiled determines)
+        simpa [attempt,compiled,tryAffineStep,cap,Nat.add_assoc] using bound
+    have boundBoth : (attempt false).attempts+(attempt true).attempts+2 ≤ 2*cap := by
+      have a := cost false
+      have b := cost true
+      omega
+    have boundLow : (attempt false).attempts+2 ≤ 2*cap := by omega
+    change (if (attempt false).found then (attempt false)
+      else ⟨(attempt true).found,(attempt false).attempts+(attempt true).attempts⟩).attempts+2
+      ≤ (2*gates.length+2)*2^(tail.length+1)
+    rw [show (2*gates.length+2)*2^(tail.length+1) = 2*cap by dsimp [cap]; rw [Nat.pow_succ]; ac_rfl]
+    cases starts : (attempt false).found
+    · simpa [starts] using boundBoth
+    · simpa [starts] using boundLow
+
+private def affineSystem (circuit : BooleanCircuit names) : List (AffinePort names) :=
+  circuit.pinEquations ++ (circuit.gates.filter isAffineGate).map parityEquation
+
+private def residualGates (circuit : BooleanCircuit names) : List (CircuitGate names) :=
+  circuit.gates.filter (fun gate => !(isAffineGate gate))
+
+private theorem residualLength (circuit : BooleanCircuit names) :
+    circuit.residualGates.length = nonlinearCount circuit.gates := by
+  unfold residualGates nonlinearCount
+  rw [List.countP_eq_length_filter]
+  congr 1
+  apply List.filter_congr
+  intro gate _
+  cases kind : gate.operation <;> simp [isAffineGate,kind]
+
+private theorem systems_iff (circuit : BooleanCircuit names) (bits : Fin names → Bool) :
+    equationsHold circuit.affineSystem bits ∧ holdsGates circuit.residualGates bits ↔ circuit.models bits := by
+  have affine (gate : CircuitGate names) (kind : gate.operation = .xor) :
+      (parityEquation gate).eval bits = false ↔
+        bits gate.output = gate.operation.eval (bits gate.left) (bits gate.right) := by
+    have law : ∀ a b c : Bool, Bool.xor (Bool.xor a b) c = false ↔ a = Bool.xor b c := by decide
+    simp [parityEquation,AffinePort.eval_add,AffinePort.eval_variable,law,kind,BinaryGate.eval]
+  have fixed (name : Fin names) (value : Bool) : (pinEquation name value).eval bits = false ↔ bits name = value := by
+    have law : ∀ a b : Bool, Bool.xor a b = false ↔ a = b := by decide
+    simp [pinEquation,AffinePort.eval_add,AffinePort.eval_variable,AffinePort.eval_constant,law]
+  constructor
+  · rintro ⟨linear,nonlinear⟩
+    constructor
+    · intro index
+      have listed : circuit.gate index ∈ circuit.gates := List.getElem_mem index.isLt
+      cases kind : (circuit.gate index).operation
+      · simpa only [kind] using nonlinear _ (List.mem_filter.mpr ⟨listed,by simp [isAffineGate,kind]⟩)
+      · simpa only [kind] using (affine _ kind).mp (linear _ (List.mem_append_right _
+          (List.mem_map.mpr ⟨_,List.mem_filter.mpr ⟨listed,by simp [isAffineGate,kind]⟩,rfl⟩)))
+    · intro name value declared
+      exact (fixed name value).mp (linear _ (List.mem_append_left _
+        (List.mem_map.mpr ⟨(name,value),declared,rfl⟩)))
+  · intro models
+    have each (gate : CircuitGate names) (listed : gate ∈ circuit.gates) :
+        bits gate.output = gate.operation.eval (bits gate.left) (bits gate.right) := by
+      obtain ⟨i,bound,rfl⟩ := List.mem_iff_getElem.mp listed
+      exact models.1 ⟨i,bound⟩
+    constructor
+    · intro eq listed
+      rcases List.mem_append.mp listed with pin | parity
+      · obtain ⟨⟨name,value⟩,has,rfl⟩ := List.mem_map.mp pin
+        exact (fixed name value).mpr (models.2 name value has)
+      · obtain ⟨gate,belongs,rfl⟩ := List.mem_map.mp parity
+        obtain ⟨inside,xor⟩ := List.mem_filter.mp belongs
+        exact (affine gate (beq_iff_eq.mp xor)).mpr (each gate inside)
+    · intro gate member
+      exact each gate (List.mem_filter.mp member).1
+
+private def selectorRows (circuit : BooleanCircuit names) : List (AffinePort names) :=
+  circuit.residualGates.map fun gate => AffinePort.coordinate gate.left
+
+/-- First solve the affine subsystem, then choose independent left inputs
+    of AND gates on its solution space. Return the number of selected bits
+    together with the search counts after affine preprocessing. -/
+def projectedSolveStats (circuit : BooleanCircuit names) : SearchResult × Nat :=
+  match AffineSeamTable.solve names circuit.affineSystem with
+  | none => (⟨false,0⟩,0)
+  | some solution =>
+    let basis := solution.projectionBasis circuit.selectorRows
+    (searchProjected solution circuit.residualGates basis,basis.length)
+
+theorem projected_satisfiable_iff (circuit : BooleanCircuit names) :
+    (circuit.projectedSolveStats.1).found = true ↔ ∃ bits, circuit.models bits := by
+  unfold projectedSolveStats
+  cases evaluated : AffineSeamTable.solve names circuit.affineSystem with
+  | none =>
+    simp only [Bool.false_eq_true,false_iff]
+    rintro ⟨bits,valid⟩
+    have allowed := ((systems_iff circuit bits).mpr valid).1
+    obtain ⟨_,computed,_⟩ := (AffineSeamTable.solve_iff names circuit.affineSystem bits).mpr allowed
+    rw [evaluated] at computed
+    contradiction
+  | some solution =>
+    have represents (bits : Fin names → Bool) :
+        solution.realizable bits ↔ equationsHold circuit.affineSystem bits := by
+      simpa [evaluated,equationsHold] using AffineSeamTable.solve_iff names circuit.affineSystem bits
+    simp only [searchProjected_iff,represents,systems_iff]
+
+theorem projected_attempts_bound (circuit : BooleanCircuit names) :
+    let stats := circuit.projectedSolveStats
+    stats.2 ≤ nonlinearCount circuit.gates ∧
+      stats.1.attempts+2 ≤ (2*nonlinearCount circuit.gates+2)*2^stats.2 := by
+  unfold projectedSolveStats
+  cases computed : AffineSeamTable.solve names circuit.affineSystem with
+  | none => simp
+  | some solution =>
+    let basis := solution.projectionBasis circuit.selectorRows
+    have covers := (solution.projectionBasis_exact circuit.selectorRows).2.1
+    have sufficient : selectorsDetermine solution basis circuit.residualGates := by
+      intro gate listed _
+      exact covers _ (List.mem_map.mpr ⟨gate,listed,rfl⟩)
+    have width := solution.projectionBasis_length circuit.selectorRows
+    have work := searchProjected_attempts_bound solution circuit.residualGates basis sufficient
+    simp only [selectorRows,List.length_map,residualLength] at width
+    rw [residualLength] at work
+    exact ⟨width,work⟩
+
+theorem projectedPlanar_iff {rule : Rule} (encoding : LocalPolynomialRule rule)
+    (supported : rule = life ∨ rule = highLife) (circuit : BooleanCircuit names) :
+    (circuit.projectedSolveStats.1).found = true ↔
+      ∃ trace, (SpacetimeSystem rule).ValidOn (fun gate => gate ∈ circuit.layoutChecks) trace ∧
+        circuit.layoutCondition.eval trace = true :=
+  (projected_satisfiable_iff circuit).trans (layout_iff encoding supported circuit).symm
 
 end BooleanCircuit
 

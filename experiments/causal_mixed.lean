@@ -32,3 +32,19 @@ theorem delayedContradiction_unsatisfiable (count : Nat) :
 -- Each row is [AND gates, original order attempts, XOR-first attempts].
 #eval [0,2,4,6,8].map fun count =>
   [count,(delayedUnsorted count).attempts,(delayedContradiction count).solveStats.attempts]
+
+def tiedSelectors (count : Nat) : BooleanCircuit (count+2) :=
+  let shared : Fin (count+2) := (Fin.last count).castSucc
+  let zero : Fin (count+2) := Fin.last (count+1)
+  let pins := [(zero,false)]
+  let copy : List (CircuitGate (count+2)) := (List.finRange count).map fun name =>
+    ⟨.xor,shared,zero,name.castSucc.castSucc⟩
+  let nonlinear : List (CircuitGate (count+2)) := (List.finRange count).map fun name =>
+    let copyName := name.castSucc.castSucc
+    ⟨.and,copyName,copyName,copyName⟩
+  ⟨copy ++ nonlinear,pins⟩
+
+-- Each row is [AND gates, independent selectors, projected attempts].
+#eval [1,2,4,8,16].map fun count =>
+  let result := (tiedSelectors count).projectedSolveStats
+  [count,result.2,result.1.attempts]
