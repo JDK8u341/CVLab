@@ -4,7 +4,8 @@ import argparse
 from collections import deque
 from itertools import product
 
-from cvlab.life import Pattern, highlife_rule, local_rule, step
+from cvlab.life import Pattern, Rule, highlife_rule, local_rule, step
+from spatial_cut_conflicts import binary_rank
 
 type Pair = tuple[int, int]
 ZERO = (0, 0)
@@ -82,11 +83,25 @@ def verify_parallel_feedback(copies: int) -> None:
             assert read == ((1 << copies) - 1) ^ mask ^ (mask >> 1)
 
 
+def shared_row_rank(width: int, rule: Rule) -> int:
+    middles = [frozenset((x, 1) for x in range(width) if mask >> x & 1)
+               for mask in range(1 << width)]
+    rows = []
+    for x in range(-2, width + 2):
+        sites = ((x - 1, 0), (x, 0), (x + 1, 0))
+        for values in product((False, True), repeat=3):
+            lower = frozenset(p for p, bit in zip(sites, values) if bit)
+            rows.append(sum(int((x, 0) in step(lower | hidden, rule=rule)) << mask
+                            for mask, hidden in enumerate(middles)))
+    return binary_rank(rows)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-up-to", type=int, default=8)
     parser.add_argument("--word", help="binary target word")
     parser.add_argument("--feedback-copies", type=int)
+    parser.add_argument("--rank-through", type=int)
     args = parser.parse_args()
     print("Pool masks =", guarded_pools())
     trials = 0
@@ -98,6 +113,10 @@ if __name__ == "__main__":
     if args.feedback_copies is not None:
         verify_parallel_feedback(args.feedback_copies)
         print(f"Verified all {1 << args.feedback_copies} initial states of the feedback family in both rules")
+    if args.rank_through is not None:
+        for name, rule in (("Life", local_rule), ("HighLife", highlife_rule)):
+            ranks = [shared_row_rank(width, rule) for width in range(args.rank_through + 1)]
+            print(f"{name} shared-row ranks from width zero = {ranks}")
     if args.word is not None:
         if set(args.word) - {"0", "1"}:
             parser.error("--word must be binary")

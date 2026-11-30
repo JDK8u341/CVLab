@@ -41,6 +41,15 @@ theorem middleRows_step_lower (rule : Rule) (lower middle upper : Int → Bool) 
   simp [moore, add, middleRows, bit, Int.sub_eq_add_neg]
   congr 1 <;> omega
 
+theorem middleRows_step_upper (rule : Rule) (lower middle upper : Int → Bool) (x : Int) :
+    step rule (middleRows lower middle upper) (x,2) =
+      rule (upper x) (bit (upper (x-1)) + bit (upper (x+1)) +
+        bit (middle (x-1)) + bit (middle x) + bit (middle (x+1))) := by
+  unfold step neighborCount
+  rw [filter_count_map _ moore, count_live]
+  simp [moore, add, middleRows, bit, Int.sub_eq_add_neg]
+  congr 1 <;> omega
+
 /-- With a dead shared row, its births depend only on the combined count in each column. -/
 theorem separatedRows_middle_step (rule : Rule) (lower upper : Int → Bool) (x : Int) :
     let height := fun i => bit (lower i) + bit (upper i)
