@@ -80,6 +80,10 @@ import CVLab.QuietVerticalWidthFour
 import CVLab.QuietVerticalSignatures
 import CVLab.QuietVerticalFollowerClasses
 import CVLab.QuietVerticalInterfaceSize
+import CVLab.QuietRawWordCount
+import CVLab.QuietVerticalSignatureQuotient
+import CVLab.QuietVerticalShortest
+import CVLab.QuietVerticalPoolRank
 import CVLab.QuietVerticalEndpoints
 import CVLab.QuietVerticalFutureRank
 import CVLab.CutBooleanLifting

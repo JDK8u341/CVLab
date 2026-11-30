@@ -54,11 +54,16 @@ for generated in "$quiet_certificate_dir"/JointQuiet*.lean; do
         *) diff "$generated" "CVLab/Certificates/$name" ;;
     esac
 done
-python experiments/quiet_band_languages.py --shorter-five --width-four-lean "$quiet_certificate_dir/QuietWidthFour.lean" --width-five-lean "$quiet_certificate_dir/QuietWidthFive.lean"
+python experiments/quiet_band_languages.py --shorter-five --width-four-lean "$quiet_certificate_dir/QuietWidthFour.lean" --width-five-lean "$quiet_certificate_dir/QuietWidthFive.lean" --width-five-profile-lean "$quiet_certificate_dir/QuietWidthFiveProfiles.lean"
 diff "$quiet_certificate_dir/QuietWidthFour.lean" CVLab/Certificates/QuietWidthFour.lean
 diff "$quiet_certificate_dir/QuietWidthFive.lean" CVLab/Certificates/QuietWidthFive.lean
+diff "$quiet_certificate_dir/QuietWidthFiveProfiles.lean" CVLab/Certificates/QuietWidthFiveProfiles.lean
 python experiments/quiet_future_rank.py --lean "$quiet_certificate_dir/QuietWidthFiveRank.lean"
 diff "$quiet_certificate_dir/QuietWidthFiveRank.lean" CVLab/Certificates/QuietWidthFiveRank.lean
+python experiments/quiet_shortest_height.py --lean "$quiet_certificate_dir/QuietWidthFiveShortest.lean"
+diff "$quiet_certificate_dir/QuietWidthFiveShortest.lean" CVLab/Certificates/QuietWidthFiveShortest.lean
+python experiments/quiet_pool_rank.py --lean "$quiet_certificate_dir/QuietWidthFivePoolRank.lean"
+diff "$quiet_certificate_dir/QuietWidthFivePoolRank.lean" CVLab/Certificates/QuietWidthFivePoolRank.lean
 python experiments/slot_interactions.py
 python experiments/row_lift.py
 python experiments/two_row_lift.py
@@ -113,10 +118,14 @@ lake build CVLab.Certificates.ThreeStepColorsLife
 lake build CVLab.Certificates.ThreeStepColorsHighLife
 lake build CVLab.Certificates.ThreeStepCutCliqueLife
 lake build CVLab.Certificates.ThreeStepCutCliqueHighLife
+lake build CVLab.QuietVerticalWidthFiveTable
+lake build CVLab.QuietVerticalWidthFive
+lake build CVLab.QuietVerticalShortest
+lake build CVLab.QuietVerticalPoolRank
 lake build
 lake env lean CVLab/Audit.lean
 ```
 
 Python 的模拟和实验只依赖标准库。实验输入固定，全部使用精确整数或位运算，无需随机种子。边界、参数与结果记录在[数学笔记](docs/foundations.md)和[历史文法](docs/hickerson.md)。
 
-首次 Lean 构建的主要开销是重放有限证书。可以按以上命令串行构建二步和三步证书，以降低峰值内存。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。
+首次 Lean 构建的主要开销是重放有限证书。按上述独立构建目标依次核对二步、三步和宽五证书，可降低峰值内存。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。

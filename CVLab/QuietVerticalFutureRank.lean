@@ -83,11 +83,11 @@ private theorem quietFiveProfiles_cover :
 private theorem quietFiveProfiles_unique : (quietVerticalSignatures 5).Nodup := by
   decide +kernel
 
-private def codeFeature {n : Nat} {Code : Type} [DecidableEq Code] (active : Fin n → Bool)
+def codeFeature {n : Nat} {Code : Type} [DecidableEq Code] (active : Fin n → Bool)
     (code : Fin n → Code) (name : Code) : Observation (Fin n) :=
   fun state => active state && decide (code state = name)
 
-private theorem rowSpan_code_functions {n : Nat} {Code : Type} [DecidableEq Code]
+theorem rowSpan_code_functions {n : Nat} {Code : Type} [DecidableEq Code]
     (active : Fin n → Bool) (code : Fin n → Code) (answers : Code → Bool)
     (names : List Code) (unique : names.Nodup) :
     rowSpan n (names.map fun name => tabulate (codeFeature active code name))

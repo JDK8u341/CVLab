@@ -10,7 +10,7 @@ set_option maxHeartbeats 90000000
 private abbrev Parent := QuietVerticalParent 5
 private abbrev Label := QuietVerticalLabel 5
 
-private def widthFiveRow (label : Label) (parent : Parent) : Nat :=
+def widthFiveRow (label : Label) (parent : Parent) : Nat :=
   (widthFiveTransitionBlocks label >>> (128*parent.val)) &&& (2^128-1)
 
 private def widthFiveQuietBits (parent : Parent) : Bool :=

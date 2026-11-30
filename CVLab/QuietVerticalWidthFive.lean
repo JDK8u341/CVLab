@@ -1,5 +1,7 @@
 import CVLab.QuietVerticalWidthFiveTable
 import CVLab.TypedMaskTrace
+import CVLab.QuietVerticalSignatureCount
+import CVLab.Certificates.QuietWidthFiveProfiles
 
 namespace CVLab
 
@@ -15,14 +17,23 @@ private theorem widthFiveProbePools_verified :
       row.1.reverse.foldl widthFiveAdvance widthFiveInitialPool == row.2) = true := by
   decide +kernel
 
-private def widthFiveProbeCode (parent : Parent) : List Bool :=
+private def widthFiveProbeAnswers (parent : Parent) : List Bool :=
   widthFiveProbePools.map fun probe => probe.2.testBit parent.val
 
-private theorem widthFiveProbe_separates :
-    ∀ a b : Parent, quietVerticalQuiet a = true → quietVerticalQuiet b = true →
-      widthFiveProbeCode a = widthFiveProbeCode b →
-      ∀ site : Fin 5, quietVerticalSignature a site.val = quietVerticalSignature b site.val := by
+private def widthFiveProbeCode (parent : Parent) : Nat :=
+  (widthFiveProbeAnswers parent).foldr (fun active tail => (tail <<< 1) ||| bit active) 0
+
+private theorem widthFiveDecoder_verified :
+    ∀ parent : Parent, quietVerticalQuiet parent = true →
+      widthFiveProbeDecoder (widthFiveProbeCode parent) = quietVerticalProfile parent := by
   decide +kernel
+
+private theorem widthFiveProbe_separates (a b : Parent)
+    (lo : quietVerticalQuiet a = true) (hi : quietVerticalQuiet b = true)
+    (same : widthFiveProbeAnswers a = widthFiveProbeAnswers b) :
+    ∀ site : Fin 5, quietVerticalSignature a site.val = quietVerticalSignature b site.val := by
+  apply (quietVerticalProfile_iff a b).mp
+  rw [← widthFiveDecoder_verified a lo,← widthFiveDecoder_verified b hi,widthFiveProbeCode,widthFiveProbeCode,same]
 
 /-- A fixed finite list of continuations of length at most four identifies
     the complete ternary signature of a five-column quiet parent. -/
@@ -32,7 +43,7 @@ theorem quietVerticalWidthFive_signature_of_four (a b : QuietVerticalParent 5)
       (QuietVerticalFrom a word ↔ QuietVerticalFrom b word)) :
     ∀ site : Fin 5, quietVerticalSignature a site.val = quietVerticalSignature b site.val := by
   apply widthFiveProbe_separates a b aQuiet bQuiet
-  unfold widthFiveProbeCode
+  unfold widthFiveProbeAnswers
   apply List.map_congr_left
   intro probe present
   have checks := List.all_eq_true.mp widthFiveProbePools_verified _ present
