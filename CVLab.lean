@@ -18,6 +18,8 @@ import CVLab.SparsePlanarPerturbation
 import CVLab.GliderRoutedCollision
 import CVLab.GliderCollisionCascade
 import CVLab.GuardedGliderOutput
+import CVLab.DelayedGliderReceiver
+import CVLab.GuardedGliderSlots
 import CVLab.Dynamics
 import CVLab.FinitePatterns
 import CVLab.Locality

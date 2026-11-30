@@ -138,6 +138,8 @@ python experiments/planar_perturbation.py
 lake env lean experiments/planar_perturbation_certificate.lean
 python experiments/glider_routing.py
 python experiments/guarded_glider_output.py
+python experiments/delayed_glider_receiver.py
+lake env lean experiments/guarded_glider_certificate.lean
 lake build
 lake env lean CVLab/Audit.lean
 ```
