@@ -1,4 +1,5 @@
 import CVLab.Certificates.FourSlotFrontier
+import CVLab.IndependentHistory
 
 namespace CVLab
 
@@ -94,5 +95,59 @@ theorem highLifeFourSlotWindowTwo (indices : List (Fin 6)) :
       rcases present with rfl | rfl
       · exact second
       · exact third
+
+def fourSlotSingles : List (Fin 128 → Nat) := (List.finRange 4).map fourSlotSingleView
+
+private def SinglesAdmit (source : FourSlotMachine) (states : List (Fin 512)) (word : List (Fin 128)) : Prop :=
+  ∀ port : Fin 4, source.WireAllowed (fourSlotSingleView port ∘ source.emit) states (word.map (fourSlotSingleView port))
+
+private theorem cover_rejection_with_singles (source : FourSlotMachine) (states : List (Fin 512))
+    (closed : ∀ s ∈ states, ∀ u, source.advance u s ∈ states)
+    {required : List (Fin 6)} {before : List (Fin 128)} {last : Fin 128}
+    (checked : CheckedRejection source states required before last) (long : 2 < (before ++ [last]).length)
+    (singles : SinglesAdmit source states (before ++ [last])) (indices : List (Fin 6))
+    (complete : WindowComplete (source.WireAllowed source.emit states) ((indices.map fourSlotView) ++ fourSlotSingles) 2) :
+    ∃ i ∈ indices, i ∈ required := by
+  apply Classical.byContradiction
+  intro missed
+  obtain ⟨prefixOK, rejects, tailOK, pair⟩ := checked
+  have minimal := (source.minimallyForbidden_snoc_iff source.emit states closed before last).mpr ⟨prefixOK, rejects, tailOK⟩
+  apply rejects ((complete (before ++ [last])).mpr ⟨fun factor inside small => minimal.2 factor inside (Nat.lt_of_le_of_lt small long), ?_⟩)
+  intro view present
+  apply (source.projected_wireAllowed states view _).mpr
+  rcases List.mem_append.mp present with chosen | one
+  · obtain ⟨i, selectedIndex, rfl⟩ := List.mem_map.mp chosen
+    exact pair i (fun necessary => missed ⟨i, selectedIndex, necessary⟩)
+  · obtain ⟨port, _, rfl⟩ := List.mem_map.mp one
+    exact singles port
+
+set_option maxRecDepth 30000 in
+theorem lifeFourSlot_necessary_with_singles (indices : List (Fin 6))
+    (complete : WindowComplete (LifeFourSlot.source.WireAllowed LifeFourSlot.source.emit LifeFourSlot.states)
+      ((indices.map fourSlotView) ++ fourSlotSingles) 2) : (2 : Fin 6) ∈ indices := by
+  have singles : SinglesAdmit LifeFourSlot.source LifeFourSlot.states [2,6,0] := by
+    unfold SinglesAdmit WireAllowed
+    decide +kernel
+  have closed := LifeFourSlot.source.reachable_list_closed fourSlotSeeds _ LifeFourSlot.search
+  obtain ⟨i, present, only⟩ := cover_rejection_with_singles _ _ closed life_lower (by decide) singles indices complete
+  simpa only [List.mem_singleton.mp only] using present
+
+set_option maxRecDepth 30000 in
+theorem highLifeFourSlot_necessary_with_singles (indices : List (Fin 6))
+    (complete : WindowComplete (HighLifeFourSlot.source.WireAllowed HighLifeFourSlot.source.emit HighLifeFourSlot.states)
+      ((indices.map fourSlotView) ++ fourSlotSingles) 2) :
+    (2 : Fin 6) ∈ indices ∧ ((0 : Fin 6) ∈ indices ∨ (1 : Fin 6) ∈ indices) := by
+  have singles : SinglesAdmit HighLifeFourSlot.source HighLifeFourSlot.states [2,6,0] ∧
+      SinglesAdmit HighLifeFourSlot.source HighLifeFourSlot.states [85,115,114] := by
+    unfold SinglesAdmit WireAllowed
+    decide +kernel
+  have closed := HighLifeFourSlot.source.reachable_list_closed fourSlotSeeds _ HighLifeFourSlot.search
+  obtain ⟨i, present, only⟩ := cover_rejection_with_singles _ _ closed highLife_lower.1 (by decide) singles.1 indices complete
+  obtain ⟨j, selected, covered⟩ := cover_rejection_with_singles _ _ closed highLife_lower.2 (by decide) singles.2 indices complete
+  refine ⟨by simpa only [List.mem_singleton.mp only] using present, ?_⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at covered
+  rcases covered with rfl | rfl
+  · exact Or.inl selected
+  · exact Or.inr selected
 
 end CVLab

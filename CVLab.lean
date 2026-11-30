@@ -27,6 +27,9 @@ import CVLab.CornerProtocolResults
 import CVLab.CornerFullLanguage
 import CVLab.CornerWindowFrontier
 import CVLab.FourSlotWindowResults
+import CVLab.TiledFourSlotResults
+import CVLab.TiledFourSlotLifting
+import CVLab.AdjacentFourSlot
 import CVLab.SeamCounts
 import CVLab.SeamObservation
 import CVLab.GliderFrames

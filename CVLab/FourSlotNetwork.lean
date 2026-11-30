@@ -18,6 +18,8 @@ def fourSlotSeeds : List (Fin 512) :=
 private def fourSlotPort (symbol : Fin 128) (port : Nat) : Nat :=
   if port = 0 then symbol.val % 16 else (symbol.val / 2 ^ (port + 3)) % 2
 
+def fourSlotSingleView (port : Fin 4) (symbol : Fin 128) : Nat := fourSlotPort symbol port.val
+
 /-- Indices enumerate pairs lexicographically, with zero denoting the core. -/
 def fourSlotView (index : Fin 6) (symbol : Fin 128) : Nat :=
   let (a, b) := (#[(0,1), (0,2), (0,3), (1,2), (1,3), (2,3)] : Array (Nat × Nat))[index.val]!
