@@ -1,5 +1,5 @@
 import CVLab.MovingBandSeamExpressions
-import CVLab.MovingBandSeamProfiles
+import CVLab.MovingBandCompactSeam
 
 open CVLab
 open CVLab.SharedProgram
@@ -69,6 +69,16 @@ private def admitWithProfiles (rule : Rule) (supported : rule = life ∨ rule = 
     let above := prepareSeam rule right.val.first cut
     left.joinPrepared? rule supported cut right below above
 
+private def admitWithCompact (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    SeamChain width → Option (Checked rule width)
+  | .last donor => some ⟨.last donor,rfl⟩
+  | .cons donor cut rest => do
+    let right ← admitWithCompact rule supported rest
+    let left : Checked rule width := ⟨.last donor,rfl⟩
+    let below := prepareCompactSeam rule left.val.lastDonor cut
+    let above := prepareCompactSeam rule right.val.first cut
+    left.joinCompact? rule supported cut right below above
+
 private def reuseProfile (rule : Rule) : List Bool :=
   let lower := prepareSeam rule low 0
   [true,false].map fun mode =>
@@ -83,7 +93,9 @@ private def reads (width : Nat) : List Expressions.Read :=
 def check (rule : Rule) (supported : rule = life ∨ rule = highLife) (width seed : Nat) : String :=
   let chain := generated width seed
   let direct := admit rule chain
-  match admitWithProfiles rule supported chain with
+  let rectangular := admitWithProfiles rule supported chain
+  if direct.isSome != rectangular.isSome then "rectangular profile mismatch" else
+  match admitWithCompact rule supported chain with
   | none => if direct.isSome then "profile mismatch" else "-"
   | some checked =>
     if !direct.isSome then "profile mismatch" else

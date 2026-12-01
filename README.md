@@ -190,6 +190,8 @@ python experiments/sparse_run_search.py
 python experiments/moving_band_separators.py
 python experiments/moving_band_seam_chain.py
 python experiments/moving_band_seam_capacity.py
+lake env lean experiments/moving_band_compact_seam.lean
+python experiments/moving_band_seam_candidates.py
 python experiments/column_seam_probes.py --through 6 --samples 5000
 python experiments/column_seam_probes.py --three-step-data
 python experiments/column_seam_lean.py 4 life | cmp - CVLab/Certificates/ColumnSeam4Life.lean

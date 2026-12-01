@@ -97,10 +97,10 @@ structure SeamProfile (width : Nat) where
   below : Vector (Vector Nat (width+1)) (separatorHorizon width)
   above : Vector (Vector Nat (width+1)) (separatorHorizon width)
 
-private def tripleAt (row : Vector Bool (width+1)) (x : Nat) : Nat :=
+def tripleAt (row : Vector Bool (width+1)) (x : Nat) : Nat :=
   tripleCount (row[x]?.getD false) (row[x+1]?.getD false) (row[x+2]?.getD false)
 
-private def profileTrace (rule : Rule) (band : MovingBand width) (cut : Int) :
+def profileTrace (rule : Rule) (band : MovingBand width) (cut : Int) :
     Vector (Raster width 3) (separatorHorizon width+1) :=
   let h := separatorHorizon width
   trace rule 3 h (sample band (3+2*h) (cut-1-(h : Int)))
@@ -111,20 +111,22 @@ private def profileSide (history : Vector (Raster width 3) (separatorHorizon wid
     let data := layer history ⟨t.val,by have := t.isLt; omega⟩
     .ofFn fun x => tripleAt data[row.val] x.val
 
+def profileTraceQuiet (history : Vector (Raster width 3) (separatorHorizon width+1)) : Bool :=
+  (List.finRange (separatorHorizon width+1)).all fun t =>
+    (List.finRange (width+1)).all fun x => !(layer history t)[1][x.val]
+
 def makeSeamProfile (rule : Rule) (band : MovingBand width) (cut : Int) : SeamProfile width :=
   let history := profileTrace rule band cut
-  let quiet := (List.finRange (separatorHorizon width+1)).all fun t =>
-    (List.finRange (width+1)).all fun x => !(layer history t)[1][x.val]
-  ⟨quiet,profileSide history 0,profileSide history 2⟩
+  ⟨profileTraceQuiet history,profileSide history 0,profileSide history 2⟩
 
-private theorem profileLayer (rule : Rule) (band : MovingBand width) (cut : Int)
+theorem profileLayer (rule : Rule) (band : MovingBand width) (cut : Int)
     (time : Fin (separatorHorizon width+1)) :
     layer (profileTrace rule band cut) time = sample (band.run rule time.val) 3 (cut-1) := by
   unfold profileTrace
   dsimp only
   rw [layer_trace_sample,Int.sub_add_cancel]
 
-private theorem sample_bit (band : MovingBand width) (origin : Int) (y : Fin 3) (x : Nat) :
+theorem sample_bit (band : MovingBand width) (origin : Int) (y : Fin 3) (x : Nat) :
     ((sample band 3 origin)[y.val][x]?).getD false = band.read x (origin+(y.val : Int)) := by
   by_cases fits : x < width+1
   · simp [sample,read,fits]
@@ -142,7 +144,7 @@ theorem profile_quiet (rule : Rule) (supported : rule = life ∨ rule = highLife
     (makeSeamProfile rule band cut).quiet = band.checkSeparator rule cut := by
   apply Bool.eq_iff_iff.mpr
   rw [checkSeparator_exact rule supported,quiet_forever_iff_prefix rule supported]
-  simp only [makeSeamProfile,List.all_eq_true,mem_finRange,true_implies,Bool.not_eq_true']
+  simp only [makeSeamProfile,profileTraceQuiet,List.all_eq_true,mem_finRange,true_implies,Bool.not_eq_true']
   have reads (t : Fin (separatorHorizon width+1)) (x : Fin (width+1)) :
       (layer (profileTrace rule band cut) t)[1][x.val] = (band.run rule t.val).read x.val cut := by
     rw [profileLayer]
@@ -189,7 +191,7 @@ theorem compatible_profiles (rule : Rule) (supported : rule = life ∨ rule = hi
   · rintro ⟨goodA,goodB,test⟩
     exact ⟨⟨goodA,goodB⟩,fun t x => test t.val t.isLt x⟩
 
-private theorem contribution_le (band : MovingBand width) (y : Int) (x : Nat) :
+theorem contribution_le (band : MovingBand width) (y : Int) (x : Nat) :
     band.contribution y x ≤ 3 := by
   unfold contribution
   generalize band.read x y = a
