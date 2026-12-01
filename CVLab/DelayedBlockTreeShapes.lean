@@ -44,6 +44,119 @@ theorem Shape.edge_read (f : Shape) (j : Fin f.size) :
     f.edges[j.val]'(f.edges_size.symm ▸ j.isLt) = (f.edgeSource j,j.succ) :=
   Array.getElem_ofFn _
 
+/-- Emit the parent name of each non-root vertex in preorder, using a
+    common absolute name space. -/
+private def emitParents : Shape → Nat → Nat → Array Nat → Array Nat
+  | .empty, _, _, out => out
+  | .branch child siblings, parent, first, out =>
+    let prevSize := out.size
+    let afterChild := emitParents child first (first+1) (out.push parent)
+    emitParents siblings parent (first+(afterChild.size-prevSize)) afterChild
+
+private theorem emitParents_size (f : Shape) (parent first : Nat) (out : Array Nat) :
+    (emitParents f parent first out).size = out.size+f.size := by
+  induction f generalizing parent first out with
+  | empty => simp [emitParents,Shape.size]
+  | branch child siblings lc lr =>
+    simp only [emitParents,lr,lc,Array.size_push,Shape.size]
+    omega
+
+private theorem emitParents_prefix (f : Shape) (parent first : Nat) (out : Array Nat)
+    (i : Nat) (before : i < out.size) :
+    (emitParents f parent first out)[i]'(by rw [emitParents_size]; omega) = out[i] := by
+  induction f generalizing parent first out i with
+  | empty => rfl
+  | branch child siblings lc lr =>
+    unfold emitParents
+    rw [lr,lc,Array.getElem_push_lt before]
+
+private theorem branch_parent_root (child rest : Shape) :
+    (Shape.branch child rest).parent (rootIndex child rest) = none := by
+  simp [Shape.parent,rootIndex,Fin.addCases_left]
+
+private theorem branch_parent_child (child rest : Shape) (j : Fin child.size) :
+    (Shape.branch child rest).parent (lowerIndex child rest j) =
+      some (((child.parent j).elim (0 : Fin (child.size+1)) Fin.succ).castAdd rest.size) := by
+  simp [Shape.parent,lowerIndex,Fin.addCases_left]
+
+private theorem branch_parent_rest (child rest : Shape) (j : Fin rest.size) :
+    (Shape.branch child rest).parent (restIndex child rest j) =
+      (rest.parent j).map (Fin.natAdd (child.size+1)) := by
+  simp [Shape.parent,restIndex,Fin.addCases_right]
+
+private theorem emitParents_exact (f : Shape) (parent first : Nat) (out : Array Nat) (j : Fin f.size) :
+    (emitParents f parent first out)[out.size+j.val]'(by rw [emitParents_size]; have := j.isLt; omega) =
+      (f.parent j).elim parent (fun k => first+k.val) := by
+  induction f generalizing parent first out with
+  | empty => exact j.elim0
+  | branch child rest lc lr =>
+    cases j using Fin.addCases
+    case left k =>
+      cases k using Fin.cases with
+      | zero =>
+        rw [show (Fin.castAdd rest.size (0 : Fin (child.size+1))) = rootIndex child rest from rfl,
+          branch_parent_root]
+        let prior := out.push parent
+        let completed := emitParents child first (first+1) prior
+        have atStart : out.size+↑(rootIndex child rest) = out.size := by simp [rootIndex]
+        simp only [atStart,Option.elim_none,emitParents]
+        have before : out.size < completed.size := by simp [completed,prior,emitParents_size]; omega
+        rw [emitParents_prefix _ _ _ completed _ before]
+        have placed : out.size < prior.size := by simp [prior]
+        rw [emitParents_prefix _ _ _ prior _ placed]
+        exact Array.getElem_push_eq
+      | succ k =>
+        rw [show k.succ.castAdd rest.size = lowerIndex child rest k from rfl,branch_parent_child]
+        let prior := out.push parent
+        let completed := emitParents child first (first+1) prior
+        have idx : out.size + (lowerIndex child rest k).val = prior.size+k.val := by
+          simp [lowerIndex,prior,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+        have before : prior.size+k.val < completed.size := by
+          simp only [completed,emitParents_size]
+          have := k.isLt
+          omega
+        simp only [emitParents,idx,Option.elim_some]
+        rw [emitParents_prefix _ _ _ completed _ before,lc]
+        cases child.parent k <;> simp [Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+    case right k =>
+      rw [show (Fin.natAdd (child.size+1) k) = restIndex child rest k from rfl,branch_parent_rest]
+      let completed := emitParents child first (first+1) (out.push parent)
+      have idx : out.size + (restIndex child rest k).val = completed.size+k.val := by
+        simp [restIndex,completed,emitParents_size,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+      simp only [emitParents,idx]
+      rw [lr]
+      have next : completed.size - out.size = child.size+1 := by
+        simp [completed,emitParents_size]
+        omega
+      rw [next]
+      cases rest.parent k <;> simp [Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+
+private theorem val_edgeSource (f : Shape) (j : Fin f.size) :
+    (f.edgeSource j).val = (f.parent j).elim 0 (fun k => 1+k.val) := by
+  unfold Shape.edgeSource
+  cases f.parent j <;> simp [Nat.add_comm]
+
+def fastEdges (f : Shape) : Array (Fin (f.size+1) × Fin (f.size+1)) :=
+  let parents := emitParents f 0 1 #[]
+  Array.ofFn fun j : Fin f.size =>
+    have fits : j.val < parents.size := by simp [parents,emitParents_size]
+    let parent := parents[j.val]
+    have parentRead : parent = (f.edgeSource j).val := by
+      simpa [parents,parent,val_edgeSource] using emitParents_exact f 0 1 #[] j
+    (⟨parent,parentRead ▸ (f.edgeSource j).isLt⟩,j.succ)
+
+theorem fastEdges_eq (f : Shape) : fastEdges f = f.edges := by
+  apply Array.ext
+  · simp [fastEdges,Shape.edges]
+  · intro i actual expected
+    simp only [fastEdges,Shape.edges,Array.getElem_ofFn]
+    congr 1
+    apply Fin.ext
+    simpa [val_edgeSource] using
+      (emitParents_exact f 0 1 #[] ⟨i,by simpa [Shape.edges] using expected⟩)
+
+@[csimp] theorem edges_compilation : Shape.edges = fastEdges := funext (fun f => (fastEdges_eq f).symm)
+
 def weight (allLife : Bool) (a b : Fin 2) : Nat :=
   if bitOf a && bitOf b then 0
   else if allLife && !bitOf a && !bitOf b then 2 else 1
@@ -221,6 +334,127 @@ theorem pack_unpack (allLife : Bool) (f : Shape) (boundary : Fin 2)
     rw [belowEq,markEq,hl,hr]
 
 
+private abbrev SlotValue := Fin 2 × Nat
+
+private def emitWitness (allLife : Bool) : (f : Shape) → (s : Fin 2) →
+    (f.model allLife).Witness s → Array SlotValue → Array SlotValue
+  | .empty, _, _, out => out
+  | .branch below rest, s, ⟨⟨next,mark,_,child⟩,siblings⟩, out =>
+    let written := emitWitness allLife below next child (out.push (next,mark.val))
+    emitWitness allLife rest s siblings written
+
+private theorem emitWitness_size (allLife : Bool) (f : Shape) (s : Fin 2)
+    (w : (f.model allLife).Witness s) (out : Array SlotValue) :
+    (emitWitness allLife f s w out).size = out.size+f.size := by
+  induction f generalizing s out with
+  | empty => simp [emitWitness,Shape.size]
+  | branch child rest lc lr =>
+    rcases w with ⟨⟨next,mark,_,below⟩,siblings⟩
+    simp only [emitWitness,lr,lc,Array.size_push,Shape.size]
+    omega
+
+private theorem emitWitness_prefix (allLife : Bool) (f : Shape) (s : Fin 2)
+    (w : (f.model allLife).Witness s) (out : Array SlotValue) (i : Nat) (before : i < out.size) :
+    (emitWitness allLife f s w out)[i]'(by rw [emitWitness_size]; omega) = out[i] := by
+  induction f generalizing s out i with
+  | empty => rfl
+  | branch child rest lc lr =>
+    rcases w with ⟨⟨next,mark,_,below⟩,siblings⟩
+    simp only [emitWitness]
+    rw [lr,lc,Array.getElem_push_lt before]
+
+private theorem join_read_head (below rest : Shape) (left next : Fin 2) (allLife : Bool)
+    (mark : Fin (weight allLife left next)) (child : Assignment allLife below next)
+    (other : Assignment allLife rest left) :
+    let result := joinAssignment allLife below rest left next mark child other
+    (result.values (rootIndex below rest),result.marks (rootIndex below rest)) = (next,mark.val) := by
+  simp [joinAssignment]
+
+private theorem join_read_child (below rest : Shape) (left next : Fin 2) (allLife : Bool)
+    (mark : Fin (weight allLife left next)) (child : Assignment allLife below next)
+    (other : Assignment allLife rest left) (i : Fin below.size) :
+    let result := joinAssignment allLife below rest left next mark child other
+    (result.values (lowerIndex below rest i),result.marks (lowerIndex below rest i)) = (child.values i,child.marks i) := by
+  simp [joinAssignment]
+
+private theorem join_read_other (below rest : Shape) (left next : Fin 2) (allLife : Bool)
+    (mark : Fin (weight allLife left next)) (child : Assignment allLife below next)
+    (other : Assignment allLife rest left) (i : Fin rest.size) :
+    let result := joinAssignment allLife below rest left next mark child other
+    (result.values (restIndex below rest i),result.marks (restIndex below rest i)) = (other.values i,other.marks i) := by
+  simp [joinAssignment]
+
+private theorem emitWitness_exact (allLife : Bool) (f : Shape) (s : Fin 2)
+    (w : (f.model allLife).Witness s) (out : Array SlotValue) (j : Fin f.size) :
+    (emitWitness allLife f s w out)[out.size+j.val]'(by rw [emitWitness_size]; have := j.isLt; omega) =
+      let state := unpack allLife f s w
+      (state.values j,state.marks j) := by
+  induction f generalizing s out with
+  | empty => exact j.elim0
+  | branch child rest lc lr =>
+    rcases w with ⟨⟨next,mark,one,below⟩,siblings⟩
+    let prior := out.push (next,mark.val)
+    let completed := emitWitness allLife child next below prior
+    cases j using Fin.addCases
+    case left k =>
+      cases k using Fin.cases with
+      | zero =>
+        have index : out.size+↑(rootIndex child rest) = out.size := by simp [rootIndex]
+        change (emitWitness allLife rest s siblings completed)[out.size+↑(rootIndex child rest)]'
+          (by rw [index,emitWitness_size]; simp [completed,prior,emitWitness_size]; omega) = _
+        simp only [index]
+        rw [emitWitness_prefix _ _ _ _ completed _ (by simp [completed,prior,emitWitness_size]; omega)]
+        rw [emitWitness_prefix _ _ _ _ prior _ (by simp [prior])]
+        rw [Array.getElem_push_eq]
+        exact (join_read_head child rest s next allLife mark _ _).symm
+      | succ k =>
+        have index : out.size+(lowerIndex child rest k).val = prior.size+k.val := by
+          simp [lowerIndex,prior,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+        change (emitWitness allLife rest s siblings completed)[out.size+↑(lowerIndex child rest k)]'
+          (by rw [index,emitWitness_size]; simp [completed,emitWitness_size]; have := k.isLt; omega) = _
+        simp only [index]
+        have before : prior.size+k.val < completed.size := by
+          simp only [completed,emitWitness_size]
+          have := k.isLt
+          omega
+        rw [emitWitness_prefix _ _ _ _ completed _ before,lc]
+        exact (join_read_child child rest s next allLife mark _ _ k).symm
+    case right k =>
+      have index : out.size+(restIndex child rest k).val = completed.size+k.val := by
+        simp [restIndex,completed,prior,emitWitness_size,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+      change (emitWitness allLife rest s siblings completed)[out.size+↑(restIndex child rest k)]'
+        (by rw [index,emitWitness_size allLife rest s siblings completed]; have := k.isLt; omega) = _
+      simp only [index]
+      rw [lr]
+      exact (join_read_other child rest s next allLife mark _ _ k).symm
+
+def unpackArray (allLife : Bool) (f : Shape) (s : Fin 2) (w : (f.model allLife).Witness s) :
+    Assignment allLife f s :=
+  let array := emitWitness allLife f s w #[]
+  let get := fun j : Fin f.size => array[j.val]'(by simp [array,emitWitness_size])
+  let ref := unpack allLife f s w
+  have exact : ∀ j, get j = (ref.values j,ref.marks j) := fun j => by
+    simpa only [get,array,Array.size_empty,Nat.zero_add,ref] using emitWitness_exact allLife f s w #[] j
+  have states : (fun j => (get j).1) = ref.values := funext (fun i => congrArg Prod.fst (exact i))
+  have marks : (fun j => (get j).2) = ref.marks := funext (fun i => congrArg Prod.snd (exact i))
+  ⟨fun j => (get j).1,fun j => (get j).2,by rw [states,marks]; exact ref.fits⟩
+
+theorem unpackArray_eq (allLife : Bool) (f : Shape) (s : Fin 2) (w : (f.model allLife).Witness s) :
+    unpackArray allLife f s w = unpack allLife f s w := by
+  have exact : ∀ j : Fin f.size,
+      (emitWitness allLife f s w #[])[j.val]'(by simp [emitWitness_size]) =
+        ((unpack allLife f s w).values j,(unpack allLife f s w).marks j) := fun j => by
+    simpa only [Array.size_empty,Nat.zero_add] using emitWitness_exact allLife f s w #[] j
+  apply assignment_ext
+  · funext j
+    exact congrArg Prod.fst (exact j)
+  · funext j
+    exact congrArg Prod.snd (exact j)
+
+@[csimp] theorem unpack_compilation : unpack = unpackArray := by
+  funext allLife f s w
+  exact (unpackArray_eq allLife f s w).symm
+
 abbrev State (allLife : Bool) (f : Shape) := (boundary : Fin 2) × Assignment allLife f boundary
 
 abbrev Shape.Cache (allLife : Bool) (f : Shape) := (f.tree allLife).Prepared
@@ -272,6 +506,16 @@ theorem rootBit_exact (cache : f.Cache allLife) (i : Fin (f.tree allLife).card) 
 
 def State.bits (a : State allLife f) : Fin (f.size+1) → Bool :=
   Fin.cases (bitOf a.1) (fun j => bitOf (a.2.values j))
+
+private def bitsFast (a : State allLife f) (i : Fin (f.size+1)) : Bool :=
+  if isRoot : i.val = 0 then bitOf a.1
+  else bitOf (a.2.values ⟨i.val-1,by have := i.isLt; omega⟩)
+
+@[csimp] theorem bits_compilation : @State.bits = @bitsFast := by
+  funext allLife f a i
+  cases i using Fin.cases with
+  | zero => rfl
+  | succ j => simp [State.bits,bitsFast]
 
 def readValues (f : Shape) (bits : Fin (f.size+1) → Bool) : Fin f.size → Fin 2 :=
   fun j => symbolOf (bits j.succ)

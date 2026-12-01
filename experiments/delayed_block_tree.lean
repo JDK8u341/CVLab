@@ -7,6 +7,10 @@ private def chain : Nat → Shape
   | 0 => .empty
   | n+1 => .branch (chain n) .empty
 
+private def balanced : Nat → Shape
+  | 0 => .empty
+  | n+1 => let half := balanced n; .branch half (.branch half .empty)
+
 private def shapes : List Shape :=
   [.empty,.star 4,chain 4,.branch (.star 2) (.star 1),
    .branch (.star 2) (.branch (.star 2) .empty)]
@@ -78,3 +82,30 @@ def main : IO Unit := do
       else
         throw (IO.userError "stress code out of range")
     IO.println (showBits readings)
+
+  -- The last ordinal of a complete binary tree selects the even
+  -- levels. Read marks near both ends of the flattened arrays.
+  let f := balanced 12
+  let high := f.prepare false
+  let life := f.prepare true
+  let es := f.edges
+  let endpoints : List (Fin (f.size+1)) :=
+    [0,⟨1,by
+      change 1 < (balanced 12).size + 1
+      rw [balanced,Shape.size]
+      omega⟩,Fin.last f.size]
+  let highSites := endpoints.map fun i => outputSite true (IndependentEncoding.address es.toList i)
+  let lifeSites := endpoints.map fun i => outputSite false (LifeIndependent.address es i)
+  let highRank := (f.tree false).card-1
+  let lifeRank := (f.tree true).card-1
+  if highOK : highRank < (f.tree false).card then
+    let p := (highCode f high).unrank ⟨highRank,highOK⟩
+    IO.println s!"{p.values.toArray.size} {showBits (p.readWindow atlasHigh 2 highSites)}"
+  else
+    throw (IO.userError "stress HighLife code out of range")
+  if lifeOK : lifeRank < (f.tree true).card then
+    let p := (lifeCode f life).unrank ⟨lifeRank,lifeOK⟩
+    IO.println s!"{p.values.toArray.size} {showBits (p.readWindow atlasLife 2 lifeSites)}"
+    IO.println (showBits (p.readWindow atlasLife 0 [(0,2),(0,36*(es.size-1)+2)]))
+  else
+    throw (IO.userError "stress Life code out of range")

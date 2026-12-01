@@ -35,7 +35,7 @@ def main() -> None:
     result = run(["lake", "env", "lean", "--run", "experiments/delayed_block_tree.lean"],
                  cwd=REPO, capture_output=True, text=True)
     if result.returncode:
-        raise SystemExit(result.stdout + result.stderr)
+        raise SystemExit(result.stdout[-2000:] + result.stderr[:2400])
     lines = iter(result.stdout.splitlines())
     windows = cells = projected = full = 0
 
@@ -104,10 +104,14 @@ def main() -> None:
     for radix in (2, 3):
         assert next(lines) == f"{(radix**4096).bit_length()} 1"
         assert next(lines) == "0011"
+    assert next(lines) == "8191 101"
+    assert next(lines) == "16381 101"
+    assert next(lines) == "01"
     assert next(lines, None) is None
     print(f"{projected} HighLife ranks, {projected} canonical Life ranks and {full} full Life ranks agree")
     print(f"{windows} physical windows and {cells} cells agree")
     print("4,096-edge star root reads from the ordinal alone agree on both sides of the threshold")
+    print("8,191-name binary tree full decodes reach the deepest final leaf in both rules")
 
 
 if __name__ == "__main__":

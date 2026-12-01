@@ -93,15 +93,24 @@ theorem lifeBits_valid (p : LifeProgram f) :
   rw [LifeIndependent.program_values,LifeIndependent.extend_vertex]
   cases a.bits i <;> rfl
 
-private def lifeMarks (p : LifeProgram f) (j : Fin f.size) : Nat :=
-  if free : LifeIndependent.Free f.edges (lifeBits p) (f.edgeIndex j) then
-    if LifeIndependent.decodeFree _ _ p.values.get ⟨f.edgeIndex j,free⟩ then 1 else 0
+private def readMark (es : LifeIndependent.Edges n) (bits : Fin n → Bool)
+    (values : LifeIndependent.Values es) (j : Fin es.size) : Nat :=
+  if free : LifeIndependent.Free es bits j then
+    if LifeIndependent.decodeFree es bits values ⟨j,free⟩ then 1 else 0
   else 0
 
+private def lifeMarks (p : LifeProgram f) : Vector Nat f.size :=
+  let es := f.edges
+  Vector.ofFn fun j : Fin f.size => readMark es (lifeBits p) p.values.get (f.edgeIndex j)
+
+@[simp] private theorem lifeMarks_at (p : LifeProgram f) (j : Fin f.size) :
+    (lifeMarks p).get j = readMark f.edges (lifeBits p) p.values.get (f.edgeIndex j) := Vector.getElem_ofFn j.isLt
+
 def lifeState (p : LifeProgram f) : State true f :=
-  fromBits true f (lifeBits p) (lifeMarks p) (by
+  fromBits true f (lifeBits p) (lifeMarks p).get (by
     intro j
-    unfold lifeMarks
+    rw [lifeMarks_at]
+    unfold readMark
     split
     · rename_i free
       have ⟨left,right⟩ := (free_at f _ j).mp free
@@ -109,15 +118,15 @@ def lifeState (p : LifeProgram f) : State true f :=
       split <;> decide
     · exact (weight_positive ..).mpr (by simpa only [bit_symbol] using independent_edge f _ (lifeBits_valid p) j))
 
-private theorem lifeMarks_program (a : State true f) : lifeMarks (lifeProgram a) = a.2.marks := by
+private theorem lifeMarks_program (a : State true f) : (lifeMarks (lifeProgram a)).get = a.2.marks := by
   funext j
   have sameBits := lifeBits_program a
   have normalize (bits : Fin (f.size+1) → Bool) (same : lifeBits (lifeProgram a) = bits) :
-      lifeMarks (lifeProgram a) j =
+      (lifeMarks (lifeProgram a)).get j =
         if free : LifeIndependent.Free f.edges bits (f.edgeIndex j) then
           if LifeIndependent.decodeFree _ _ (lifeProgram a).values.get ⟨f.edgeIndex j,free⟩
             then 1 else 0
-        else 0 := by cases same; rfl
+        else 0 := by cases same; rw [lifeMarks_at]; rfl
   rw [normalize _ sameBits]
   split
   · rename_i free
@@ -144,7 +153,7 @@ private theorem payload_state (p : LifeProgram f) :
       ((lifeState p).2.marks (f.indexOfEdge j.val) ==
         1) = LifeIndependent.decodeFree f.edges (lifeBits p) p.values.get j := by
   intro j
-  simp only [lifeState,fromBits,lifeMarks,Shape.edgeIndex_indexOfEdge,dif_pos j.property]
+  simp only [lifeState,fromBits,lifeMarks_at,readMark,Shape.edgeIndex_indexOfEdge,dif_pos j.property]
   cases LifeIndependent.decodeFree f.edges (lifeBits p) p.values.get j <;> decide
 
 private theorem same_life_program (p q : LifeProgram f) (same : p.values.get = q.values.get) : p = q := by
