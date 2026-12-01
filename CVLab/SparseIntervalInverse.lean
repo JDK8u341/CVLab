@@ -159,7 +159,7 @@ def radius : List Probe → Nat
   | [] => 0
   | probe::rest => max (probe.row.natAbs+probe.time) (radius rest)
 
-private theorem radius_covers (probes : List Probe) (probe : Probe) (listed : probe ∈ probes) :
+theorem radius_covers (probes : List Probe) (probe : Probe) (listed : probe ∈ probes) :
     probe.row.natAbs+probe.time ≤ radius probes := by
   induction probes with
   | nil => simp at listed
