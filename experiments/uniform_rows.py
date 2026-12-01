@@ -1,5 +1,6 @@
 """Compare the invariant row algebra with free-plane Life and HighLife."""
 
+from itertools import product
 from random import Random
 
 from cvlab.life import Rule, highlife_rule, local_rule, step
@@ -65,6 +66,55 @@ def symmetric_preimages(code: int, time: int) -> list[int]:
     return accepted
 
 
+def verify_highlife_front() -> None:
+    rng = Random(54)
+    for _ in range(64):
+        edge = rng.randrange(-8, 9)
+        base = {y for y in range(-48, 49) if rng.getrandbits(1)}
+        edited = {y for y in base if y < edge} | {
+            y for y in range(edge, 49) if rng.getrandbits(1)
+        }
+        leading = (edge in base) ^ (edge in edited)
+        trailing = (edge + 1 in base) ^ (edge + 1 in edited)
+        for age in range(25):
+            position = edge - age
+            assert leading == ((position in base) ^ (position in edited))
+            assert trailing == ((position + 1 in base) ^ (position + 1 in edited))
+            leading, trailing = (
+                leading and position - 2 not in base,
+                leading ^ (trailing and position - 1 not in base),
+            )
+            base = next_rows(base, 54)
+            edited = next_rows(edited, 54)
+
+
+def verify_cross_scan() -> None:
+    def advance(word: int) -> int:
+        return (word >> 1) ^ (word | (word >> 2))
+
+    def readout(radius: int, word: int) -> int:
+        for _ in range(radius + 2):
+            word = advance(word)
+        return word & 1
+
+    for radius in range(6):
+        for core in range(1 << (2 * radius + 1)):
+            direct = sum(
+                readout(radius, (core << 2) | (left << 1) | (right << (2 * radius + 4)))
+                for left, right in product((0, 1), repeat=2)
+            ) % 2
+            packed = core
+            clear = leading = 1
+            trailing = 0
+            for age in range(radius + 1):
+                clear &= 1 ^ ((packed >> (2 * (radius - age))) & 1)
+                next_trailing = leading ^ (trailing & (1 ^ (packed & 1)))
+                leading &= 1 ^ ((packed >> 1) & 1)
+                trailing = next_trailing
+                packed = advance(packed)
+            assert direct == clear & trailing
+
+
 if __name__ == "__main__":
     for active_rule, code in ((local_rule, 22), (highlife_rule, 54)):
         compare_plane(active_rule, code, 12)
@@ -79,3 +129,7 @@ if __name__ == "__main__":
     counts = [len(symmetric_preimages(54, time)) for time in range(1, 13)]
     assert all(count % 2 == 0 for count in counts)
     print(f"rule 54 symmetric preimage counts: {counts}")
+    verify_highlife_front()
+    print("rule 54 leading and trailing differences agree with 64 direct replays through generation 24")
+    verify_cross_scan()
+    print("rule 54 combined scan agrees with direct differences on all cores through radius 5")

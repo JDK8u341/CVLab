@@ -152,6 +152,9 @@ lake env lean experiments/causal_strip.lean
 python experiments/causal_strip_frontier.py
 python experiments/causal_tree_width.py
 python experiments/contiguous_seam_codes.py
+python experiments/column_seam_probes.py --through 6 --samples 5000
+python experiments/column_seam_probes.py --three-step-data
+python experiments/column_seam_probes.py --isolated-counts --through 5 --samples 5000
 lake env lean experiments/rectangular_sweep_width.lean
 python experiments/uniform_rows.py
 lake env lean experiments/highlife_verified_coefficients.lean
@@ -170,3 +173,9 @@ lake env lean CVLab/Audit.lean
 Python 的模拟和实验只依赖标准库，使用精确整数和位运算。采用随机抽样的实验在脚本内固定种子。边界、参数与结果见 [数学笔记](docs/foundations.md) 和 [历史文法](docs/hickerson.md)。
 
 首次 Lean 构建的主要开销是重放有限证书。按上述独立构建目标依次核对二步、三步和宽五证书，可降低峰值内存。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。
+
+HighLife 第 18 代精确次数的独立 Lean 重放首次约需 15 分钟。默认并行三个进程。可用 `--jobs 1` 缩小峰值内存，也可以用下面的命令保留生成的证明和编译结果。重跑会复用未改变的分段。
+
+```sh
+python experiments/highlife18_kernel.py --directory /tmp/cvlab-highlife18
+```
