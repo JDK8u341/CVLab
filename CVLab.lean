@@ -66,8 +66,10 @@ import CVLab.ContiguousSeamCode
 import CVLab.TwoStepColumnSeam
 import CVLab.ThreeStepColumnSeam
 import CVLab.FourStepColumnSeam
+import CVLab.BlankColumnFront
 import CVLab.ThreeStepLateColumnSeam
-import CVLab.SeamParityObstruction
+import CVLab.SeamJunctionProbes
+import CVLab.PeriodicSeamWitness
 import CVLab.UniformRows
 import CVLab.ReflectedRowDegree
 import CVLab.HighLifeRowDegree

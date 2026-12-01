@@ -44,9 +44,9 @@ private theorem transfer_ext (a b : Transfer) (same : ∀ l r, read a l r = read
   intro j hj
   simpa only [read,id_roundtrip] using same (states.get ⟨i,hi⟩) (states.get ⟨j,hj⟩)
 
-private def searchPair (f : Pair → Bool) : Bool := (List.finRange 4).any fun i => f (states.get i)
+def searchPair (f : Pair → Bool) : Bool := (List.finRange 4).any fun i => f (states.get i)
 
-private theorem searchPair_exact (f : Pair → Bool) :
+theorem searchPair_exact (f : Pair → Bool) :
     searchPair f = true ↔ ∃ p, f p = true := by
   simp only [searchPair,List.any_eq_true]
   constructor
@@ -54,6 +54,21 @@ private theorem searchPair_exact (f : Pair → Bool) :
     exact ⟨states.get i,accepts⟩
   · rintro ⟨p,accepts⟩
     exact ⟨idOf p,mem_finRange _,by simpa only [state_roundtrip] using accepts⟩
+
+abbrev Message := Vector Bool 4
+
+def tabulateMessage (f : Pair → Bool) : Message := .ofFn fun i => f (states.get i)
+
+def readMessage (m : Message) (p : Pair) : Bool := m.get (idOf p)
+
+@[simp] theorem read_tabulate_message (f : Pair → Bool) (p : Pair) :
+    readMessage (tabulateMessage f) p = f p := by
+  simp only [readMessage,tabulateMessage,get_ofFn,state_roundtrip]
+
+theorem message_ext (a b : Message) (same : ∀ p, readMessage a p = readMessage b p) : a = b := by
+  apply Vector.ext
+  intro i fits
+  simpa only [readMessage,id_roundtrip] using same (states.get ⟨i,fits⟩)
 
 def identity : Transfer := tabulate (fun l r => decide (l = r))
 
