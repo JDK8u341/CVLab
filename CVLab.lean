@@ -66,6 +66,8 @@ import CVLab.ContiguousSeamCode
 import CVLab.TwoStepColumnSeam
 import CVLab.ThreeStepColumnSeam
 import CVLab.FourStepColumnSeam
+import CVLab.QuietSeamBuilder
+import CVLab.FrontierControlObstruction
 import CVLab.BlankColumnFront
 import CVLab.ThreeStepLateColumnSeam
 import CVLab.SeamJunctionProbes

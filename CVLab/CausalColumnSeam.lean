@@ -147,7 +147,7 @@ theorem physical_contact (height delay : Nat) (positive : 0 < height) (p : Point
     have center : (i.val : Int) = y := Int.toNat_of_nonneg inside.1
     exact ⟨⟨i,by omega⟩,⟨i,by omega⟩⟩
 
-private theorem east_exact (rule : Rule) (delay : Nat) (line : Int → Bool) (west east : Config) (y : Int) :
+theorem east_exact (rule : Rule) (delay : Nat) (line : Int → Bool) (west east : Config) (y : Int) :
     evolve rule (delay+1) (ContiguousSeam.paste line west east) ((delay : Int)+1,y) =
       readout rule delay line east y := by
   let base := seed line east
