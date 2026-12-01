@@ -1,5 +1,5 @@
 import CVLab.DelayedBlockBookPrograms
-import CVLab.DelayedBlockInputGraph
+import CVLab.DelayedBlockBagPrograms
 import CVLab.NamedSeparatorWidth
 
 open CVLab CVLab.DelayedBlocks CVLab.DelayedBlocks.Dense CVLab.DelayedBlocks.Dense.Named
@@ -13,6 +13,22 @@ private def expression : Expression 3 2 6 := (Book.shape 2 2).introduce
 -- This list is supplied independently of the decomposition.
 private def target : LifeIndependent.Edges 5 :=
   #[(2,0),(0,3),(3,1),(1,0),(3,2),(0,3)]
+
+private def decomposition : BagTree 5 6 :=
+  .node #[3,4,0] [5,1] (.cons (.node #[2,0,3] [4,0] .nil)
+    (.cons (.node #[0,1,3] [2,3] .nil) .nil))
+
+private def malformed : List (BagTree 5 6) :=
+  [.node #[3,3,4,0] [5,1] children,
+   .node #[3,4] [5,1] children,
+   .node #[3,4,0] [5,5] children,
+   .node #[3,4,0] [5] children,
+   .node #[3,0] [5,1] children,
+   .node #[3,4,0] [5,1] (.cons (.node #[] [] (.cons left .nil)) (.cons right .nil))]
+where
+  left := .node (n := 5) (m := 6) #[2,0,3] [4,0] .nil
+  right := .node (n := 5) (m := 6) #[0,1,3] [2,3] .nil
+  children := .cons left (.cons right .nil)
 
 private def vertexMap : IndexMap 5 5 :=
   ⟨#v[3,0,4,2,1],#v[1,4,3,0,2]⟩
@@ -37,13 +53,20 @@ private def requests (high : Bool) (sites : Fin 5 → Point) : List (List Observ
     common ++ [[up],[ownDown],[up,ownDown],[up,otherDown],[up,otherDown,isolated]]
 
 private def emit {W : Type} {problem : Problem n} {high : Bool}
-    (physical : W → Program problem high) (catalog : Counted W) (atlas : Atlas high)
-    (vertices aux probes : List Point) (observations : List Observation) : IO Unit := do
+    (physical : W → Program problem high) (catalog reference : Counted W) (atlas : Atlas high)
+    (vertices aux probes : List Point) (observations : List Observation) : IO Bool := do
   IO.println catalog.count
   unless catalog.first?.isSome == (catalog.count > 0) do
     throw (IO.userError "a rejected target catalogue produced a witness")
+  unless catalog.count == reference.count do
+    throw (IO.userError "bag compilation and hand-written decomposition disagree on capacity")
+  let mut changed := false
   for i in List.finRange catalog.count do
     let witness := catalog.code.unrank i
+    let previous := reference.code.rank witness
+    unless catalog.code.rank (reference.code.unrank previous) == i do
+      throw (IO.userError "translation to the hand-written decomposition changed a witness")
+    changed := changed || previous.val != i.val
     let p := physical witness
     unless catalog.code.rank witness == i do
       throw (IO.userError "input witness failed a rank round trip")
@@ -52,6 +75,7 @@ private def emit {W : Type} {problem : Problem n} {high : Bool}
     let label := showBits (p.readWindow atlas 2 vertices ++ p.readWindow atlas 0 aux)
     let cells := [0,2,25,late].flatMap fun t => p.readWindow atlas t probes
     IO.println (label ++ " " ++ showBits cells)
+  return changed
 
 private def rejectionChecks : IO Unit := do
   let mergedVertex : IndexMap 5 5 := ⟨#v[3,0,3,2,1],vertexMap.toSource⟩
@@ -66,32 +90,45 @@ private def rejectionChecks : IO Unit := do
   unless (verifyInput expression wrongDirection vertexMap edgeMap).isNone do
     throw (IO.userError "an edge's orientation was reversed")
 
-private def reversal (n : Nat) : IndexMap n n :=
-  let indices := Vector.ofFn (fun i : Fin n => i.rev)
-  ⟨indices,indices⟩
-
 private def checkMany (pages : Nat) (atlas : Atlas false) : IO Unit := do
-  let e := Book.shape pages 2
-  let old := edges e
-  let ports (j : Fin (2*pages+2)) : Fin (2+(pages+0)) × Fin (2+(pages+0)) :=
-    let i : Fin old.size := edgeIndex e j.rev
-    let edge := old[i.val]
-    (edge.1.rev,edge.2.rev)
-  let graph := Array.ofFn ports
+  let vertex (i : Nat) (valid : i < 2+pages) := (⟨i,valid⟩ : Fin (2+pages)).rev
+  let source := vertex 0 (by omega)
+  let dest := vertex 1 (by omega)
+  let inside (i : Fin pages) := vertex (i.val+2) (by have := i.isLt; omega)
+  let ports (j : Fin (2*pages+2)) :=
+    if arm : j.val < 2*pages then
+      let name := inside ⟨j.val/2,by omega⟩
+      if j.val % 2 == 0 then (source,name) else (name,dest)
+    else (dest,source)
+  let graph : LifeIndependent.Edges (2+pages) := Array.ofFn fun j => ports j.rev
   have length : graph.size = 2*pages+2 := Array.size_ofFn
-  let arcs : IndexMap (2*pages+2) graph.size := length.symm ▸ reversal (2*pages+2)
-  let some map := verifyInput e graph (reversal (2+(pages+0))) arcs
-    | throw (IO.userError "large reverse indexing was rejected")
-  unless e.width == 3 do
-    throw (IO.userError "shared-edge expression should have width three")
+  let arc (i : Nat) (valid : i < 2*pages+2) := Fin.cast length.symm (Fin.rev ⟨i,valid⟩)
+  let children := (List.finRange pages).foldr (fun i rest =>
+    .cons (.node #[inside i,source,dest]
+      [arc (2*i.val) (by have := i.isLt; omega),arc (2*i.val+1) (by have := i.isLt; omega)] .nil) rest)
+    (BagForest.nil (n := 2+pages) (m := graph.size))
+  let tree := BagTree.node #[dest,source] [arc (2*pages) (by omega),arc (2*pages+1) (by omega)] children
+  let some plan := compileBags graph tree
+    | throw (IO.userError "the large reverse-numbered decomposition was rejected")
+  unless plan.expression.width == 3 do
+    throw (IO.userError "the compiled 512-page expression should have width three")
   let up : Observation := ⟨late,(0,38),true⟩
   let otherDown : Observation := ⟨0,(0,(36*(2*pages+2)+10 : Nat)),true⟩
   let ownDown : Observation := ⟨0,(0,(36*(2*pages+3)+10 : Nat)),true⟩
-  IO.println (lifeInputObserved e map atlas [up,otherDown]).count
-  IO.println (lifeInputObserved e map atlas [up,ownDown]).count
+  IO.println (plan.lifeObserved atlas [up,otherDown]).count
+  IO.println (plan.lifeObserved atlas [up,ownDown]).count
 
 def main : IO Unit := do
   rejectionChecks
+  for invalid in malformed do
+    unless (compileBags target invalid).isNone do
+      throw (IO.userError "invalid named bag data accepted")
+  unless (compileBags target (.node #[] [] (.cons decomposition .nil))).isSome do
+    throw (IO.userError "the compiler could not close all names below an empty root bag")
+  let some compiled := compileBags target decomposition
+    | throw (IO.userError "the named bag tree was rejected")
+  unless compiled.expression.width == 3 && compiled.boundaryCount == 3 && compiled.privateCount == 2 do
+    throw (IO.userError "bag compilation changed the separator width or number of names")
   let some map := verifyInput expression target vertexMap edgeMap
     | throw (IO.userError "the declared input multigraph was rejected")
   let high := Atlas.build true
@@ -104,14 +141,21 @@ def main : IO Unit := do
   let aux := (List.range 6).map fun i => ((0,(36*i+2 : Nat)) : Point)
   let mirrors := (List.range 6).map fun i => ((0,(36*(6+i)+10 : Nat)) : Point)
   let outside : List Point := [(-900,-900)]
+  let mut renumbered := false
   for wanted in requests true highSite do
-    let ready := highInputObserved expression map high wanted
+    let ready := compiled.highObserved high wanted
     if wanted.isEmpty && ready.count != (highInputCatalog expression map).count then
       throw (IO.userError "target HighLife count changed without observations")
-    emit Subtype.val ready high h [] (h ++ outside) wanted
+    let changed ← emit Subtype.val ready (highInputObserved expression map high wanted)
+      high h [] (h ++ outside) wanted
+    renumbered := renumbered || changed
   for wanted in requests false lifeSite do
-    let ready := lifeInputObserved expression map life wanted
+    let ready := compiled.lifeObserved life wanted
     if wanted.isEmpty && ready.count != (lifeInputCatalog expression map).count then
       throw (IO.userError "target Life count changed without observations")
-    emit Subtype.val ready life l aux (l ++ aux ++ mirrors ++ outside) wanted
+    let changed ← emit Subtype.val ready (lifeInputObserved expression map life wanted)
+      life l aux (l ++ aux ++ mirrors ++ outside) wanted
+    renumbered := renumbered || changed
+  unless renumbered do
+    throw (IO.userError "the fixture should exercise witnesses whose ordinal changes")
   checkMany 512 life

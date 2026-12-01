@@ -77,6 +77,99 @@ private theorem IndexMap.check_exact (map : IndexMap n m) :
 private def IndexMap.code (map : IndexMap n m) (okay : map.Inverse) : Code (Fin n) m :=
   ⟨map.toTarget.get,map.toSource.get,okay.1,okay.2⟩
 
+private def invertEntries (forward : Vector (Fin m) n) (seed : Vector (Option (Fin n)) m)
+    (indices : List (Fin n)) : Vector (Option (Fin n)) m :=
+  indices.foldl (fun slots i => slots.set (forward.get i).val (some i) (forward.get i).isLt) seed
+
+private theorem survives (forward : Vector (Fin m) n) (unique : ∀ i j, forward.get i = forward.get j → i = j)
+    (indices : List (Fin n)) (seed : Vector (Option (Fin n)) m) (i : Fin n)
+    (present : seed.get (forward.get i) = some i) :
+    (invertEntries forward seed indices).get (forward.get i) = some i := by
+  induction indices generalizing seed with
+  | nil => exact present
+  | cons j rest prior =>
+    unfold invertEntries
+    rw [List.foldl_cons]
+    apply prior
+    change (seed.set (forward.get j).val (some j) (forward.get j).isLt)[(forward.get i).val] = _
+    rw [Vector.getElem_set]
+    split
+    · rename_i h
+      rw [unique j i (Fin.ext h)]
+    · exact present
+
+private theorem recorded (forward : Vector (Fin m) n) (unique : ∀ i j, forward.get i = forward.get j → i = j)
+    (indices : List (Fin n)) (seed : Vector (Option (Fin n)) m) (i : Fin n)
+    (listed : i ∈ indices) :
+    (invertEntries forward seed indices).get (forward.get i) = some i := by
+  induction indices generalizing seed with
+  | nil => simp at listed
+  | cons j rest prior =>
+    unfold invertEntries
+    rw [List.foldl_cons]
+    rcases List.mem_cons.mp listed with same|later
+    · subst j
+      exact survives forward unique rest _ i (Vector.getElem_set_self (forward.get i).isLt)
+    · exact prior _ later
+
+private def inverseSlots (forward : Vector (Fin m) n) : Vector (Option (Fin n)) m :=
+  invertEntries forward (Vector.replicate m none) (List.finRange n)
+
+private theorem found (forward : Vector (Fin m) n) (unique : ∀ i j, forward.get i = forward.get j → i = j)
+    (i : Fin n) : (inverseSlots forward).get (forward.get i) = some i :=
+  recorded forward unique _ _ i (by simp [List.finRange,List.mem_ofFn])
+
+def inferIndexMap (forward : Vector (Fin m) n) :
+    Option {mapping : IndexMap n m // mapping.toTarget = forward ∧ mapping.Inverse} :=
+  let inverse := inverseSlots forward
+  if complete : allFin (fun i => (inverse.get i).isSome) then
+    let pull := Vector.ofFn fun i => (inverse.get i).get ((allFin_exact _).mp complete i)
+    let proposal : IndexMap n m := ⟨forward,pull⟩
+    if valid : proposal.check then some ⟨proposal,rfl,(IndexMap.check_exact _).mp valid⟩
+    else none
+  else none
+
+theorem inferIndexMap_has (forward : Vector (Fin m) n) :
+    (inferIndexMap forward).isSome = true ↔
+      (∀ i j, forward.get i = forward.get j → i = j) ∧ ∀ j, ∃ i, forward.get i = j := by
+  constructor
+  · intro status
+    cases h : inferIndexMap forward with
+    | none => rw [h] at status; cases status
+    | some success =>
+      obtain ⟨mapping,same,valid⟩ := success
+      rw [← same]
+      exact ⟨fun i j eq => by
+        have checked := congrArg mapping.toSource.get eq
+        simpa only [valid.1] using checked,fun j => ⟨mapping.toSource.get j,valid.2 j⟩⟩
+  · rintro ⟨unique,covers⟩
+    have complete : allFin (fun i => ((inverseSlots forward).get i).isSome) = true := by
+      apply (allFin_exact _).mpr
+      intro j
+      obtain ⟨i,rfl⟩ := covers j
+      rw [found forward unique]
+      rfl
+    unfold inferIndexMap
+    dsimp only
+    rw [dif_pos complete]
+    have lookup (i : Fin n) :
+        (Vector.ofFn fun j => ((inverseSlots forward).get j).get ((allFin_exact _).mp complete j)).get
+          (forward.get i) = i := by
+      have eq : ((inverseSlots forward).get (forward.get i)) = some i := found forward unique i
+      have read := Vector.getElem_ofFn (f := fun j => ((inverseSlots forward).get j).get ((allFin_exact _).mp complete j))
+        (forward.get i).isLt
+      change (Vector.ofFn _).get (forward.get i) = _ at read
+      exact read.trans (Option.some.inj ((Option.some_get ((allFin_exact _).mp complete (forward.get i))).trans eq))
+    have inverse : (⟨forward,Vector.ofFn fun i => ((inverseSlots forward).get i).get
+      ((allFin_exact _).mp complete i)⟩ : IndexMap n m).Inverse := by
+      constructor
+      · exact lookup
+      · intro j
+        obtain ⟨i,rfl⟩ := covers j
+        exact congrArg forward.get (lookup i)
+    rw [dif_pos ((IndexMap.check_exact _).mpr inverse)]
+    rfl
+
 def PreservesEndpoints (A : LifeIndependent.Edges n) (B : LifeIndependent.Edges n')
     (vertex : IndexMap n n') (edge : IndexMap A.size B.size) : Prop :=
   ∀ i : Fin A.size, B[(edge.toTarget.get i).val] =

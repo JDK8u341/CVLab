@@ -296,6 +296,7 @@ import CVLab.DelayedBlockSeparatorPrograms
 import CVLab.DelayedBlockSeparatorObserved
 import CVLab.DelayedBlockInputGraph
 import CVLab.DelayedBlockBookPrograms
+import CVLab.DelayedBlockBagPrograms
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

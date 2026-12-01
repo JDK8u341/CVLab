@@ -10,6 +10,7 @@ def Expression.pieceWith : (e : Expression k r m) → EdgeFactors d m → Piece 
   | .combine a b,w => NamedSeparatorGlue.combine
       (a.pieceWith (fun i => w (i.castAdd _))) (b.pieceWith (fun i => w (i.natAdd _)))
   | .introduce a,w => NamedSeparatorGlue.introduce (a.pieceWith w)
+  | .reindex a names,w => NamedSeparatorGlue.reindex (a.pieceWith w) names
   | .hide a,w => retain (a.pieceWith w)
 
 private def withWeights (P : Piece d k r m) (weights : EdgeFactors d m) : Piece d k r m :=
@@ -30,6 +31,9 @@ private theorem Expression.pieceWith_eq (e : Expression k r m) (f : Fin d → Fi
     cases i using Fin.addCases <;>
       simp only [NamedSeparatorGlue.combine,Fin.addCases_left,Fin.addCases_right,Edge.map,withWeights]
   | introduce e prior =>
+    simp only [pieceWith,piece,prior]
+    rfl
+  | reindex e names prior =>
     simp only [pieceWith,piece,prior]
     rfl
   | hide e prior =>
@@ -197,26 +201,16 @@ private def vacuous {P : Piece d k 0 m} (pins : Pins d 0) (c : Catalog P) : Char
   ⟨c.row,fun i => (c.code i).transport
     (fun data => ⟨data,fun j => j.elim0⟩) Subtype.val (fun _ => rfl) (fun _ => rfl)⟩
 
-private def promoteMasked {P : Piece d k r m} {pins : Pins d r} {boundary : Fin (k+1) → Fin d}
-    (w : {a : Witness P (fun i => boundary i.castSucc) // Satisfies pins a}) :
-    {a : Witness (introduce P) boundary // Satisfies pins a} :=
-  ⟨⟨w.val.states,w.val.tickets,fun i => by simpa only [introduce,introduced_eval] using w.val.valid i⟩,
-    w.property⟩
-
-private def demoteMasked {P : Piece d k r m} {pins : Pins d r} {boundary : Fin (k+1) → Fin d}
-    (w : {a : Witness (introduce P) boundary // Satisfies pins a}) :
-    {a : Witness P (fun i => boundary i.castSucc) // Satisfies pins a} :=
-  ⟨⟨w.val.states,w.val.tickets,fun i => by simpa only [introduce,introduced_eval] using w.val.valid i⟩,
-    w.property⟩
+def Chart.reindex {P : Piece d k r m} {pins : Pins d r} (c : Chart P pins) (names : Fin k → Fin l) :
+    Chart (reindex P names) pins :=
+  let entry (i : Fin (d^l)) := c.atBoundary ((boundaryCode d l).unrank i ∘ names)
+  let row := Vector.ofFn fun i => (entry i).count
+  ⟨row,fun i => (rowGet _ i).symm ▸ (entry i).code.transport
+    (fun w => ⟨mapWitness names w.val,w.property⟩) (fun w => ⟨unmapWitness names w.val,w.property⟩)
+    (fun _ => rfl) (fun _ => rfl)⟩
 
 def Chart.introduce {P : Piece d k r m} {pins : Pins d r} (c : Chart P pins) :
-    Chart (introduce P) pins :=
-  let entry (i : Fin (d^(k+1))) :=
-    let b := (boundaryCode d (k+1)).unrank i
-    c.atBoundary (fun j => b j.castSucc)
-  let row := Vector.ofFn fun i => (entry i).count
-  ⟨row,fun i => (rowGet _ i).symm ▸
-    (entry i).code.transport promoteMasked demoteMasked (fun _ => rfl) (fun _ => rfl)⟩
+    Chart (introduce P) pins := c.reindex Fin.castSucc
 
 def compile : (e : Expression k r m) → (weights : EdgeFactors d m) → (pins : Pins d r) → Chart (e.pieceWith weights) pins
   | .empty,_,pins => vacuous pins (Catalog.empty d k)
@@ -225,6 +219,7 @@ def compile : (e : Expression k r m) → (weights : EdgeFactors d m) → (pins :
       (compile a (fun i => weights (i.castAdd _)) (leftPins _ pins))
       (compile b (fun i => weights (i.natAdd _)) (rightPins _ pins))
   | .introduce e,weights,pins => (compile e weights pins).introduce
+  | .reindex e names,weights,pins => (compile e weights pins).reindex names
   | .hide e,weights,pins => (compile e weights (trail pins)).hide pins
 
 end CVLab.NamedSeparatorGlue.VertexMasks

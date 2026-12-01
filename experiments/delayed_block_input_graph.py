@@ -1,4 +1,4 @@
-"""Recheck decoded windows after validating independently numbered input graphs."""
+"""Check bag compilation and decoded windows on independently numbered input graphs."""
 
 from itertools import product
 from pathlib import Path
@@ -72,8 +72,9 @@ def main():
     assert int(next(rows)) == 5**512 and int(next(rows)) == 0
     assert next(rows, None) is None
     print("Rejected a merged isolated vertex, merged parallel edges, and wrong edge orientation")
+    print("Rejected six malformed named decompositions")
     print(f"{catalogs} target-layout catalogs ({empty} empty), {witnesses} witnesses, and {cells} cells agree")
-    print("Reversed numbering on a width-three 512-page graph gives counts 5^512 and zero")
+    print("Automatic width-three compilation of a reversed 512-page graph gives counts 5^512 and zero")
 
 
 if __name__ == "__main__":

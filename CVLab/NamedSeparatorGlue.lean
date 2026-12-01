@@ -233,34 +233,52 @@ def Catalog.edge (s t : Fin k) (weight : Fin d → Fin d → Nat) : Catalog (edg
     weight (b s) (b t)
   ⟨row,fun i => (atTable _ i).symm ▸ edgeEntry s t weight ((boundaryCode d k).unrank i)⟩
 
-def introduce (P : Piece d k r m) : Piece d (k+1) r m :=
-  fun i => (P i).map (Sum.map Fin.castSucc id)
+/-- Re-index exposed names only. A noninjective map explicitly identifies
+    boundary references while preserving every private name and edge ticket. -/
+def reindex (P : Piece d k r m) (names : Fin k → Fin l) : Piece d l r m :=
+  fun i => (P i).map (Sum.map names id)
+
+theorem reindex_eval (edge : Edge d (Fin k ⊕ Fin r)) (names : Fin k → Fin l)
+    (outer : Fin l → Fin d) (inside : Fin r → Fin d) :
+    edgeWeight (edge.map (Sum.map names id)) (Sum.elim outer inside) =
+      edgeWeight edge (Sum.elim (outer ∘ names) inside) := by
+  have same (v : Fin k ⊕ Fin r) :
+    (Sum.elim outer inside) (Sum.map names id v) = Sum.elim (outer ∘ names) inside v := by cases v <;> rfl
+  simp only [edgeWeight,Edge.map,same]
+
+def mapWitness {P : Piece d k r m} {outer : Fin l → Fin d} (names : Fin k → Fin l)
+    (w : Witness P (outer ∘ names)) : Witness (reindex P names) outer :=
+  ⟨w.states,w.tickets,fun i => by simpa only [reindex,reindex_eval] using w.valid i⟩
+
+def unmapWitness {P : Piece d k r m} {outer : Fin l → Fin d} (names : Fin k → Fin l)
+    (w : Witness (reindex P names) outer) : Witness P (outer ∘ names) :=
+  ⟨w.states,w.tickets,fun i => by simpa only [reindex,reindex_eval] using w.valid i⟩
+
+theorem reindex_composition (P : Piece d k r m) (left : Fin k → Fin l) (right : Fin l → Fin h) :
+    reindex (reindex P left) right = reindex P (right ∘ left) := by
+  funext i
+  have same (v : Fin k ⊕ Fin r) :
+      Sum.map right id (Sum.map left id v) = Sum.map (right ∘ left) id v := by cases v <;> rfl
+  simp only [reindex,Edge.map,same]
+
+def Catalog.reindex {P : Piece d k r m} (c : Catalog P) (names : Fin k → Fin l) :
+    Catalog (reindex P names) :=
+  let entry (i : Fin (d^l)) := c.atBoundary ((boundaryCode d l).unrank i ∘ names)
+  let row := Vector.ofFn fun i => (entry i).count
+  ⟨row,fun i => (atTable _ i).symm ▸
+    (entry i).code.transport (mapWitness names) (unmapWitness names) (fun _ => rfl) (fun _ => rfl)⟩
+
+def introduce (P : Piece d k r m) : Piece d (k+1) r m := reindex P Fin.castSucc
 
 theorem introduced_eval (edge : Edge d (Fin k ⊕ Fin r))
     (boundary : Fin (k+1) → Fin d) (inside : Fin r → Fin d) :
     edgeWeight (edge.map (Sum.map Fin.castSucc id)) (Sum.elim boundary inside) =
-      edgeWeight edge (Sum.elim (fun i => boundary i.castSucc) inside) := by
-  have same (v : Fin k ⊕ Fin r) :
-      Sum.elim boundary inside (Sum.map Fin.castSucc id v) =
-        Sum.elim (fun i => boundary i.castSucc) inside v := by cases v <;> rfl
-  simp only [edgeWeight,Edge.map,same]
-
-private def promote {P : Piece d k r m} {boundary : Fin (k+1) → Fin d}
-    (w : Witness P (fun i => boundary i.castSucc)) : Witness (introduce P) boundary :=
-  ⟨w.states,w.tickets,fun i => by simpa only [introduce,introduced_eval] using w.valid i⟩
-
-private def demote {P : Piece d k r m} {boundary : Fin (k+1) → Fin d}
-    (w : Witness (introduce P) boundary) : Witness P (fun i => boundary i.castSucc) :=
-  ⟨w.states,w.tickets,fun i => by simpa only [introduce,introduced_eval] using w.valid i⟩
+      edgeWeight edge (Sum.elim (fun i => boundary i.castSucc) inside) :=
+  reindex_eval edge Fin.castSucc boundary inside
 
 /-- Introduce a fresh boundary name without adding an edge or constraining that name. -/
 def Catalog.introduce {P : Piece d k r m} (c : Catalog P) : Catalog (introduce P) :=
-  let entry (i : Fin (d^(k+1))) :=
-    let b := (boundaryCode d (k+1)).unrank i
-    c.atBoundary (fun j => b j.castSucc)
-  let row := Vector.ofFn (fun i => (entry i).count)
-  ⟨row,fun i => (atTable _ i).symm ▸
-    (entry i).code.transport promote demote (fun _ => rfl) (fun _ => rfl)⟩
+  c.reindex Fin.castSucc
 
 def empty (d k : Nat) : Piece d k 0 0 := Fin.elim0
 
@@ -278,6 +296,7 @@ inductive Expression : Nat → Nat → Nat → Type
   | edge (source target : Fin k) : Expression k 0 1
   | combine : Expression k r m → Expression k s l → Expression k (r+s) (m+l)
   | introduce : Expression k r m → Expression (k+1) r m
+  | reindex : Expression k r m → (Fin k → Fin l) → Expression l r m
   | hide : Expression (k+1) r m → Expression k (r+1) m
 
 def Expression.piece (weight : Fin d → Fin d → Nat) : Expression k r m → Piece d k r m
@@ -285,6 +304,7 @@ def Expression.piece (weight : Fin d → Fin d → Nat) : Expression k r m → P
   | .edge s t => NamedSeparatorGlue.edge s t weight
   | .combine a b => NamedSeparatorGlue.combine (a.piece weight) (b.piece weight)
   | .introduce a => NamedSeparatorGlue.introduce (a.piece weight)
+  | .reindex a names => NamedSeparatorGlue.reindex (a.piece weight) names
   | .hide a => retain (a.piece weight)
 
 theorem Expression.piece_weight (weight : Fin d → Fin d → Nat) (e : Expression k r m)
@@ -297,6 +317,7 @@ theorem Expression.piece_weight (weight : Fin d → Fin d → Nat) (e : Expressi
     | left i => simpa only [piece,NamedSeparatorGlue.combine,Fin.addCases_left,Edge.map] using ha i
     | right i => simpa only [piece,NamedSeparatorGlue.combine,Fin.addCases_right,Edge.map] using hb i
   | introduce a h => exact h i
+  | reindex a names h => exact h i
   | hide a h => exact h i
 
 theorem Expression.piece_ports (a b : Fin d → Fin d → Nat) (e : Expression k r m)
@@ -315,6 +336,8 @@ theorem Expression.piece_ports (a b : Fin d → Fin d → Nat) (e : Expression k
         congrArg (fun port => (intoRight _ port.1,intoRight _ port.2)) (hr j)
   | introduce e h =>
     exact congrArg (fun port => (Sum.map Fin.castSucc id port.1,Sum.map Fin.castSucc id port.2)) (h i)
+  | reindex e names h =>
+    exact congrArg (fun port => (Sum.map names id port.1,Sum.map names id port.2)) (h i)
   | hide e h =>
     exact congrArg (fun port => (retainName port.1,retainName port.2)) (h i)
 
@@ -324,6 +347,7 @@ def Expression.compile (weight : Fin d → Fin d → Nat) :
   | .edge s t => Catalog.edge s t weight
   | .combine a b => (a.compile weight).combine (b.compile weight)
   | .introduce a => (a.compile weight).introduce
+  | .reindex a names => (a.compile weight).reindex names
   | .hide a => (a.compile weight).hide
 
 def Catalog.countAt {P : Piece d k r m} (c : Catalog P) (b : Fin k → Fin d) : Nat :=
@@ -354,11 +378,16 @@ theorem Catalog.close_count {P : Piece d k r m} (c : Catalog P) :
   rw [atTable]
   simp only [hideEntry,Catalog.atBoundary,Code.left_inv]
 
-@[simp] theorem Catalog.countAt_introduce {P : Piece d k r m} (c : Catalog P) (b : Fin (k+1) → Fin d) :
-    c.introduce.countAt b = c.countAt (fun i => b i.castSucc) := by
-  unfold countAt Catalog.introduce
+@[simp] theorem Catalog.countAt_reindex {P : Piece d k r m} (c : Catalog P) (names : Fin k → Fin l)
+    (boundary : Fin l → Fin d) :
+    (c.reindex names).countAt boundary = c.countAt (boundary ∘ names) := by
+  unfold countAt Catalog.reindex
   rw [atTable]
   simp only [Catalog.atBoundary,Code.left_inv]
+
+@[simp] theorem Catalog.countAt_introduce {P : Piece d k r m} (c : Catalog P) (b : Fin (k+1) → Fin d) :
+    c.introduce.countAt b = c.countAt (fun i => b i.castSucc) :=
+  c.countAt_reindex Fin.castSucc b
 
 /-- A context may enclose a slot by any number of shared-boundary joins and projections. -/
 inductive Context (k r m : Nat) : Nat → Nat → Nat → Type
@@ -366,6 +395,7 @@ inductive Context (k r m : Nat) : Nat → Nat → Nat → Type
   | left : Context k r m p a b → Expression p c e → Context k r m p (a+c) (b+e)
   | right : Expression p a b → Context k r m p c e → Context k r m p (a+c) (b+e)
   | introduce : Context k r m p a b → Context k r m (p+1) a b
+  | reindex : Context k r m p a b → (Fin p → Fin q) → Context k r m q a b
   | hide : Context k r m (p+1) a b → Context k r m p (a+1) b
 
 def Context.fill (replacement : Expression k r m) : Context k r m p a b → Expression p a b
@@ -373,6 +403,7 @@ def Context.fill (replacement : Expression k r m) : Context k r m p a b → Expr
   | .left c sibling => .combine (c.fill replacement) sibling
   | .right sibling c => .combine sibling (c.fill replacement)
   | .introduce c => .introduce (c.fill replacement)
+  | .reindex c names => .reindex (c.fill replacement) names
   | .hide c => .hide (c.fill replacement)
 
 theorem Context.fill_counts (ctx : Context k r m p a b) (weight : Fin d → Fin d → Nat)
@@ -386,6 +417,7 @@ theorem Context.fill_counts (ctx : Context k r m p a b) (weight : Fin d → Fin 
   | left c other prior => simp only [fill,Expression.compile,Catalog.countAt_combine,prior]
   | right other c prior => simp only [fill,Expression.compile,Catalog.countAt_combine,prior]
   | introduce c prior => simp only [fill,Expression.compile,Catalog.countAt_introduce,prior]
+  | reindex c names prior => simp only [fill,Expression.compile,Catalog.countAt_reindex,prior]
   | hide c prior => simp only [fill,Expression.compile,Catalog.countAt_hide,prior]
 
 end CVLab.NamedSeparatorGlue
