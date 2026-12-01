@@ -157,4 +157,16 @@ def CheckedDecomposition.lifeObserved (plan : CheckedDecomposition target maxWid
     Counted {p : LifeIndependent.LifeProgram target // p.Matches requests} :=
   lifeInputObserved plan.expression plan.numbering atlas requests
 
+def CheckedDecomposition.highObservedView (plan : CheckedDecomposition target maxWidth)
+    (atlas : Atlas true) (requests : List Observation) :
+    TreeEncoding.OrdinalCatalog true (fun p : {p : GraphEncoding.HighProgram target // p.Matches requests} =>
+      p.val.decode) :=
+  highInputObservedView plan.expression plan.numbering atlas requests
+
+def CheckedDecomposition.lifeObservedView (plan : CheckedDecomposition target maxWidth)
+    (atlas : Atlas false) (requests : List Observation) :
+    TreeEncoding.OrdinalCatalog false (fun p : {p : LifeIndependent.LifeProgram target // p.Matches requests} =>
+      p.val.decode) :=
+  lifeInputObservedView plan.expression plan.numbering atlas requests
+
 end CVLab.DelayedBlocks.Dense.Named.SeparatorEncoding

@@ -6,7 +6,7 @@ namespace CVLab.DelayedBlocks.Dense.Named.SeparatorEncoding
 
 open IndependentEncoding (glyphOf)
 open IndependentEncoding.Path (bitOf)
-open NamedSeparatorGlue (Expression TicketTest NamesAllowed ConditionsHold restricted)
+open NamedSeparatorGlue (Expression TicketTest NamesAllowed ConditionsHold ClosedAccess restricted restrictedAccess restrictedAccess_catalog)
 open NamedTreeCounts (Counted)
 open TreeEncoding (weight image_capacity)
 
@@ -106,15 +106,65 @@ private theorem life_exact (e : Expression k r m) (masks : Vector Mask (k+r+(edg
       rw [aux] at h
       exact h
 
+private abbrev HighCondition (e : Expression k r m) (masks : Vector Mask (k+r))
+    (a : GraphEncoding.State false (edges e)) :=
+  AllAllowed masks (GraphEncoding.highProgram a).values.get
+
+private abbrev LifeCondition (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size))
+    (a : GraphEncoding.State true (edges e)) :=
+  AllAllowed masks (GraphEncoding.lifeProgram a).values.get
+
+private def highMaskCatalogFrom (e : Expression k r m) (masks : Vector Mask (k+r))
+    (source : Counted {a : Closed (e.piece (weight false)) //
+      ConditionsHold (boundaryPins (highPin masks)) (privatePins (highPin masks)) (allTickets e) a}) :
+    Counted {a // HighCondition e masks a} :=
+  source.transportWhere (toGraph e) (fromGraph e) (fromGraph_toGraph e) (toGraph_fromGraph e) (high_exact e masks)
+
+private def lifeMaskCatalogFrom (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size))
+    (source : Counted {a : Closed (e.piece (weight true)) //
+      ConditionsHold (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks)) (lifeTicket e masks) a}) :
+    Counted {a // LifeCondition e masks a} :=
+  source.transportWhere (toGraph e) (fromGraph e) (fromGraph_toGraph e) (toGraph_fromGraph e) (life_exact e masks)
+
 def highMaskCatalog (e : Expression k r m) (masks : Vector Mask (k+r)) :
-    Counted {a : GraphEncoding.State false (edges e) // AllAllowed masks (GraphEncoding.highProgram a).values.get} :=
-  (restricted e (weight false) (boundaryPins (highPin masks)) (privatePins (highPin masks)) (allTickets e)).transportWhere
-    (toGraph e) (fromGraph e) (fromGraph_toGraph e) (toGraph_fromGraph e) (high_exact e masks)
+    Counted {a // HighCondition e masks a} :=
+  highMaskCatalogFrom e masks
+    (restricted e (weight false) (boundaryPins (highPin masks)) (privatePins (highPin masks)) (allTickets e))
 
 def lifeMaskCatalog (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size)) :
-    Counted {a : GraphEncoding.State true (edges e) // AllAllowed masks (GraphEncoding.lifeProgram a).values.get} :=
-  (restricted e (weight true) (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks)) (lifeTicket e masks)).transportWhere
-    (toGraph e) (fromGraph e) (fromGraph_toGraph e) (toGraph_fromGraph e) (life_exact e masks)
+    Counted {a // LifeCondition e masks a} :=
+  lifeMaskCatalogFrom e masks
+    (restricted e (weight true) (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks)) (lifeTicket e masks))
+
+structure MaskAccess (es : LifeIndependent.Edges n) (condition : GraphEncoding.State full es → Prop) where
+  catalog : Counted {a // condition a}
+  bits : Fin catalog.count → Fin n → Bool
+  marks : Fin catalog.count → Fin es.size → Nat
+  bits_exact : ∀ key i, bits key i = (catalog.code.unrank key).val.bits i
+  marks_exact : ∀ key i, marks key i = (catalog.code.unrank key).val.marks i
+
+def highMaskAccess (e : Expression k r m) (masks : Vector Mask (k+r)) : MaskAccess (edges e) (HighCondition e masks) :=
+  let prepared := restrictedAccess e (weight false) (boundaryPins (highPin masks)) (privatePins (highPin masks))
+    (allTickets e)
+  ⟨highMaskCatalogFrom e masks prepared.catalog,fun key i => bitOf (prepared.state key i),
+    fun key i => prepared.mark key (Fin.cast (edges_size e) i),
+    fun key i => congrArg bitOf (prepared.state_exact key i),fun key i => prepared.mark_exact key (Fin.cast (edges_size e) i)⟩
+
+def lifeMaskAccess (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size)) :
+    MaskAccess (edges e) (LifeCondition e masks) :=
+  let prepared := restrictedAccess e (weight true) (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks))
+    (lifeTicket e masks)
+  ⟨lifeMaskCatalogFrom e masks prepared.catalog,fun key i => bitOf (prepared.state key i),
+    fun key i => prepared.mark key (Fin.cast (edges_size e) i),
+    fun key i => congrArg bitOf (prepared.state_exact key i),fun key i => prepared.mark_exact key (Fin.cast (edges_size e) i)⟩
+
+theorem highMaskAccess_catalog (e : Expression k r m) (masks : Vector Mask (k+r)) :
+    (highMaskAccess e masks).catalog = highMaskCatalog e masks := by
+  simp [highMaskAccess,highMaskCatalog,restrictedAccess_catalog]
+
+theorem lifeMaskAccess_catalog (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size)) :
+    (lifeMaskAccess e masks).catalog = lifeMaskCatalog e masks := by
+  simp [lifeMaskAccess,lifeMaskCatalog,restrictedAccess_catalog]
 
 def highObserved (e : Expression k r m) (atlas : Atlas true) (requests : List Observation) :
     Counted {p : HighProgram e // p.Matches requests} :=

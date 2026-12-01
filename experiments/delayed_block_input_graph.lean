@@ -53,8 +53,11 @@ private def requests (high : Bool) (sites : Fin 5 → Point) : List (List Observ
     common ++ [[up],[ownDown],[up,ownDown],[up,otherDown],[up,otherDown,isolated]]
 
 private def emit {W : Type} {problem : Problem n} {high : Bool}
-    (physical : W → Program problem high) (catalog reference : Counted W) (atlas : Atlas high)
+    (physical : W → Program problem high)
+    (prepared : TreeEncoding.OrdinalCatalog high (fun w : W => (physical w).decode))
+    (reference : Counted W) (atlas : Atlas high)
     (vertices aux probes : List Point) (observations : List Observation) : IO Bool := do
+  let catalog := prepared.catalog
   IO.println catalog.count
   unless catalog.first?.isSome == (catalog.count > 0) do
     throw (IO.userError "a rejected target catalogue produced a witness")
@@ -73,8 +76,12 @@ private def emit {W : Type} {problem : Problem n} {high : Bool}
     unless observations.all (fun obs => p.readWindow atlas obs.time [obs.site] == [obs.value]) do
       throw (IO.userError "target-layout observations were not preserved")
     let label := showBits (p.readWindow atlas 2 vertices ++ p.readWindow atlas 0 aux)
-    let cells := [0,2,25,late].flatMap fun t => p.readWindow atlas t probes
-    IO.println (label ++ " " ++ showBits cells)
+    let windows := [0,2,25,late].map fun t => (t,probes)
+    let direct := prepared.view.readWindowsShared atlas i windows
+    let cells := windows.flatMap fun (t,sites) => p.readWindow atlas t sites
+    unless direct.cells == cells do
+      throw (IO.userError "direct ordinal windows disagree with full decoding")
+    IO.println (label ++ " " ++ showBits direct.cells)
   return changed
 
 private def rejectionChecks : IO Unit := do
@@ -90,7 +97,14 @@ private def rejectionChecks : IO Unit := do
   unless (verifyInput expression wrongDirection vertexMap edgeMap).isNone do
     throw (IO.userError "an edge's orientation was reversed")
 
-private def checkMany (pages : Nat) (atlas : Atlas false) : IO Unit := do
+private def timeProbes (read : Nat → List Bool) : IO Nat := do
+  let start ← IO.monoNanosNow
+  for i in [:48] do
+    unless read i == [true] do
+      throw (IO.userError "the benchmark probe should be lit")
+  return (← IO.monoNanosNow) - start
+
+private def checkMany (pages : Nat) (atlas : Atlas false) (benchmark : Bool := false) : IO Unit := do
   let vertex (i : Nat) (valid : i < 2+pages) := (⟨i,valid⟩ : Fin (2+pages)).rev
   let source := vertex 0 (by omega)
   let dest := vertex 1 (by omega)
@@ -115,10 +129,30 @@ private def checkMany (pages : Nat) (atlas : Atlas false) : IO Unit := do
   let up : Observation := ⟨late,(0,38),true⟩
   let otherDown : Observation := ⟨0,(0,(36*(2*pages+2)+10 : Nat)),true⟩
   let ownDown : Observation := ⟨0,(0,(36*(2*pages+3)+10 : Nat)),true⟩
-  IO.println (plan.lifeObserved atlas [up,otherDown]).count
-  IO.println (plan.lifeObserved atlas [up,ownDown]).count
+  let ready := plan.lifeObservedView atlas [up,otherDown]
+  IO.println ready.catalog.count
+  IO.println (plan.lifeObservedView atlas [up,ownDown]).catalog.count
+  if positive : 0 < ready.catalog.count then
+    let key (i : Nat) : Fin ready.catalog.count := ⟨ready.catalog.count-i-1,by omega⟩
+    if benchmark then
+      let direct ← timeProbes (fun i => ready.view.readWindow atlas (key i) late [up.site])
+      let full ← timeProbes (fun i => (ready.catalog.code.unrank (key i)).val.readWindow atlas late [up.site])
+      IO.println s!"{pages} pages, 48 probes, direct {direct} ns, full decoding {full} ns"
+    let last := key 0
+    let probes := [(late,List.replicate 4096 up.site),(0,List.replicate 4096 otherDown.site),
+      (late,List.replicate 4096 up.site)]
+    let read := ready.view.readWindowsShared atlas last probes
+    unless read.names == 2 && read.cells.length == 12288 && read.cells.all id do
+      throw (IO.userError "large input graph did not share both auxiliary names")
+  else
+    throw (IO.userError "separate edge observations should admit a witness")
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
+  let life := Atlas.build false
+  if args == ["benchmark"] then
+    checkMany 32 life true
+    checkMany 512 life true
+    return
   rejectionChecks
   for invalid in malformed do
     unless (compileBags target invalid).isNone do
@@ -132,7 +166,6 @@ def main : IO Unit := do
   let some map := verifyInput expression target vertexMap edgeMap
     | throw (IO.userError "the declared input multigraph was rejected")
   let high := Atlas.build true
-  let life := Atlas.build false
   let highSite := fun i => outputSite true (IndependentEncoding.address target.toList i)
   let lifeSite := fun i => outputSite false (LifeIndependent.address target i)
   let names := List.finRange 5
@@ -143,15 +176,15 @@ def main : IO Unit := do
   let outside : List Point := [(-900,-900)]
   let mut renumbered := false
   for wanted in requests true highSite do
-    let ready := compiled.highObserved high wanted
-    if wanted.isEmpty && ready.count != (highInputCatalog expression map).count then
+    let ready := compiled.highObservedView high wanted
+    if wanted.isEmpty && ready.catalog.count != (highInputCatalog expression map).count then
       throw (IO.userError "target HighLife count changed without observations")
     let changed ← emit Subtype.val ready (highInputObserved expression map high wanted)
       high h [] (h ++ outside) wanted
     renumbered := renumbered || changed
   for wanted in requests false lifeSite do
-    let ready := compiled.lifeObserved life wanted
-    if wanted.isEmpty && ready.count != (lifeInputCatalog expression map).count then
+    let ready := compiled.lifeObservedView life wanted
+    if wanted.isEmpty && ready.catalog.count != (lifeInputCatalog expression map).count then
       throw (IO.userError "target Life count changed without observations")
     let changed ← emit Subtype.val ready (lifeInputObserved expression map life wanted)
       life l aux (l ++ aux ++ mirrors ++ outside) wanted

@@ -1,5 +1,6 @@
 import CVLab.DelayedBlockSeparatorObserved
 import CVLab.DelayedBlockRelabeledMasks
+import CVLab.DelayedBlockOrdinalView
 
 namespace CVLab.DelayedBlocks.Dense.Named.SeparatorEncoding
 
@@ -7,6 +8,7 @@ open NamedSeparatorGlue (Expression)
 open NamedTreeCounts (Counted)
 open GraphEncoding (IndexMap Relabeling PreservesEndpoints)
 open TreeEncoding (image_capacity)
+variable {n : Nat} {target : LifeIndependent.Edges n}
 
 private def castEdges (e : Expression k r m) (labels : IndexMap m count) : IndexMap (edges e).size count :=
   (edges_size e).symm ▸ labels
@@ -47,26 +49,98 @@ theorem lifeInput_capacity (e : Expression k r m) (mapping : Relabeling (edges e
   image_capacity (lifeInputCatalog e mapping).code Program.decode emptyConfig
     (fun p q => LifeIndependent.decode_injective target p q) labels
 
+private def highInputMasked (mapping : Relabeling (edges e) target)
+    (masks : Vector Mask n)
+    (source : Counted {a : GraphEncoding.State false (edges e) //
+      AllAllowed (mapping.highMasks masks) (GraphEncoding.highProgram a).values.get}) :
+    Counted {p : GraphEncoding.HighProgram target // AllAllowed masks p.values.get} :=
+  source.transportWhere (GraphEncoding.highProgram ∘ mapping.forward) (mapping.backward ∘ GraphEncoding.highState)
+    (fun _ => by simp only [Function.comp_apply,GraphEncoding.highState_program,mapping.backward_forward])
+    (fun _ => by simp only [Function.comp_apply,mapping.forward_backward,GraphEncoding.highProgram_state])
+    (mapping.highMasks_exact masks)
+
+private def lifeInputMasked (mapping : Relabeling (edges e) target)
+    (masks : Vector Mask (n+target.size))
+    (source : Counted {a : GraphEncoding.State true (edges e) //
+      AllAllowed (mapping.lifeMasks masks) (GraphEncoding.lifeProgram a).values.get}) :
+    Counted {p : LifeIndependent.LifeProgram target // AllAllowed masks p.values.get} :=
+  source.transportWhere (GraphEncoding.lifeProgram ∘ mapping.forward) (mapping.backward ∘ GraphEncoding.lifeState)
+    (fun _ => by simp only [Function.comp_apply,GraphEncoding.lifeState_program,mapping.backward_forward])
+    (fun _ => by simp only [Function.comp_apply,mapping.forward_backward,GraphEncoding.lifeProgram_state])
+    (mapping.lifeMasks_exact masks)
+
 /-- Compile absolute observations in the target layout before pulling their masks back to the expression. -/
 def highInputObserved (e : Expression k r m) (mapping : Relabeling (edges e) target)
     (atlas : Atlas true) (requests : List Observation) :
     Counted {p : GraphEncoding.HighProgram target // p.Matches requests} :=
   withObservations (fun p : GraphEncoding.HighProgram target => p) atlas requests fun masks =>
-    (highMaskCatalog e (mapping.highMasks masks)).transportWhere
-      (GraphEncoding.highProgram ∘ mapping.forward) (mapping.backward ∘ GraphEncoding.highState)
-      (fun _ => by simp only [Function.comp_apply,GraphEncoding.highState_program,mapping.backward_forward])
-      (fun _ => by simp only [Function.comp_apply,mapping.forward_backward,GraphEncoding.highProgram_state])
-      (mapping.highMasks_exact masks)
+    highInputMasked mapping masks (highMaskCatalog e (mapping.highMasks masks))
 
 def lifeInputObserved (e : Expression k r m) (mapping : Relabeling (edges e) target)
     (atlas : Atlas false) (requests : List Observation) :
     Counted {p : LifeIndependent.LifeProgram target // p.Matches requests} :=
   withObservations (fun p : LifeIndependent.LifeProgram target => p) atlas requests fun masks =>
-    (lifeMaskCatalog e (mapping.lifeMasks masks)).transportWhere
-      (GraphEncoding.lifeProgram ∘ mapping.forward) (mapping.backward ∘ GraphEncoding.lifeState)
-      (fun _ => by simp only [Function.comp_apply,GraphEncoding.lifeState_program,mapping.backward_forward])
-      (fun _ => by simp only [Function.comp_apply,mapping.forward_backward,GraphEncoding.lifeProgram_state])
-      (mapping.lifeMasks_exact masks)
+    lifeInputMasked mapping masks (lifeMaskCatalog e (mapping.lifeMasks masks))
+
+open TreeEncoding (OrdinalCatalog OrdinalView withObservedView withObservedView_catalog)
+open IndependentEncoding (glyphOf)
+
+private def highInputMaskedView (e : Expression k r m) (mapping : Relabeling (edges e) target)
+    (masks : Vector Mask n) : OrdinalCatalog true
+      (fun p : {p : GraphEncoding.HighProgram target // AllAllowed masks p.values.get} => p.val.decode) :=
+  let ready := highMaskAccess e (mapping.highMasks masks)
+  let catalog := highInputMasked mapping masks ready.catalog
+  let pick (key : Fin catalog.count) (i : Fin n) := glyphOf (ready.bits key (mapping.vertex.unrank i))
+  ⟨catalog,OrdinalView.fromPrograms (fun key => (catalog.code.unrank key).val) pick (fun key => by
+    funext i
+    rw [show pick key i = glyphOf ((ready.catalog.code.unrank key).val.bits (mapping.vertex.unrank i))
+      from congrArg glyphOf (ready.bits_exact key _)]
+    exact (Vector.getElem_ofFn (f := fun j => glyphOf ((ready.catalog.code.unrank key).val.bits (mapping.vertex.unrank j))) i.isLt).symm)⟩
+
+private def lifeGlyphs (target : LifeIndependent.Edges n) (bits : Fin n → Bool)
+    (marks : Fin target.size → Nat) : LifeIndependent.Values target :=
+  LifeIndependent.extend target bits (fun j => marks j.val == 1)
+
+private def lifeInputMaskedView (e : Expression k r m) (mapping : Relabeling (edges e) target)
+    (masks : Vector Mask (n+target.size)) : OrdinalCatalog false
+      (fun p : {p : LifeIndependent.LifeProgram target // AllAllowed masks p.values.get} => p.val.decode) :=
+  let ready := lifeMaskAccess e (mapping.lifeMasks masks)
+  let catalog := lifeInputMasked mapping masks ready.catalog
+  let bits (key : Fin catalog.count) (i : Fin n) := ready.bits key (mapping.vertex.unrank i)
+  let marks (key : Fin catalog.count) (i : Fin target.size) := ready.marks key (mapping.edge.unrank i)
+  ⟨catalog,OrdinalView.fromPrograms (fun key => (catalog.code.unrank key).val)
+    (fun key => lifeGlyphs target (bits key) (marks key)) (fun key => by
+      let state := mapping.forward (ready.catalog.code.unrank key).val
+      have exactBits : bits key = state.bits := funext fun i => ready.bits_exact key _
+      have exactMarks : marks key = state.marks := funext fun i => ready.marks_exact key _
+      change lifeGlyphs target (bits key) (marks key) = (GraphEncoding.lifeProgram state).values.get
+      rw [exactBits,exactMarks,GraphEncoding.lifeProgram,LifeIndependent.program_values]
+      rfl)⟩
+
+/-- Query an ordinal in the original input layout using local projections of the count tables. -/
+def highInputObservedView (e : Expression k r m) (mapping : Relabeling (edges e) target)
+    (atlas : Atlas true) (requests : List Observation) :
+    OrdinalCatalog true (fun p : {p : GraphEncoding.HighProgram target // p.Matches requests} => p.val.decode) :=
+  withObservedView (fun p : GraphEncoding.HighProgram target => p) atlas requests (highInputMaskedView e mapping)
+
+def lifeInputObservedView (e : Expression k r m) (mapping : Relabeling (edges e) target)
+    (atlas : Atlas false) (requests : List Observation) :
+    OrdinalCatalog false (fun p : {p : LifeIndependent.LifeProgram target // p.Matches requests} => p.val.decode) :=
+  withObservedView (fun p : LifeIndependent.LifeProgram target => p) atlas requests (lifeInputMaskedView e mapping)
+
+theorem highInputObservedView_catalog (e : Expression k r m) (mapping : Relabeling (edges e) target)
+    (atlas : Atlas true) (requests : List Observation) :
+    (highInputObservedView e mapping atlas requests).catalog = highInputObserved e mapping atlas requests := by
+  rw [highInputObservedView,withObservedView_catalog]
+  unfold highInputObserved
+  simp only [highInputMaskedView,highMaskAccess_catalog]
+
+theorem lifeInputObservedView_catalog (e : Expression k r m) (mapping : Relabeling (edges e) target)
+    (atlas : Atlas false) (requests : List Observation) :
+    (lifeInputObservedView e mapping atlas requests).catalog = lifeInputObserved e mapping atlas requests := by
+  rw [lifeInputObservedView,withObservedView_catalog]
+  unfold lifeInputObserved
+  simp only [lifeInputMaskedView,lifeMaskAccess_catalog]
 
 theorem highInputObserved_capacity (e : Expression k r m) (mapping : Relabeling (edges e) target)
     (atlas : Atlas true) (requests : List Observation) (labels : Nat) :

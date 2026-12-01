@@ -89,7 +89,7 @@ end CVLab.NamedSeparatorGlue
 
 namespace CVLab.NamedSeparatorGlue.VertexMasks
 
-open NamedTreeCounts (Code Counted acceptCount)
+open NamedTreeCounts (Code Counted acceptCount unrankPair)
 
 abbrev Pins (d r : Nat) := Fin r → Fin d → Bool
 
@@ -109,16 +109,29 @@ def Chart.atBoundary {P : Piece d k r m} {pins : Pins d r} (c : Chart P pins) (b
   let index := (boundaryCode d k).rank b
   ⟨c.row.get index,(boundaryCode d k).left_inv b ▸ c.code index⟩
 
-private def acceptIf (test : Bool) (c : Counted A) : Counted {_a : A // test = true} :=
-  if h : test = true then c.transport (fun a => ⟨a,h⟩) Subtype.val (fun _ => rfl) (fun _ => rfl)
+/-- Keep the codec lazy so count-only routing cannot traverse its witness tree. -/
+private def acceptIf (test : Bool) (count : Nat) (code : Unit → Code A count) :
+    Counted {_a : A // test = true} :=
+  if h : test = true then
+    ⟨count,⟨fun a => (code ()).rank a.val,fun i => ⟨(code ()).unrank i,h⟩,
+      fun a => Subtype.ext ((code ()).left_inv a.val),fun i => (code ()).right_inv i⟩⟩
   else Counted.empty (fun a => h a.property)
+
+private def Chart.countAtBoundary {P : Piece d k r m} {pins : Pins d r}
+    (c : Chart P pins) (b : Fin k → Fin d) : Nat :=
+  c.row.get ((boundaryCode d k).rank b)
+
+private def Chart.maskedAtBoundary {P : Piece d k r m} {pins : Pins d r}
+    (c : Chart P pins) (b : Fin k → Fin d) (allowed : Bool) :
+    Counted {_a : {w : Witness P b // Satisfies pins w} // allowed = true} :=
+  acceptIf allowed (c.countAtBoundary b) (fun _ => (c.atBoundary b).code)
 
 private def trail (pins : Pins d (r+1)) : Pins d r := fun j => pins j.succ
 
 private def hideStates {P : Piece d (k+1) r m} {b : Fin k → Fin d} (pins : Pins d (r+1))
     (c : Chart P (trail pins)) :
     Counted {a : Witness (retain P) b // Satisfies pins a} :=
-  let choice (s : Fin d) := acceptIf (pins 0 s) (c.atBoundary (Fin.lastCases s b))
+  let choice (s : Fin d) := c.maskedAtBoundary (Fin.lastCases s b) (pins 0 s)
   let code := Code.choice fun s => (choice s).code
   ⟨WeightedChoiceCode.total d (fun s => (choice s).count),
     code.transport
@@ -203,9 +216,9 @@ private def vacuous {P : Piece d k 0 m} (pins : Pins d 0) (c : Catalog P) : Char
 
 def Chart.reindex {P : Piece d k r m} {pins : Pins d r} (c : Chart P pins) (names : Fin k → Fin l) :
     Chart (reindex P names) pins :=
-  let entry (i : Fin (d^l)) := c.atBoundary ((boundaryCode d l).unrank i ∘ names)
-  let row := Vector.ofFn fun i => (entry i).count
-  ⟨row,fun i => (rowGet _ i).symm ▸ (entry i).code.transport
+  let outer (i : Fin (d^l)) := (boundaryCode d l).unrank i ∘ names
+  let row := Vector.ofFn fun i => c.countAtBoundary (outer i)
+  ⟨row,fun i => (rowGet _ i).symm ▸ (c.atBoundary (outer i)).code.transport
     (fun w => ⟨mapWitness names w.val,w.property⟩) (fun w => ⟨unmapWitness names w.val,w.property⟩)
     (fun _ => rfl) (fun _ => rfl)⟩
 
@@ -222,11 +235,197 @@ def compile : (e : Expression k r m) → (weights : EdgeFactors d m) → (pins :
   | .reindex e names,weights,pins => (compile e weights pins).reindex names
   | .hide e,weights,pins => (compile e weights (trail pins)).hide pins
 
+private theorem unrank_cast {n m : Nat} (codec : Code A n) (same : n = m) (i : Fin m) :
+    (same ▸ codec : Code A m).unrank i = codec.unrank (Fin.cast same.symm i) := by
+  cases same
+  rfl
+
+abbrev Port (r m : Nat) := Fin r ⊕ Fin m
+
+def portValue {P : Piece d k r m} {b : Fin k → Fin d} (w : Witness P b) : Port r m → Nat
+  | .inl i => (w.states i).val
+  | .inr i => w.tickets i
+
+structure PathChart {P : Piece d k r m} (pins : Pins d r) where
+  chart : Chart P pins
+  read : (i : Fin (d^k)) → Fin (chart.row.get i) → Port r m → Nat
+  read_exact : ∀ i key p, read i key p = portValue ((chart.code i).unrank key).val p
+
+private theorem joinedCount {A : Piece d k r m} {B : Piece d k r' m'}
+    {pins : Pins d (r+r')} (left : PathChart (P := A) (fun i => pins (i.castAdd r')))
+    (right : PathChart (P := B) (fun i => pins (i.natAdd r))) (i : Fin (d^k)) :
+    (left.chart.combine pins right.chart).row.get i = left.chart.row.get i * right.chart.row.get i :=
+  Vector.getElem_ofFn i.isLt
+
+def PathChart.join {A : Piece d k r m} {B : Piece d k r' m'} (pins : Pins d (r+r'))
+    (left : PathChart (P := A) (fun i => pins (i.castAdd r')))
+    (right : PathChart (P := B) (fun i => pins (i.natAdd r))) :
+    PathChart (P := combine A B) pins :=
+  let compiled := left.chart.combine pins right.chart
+  let portion i (key : Fin (compiled.row.get i)) := unrankPair (Fin.cast (joinedCount left right i) key)
+  ⟨compiled,fun i key p =>
+    let parts := portion i key
+    match p with
+    | .inl j => Fin.addCases (fun loc => left.read i parts.1 (.inl loc))
+        (fun loc => right.read i parts.2 (.inl loc)) j
+    | .inr j => Fin.addCases (fun loc => left.read i parts.1 (.inr loc))
+        (fun loc => right.read i parts.2 (.inr loc)) j,
+    fun i key p => by
+      cases p with
+      | inl j =>
+        cases j using Fin.addCases with
+        | left loc =>
+          simp only [Fin.addCases_left,left.read_exact]
+          simp only [compiled,Chart.combine,unrank_cast,Code.transport,Code.product,portValue,glue,Fin.addCases_left]
+          change _ = (Fin.addCases (motive := fun _ => Fin d)
+            ((left.chart.code i).unrank (portion i key).1).val.states
+            ((right.chart.code i).unrank (portion i key).2).val.states
+              (loc.castAdd r')).val
+          rw [Fin.addCases_left]
+        | right loc =>
+          simp only [Fin.addCases_right,right.read_exact]
+          simp only [compiled,Chart.combine,unrank_cast,Code.transport,Code.product,portValue,glue,Fin.addCases_right]
+          change _ = (Fin.addCases (motive := fun _ => Fin d)
+            ((left.chart.code i).unrank (portion i key).1).val.states
+            ((right.chart.code i).unrank (portion i key).2).val.states
+              (loc.natAdd r)).val
+          rw [Fin.addCases_right]
+      | inr j =>
+        cases j using Fin.addCases with
+        | left loc =>
+          simp only [Fin.addCases_left,left.read_exact]
+          simp only [compiled,Chart.combine,unrank_cast,Code.transport,Code.product,portValue,glue,Fin.addCases_left]
+          change _ = (Fin.addCases (motive := fun _ => Nat)
+            ((left.chart.code i).unrank (portion i key).1).val.tickets
+            ((right.chart.code i).unrank (portion i key).2).val.tickets
+              (loc.castAdd m'))
+          rw [Fin.addCases_left]
+        | right loc =>
+          simp only [Fin.addCases_right,right.read_exact]
+          simp only [compiled,Chart.combine,unrank_cast,Code.transport,Code.product,portValue,glue,Fin.addCases_right]
+          change _ = (Fin.addCases (motive := fun _ => Nat)
+            ((left.chart.code i).unrank (portion i key).1).val.tickets
+            ((right.chart.code i).unrank (portion i key).2).val.tickets
+              (loc.natAdd m))
+          rw [Fin.addCases_right]⟩
+
+private theorem portValue_cast {P : Piece d k r m} {a b : Fin k → Fin d} {pins : Pins d r}
+    (same : a = b) (codec : Code {z : Witness P a // Satisfies pins z} capacity)
+    (key : Fin capacity) (p : Port r m) :
+    portValue ((same ▸ codec : Code {z : Witness P b // Satisfies pins z} capacity).unrank key).val p =
+      portValue (codec.unrank key).val p := by
+  cases same
+  rfl
+
+private theorem portValue_map {P : Piece d k r m} {b : Fin l → Fin d}
+    (names : Fin k → Fin l) (w : Witness P (b ∘ names)) (p : Port r m) :
+    portValue (mapWitness names w) p = portValue w p := by
+  cases p <;> rfl
+
+def PathChart.reindex {P : Piece d k r m} {pins : Pins d r}
+    (child : PathChart (P := P) pins) (names : Fin k → Fin l) :
+    PathChart (P := NamedSeparatorGlue.reindex P names) pins :=
+  let compiled := child.chart.reindex names
+  let old (i : Fin (d^l)) := (boundaryCode d k).rank ((boundaryCode d l).unrank i ∘ names)
+  have count (i : Fin (d^l)) : compiled.row.get i = child.chart.row.get (old i) :=
+    Vector.getElem_ofFn i.isLt
+  ⟨compiled,fun i key p => child.read (old i) (Fin.cast (count i) key) p, fun i key p => by
+    dsimp only
+    rw [child.read_exact]
+    simp only [compiled,Chart.reindex,unrank_cast,Code.transport,Chart.atBoundary,portValue_map,portValue_cast]
+    rfl⟩
+
+private def acceptedOrdinal (test : Bool) (count : Nat) (code : Unit → Code A count)
+    (key : Fin (acceptIf test count code).count) : Fin count :=
+  if h : test = true then Fin.cast (by simp [acceptIf,h]) key
+  else False.elim (by have bound := key.isLt; simp [acceptIf,h,Counted.empty] at bound)
+
+private theorem acceptedOrdinal_exact (test : Bool) (count : Nat) (code : Unit → Code A count)
+    (key : Fin (acceptIf test count code).count) :
+    ((acceptIf test count code).code.unrank key).val = (code ()).unrank (acceptedOrdinal test count code key) := by
+  cases test
+  · exact key.elim0
+  · rfl
+
+def PathChart.hide {P : Piece d (k+1) r m} (pins : Pins d (r+1))
+    (child : PathChart (P := P) (trail pins)) : PathChart (P := retain P) pins :=
+  let compiled := child.chart.hide pins
+  let old (i : Fin (d^k)) (s : Fin d) := Fin.lastCases s ((boundaryCode d k).unrank i)
+  let choice i s := child.chart.maskedAtBoundary (old i s) (pins 0 s)
+  let counts i := fun s => (choice i s).count
+  have count (i : Fin (d^k)) : compiled.row.get i = WeightedChoiceCode.total d (counts i) :=
+    Vector.getElem_ofFn i.isLt
+  let select (i : Fin (d^k)) (key : Fin (compiled.row.get i)) :=
+    WeightedChoiceCode.decode (counts i) (Fin.cast (count i) key)
+  ⟨compiled,fun i key p =>
+    let selected := select i key
+    let next := (boundaryCode d (k+1)).rank (old i selected.1)
+    let ordinal := acceptedOrdinal (pins 0 selected.1) (child.chart.countAtBoundary (old i selected.1))
+      (fun _ => (child.chart.atBoundary (old i selected.1)).code) selected.2
+    match p with
+    | .inl loc => Fin.cases selected.1.val (fun j => child.read next ordinal (.inl j)) loc
+    | .inr loc => child.read next ordinal (.inr loc),
+    fun i key p => by
+      cases p with
+      | inl loc =>
+        cases loc using Fin.cases with
+        | zero =>
+          simp only [Fin.cases_zero,compiled,Chart.hide,unrank_cast,hideStates,Code.transport,Code.choice,portValue,NamedSeparatorGlue.hide]
+          rfl
+        | succ loc =>
+          simp only [Fin.cases_succ,child.read_exact,compiled,Chart.hide,unrank_cast,hideStates,Code.transport,
+            Code.choice,portValue,NamedSeparatorGlue.hide,Chart.maskedAtBoundary,acceptedOrdinal_exact]
+          symm
+          let prev := old i (select i key).1
+          let ordinal := acceptedOrdinal (pins 0 (select i key).1) (child.chart.countAtBoundary prev)
+            (fun _ => (child.chart.atBoundary prev).code) (select i key).2
+          exact portValue_cast ((boundaryCode d (k+1)).left_inv prev)
+            (child.chart.code ((boundaryCode d (k+1)).rank prev)) ordinal (.inl loc)
+      | inr loc =>
+        simp only [child.read_exact,compiled,Chart.hide,unrank_cast,hideStates,Code.transport,Code.choice,
+          portValue,NamedSeparatorGlue.hide,Chart.maskedAtBoundary,acceptedOrdinal_exact]
+        symm
+        let prev := old i (select i key).1
+        let ordinal := acceptedOrdinal (pins 0 (select i key).1) (child.chart.countAtBoundary prev)
+            (fun _ => (child.chart.atBoundary prev).code) (select i key).2
+        exact portValue_cast ((boundaryCode d (k+1)).left_inv prev)
+          (child.chart.code ((boundaryCode d (k+1)).rank prev)) ordinal (.inr loc)⟩
+
+private def leafPath {P : Piece d k 0 m} (pins : Pins d 0) (c : Catalog P) :
+    PathChart (P := P) pins :=
+  let chart := vacuous pins c
+  ⟨chart,fun i key port => portValue ((chart.code i).unrank key).val port,fun _ _ _ => rfl⟩
+
+def PathChart.compile : (e : Expression k r m) → (weights : EdgeFactors d m) →
+    (pins : Pins d r) → PathChart (P := e.pieceWith weights) pins
+  | .empty,_,pins => leafPath pins (Catalog.empty d k)
+  | .edge a b,weights,pins => leafPath pins (Catalog.edge a b (weights 0))
+  | .combine a b,weights,pins => PathChart.join pins
+      (PathChart.compile a (fun i => weights (i.castAdd _)) (leftPins _ pins))
+      (PathChart.compile b (fun i => weights (i.natAdd _)) (rightPins _ pins))
+  | .introduce e,weights,pins => (PathChart.compile e weights pins).reindex Fin.castSucc
+  | .reindex e names,weights,pins => (PathChart.compile e weights pins).reindex names
+  | .hide e,weights,pins => (PathChart.compile e weights (trail pins)).hide pins
+
+theorem PathChart.compile_chart (e : Expression k r m) (weights : EdgeFactors d m)
+    (pins : Pins d r) : (PathChart.compile e weights pins).chart = VertexMasks.compile e weights pins := by
+  induction e with
+  | empty => rfl
+  | edge => rfl
+  | combine a b ha hb =>
+    simp only [PathChart.compile,VertexMasks.compile,PathChart.join,ha,hb]
+  | introduce e prior =>
+    simp only [PathChart.compile,VertexMasks.compile,PathChart.reindex,Chart.introduce,prior]
+  | reindex e names prior =>
+    simp only [PathChart.compile,VertexMasks.compile,PathChart.reindex,prior]
+  | hide e prior =>
+    simp only [PathChart.compile,VertexMasks.compile,PathChart.hide,prior]
+
 end CVLab.NamedSeparatorGlue.VertexMasks
 
 namespace CVLab.NamedSeparatorGlue
 
-open NamedTreeCounts (Code Counted acceptCount)
+open NamedTreeCounts (Code Counted acceptCount localCode)
 open VertexMasks (Pins)
 
 abbrev ClosedWitness (P : Piece d k r m) := (b : Fin k → Fin d) × Witness P b
@@ -251,7 +450,7 @@ private def VertexMasks.Chart.close {P : Piece d k r m} {inner : Pins d r}
   let Entry (b : Fin k → Fin d) :=
     {_w : {a : Witness P b // VertexMasks.Satisfies inner a} // checkBoundary outer b = true}
   let entry (i : Fin (d^k)) : Counted (Entry (boundary.unrank i)) :=
-    VertexMasks.acceptIf (checkBoundary outer (boundary.unrank i)) ⟨c.row.get i,c.code i⟩
+    VertexMasks.acceptIf (checkBoundary outer (boundary.unrank i)) (c.row.get i) (fun _ => c.code i)
   let all : Counted ((b : Fin k → Fin d) × Entry b) :=
     ⟨WeightedChoiceCode.total (d^k) (fun i => (entry i).count),
       (Code.choice (fun i => (entry i).code)).transport
@@ -282,16 +481,63 @@ private theorem uniformWeights_exact (e : Expression k r m) (w : Fin d → Fin d
     rfl
   exact compare _ (congrFun (congrFun (e.piece_weight w i) s) t)
 
-/-- Filter tickets by edge identity and charge each vertex mask at its own binder.
-    Boundary masks are checked when the complete expression is closed. -/
-def restricted (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
-    (inner : Pins d r) (test : TicketTest (e.piece w)) :
-    Counted {a : ClosedWitness (e.piece w) // ConditionsHold outer inner test a} :=
-  let weights := uniformWeights e w test
-  let compiled := VertexMasks.compile e weights inner
-  have same : e.pieceWith weights = withWeights (e.piece w) (filterWeights test) :=
-    (e.pieceWith_eq w weights).trans (congrArg (withWeights (e.piece w)) (uniformWeights_exact e w test))
-  let ready := (same ▸ compiled : VertexMasks.Chart (withWeights (e.piece w) (filterWeights test)) inner).close outer
+
+def ClosedWitness.state {P : Piece d k r m} (a : ClosedWitness P) : Fin (k+r) → Fin d :=
+  Fin.addCases a.1 a.2.states
+
+theorem ClosedWitness.state_flat {P : Piece d k r m} (a : ClosedWitness P) (p : Fin k ⊕ Fin r) :
+    a.state (Sum.elim (Fin.castAdd r) (Fin.natAdd k) p) = a.2.ports p := by
+  cases p <;> simp [ClosedWitness.state,Witness.ports]
+
+/-- Direct readers for the same ordinals as the accompanying complete codec. -/
+structure ClosedAccess (P : Piece d k r m) (condition : ClosedWitness P → Prop) where
+  catalog : Counted {a : ClosedWitness P // condition a}
+  state : Fin catalog.count → Fin (k+r) → Fin d
+  mark : Fin catalog.count → Fin m → Nat
+  state_exact : ∀ key i, state key i = (catalog.code.unrank key).val.state i
+  mark_exact : ∀ key i, mark key i = (catalog.code.unrank key).val.2.tickets i
+
+private def VertexMasks.PathChart.close {P : Piece d k r m} {inner : Pins d r}
+    (c : VertexMasks.PathChart (P := P) inner) (outer : Pins d k) :
+    ClosedAccess P (NamesAllowed outer inner) :=
+  let ready := c.chart.close outer
+  let boundary := boundaryCode d k
+  let permits (i : Fin (d^k)) := checkBoundary outer (boundary.unrank i)
+  let counts (i : Fin (d^k)) :=
+    (VertexMasks.acceptIf (permits i) (c.chart.row.get i) (fun _ => c.chart.code i)).count
+  let route (key : Fin ready.count) := WeightedChoiceCode.decode counts key
+  let ordinal (key : Fin ready.count) := VertexMasks.acceptedOrdinal (permits (route key).1)
+    (c.chart.row.get (route key).1) (fun _ => c.chart.code (route key).1) (route key).2
+  have chosen (key : Fin ready.count) :
+      (ready.code.unrank key).val = ⟨boundary.unrank (route key).1,
+        ((c.chart.code (route key).1).unrank (ordinal key)).val⟩ := by
+    simp only [ready,VertexMasks.Chart.close,Counted.transport,Code.transport,Code.choice]
+    rw [VertexMasks.acceptedOrdinal_exact]
+  let read (key : Fin ready.count) (port : VertexMasks.Port r m) :=
+    c.read (route key).1 (ordinal key) port
+  have read_exact (key : Fin ready.count) (port : VertexMasks.Port r m) :
+      read key port = VertexMasks.portValue (ready.code.unrank key).val.2 port := by
+    dsimp only [read]
+    rw [c.read_exact]
+    exact (congrArg (fun a : ClosedWitness P => VertexMasks.portValue a.2 port) (chosen key)).symm
+  let privateAt (key : Fin ready.count) (j : Fin r) : Fin d :=
+    ⟨read key (.inl j),by rw [read_exact]; exact ((ready.code.unrank key).val.2.states j).isLt⟩
+  let state (key : Fin ready.count) : Fin (k+r) → Fin d :=
+    Fin.addCases (boundary.unrank (route key).1) (privateAt key)
+  ⟨ready,state,fun key j => read key (.inr j),
+    fun key i => by
+      cases i using Fin.addCases with
+      | left j =>
+        simp only [state,ClosedWitness.state,Fin.addCases_left]
+        exact (congrArg (fun a : ClosedWitness P => a.1 j) (chosen key)).symm
+      | right j =>
+        simp only [state,ClosedWitness.state,Fin.addCases_right]
+        exact Fin.ext (read_exact key (.inl j)),
+    fun key j => read_exact key (.inr j)⟩
+
+private def recoverRestricted {P : Piece d k r m} (test : TicketTest P)
+    (ready : Counted {a : ClosedWitness (withWeights P (filterWeights test)) // NamesAllowed outer inner a}) :
+    Counted {a : ClosedWitness P // ConditionsHold outer inner test a} :=
   ready.transport
     (fun a =>
       let recovered := expand test a.val.2
@@ -300,5 +546,69 @@ def restricted (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pin
     (fun a => Subtype.ext (congrArg (Sigma.mk a.val.1) (contract_expand test a.val.2)))
     (fun a => Subtype.ext (congrArg (Sigma.mk a.val.1)
       (congrArg Subtype.val (expand_contract test ⟨a.val.2,a.property.2⟩))))
+
+private theorem restrictedPiece (e : Expression k r m) (w : Fin d → Fin d → Nat) (test : TicketTest (e.piece w)) :
+    e.pieceWith (uniformWeights e w test) = withWeights (e.piece w) (filterWeights test) :=
+  (e.pieceWith_eq w _).trans (congrArg (withWeights (e.piece w)) (uniformWeights_exact e w test))
+
+/-- Filter tickets by edge identity and charge each vertex mask at its own binder.
+    Boundary masks are checked when the complete expression is closed. -/
+def restricted (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
+    (inner : Pins d r) (test : TicketTest (e.piece w)) :
+    Counted {a : ClosedWitness (e.piece w) // ConditionsHold outer inner test a} :=
+  let compiled := VertexMasks.compile e (uniformWeights e w test) inner
+  recoverRestricted test (VertexMasks.Chart.close (restrictedPiece e w test ▸ compiled) outer)
+
+private def ClosedAccess.recover {P : Piece d k r m} (test : TicketTest P)
+    (a : ClosedAccess (withWeights P (filterWeights test)) (NamesAllowed outer inner)) :
+    ClosedAccess P (ConditionsHold outer inner test) :=
+  let pick (key : Fin a.catalog.count) (p : Fin k ⊕ Fin r) :=
+    a.state key (Sum.elim (Fin.castAdd r) (Fin.natAdd k) p)
+  have pick_exact (key : Fin a.catalog.count) (p : Fin k ⊕ Fin r) :
+      pick key p = (a.catalog.code.unrank key).val.2.ports p :=
+    (a.state_exact key _).trans (ClosedWitness.state_flat _ p)
+  let mark (key : Fin a.catalog.count) (i : Fin m) :=
+    let s := pick key (P i).source
+    let t := pick key (P i).target
+    let count := acceptCount (test i s t)
+    let valid : a.mark key i < count := by
+      dsimp only [count,s,t]
+      rw [a.mark_exact,pick_exact,pick_exact]
+      exact (a.catalog.code.unrank key).val.2.valid i
+    ((localCode (test i s t)).unrank ⟨a.mark key i,valid⟩).val.val
+  ⟨recoverRestricted test a.catalog,a.state,mark,a.state_exact,fun key i => by
+    change mark key i = (expandTicket test (a.catalog.code.unrank key).val.2 i).val.val
+    let witness := a.catalog.code.unrank key
+    simp only [mark,expandTicket]
+    have step (s t : Fin d) (j : Nat) (valid : j < acceptCount (test i s t))
+        (sExact : s = witness.val.2.ports (P i).source) (tExact : t = witness.val.2.ports (P i).target)
+        (jExact : j = witness.val.2.tickets i) :
+        ((localCode (test i s t)).unrank ⟨j,valid⟩).val.val =
+          ((localCode (test i (witness.val.2.ports (P i).source) (witness.val.2.ports (P i).target))).unrank
+            ⟨witness.val.2.tickets i,witness.val.2.valid i⟩).val.val := by
+      subst s t j
+      rfl
+    exact step _ _ _ _ (pick_exact key _) (pick_exact key _) (a.mark_exact key _)⟩
+
+def restrictedAccess (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
+    (inner : Pins d r) (test : TicketTest (e.piece w)) :
+    ClosedAccess (e.piece w) (ConditionsHold outer inner test) :=
+  let compiled := VertexMasks.PathChart.compile e (uniformWeights e w test) inner
+  let filtered : VertexMasks.PathChart (P := withWeights (e.piece w) (filterWeights test)) inner :=
+    restrictedPiece e w test ▸ compiled
+  (filtered.close outer).recover test
+
+theorem restrictedAccess_catalog (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
+    (inner : Pins d r) (test : TicketTest (e.piece w)) :
+    (restrictedAccess e w outer inner test).catalog = restricted e w outer inner test := by
+  unfold restrictedAccess restricted ClosedAccess.recover VertexMasks.PathChart.close
+  change recoverRestricted test (VertexMasks.Chart.close
+    ((restrictedPiece e w test ▸ VertexMasks.PathChart.compile e (uniformWeights e w test) inner :
+      VertexMasks.PathChart inner).chart) outer) = _
+  have project {P Q : Piece d k r m} (same : P = Q) (a : VertexMasks.PathChart (P := P) inner) :
+      (same ▸ a : VertexMasks.PathChart (P := Q) inner).chart = (same ▸ a.chart : VertexMasks.Chart Q inner) := by
+    cases same
+    rfl
+  rw [project,VertexMasks.PathChart.compile_chart]
 
 end CVLab.NamedSeparatorGlue

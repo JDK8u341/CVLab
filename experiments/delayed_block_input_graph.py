@@ -73,8 +73,9 @@ def main():
     assert next(rows, None) is None
     print("Rejected a merged isolated vertex, merged parallel edges, and wrong edge orientation")
     print("Rejected six malformed named decompositions")
-    print(f"{catalogs} target-layout catalogs ({empty} empty), {witnesses} witnesses, and {cells} cells agree")
+    print(f"{catalogs} direct-window catalogs ({empty} empty), {witnesses} witnesses, and {cells} cells agree")
     print("Automatic width-three compilation of a reversed 512-page graph gives counts 5^512 and zero")
+    print("The last legal ordinal answers 12,288 probes using two cached auxiliary names")
 
 
 if __name__ == "__main__":

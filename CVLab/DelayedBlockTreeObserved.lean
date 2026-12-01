@@ -161,51 +161,6 @@ def canonicalObserved (f : Shape) (atlas : Atlas false) (requests : List Observa
   withObservations (fun p : CanonicalProgram f => p.val) atlas requests fun masks =>
     canonicalMaskCatalog masks (restrictedStates false f (lifePins f masks) (lifeEdges f true masks))
 
-/-- Full decoding and direct finite-window queries over the same ordinal space. -/
-structure OrdinalCatalog (high : Bool) {W : Type} (decode : W → Config) where
-  catalog : Counted W
-  view : OrdinalView high catalog.count (fun key => decode (catalog.code.unrank key))
-
-private def withObservedView {W : Type} {problem : Problem n} {high : Bool}
-    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
-    (prepare : (masks : Vector Mask n) →
-      OrdinalCatalog high (fun w : {w : W // AllAllowed masks (physical w).values.get} => (physical w.val).decode)) :
-    OrdinalCatalog high (fun w : {w : W // (physical w).Matches requests} => (physical w.val).decode) :=
-  match compiled : problem.observationMasks atlas requests with
-  | none =>
-    let empty := Counted.empty (rejectedMasks physical atlas requests compiled)
-    ⟨empty,
-      OrdinalView.fromPrograms (problem := problem) (high := high)
-        (fun key => physical (empty.code.unrank key).val) (fun key => key.elim0) (fun key => key.elim0)⟩
-  | some masks =>
-    let ready := prepare masks
-    ⟨ready.catalog.transportWhere id id (fun _ => rfl) (fun _ => rfl)
-      (compiledMasks physical atlas requests compiled), ready.view⟩
-
-private theorem withObservedView_catalog {W : Type} {problem : Problem n} {high : Bool}
-    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
-    (prepare : (masks : Vector Mask n) →
-      OrdinalCatalog high (fun w : {w : W // AllAllowed masks (physical w).values.get} => (physical w.val).decode)) :
-    (withObservedView physical atlas requests prepare).catalog =
-      withObservations physical atlas requests (fun masks => (prepare masks).catalog) := by
-  unfold withObservedView withObservations
-  split
-  · rename_i rejected
-    split
-    · rfl
-    · rename_i masks accepted
-      rw [rejected] at accepted
-      contradiction
-  · rename_i first accepted
-    split
-    · rename_i rejected
-      rw [rejected] at accepted
-      contradiction
-    · rename_i second again
-      have same := Option.some.inj (accepted.symm.trans again)
-      subst second
-      rfl
-
 def highObservedView (f : Shape) (atlas : Atlas true) (requests : List Observation) :
     OrdinalCatalog true (fun p : {p : HighProgram f // p.Matches requests} => p.val.decode) :=
   withObservedView (fun p : HighProgram f => p) atlas requests fun masks =>
