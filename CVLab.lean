@@ -272,6 +272,9 @@ import CVLab.DelayedBlockLifeFibres
 import CVLab.NamedTreeCounts
 import CVLab.DelayedBlockTreeShapes
 import CVLab.DelayedBlockTreePrograms
+import CVLab.NamedTreeOrdinal
+import CVLab.DelayedBlockTreeAccess
+import CVLab.DelayedBlockOrdinalView
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

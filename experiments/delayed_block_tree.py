@@ -9,7 +9,7 @@ from delayed_block_named import Scenario, orbit
 
 REPO = Path(__file__).resolve().parents[1]
 PARENTS = ((), (0, 0, 0, 0), (0, 1, 2, 3), (0, 1, 1, 0), (0, 1, 1, 0, 4, 4))
-TIMES = (0, 2, 10**15 + 1)
+TIMES = (0, 2, 25, 10**15 + 1)
 
 
 def string(values) -> str:
@@ -104,14 +104,23 @@ def main() -> None:
     for radix in (2, 3):
         assert next(lines) == f"{(radix**4096).bit_length()} 1"
         assert next(lines) == "0011"
+    assert next(lines) == "1 2 0 3"
+    assert next(lines) == "0110"
+    assert next(lines) == "10"
+    assert next(lines) == "40000 1 20000"
+    assert next(lines) == "1 10000"
     assert next(lines) == "8191 101"
     assert next(lines) == "16381 101"
     assert next(lines) == "01"
+    assert next(lines) == "101"
+    assert next(lines) == "1 37"
     assert next(lines, None) is None
     print(f"{projected} HighLife ranks, {projected} canonical Life ranks and {full} full Life ranks agree")
     print(f"{windows} physical windows and {cells} cells agree")
     print("4,096-edge star root reads from the ordinal alone agree on both sides of the threshold")
-    print("8,191-name binary tree full decodes reach the deepest final leaf in both rules")
+    print("The first free decoration of the star needs 2 visits and its child state needs 3")
+    print("40,000 reads in distant slots use one cached name for each of two different ordinals")
+    print("8,191-name binary tree final leaf agrees with full decode after 37 lookup visits")
 
 
 if __name__ == "__main__":

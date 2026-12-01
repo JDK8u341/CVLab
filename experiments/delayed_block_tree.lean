@@ -1,4 +1,4 @@
-import CVLab.DelayedBlockTreePrograms
+import CVLab.DelayedBlockOrdinalView
 
 open CVLab CVLab.DelayedBlocks CVLab.DelayedBlocks.Dense CVLab.DelayedBlocks.Dense.Named
 open CVLab.DelayedBlocks.Dense.Named.TreeEncoding
@@ -25,6 +25,10 @@ private def window (rows : Nat) (high : Bool) : List Point :=
 private def withOrbit (rank count : Nat) : Bool :=
   rank == 0 || rank == count/2 || rank+1 == count
 
+private def checkedSlice (direct reference : List Bool) : IO String := do
+  unless direct == reference do throw (IO.userError "ordinal window differs from full decode")
+  pure (showBits direct)
+
 def main : IO Unit := do
   let atlasHigh := Atlas.build true
   let atlasLife := Atlas.build false
@@ -38,6 +42,11 @@ def main : IO Unit := do
     let codeHigh := highCode f high
     let codeLife := lifeCode f life
     let codeCanonical := canonicalCode f high
+    let highAccess := prepareAccess false f
+    let lifeAccess := prepareAccess true f
+    let highDirect := highView f highAccess
+    let lifeDirect := lifeView f lifeAccess
+    let canonicalDirect := canonicalView f highAccess
     let highSites := ns.map fun i => outputSite true (IndependentEncoding.address es.toList i)
     let lifeSites := ns.map fun i => outputSite false (LifeIndependent.address es i)
     let auxSites := (List.finRange es.size).map fun i => ((0,(36*i.val : Nat)+2) : Point)
@@ -51,22 +60,29 @@ def main : IO Unit := do
       let canonical := codeCanonical.unrank key
       unless codeHigh.rank p == key && codeCanonical.rank canonical == key do
         throw (IO.userError "HighLife or canonical Life round trip failed")
-      IO.println (showBits (rootBit high key :: p.readWindow atlasHigh 2 highSites))
-      IO.println (showBits (canonical.val.readWindow atlasLife 2 lifeSites ++
-        canonical.val.readWindow atlasLife 0 auxSites))
+      IO.println (← checkedSlice
+        (rootBit high key :: highDirect.readWindow atlasHigh key 2 highSites)
+        (rootBit high key :: p.readWindow atlasHigh 2 highSites))
+      IO.println (← checkedSlice (canonicalDirect.readWindow atlasLife key 2 lifeSites ++
+        canonicalDirect.readWindow atlasLife key 0 auxSites)
+        (canonical.val.readWindow atlasLife 2 lifeSites ++ canonical.val.readWindow atlasLife 0 auxSites))
       if withOrbit key.val cardHigh then
-        for t in [0,2,1000000000000001] do
-          IO.println (showBits (p.readWindow atlasHigh t highWindow))
-          IO.println (showBits (canonical.val.readWindow atlasLife t lifeWindow))
+        for t in [0,2,25,1000000000000001] do
+          IO.println (← checkedSlice (highDirect.readWindowShared atlasHigh key t highWindow).cells
+            (p.readWindow atlasHigh t highWindow))
+          IO.println (← checkedSlice (canonicalDirect.readWindowShared atlasLife key t lifeWindow).cells
+            (canonical.val.readWindow atlasLife t lifeWindow))
     for key in List.finRange cardLife do
       let p := codeLife.unrank key
       unless codeLife.rank p == key do
         throw (IO.userError "Life round trip failed")
-      IO.println (showBits (rootBit life key :: p.readWindow atlasLife 2 lifeSites ++
-        p.readWindow atlasLife 0 auxSites))
+      IO.println (← checkedSlice (rootBit life key :: lifeDirect.readWindow atlasLife key 2 lifeSites ++
+        lifeDirect.readWindow atlasLife key 0 auxSites)
+        (rootBit life key :: p.readWindow atlasLife 2 lifeSites ++ p.readWindow atlasLife 0 auxSites))
       if withOrbit key.val cardLife then
-        for t in [0,2,1000000000000001] do
-          IO.println (showBits (p.readWindow atlasLife t lifeWindow))
+        for t in [0,2,25,1000000000000001] do
+          IO.println (← checkedSlice (lifeDirect.readWindowShared atlasLife key t lifeWindow).cells
+            (p.readWindow atlasLife t lifeWindow))
 
   let n := 4096
   let f := Shape.star n
@@ -82,6 +98,36 @@ def main : IO Unit := do
       else
         throw (IO.userError "stress code out of range")
     IO.println (showBits readings)
+
+  -- The first auxiliary choice reads one nonzero mixed-radix digit.
+  -- Only that branch is entered, even though the star has 4,096 rays.
+  let path := prepareAccess true f
+  let direct := lifeView f path
+  let first : Fin f.size := ⟨0,by
+    change 0 < (Shape.star 4096).size
+    rw [Shape.star,Shape.size]
+    omega⟩
+  let k := path.path.val.chart.row.get 0 / 3
+  if bound : k < (f.tree true).card then
+    let key : Fin (f.tree true).card := ⟨k,bound⟩
+    let mark := path.readMark key first
+    let child := path.readVertex key first.succ
+    IO.println s!"{mark.value} {mark.visits} {child.value} {child.visits}"
+    IO.println (showBits (direct.readWindow atlasLife key 0 [(0,-2),(0,2),(0,34),(0,38)]))
+    IO.println (showBits (direct.readWindow atlasLife key 1000000000000001 [(0,2),(700,700)]))
+    let far : Int := (36*n+12 : Nat)
+    let probes := (List.replicate 10000 ([(0,2),(0,far+2),(0,-2),(-700,-700)] : List Point)).flatten
+    let shared := direct.readWindowShared atlasLife key 0 probes
+    unless shared.cells == direct.readWindow atlasLife key 0 probes do
+      throw (IO.userError "shared star window differs from direct read")
+    IO.println s!"{shared.cells.length} {shared.names} {shared.cells.count true}"
+    if existsZero : 0 < (f.tree true).card then
+      let other := direct.readWindowShared atlasLife ⟨0,existsZero⟩ 0 probes
+      IO.println s!"{other.names} {other.cells.count true}"
+    else
+      throw (IO.userError "zero decoration code out of range")
+  else
+    throw (IO.userError "first decoration code out of range")
 
   -- The last ordinal of a complete binary tree selects the even
   -- levels. Read marks near both ends of the flattened arrays.
@@ -104,8 +150,15 @@ def main : IO Unit := do
   else
     throw (IO.userError "stress HighLife code out of range")
   if lifeOK : lifeRank < (f.tree true).card then
-    let p := (lifeCode f life).unrank ⟨lifeRank,lifeOK⟩
+    let key : Fin (f.tree true).card := ⟨lifeRank,lifeOK⟩
+    let p := (lifeCode f life).unrank key
     IO.println s!"{p.values.toArray.size} {showBits (p.readWindow atlasLife 2 lifeSites)}"
-    IO.println (showBits (p.readWindow atlasLife 0 [(0,2),(0,36*(es.size-1)+2)]))
+    let path := prepareAccess true f
+    let direct := lifeView f path
+    let probes : List Point := [(0,2),(0,36*(es.size-1)+2)]
+    IO.println (← checkedSlice (direct.readWindow atlasLife key 0 probes) (p.readWindow atlasLife 0 probes))
+    IO.println (← checkedSlice (direct.readWindow atlasLife key 2 lifeSites) (p.readWindow atlasLife 2 lifeSites))
+    let last := path.readVertex key (Fin.last f.size)
+    IO.println s!"{last.value} {last.visits}"
   else
     throw (IO.userError "stress Life code out of range")
