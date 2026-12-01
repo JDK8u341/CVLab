@@ -104,13 +104,13 @@ theorem run_congr (checks : Nat → Check) (n : Nat) (first second : Nat → Row
       exact same _ (by omega)
     rw [frames]
 
-private def prefixRows (p : Boundary) : Nat → Row
+def prefixRows (p : Boundary) : Nat → Row
   | 0 => p.1
   | 1 => p.2.1
   | 2 => p.2.2.1
   | _+3 => p.2.2.2
 
-private theorem extendRows (rows : Nat → Row) (n : Nat) (a : Row) (target : Boundary)
+theorem extendRows (rows : Nat → Row) (n : Nat) (a : Row) (target : Boundary)
     (start : boundary rows n = history a target) :
     ∃ next, (∀ j, j ≤ n+3 → next j = rows j) ∧ boundary next (n+1) = target ∧ streamFrame next n = frame a target := by
   rcases target with ⟨b,c,d,e⟩

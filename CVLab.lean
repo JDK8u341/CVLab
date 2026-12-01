@@ -74,6 +74,10 @@ import CVLab.QuietSeamRelocation
 import CVLab.QuietSeamSecondGrammar
 import CVLab.QuietSeamSecondWidth
 import CVLab.QuietSeamSecondObstruction
+import CVLab.QuietColumnCutLater
+import CVLab.QuietSeamMixedGrammar
+import CVLab.QuietSeamMixedCollapse
+import CVLab.QuietSeamMixedObstruction
 import CVLab.FrontierControlObstruction
 import CVLab.BlankColumnFront
 import CVLab.ThreeStepLateColumnSeam
