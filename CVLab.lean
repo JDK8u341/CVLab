@@ -237,3 +237,5 @@ import CVLab.ComputationalGliders
 import CVLab.ComputationalIntervals
 import CVLab.SparseRunExpressions
 import CVLab.MovingBandSeparatorExamples
+import CVLab.MovingBandSeamExpressions
+import CVLab.MovingBandSeamProfiles

@@ -141,7 +141,7 @@ theorem checkSeparator_exact (rule : Rule) (supported : rule = life ∨ rule = h
 def stitch (row : Int) (below above : MovingBand width) : MovingBand width :=
   fun y x => if y ≤ row then below y x else above y x
 
-private theorem advance_read_congr (rule : Rule) (a b : MovingBand width) (x : Nat) (y : Int)
+theorem advance_read_congr (rule : Rule) (a b : MovingBand width) (x : Nat) (y : Int)
     (same : ∀ j, y-1 ≤ j → j ≤ y+1 → ∀ col, a.read col j = b.read col j) :
     (a.advance rule).read x y = (b.advance rule).read x y := by
   by_cases inside : x < width+1
