@@ -242,6 +242,10 @@ import CVLab.MovingBandSeamProfiles
 import CVLab.MovingBandHorizontalIsolation
 import CVLab.MovingBandSeamCapacity
 import CVLab.MovingBandDelayedProbe
+import CVLab.IndexedStrips
+import CVLab.DelayedBlockOrbits
+import CVLab.DelayedBlockSpacing
+import CVLab.DelayedBlockExpressions
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

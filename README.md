@@ -191,6 +191,7 @@ python experiments/moving_band_separators.py
 python experiments/moving_band_seam_chain.py
 python experiments/moving_band_seam_capacity.py
 python experiments/moving_band_delayed_probe.py
+python experiments/delayed_block_layouts.py
 python experiments/moving_band_spaced_seam.py
 python experiments/moving_band_one_step_seam.py
 python experiments/moving_band_one_step_capacity.py
