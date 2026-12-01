@@ -60,8 +60,10 @@ import CVLab.CausalStripExamples
 import CVLab.CausalStencilStrip
 import CVLab.SeparatorAttachmentWidth
 import CVLab.SingleRowSweepWidth
+import CVLab.CausalBoxLower
 import CVLab.UniformRows
 import CVLab.ReflectedRowDegree
+import CVLab.HighLifeRowDegree
 import CVLab.PeriodicColumnDegree
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence

@@ -2,6 +2,7 @@
 
 from collections import Counter
 from itertools import product
+from random import Random
 
 from cvlab.life import MOORE_OFFSETS
 
@@ -9,7 +10,7 @@ from cvlab.life import MOORE_OFFSETS
 Site = tuple[int, int, int]
 
 
-def scan_cuts(span: int, height: int, horizon: int) -> tuple[int, set[Site]]:
+def rectangular_actions(span: int, height: int, horizon: int) -> list[tuple[Site, set[Site]]]:
     actions: list[tuple[tuple[int, int, int], set[Site]]] = []
     neighborhood = ((0, 0), *MOORE_OFFSETS)
     for time in range(horizon):
@@ -19,7 +20,11 @@ def scan_cuts(span: int, height: int, horizon: int) -> tuple[int, set[Site]]:
             actions.append(((x, time, y), reads | {(time + 1, x, y)}))
     for x, y in product(range(span), range(height)):
         actions.append(((x, horizon, y), {(horizon, x, y)}))
-    actions.sort(key=lambda action: action[0])
+    return actions
+
+
+def scan_cuts(span: int, height: int, horizon: int) -> tuple[int, set[Site]]:
+    actions = sorted(rectangular_actions(span, height, horizon), key=lambda action: action[0])
 
     future = Counter(site for _, scope in actions for site in scope)
     frontier: set[Site] = set()
@@ -72,6 +77,38 @@ def expected_cut(height: int, horizon: int) -> set[Site]:
     return earlier | last | {(horizon, 1, y) for y in range(height - 1)}
 
 
+def first_full_column(actions: list[tuple[Site, set[Site]]], span: int, height: int, horizon: int, layers: int) -> int:
+    halo = horizon - layers
+    capacity = layers * (height + 2 * halo)
+    seen = [0] * span
+    for index, ((x, time, y), _) in enumerate(actions, 1):
+        if 0 <= x < span and time < layers and -halo <= y < height + halo:
+            seen[x] += 1
+            if seen[x] == capacity:
+                return index
+    raise AssertionError("an entire column of the inner spacetime box must occur")
+
+
+def verify_other_orders() -> int:
+    rng = Random(54)
+    checked = 0
+    for span, height, horizon in product((1, 4, 12, 40), (1, 3, 5), (1, 2, 5)):
+        actions = rectangular_actions(span, height, horizon)
+        column_order = sorted(actions, key=lambda action: action[0])
+        time_order = sorted(actions, key=lambda action: (action[0][1], action[0][0], action[0][2]))
+        row_order = sorted(actions, key=lambda action: (action[0][2], action[0][0], action[0][1]))
+        rng.shuffle(actions)
+        for order in (column_order, list(reversed(column_order)), time_order, row_order, actions):
+            for layers in range(1, horizon + 1):
+                split = first_full_column(order, span, height, horizon, layers)
+                prefix = {site for _, scope in order[:split] for site in scope}
+                suffix = {site for _, scope in order[split:] for site in scope}
+                bound = min(span - 1, layers * (height + 2 * (horizon - layers)))
+                assert len(prefix & suffix) >= bound
+                checked += 1
+    return checked
+
+
 if __name__ == "__main__":
     for height in (1, 2, 3, 5):
         widths = []
@@ -104,3 +141,4 @@ if __name__ == "__main__":
                 candidate = wide_formula
             assert measured == candidate, (span, height, horizon, measured, candidate)
     print("60 narrow rectangles agree with candidate formulas for spans one and two")
+    print(f"{verify_other_orders()} first-completed-column cuts met the ordering-independent lower bound")
