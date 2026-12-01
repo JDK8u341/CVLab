@@ -174,6 +174,8 @@ python experiments/exterior_cut_phases.py
 lake env lean experiments/exterior_cut_phases.lean
 python experiments/column_profile_codes.py
 lake env lean experiments/column_profile_codes.lean
+python experiments/one_column_two_step.py
+lake env lean experiments/one_column_two_step.lean
 python experiments/column_seam_probes.py --through 6 --samples 5000
 python experiments/column_seam_probes.py --three-step-data
 python experiments/column_seam_lean.py 4 life | cmp - CVLab/Certificates/ColumnSeam4Life.lean

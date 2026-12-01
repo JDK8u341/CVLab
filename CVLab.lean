@@ -84,6 +84,7 @@ import CVLab.AdaptiveBandHalo
 import CVLab.MovingBandExtinction
 import CVLab.ShiftedExteriorBand
 import CVLab.WestProfileContext
+import CVLab.OneColumnTwoStepScan
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay
