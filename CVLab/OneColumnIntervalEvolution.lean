@@ -552,4 +552,21 @@ theorem phasePredict_exact (time : Nat) (lo hi : Int) :
     rw [show 4*(time/4)+time%4 = time by omega,
       show time+1 = 1+time by omega,run_add 1 time,first_interval]
 
+
+/-- A visible run at a late time must use almost the full diameter of
+    the observation cone. The constant covers every phase. -/
+theorem short_run_empty (time : Nat) (late : 8 ≤ time) (lo hi : Int)
+    (short : hi-lo+1 < 2*(time : Int)-14) :
+    run time empty (interval lo hi) = (empty,empty) := by
+  cases time with
+  | zero => omega
+  | succ time =>
+    rw [show time+1 = 1+time by omega,run_add 1 time,first_interval]
+    let phase : Fin 4 := ⟨time%4,Nat.mod_lt _ (by decide)⟩
+    have clock : time = 4*(time/4)+phase.val := by dsimp [phase]; omega
+    have small : hi-1 < lo+1+8*((time/4-1 : Nat) : Int)-1 := by omega
+    have vanish := blocks_too_short (time/4) phase (lo+1) (hi-1) small
+    rw [← clock] at vanish
+    exact vanish
+
 end CVLab.CausalColumnSeam.ExteriorCut.BlankWestRuns

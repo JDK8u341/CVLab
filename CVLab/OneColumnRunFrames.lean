@@ -28,7 +28,7 @@ theorem listSeed_read (pieces : List Piece) (y : Int) :
     listSeed pieces y = true ↔ ∃ piece ∈ pieces, piece.lo ≤ y ∧ y ≤ piece.hi := by
   simp only [listSeed,List.any_eq_true,piece_seed_read]
 
-private theorem pair_separated {pieces : List Piece} (spaced : pieces.Pairwise Piece.Before)
+theorem pair_separated {pieces : List Piece} (spaced : pieces.Pairwise Piece.Before)
     {a b : Piece} (presentA : a ∈ pieces) (presentB : b ∈ pieces) (different : a ≠ b) :
     a.Before b ∨ b.Before a := by
   induction pieces with

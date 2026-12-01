@@ -52,6 +52,22 @@ def solve(time: int, requests: list[int]) -> list[bool] | None:
     return seed
 
 
+
+def compact_run(time: int, requests: list[int]) -> tuple[int, int] | None:
+    # The empty seed can use a reversed interval.
+    if all(mask & 1 for mask in requests):
+        return (1, 0)
+    height = len(requests)
+    assert 2 * time > height + 27
+    for left in range(height + 15):
+        for right in range(height + 15 - left):
+            lo, hi = -time + left, height + time - 1 - right
+            if all(requests_pair(mask, forecast(time, lo, hi, row, 0),
+                                 forecast(time, lo, hi, row, 1))
+                   for row, mask in enumerate(requests)):
+                return lo, hi
+    return None
+
 def read(rule: Rule, seed: list[bool], seed_origin: int, time: int,
          origin: int, height: int, cut: int) -> list[tuple[bool, bool]]:
     state = {(cut + 1, seed_origin + i) for i, value in enumerate(seed) if value}
@@ -61,7 +77,7 @@ def read(rule: Rule, seed: list[bool], seed_origin: int, time: int,
             for row in range(origin, origin + height)]
 
 
-def verify(rule: Rule) -> tuple[int, int, int]:
+def verify(rule: Rule) -> tuple[int, int, int, int]:
     random = Random(181204)
     local_labels, local_values = partition(rule)
     responses = [local_values[tag] for tag in local_labels]
@@ -96,10 +112,52 @@ def verify(rule: Rule) -> tuple[int, int, int]:
             requests = [12 if value else 3 for value in observed]
             assert (solve(time, requests) is not None) == legal(observed, time)
             erosion_comparisons += 1
-    return reconstructed, old_comparisons, erosion_comparisons
+    compact_comparisons = 0
+    for time in (15, 18, 23, 44):
+        for _ in range(20):
+            height = random.randrange(1, min(2 * time - 27, 12))
+            requests = [random.randrange(16) for _ in range(height)]
+            found = compact_run(time, requests)
+            assert (found is None) == (solve(time, requests) is None)
+            if found is not None:
+                lo, hi = found
+                resulting = read(rule, [True] * max(0, hi - lo + 1), lo, time, 0, height, 0)
+                assert all(requests_pair(mask, *pair) for mask, pair in zip(requests, resulting))
+            compact_comparisons += 1
+    return reconstructed, old_comparisons, erosion_comparisons, compact_comparisons
+
+
+def temporal_contacts(rule: Rule) -> int:
+    checked = 0
+    for blocks in (0, 1, 2, 5):
+        base = 4 * blocks + 2
+        # Single intervals containing the requested row are the only contributors.
+        triples = set()
+        for left in range(base + 4):
+            for right in range(base + 4):
+                triples.add((forecast(base + 1, -left, right, 0, 1),
+                             forecast(base + 2, -left, right, 0, 0),
+                             forecast(base + 3, -left, right, 0, 0)))
+        assert (True, True, False) not in triples
+        for left, right, expected in ((0, 2, (False, True, False)),
+                                      (1, 2, (True, False, False)),
+                                      (1, 1, (True, True, True))):
+            lo, hi = -base - left, base + right
+            seed = [True] * (hi - lo + 1)
+            actual = (read(rule, seed, lo, base + 1, 0, 1, 0)[0][1],
+                      read(rule, seed, lo, base + 2, 0, 1, 0)[0][0],
+                      read(rule, seed, lo, base + 3, 0, 1, 0)[0][0])
+            assert actual == expected
+            checked += 1
+    return checked
 
 
 if __name__ == "__main__":
     for rule in (local_rule, highlife_rule):
-        cases, previous, erosion = verify(rule)
-        print(f"{rule.__name__}: {cases} physical witnesses, {previous} two-step checks, {erosion} erosion checks")
+        cases, previous, erosion, compact = verify(rule)
+        print(f"{rule.__name__}: {cases} physical witnesses, {previous} two-step checks, "
+              f"{erosion} erosion checks, {compact} compact checks, "
+              f"{temporal_contacts(rule)} temporal pair witnesses")
+    assert compact_run(4_000_005, [2]) is not None
+    assert compact_run(4_000_006, [8]) is None
+    print("Compact witnesses checked above four million generations")

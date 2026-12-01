@@ -88,7 +88,8 @@ import CVLab.OneColumnTwoStepScan
 import CVLab.OneColumnTwoStepRank
 import CVLab.BlankWestSharedEast
 import CVLab.OneColumnRunCompiler
-import CVLab.OneColumnRunSolver
+import CVLab.OneColumnCompactInverse
+import CVLab.OneColumnTemporalConflict
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay
