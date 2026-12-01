@@ -925,3 +925,21 @@ Explore whether cellular automata can be represented as algebraically structured
 The long-term ambition is to move from searching arbitrary cellular configurations toward constructing them from mathematically defined primitives, interfaces, and recursive expressions.
 
 **Do not assume this ambition is achievable in full generality. Investigate the conditions under which it is achievable, establish restricted results, and generalize only when justified.**
+
+## Computational expression extension
+
+Recursive objects may represent terminating computations whose dependencies
+need not follow the spatial layout. A closed well-typed program must decode
+deterministically to a Boolean configuration, with terminating queries on
+every finite window. Programs should preserve sharing and the identity of
+external inputs under composition and rewriting. Constraint admission may
+fail. Decoding an admitted program must remain total.
+
+Verify totality, losslessness where an encoder is supplied, dynamics for the
+supported operations, rewrite soundness, and the scope of target properties and
+completeness separately. Count instruction and reference storage, parameter
+bits, construction, solving, query, and output costs. A symbolic future state
+and a computed future readout have separate costs. Keep finite Koopman
+liftings as a theoretical baseline and continue treating size-independent
+general algebraic evolution as an open research question.
+[Results and scope](docs/computational-expressions.md)

@@ -233,3 +233,5 @@ import CVLab.TwoRowOrientation
 import CVLab.TwoRowCollisions
 import CVLab.TwoRowPairBasis
 import CVLab.TwoRowCubic
+import CVLab.ComputationalGliders
+import CVLab.ComputationalIntervals

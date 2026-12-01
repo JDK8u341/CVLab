@@ -18,7 +18,7 @@ private theorem visible_shift (tracks : Line × Line) (delta : Int) :
     refine ⟨y+delta,?_⟩
     simpa only [translate,Int.add_sub_cancel] using reads
 
-private theorem aligned_dark_outside (time : Nat) (width : Nat) (row : Int)
+theorem aligned_dark_outside (time : Nat) (width : Nat) (row : Int)
     (outside : row < 0 ∨ (width : Int) ≤ row) :
     let aligned := interval 0 ((width : Int)-1)
     (run time aligned aligned).1 row = false ∧ (run time aligned aligned).2 row = false := by
