@@ -239,3 +239,5 @@ import CVLab.SparseRunExpressions
 import CVLab.MovingBandSeparatorExamples
 import CVLab.MovingBandSeamExpressions
 import CVLab.MovingBandSeamProfiles
+import CVLab.MovingBandSeamCapacity
+import CVLab.MovingBandLateSeams

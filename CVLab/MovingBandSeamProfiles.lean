@@ -2,14 +2,14 @@ import CVLab.MovingBandSeamChain
 
 namespace CVLab.CausalColumnSeam.ExteriorCut.MovingBand
 
-private theorem stitch_read (cut : Int) (a b : MovingBand width) (y : Int) (x : Nat) :
+theorem stitch_read (cut : Int) (a b : MovingBand width) (y : Int) (x : Nat) :
     (stitch cut a b).read x y = if y ≤ cut then a.read x y else b.read x y := by
   by_cases inside : x < width+1 <;> by_cases below : y ≤ cut <;> simp [read,stitch,inside,below]
 
-private def contribution (band : MovingBand width) (y : Int) (x : Nat) : Nat :=
+def contribution (band : MovingBand width) (y : Int) (x : Nat) : Nat :=
   tripleCount (band.read x y) (band.read (x+1) y) (band.read (x+2) y)
 
-private theorem advance_at_cut (rule : Rule) (cut : Int) (a b : MovingBand width)
+theorem advance_at_cut (rule : Rule) (cut : Int) (a b : MovingBand width)
     (qa : a.QuietRow cut) (x : Fin (width+1)) :
     (stitch cut a b).advance rule cut x =
       rule false (a.contribution (cut-1) x.val + b.contribution (cut+1) x.val) := by
