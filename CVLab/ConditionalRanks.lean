@@ -158,12 +158,34 @@ private theorem cacheGates_eq (gates : Gates dim) : cacheGates gates = gates := 
     simp [cacheGates]
   · rfl
 
+def stepAt (geometry : Geometry base cells) (script : Script base cells dim)
+    (read : State base cells → Thresholds dim → Nat) (i cap : Nat) (target : State base cells) :
+    Thresholds dim → Nat :=
+  let gates := Vector.ofFn fun tag : Fin base => cacheGates (script i target tag)
+  fun out => ((List.finRange base).map fun tag =>
+    let test := gates[tag.val]
+    test.2.advance i (read (geometry.prior target tag) (needed test i cap out))).foldr max 0
+
+theorem stepAt_eq (geometry : Geometry base cells) (script : Script base cells dim)
+    (read : State base cells → Thresholds dim → Nat) (i cap : Nat) (target : State base cells) (out : Thresholds dim) :
+    stepAt geometry script read i cap target out =
+      ((List.finRange base).map fun tag =>
+        let gates := script i target tag
+        gates.2.advance i (read (geometry.prior target tag) (fun j => (gates.1 j).cutoff i cap (out j)))).foldr max 0 := by
+  simp only [stepAt,Vector.getElem_ofFn,cacheGates_eq,needed]
+  rfl
+
 def next (geometry : Geometry base cells) (script : Script base cells dim)
     (old : Envelope base cells cap dim) (i : Nat) : Envelope base cells cap dim :=
   Table.make fun target =>
-    let gates := Vector.ofFn fun tag : Fin base => cacheGates (script i target tag)
-    Table.make fun out => ((List.finRange base).map fun tag =>
-      contribution geometry old i target (fun j => (out j).val) tag gates[tag.val]).foldr max 0
+    let step := stepAt geometry script (lookup old) i cap target
+    Table.make fun out => step (fun j => (out j).val)
+
+theorem lookup_next (geometry : Geometry base cells) (script : Script base cells dim)
+    (old : Envelope base cells cap dim) (i : Nat) (target : State base cells) (out : Thresholds dim)
+    (fits : ∀ j, out j < cap) :
+    lookup (next geometry script old i) target out = stepAt geometry script (lookup old) i cap target out := by
+  rw [next,lookup_make _ _ fits]
 
 def scan (geometry : Geometry base cells) (script : Script base cells dim) (cap : Nat) :
     Nat → Envelope base cells cap dim
@@ -175,8 +197,8 @@ private theorem next_exact (geometry : Geometry base cells) (script : Script bas
     (k : Nat) (fits : ∀ j, out j < cap) (positive : 0 < k) :
     k ≤ lookup (next geometry script old i) target out ↔
       ∃ tag, k ≤ contribution geometry old i target out tag (script i target tag) := by
-  rw [next,lookup_make _ _ fits,le_foldMax _ _ positive]
-  simp only [List.mem_map,mem_finRange,true_and,Vector.getElem_ofFn,cacheGates_eq]
+  rw [lookup_next _ _ _ _ _ _ fits,stepAt_eq,le_foldMax _ _ positive]
+  simp only [List.mem_map,mem_finRange,true_and,contribution,needed]
   exact ⟨fun ⟨_,⟨tag,rfl⟩,bound⟩ => ⟨tag,bound⟩,fun ⟨tag,bound⟩ => ⟨_,⟨tag,rfl⟩,bound⟩⟩
 
 /-- An entry is a simultaneous bound on one walk. The last rank is

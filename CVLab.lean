@@ -81,6 +81,9 @@ import CVLab.QuietSeamMixedObstruction
 import CVLab.ExteriorCutGrammar
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
+import CVLab.ExteriorCutFiveWay
+import CVLab.ExteriorCutSixWay
+import CVLab.ExteriorCutAbsorb
 import CVLab.FrontierControlObstruction
 import CVLab.BlankColumnFront
 import CVLab.ThreeStepLateColumnSeam

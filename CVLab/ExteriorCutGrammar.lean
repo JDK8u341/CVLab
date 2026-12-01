@@ -1,5 +1,7 @@
 import CVLab.ExteriorCutBanks
 import CVLab.QuietSeamBankGrammar
+import CVLab.ExteriorCutSparse
+import CVLab.PackedExteriorBank
 
 namespace CVLab.CausalColumnSeam.ExteriorCut
 
@@ -69,6 +71,15 @@ theorem Form.verify_exact (form : Form Slot tracked span) (bindings : ∀ {n}, S
     form.verify bindings time high origin line rows = true ↔ form.Holds bindings time high origin line rows := by
   rw [verify,Bank.verify_exact,form.compile_physical]
 
+def Form.verifyPacked (form : Form Slot tracked span) (bindings : ∀ {n}, Slot n → Requests tracked n)
+    (time : Fin (tracked+1) → Fin (depth+1)) (high : Bool) (origin : Int) (line : Int → Bool) (rows : Int → Row width) : Bool :=
+  (form.compile bindings time).verifyPacked high origin line rows
+
+theorem Form.verifyPacked_exact (form : Form Slot tracked span) (bindings : ∀ {n}, Slot n → Requests tracked n)
+    (time : Fin (tracked+1) → Fin (depth+1)) (high : Bool) (origin : Int) (line : Int → Bool) (rows : Int → Row width) :
+    form.verifyPacked bindings time high origin line rows = true ↔ form.Holds bindings time high origin line rows := by
+  rw [verifyPacked,Bank.verifyPacked_exact,form.compile_physical]
+
 def Form.solves (form : Form Slot tracked span) (bindings : ∀ {n}, Slot n → Requests tracked n)
     (time : Fin (tracked+1) → Fin (depth+1)) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) : Bool :=
   (form.compile bindings time).accepts high origin line width
@@ -77,6 +88,16 @@ theorem Form.solves_exact (form : Form Slot tracked span) (bindings : ∀ {n}, S
     (time : Fin (tracked+1) → Fin (depth+1)) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
     form.solves bindings time high origin line width = true ↔ ∃ rows : Int → Row width, form.Holds bindings time high origin line rows := by
   rw [solves,Bank.accepts_complete]
+  exact exists_congr (form.compile_physical bindings time high origin line)
+
+def Form.solvesSparse (form : Form Slot tracked span) (bindings : ∀ {n}, Slot n → Requests tracked n)
+    (time : Fin (tracked+1) → Fin (depth+1)) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) : Bool :=
+  (form.compile bindings time).acceptsSparse high origin line width
+
+theorem Form.solvesSparse_exact (form : Form Slot tracked span) (bindings : ∀ {n}, Slot n → Requests tracked n)
+    (time : Fin (tracked+1) → Fin (depth+1)) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
+    form.solvesSparse bindings time high origin line width = true ↔ ∃ rows : Int → Row width, form.Holds bindings time high origin line rows := by
+  rw [solvesSparse,Bank.acceptsSparse_exact]
   exact exists_congr (form.compile_physical bindings time high origin line)
 
 theorem Form.solves_substitute (form : Form Slot tracked span) (replace : ∀ {n}, Slot n → Form Next tracked n)

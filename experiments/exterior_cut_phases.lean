@@ -1,6 +1,9 @@
 import CVLab.ExteriorCutGrammar
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
+import CVLab.ExteriorCutFiveWay
+import CVLab.ExteriorCutSixWay
+import CVLab.ExteriorCutAbsorb
 
 open CVLab CVLab.CausalColumnSeam CVLab.CausalColumnSeam.ExteriorCut
 
@@ -32,10 +35,69 @@ example (high live : Bool) :
 #guard (parent.substitute replacement).solves (bindings true) threeTime true (-4) blank 1 == false
 #guard (parent.substitute replacement).verify (bindings false) threeTime true (-4) blank (fun _ => (0 : Row 1)) == true
 #guard (parent.substitute replacement).verify (bindings true) threeTime true (-4) blank (fun _ => (0 : Row 1)) == false
+#guard (parent.substitute replacement).verifyPacked (bindings false) threeTime true (-4) blank (fun _ => (0 : Row 1)) == true
+#guard (parent.substitute replacement).verifyPacked (bindings true) threeTime true (-4) blank (fun _ => (0 : Row 1)) == false
+#guard (parent.substitute replacement).solvesSparse (bindings false) threeTime false (-4) blank 1 == true
+#guard (parent.substitute replacement).solvesSparse (bindings true) threeTime true (-4) blank 1 == false
 
 private def sixCuts : Bank 5 5 1 := ⟨id,fun _ => [⟨0,0,false,by decide,by decide⟩]⟩
 
 #guard sixCuts.accepts true (-8) blank 0 == true
+#guard sixCuts.acceptsSparse true (-8) blank 0 == true
+
+private def longBank : Bank 2 2 18 :=
+  ⟨id,fun stage => if stage = 0 then
+    [⟨2,0,false,by decide,by decide⟩,⟨3,1,false,by decide,by decide⟩,⟨12,0,false,by decide,by decide⟩]
+  else if stage = 1 then [⟨4,2,false,by decide,by decide⟩]
+  else [⟨14,3,false,by decide,by decide⟩]⟩
+
+#guard longBank.thresholdKeys.length == 3
+#guard longBank.acceptsSparse true (-8) blank 1 == true
+#guard longBank.verifyPacked false (-8) blank (fun _ => (0 : Row 1)) == true
+
+private def wideDead : QuietProbe.Observation 5 := ⟨2,2,false,by decide,by decide⟩
+
+private def latePoint (live : Bool) : QuietProbe.Observation 5 := ⟨2,0,live,by decide,by decide⟩
+
+private def spread (live : Bool) : Bank 3 2 5 :=
+  ⟨threeTime,fun stage => if stage = 0 then [wideDead] else if stage = 2 then [latePoint live] else []⟩
+
+private def mergeChoice (live : Bool) : (spread live).LastTransfer (0 : Fin 2) where
+  ordered := by change 1 ≤ 3; decide
+  leftFits := by
+    intro q member
+    change q ∈ [latePoint live] at member
+    have equality := List.mem_singleton.mp member
+    subst q
+    change 0 + 2 ≤ 2
+    decide
+  rightFits := by
+    intro q member
+    change q ∈ [latePoint live] at member
+    have equality := List.mem_singleton.mp member
+    subst q
+    change 2 + (0 + 2) < 5
+    decide
+  covered := by
+    intro q member i lo hi
+    change q ∈ [latePoint live] at member
+    have equality := List.mem_singleton.mp member
+    subst q
+    apply (QuietProbe.coverage_iff _ _).mpr
+    exact ⟨wideDead,by change wideDead ∈ [wideDead]; simp,lo,hi⟩
+
+private def mergeAndShrink (live : Bool) : Bank 2 1 5 :=
+  (mergeChoice live).absorb.rebound 2 (by
+    intro stage
+    change stage.val+1 ≤ 2
+    have fits := stage.isLt
+    omega)
+
+example (high live : Bool) : (mergeAndShrink live).acceptsSparse high (-9) blank 1 = (spread live).acceptsSparse high (-9) blank 1 := by
+  rw [mergeAndShrink,Bank.rebound_acceptsSparse,(mergeChoice live).acceptsSparse_eq]
+
+#guard (mergeAndShrink false).acceptsSparse false (-9) blank 1 == true
+#guard (mergeAndShrink true).acceptsSparse true (-9) blank 1 == false
 
 example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysical high rows stage) :=
   (three_way_obstruction high).2.2.2
@@ -55,3 +117,14 @@ example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysi
 #print axioms three_way_obstruction
 #print axioms combine_three_through_two
 #print axioms four_way_obstruction
+#print axioms five_way_obstruction
+#print axioms six_way_obstruction
+#print axioms cutCells_exact
+#print axioms wordTrace_exact
+#print axioms Form.verifyPacked_exact
+#print axioms ConditionalRanks.Sparse.read_scan
+#print axioms ConditionalRanks.Sparse.finishRank_agrees
+#print axioms ConditionalRanks.Sparse.single_probe_distinguishes
+#print axioms Form.solvesSparse_exact
+#print axioms Bank.LastTransfer.holds_iff
+#print axioms Bank.rebound_acceptsSparse

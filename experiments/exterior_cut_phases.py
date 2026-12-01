@@ -44,14 +44,15 @@ def physical(rule: Rule, plane: set[tuple[int, int]], groups: Groups, origin: in
     return tuple(checked)
 
 
-def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups) -> bool:
+def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups, sparse: bool = False) -> bool:
+    retained = sorted({1} | {q.lo + 2 for _, group in groups[:-1] for q in group if not q.live})
     states = list(product(range(1 << width), repeat=2 * depth))
     old = {p: {(1,) * (len(groups) - 1): 1} for p in states}
     for i in range(len(bits) - 2 * depth):
         clears = [any(q.covers(i) for q in group) for _, group in groups]
         lives = [any(q.live and q.covers(i) for q in group) for _, group in groups]
         deadlines = [max((q.lo + 2 for q in group if not q.live and q.hi == i), default=0) for _, group in groups]
-        keys = list(product(range(1, i + 3), repeat=len(groups) - 1))
+        keys = list(product(retained if sparse else range(1, i + 3), repeat=len(groups) - 1))
         new = {}
         for prior, previous in old.items():
             for append in range(1 << width):
@@ -77,7 +78,36 @@ def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups) ->
                         if value >= deadlines[-1] and value > target_ranks.get(key, 0):
                             target_ranks[key] = value
         old = {p: ranks for p, ranks in new.items() if ranks}
-    return bool(old)
+    return any((1,) * (len(groups) - 1) in ranks for ranks in old.values())
+
+
+def packed_verdict(high: bool, width: int, depth: int, span: int, bits: list[int], rows: tuple[int, ...],
+                   groups: Groups) -> tuple[bool, ...]:
+    stride = width + 1 + 2 * depth
+    word = sum((bit | (row << 1)) << (j * stride) for j, (bit, row) in enumerate(zip(bits, rows)))
+    mask = (1 << (stride * (span + 2 * depth))) - 1
+    offsets = [dx + stride * dy for dx, dy in product((-1, 0, 1), repeat=2) if dx or dy]
+    trace = [word]
+    for _ in range(depth):
+        low = mid = upper = 0
+        for delta in offsets:
+            neighbor = word >> delta if delta > 0 else word << -delta
+            carry = low & neighbor
+            low ^= neighbor
+            upper ^= carry & mid
+            mid ^= carry
+        ordinary = (low | word) & mid & ~upper
+        birth6 = ~word & ~low & mid & upper if high else 0
+        word = (ordinary | birth6) & mask
+        trace.append(word)
+
+    result = []
+    for phase, queries in groups:
+        cells = [(trace[phase] >> ((i + depth) * stride + phase)) & ((1 << (width + 1)) - 1)
+                 for i in range(span)]
+        result.append(all(all(v < 2 for v in cells[q.lo:q.hi + 1]) and
+                          all(v & 1 for v in cells[q.lo:q.hi + 1]) == q.live for q in queries))
+    return tuple(result)
 
 
 def verify(rule: Rule) -> None:
@@ -112,25 +142,52 @@ def verify(rule: Rule) -> None:
         bits = [rng.randrange(2) for _ in range(n + 2 * depth)]
         oracle = any(all(physical(rule, seed(bits, rows, width, origin - depth), groups, origin))
                      for rows in product(range(1 << width), repeat=len(bits)))
-        assert scan(rule, width, depth, bits, groups) == oracle
+        assert scan(rule, width, depth, bits, groups) == scan(rule, width, depth, bits, groups, sparse=True) == oracle
+
+    for trial in range(80):
+        width = rng.randrange(4)
+        depth = trial % 9
+        span = rng.randrange(1, 19)
+        origin = rng.randrange(-24, 25)
+        bits = [rng.randrange(2) for _ in range(span + 2 * depth)]
+        rows = tuple(rng.randrange(1 << width) for _ in bits)
+        groups = []
+        for _ in range(1 + rng.randrange(8)):
+            center = rng.randrange(span)
+            delay = rng.randrange(1 + min(center, span - 1 - center))
+            groups.append((rng.randrange(depth + 1), [Query(center, delay, bool(rng.randrange(2)))]))
+        expected = physical(rule, seed(bits, rows, width, origin - depth), groups, origin)
+        assert packed_verdict(rule is highlife_rule, width, depth, span, bits, rows, groups) == expected
+
+    # Long banks with many possible rank stamps use just three relevant
+    # thresholds. Two different dead requests share the same left end.
+    span = 18
+    groups = [(0, [Query(2, 0, False), Query(3, 1, False), Query(12, 0, False)]),
+              (1, [Query(4, 2, False)]), (2, [Query(14, 3, False)])]
+    bits = [0] * (span + 4)
+    assert scan(rule, 1, 2, bits, groups) and scan(rule, 1, 2, bits, groups, sparse=True)
 
     pinned_cases = [
-        (3, 3, 138, (1, 2, 3, 3, 2, 1),
+        (3, 3, 0, 138, (1, 2, 3, 3, 2, 1),
          [(1, [Query(0, 0, True)]), (2, [Query(0, 0, False)]), (3, [Query(1, 0, False)])]),
-        (4, 4, 3860, (2, 2, 3, 2, 2, 0, 3, 3),
+        (4, 4, 0, 3860, (2, 2, 3, 2, 2, 0, 3, 3),
          [(1, [Query(0, 0, True)]), (2, [Query(0, 0, True)]), (3, [Query(0, 0, False)]), (4, [Query(1, 0, False)])]),
-        (5, 6, 61767, (2, 3, 3, 2, 1, 3, 3, 0, 1, 1),
+        (5, 6, 0, 61767, (2, 3, 3, 2, 1, 3, 3, 0, 1, 1),
          [(1, [Query(0, 0, True)]), (2, [Query(0, 0, True)]), (3, [Query(0, 0, True)]),
           (4, [Query(0, 0, False)]), (5, [Query(1, 0, False)])]),
+        (6, 8, 3, 1041039, (3, 3, 2, 2, 3, 3, 0, 3, 1, 0, 2, 2),
+         [(1, [Query(0, 0, False)]), (2, [Query(0, 0, True)]), (3, [Query(0, 0, False)]),
+          (4, [Query(1, 0, False)]), (5, [Query(5, 0, True)]), (6, [Query(5, 0, False)])]),
     ]
-    for depth, span, word, pins, requests in pinned_cases:
+    for depth, span, ignored, word, pins, requests in pinned_cases:
+        assert all(ignored - depth <= q.lo - stage for stage, queries in requests for q in queries)
         bits = [word >> j & 1 for j in range(span + 2 * depth)]
-        patterns = {physical(rule, seed(bits, before + pins, 2, -depth), requests, 0)
-                    for before in product(range(4), repeat=span)}
+        patterns = {physical(rule, seed(bits, (0,) * ignored + before + pins, 2, -depth), requests, 0)
+                    for before in product(range(4), repeat=span - ignored)}
         assert {tuple(i != drop for i in range(depth)) for drop in range(depth)} <= patterns
         assert (True,) * depth not in patterns
 
-    print(f"{rule.__name__}: 64 contracting windows, 30 multistage banks, and all 4416 pinned prefixes")
+    print(f"{rule.__name__}: 64 contracting windows, 80 packed replays, 31 sparse searches, and 5440 pinned prefixes")
 
 
 if __name__ == "__main__":

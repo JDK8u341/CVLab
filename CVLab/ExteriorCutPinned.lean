@@ -46,24 +46,82 @@ theorem PinnedBank.stream_agrees (exampleBank : PinnedBank depth tracked span) (
     change rows (span+(i-span)) = exampleBank.last ⟨i-span,visible⟩ at atLast
     simpa only [PinnedBank.stream,dif_neg first,dif_pos visible,show span+(i-span) = i by omega] using atLast.symm
 
+def PinnedBank.fill (exampleBank : PinnedBank depth tracked span) (before : Fin span → Row 2) : Int → Row 2 :=
+  place depth span 0 (exampleBank.stream before)
+
+theorem PinnedBank.fill_pinned (exampleBank : PinnedBank depth tracked span) (before : Fin span → Row 2) :
+    exampleBank.pinned (exampleBank.fill before) := by
+  unfold PinnedBank.pinned PinnedBank.fill
+  rw [← exampleBank.stream_boundary before]
+  funext i
+  exact sample_place depth span 0 _ _ (by have fits := i.isLt; omega)
+
+theorem PinnedBank.fill_agrees (exampleBank : PinnedBank depth tracked span) (before : Fin span → Row 2)
+    (rows : Int → Row 2) (pinned : exampleBank.pinned rows) (j : Int)
+    (fits : -(depth : Int) ≤ j ∧ j < (span : Int)+(depth : Int))
+    (first : ∀ index : Fin span, j = (index.val : Int)-(depth : Int) → before index = rows j) :
+    exampleBank.fill before j = rows j := by
+  let i := (j+(depth : Int)).toNat
+  have finite : i < span+2*depth := by dsimp [i]; omega
+  have address : j = 0-(depth : Int)+(i : Int) := by dsimp [i]; omega
+  have lookup : exampleBank.fill before j = exampleBank.stream before i := by
+    rw [address]
+    exact sample_place depth span 0 _ i finite
+  rw [lookup]
+  by_cases earlier : i < span
+  · rw [PinnedBank.stream,dif_pos earlier]
+    exact first ⟨i,earlier⟩ (show j = (i : Int)-(depth : Int) by omega)
+  · have agreed := exampleBank.stream_agrees (sampled depth 0 rows) pinned i finite
+    have same : exampleBank.stream before i =
+        exampleBank.stream (fun k => sampled depth 0 rows k.val) i := by simp only [PinnedBank.stream,dif_neg earlier]
+    exact same.trans (agreed.trans (congrArg rows address.symm))
+
+theorem PinnedBank.fill_congr (exampleBank : PinnedBank depth tracked span) (before other : Fin span → Row 2)
+    (j : Int) (same : ∀ i : Fin span, j = (i.val : Int)-(depth : Int) → before i = other i) :
+    exampleBank.fill before j = exampleBank.fill other j := by
+  unfold PinnedBank.fill place
+  split
+  · rename_i visible
+    let i := (j-0+(depth : Int)).toNat
+    change exampleBank.stream before i = exampleBank.stream other i
+    by_cases fits : i < span
+    · simp only [PinnedBank.stream,dif_pos fits]
+      exact same ⟨i,fits⟩ (by dsimp [i]; omega)
+    · simp only [PinnedBank.stream,dif_neg fits]
+  · rfl
+
+def PinnedBank.withSuffix (exampleBank : PinnedBank depth tracked span) (offset : Nat)
+    (rows : Fin (span-offset) → Row 2) : Int → Row 2 :=
+  exampleBank.fill (fun i => if fits : offset ≤ i.val then rows ⟨i.val-offset,by have h := i.isLt; omega⟩ else 0)
+
+theorem PinnedBank.withSuffix_pinned (exampleBank : PinnedBank depth tracked span) (offset : Nat)
+    (rows : Fin (span-offset) → Row 2) : exampleBank.pinned (exampleBank.withSuffix offset rows) :=
+  exampleBank.fill_pinned _
+
+theorem PinnedBank.withSuffix_agrees (exampleBank : PinnedBank depth tracked span) (offset : Nat)
+    (rows : Int → Row 2) (pinned : exampleBank.pinned rows) (j : Int)
+    (lo : (offset : Int)-(depth : Int) ≤ j) (hi : j < (span : Int)+(depth : Int)) :
+    exampleBank.withSuffix offset (fun i => rows ((i.val : Int)+(offset : Int)-(depth : Int))) j = rows j := by
+  apply exampleBank.fill_agrees _ rows pinned j ⟨by omega,hi⟩
+  intro i address
+  have fits : offset ≤ i.val := by omega
+  simp only [dif_pos fits]
+  have aligned : (((i.val-offset : Nat) : Int)+(offset : Int)-(depth : Int)) = j := by omega
+  exact congrArg rows aligned
+
 theorem PinnedBank.realize (exampleBank : PinnedBank depth tracked span) (high : Bool) (before : Fin span → Row 2)
     (stages : Fin (tracked+1) → Prop) (pass : ∀ stage, stages stage → 0 < exampleBank.rank high (exampleBank.stream before) stage) :
     ∃ rows, exampleBank.pinned rows ∧ ∀ stage, stages stage → exampleBank.holds high rows stage := by
   let stream := exampleBank.stream before
-  let rows := place depth span 0 stream
-  have matchesRun := ConditionalRanks.run_congr (exampleBank.bank.script high 0 exampleBank.line 2) _ stream span
+  let rows := exampleBank.fill before
+  have matchesRun := ConditionalRanks.run_congr (exampleBank.bank.script high 0 exampleBank.line 2) (sampled depth 0 rows) stream span
     (sample_place depth span 0 stream)
-  refine ⟨rows,?_,?_⟩
-  · have same : ConditionalRanks.boundary (sampled depth 0 rows) (2*depth) span =
-        ConditionalRanks.boundary stream (2*depth) span := by
-      funext j
-      exact sample_place depth span 0 stream _ (by have fits := j.isLt; omega)
-    exact same.trans (exampleBank.stream_boundary before)
-  · intro stage included
-    apply (exampleBank.rank_exact high rows stage).mp
-    unfold PinnedBank.rank
-    rw [matchesRun]
-    exact pass stage included
+  refine ⟨rows,exampleBank.fill_pinned before,?_⟩
+  intro stage included
+  apply (exampleBank.rank_exact high rows stage).mp
+  unfold PinnedBank.rank
+  rw [matchesRun]
+  exact pass stage included
 
 theorem PinnedBank.exclude (exampleBank : PinnedBank depth tracked span) (high : Bool)
     (fail : ∀ before, ¬ ∀ stage, 0 < exampleBank.rank high (exampleBank.stream before) stage) :
