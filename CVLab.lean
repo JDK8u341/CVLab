@@ -243,3 +243,5 @@ import CVLab.MovingBandSeamCapacity
 import CVLab.MovingBandLateSeams
 import CVLab.MovingBandCompactSeam
 import CVLab.MovingBandSeamCandidates
+import CVLab.MovingBandSeamQuotient
+import CVLab.MovingBandTwoColumnCode

@@ -1,4 +1,4 @@
-import CVLab.MovingBandSeamCandidates
+import CVLab.MovingBandSeamQuotient
 
 open CVLab
 open CVLab.CausalColumnSeam.ExteriorCut (MovingBand)
@@ -43,9 +43,11 @@ private def outcome (rule : Rule) (supported : rule = life ∨ rule = highLife) 
   let donors := pool width seed 2 [-2]
   let stages := [⟨-2,pool width (seed+11) 3 [-2,-1]⟩,⟨-1,pool width (seed+17) 3 [-1,3]⟩,
     ⟨3,pool width (seed+29) 2 [3]⟩]
-  match solveCandidates rule supported donors stages with
-  | none => "-"
+  let original := solveCandidates rule supported donors stages
+  match solveReduced rule supported donors stages with
+  | none => if original.isSome then "missing reduced answer" else "-"
   | some result =>
+    if !original.isSome then "unexpected reduced answer" else
     let bits := (List.range 5).flatMap fun time =>
       (List.range 19).flatMap fun (row : Nat) =>
         (List.range (width+1)).map fun col => result.val.query rule time ((row : Int)-9) col

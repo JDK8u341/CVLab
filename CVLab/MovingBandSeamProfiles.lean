@@ -2,6 +2,12 @@ import CVLab.MovingBandSeamChain
 
 namespace CVLab.CausalColumnSeam.ExteriorCut.MovingBand
 
+def SameIncoming (rule : Rule) (cut : Int) (a b : MovingBand width) : Prop :=
+  ∀ lower, checkPair rule cut lower a = checkPair rule cut lower b
+
+def SameOutgoing (rule : Rule) (cut : Int) (a b : MovingBand width) : Prop :=
+  ∀ upper, checkPair rule cut a upper = checkPair rule cut b upper
+
 theorem stitch_read (cut : Int) (a b : MovingBand width) (y : Int) (x : Nat) :
     (stitch cut a b).read x y = if y ≤ cut then a.read x y else b.read x y := by
   by_cases inside : x < width+1 <;> by_cases below : y ≤ cut <;> simp [read,stitch,inside,below]
