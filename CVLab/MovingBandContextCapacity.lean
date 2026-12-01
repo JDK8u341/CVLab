@@ -1,5 +1,6 @@
 import CVLab.MovingBandContextAutomaton
 import CVLab.MovingBandSpacedCapacity
+import CVLab.LocalDfaCountCache
 
 namespace CVLab.CausalColumnSeam.ExteriorCut.MovingBand.OneStepSeam
 
@@ -33,11 +34,11 @@ private def acceptedWord (width : Nat) (row : LegalRow width) :
 
 /-- Rank the canonical compatibility behavior, with no search over donors. -/
 def rank (width : Nat) (row : LegalRow width) : Fin (classCount width) :=
-  generatedMachine.encode (width+1) 0 (acceptedWord width row)
+  (generatedMachine.prepareCounts (width+1)).encode (width+1) (Nat.le_refl _) 0 (acceptedWord width row)
 
 /-- A rank is a well-formed mask word. Reading it does not reconstruct a donor. -/
 def unrankMasks (width : Nat) (i : Fin (classCount width)) :=
-  realizeWord (List.ofFn (generatedMachine.decode (width+1) 0 i).val)
+  realizeWord ((generatedMachine.prepareCounts (width+1)).decodeList (width+1) (Nat.le_refl _) 0 i)
 
 def rankRead (width : Nat) (i : Fin (classCount width)) (context : Nat → Bool) : Bool :=
   contextAccept (unrankMasks width i) context
@@ -47,7 +48,8 @@ theorem rank_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
     rankRead width (rank width row) upper = true ↔ Admissible width upper ∧
       checkPair rule 0 (windowDonor width row.val) (windowContext width upper) = true := by
   unfold rankRead unrankMasks rank
-  rw [LocalDfaCode.Machine.decode_encode]
+  rw [LocalDfaCode.Machine.CountCache.decodeList_exact,LocalDfaCode.Machine.CountCache.encode_exact,
+    LocalDfaCode.Machine.decode_encode]
   change contextAccept (realizeWord (List.ofFn (wordOf width row))) upper = true ↔ _
   rw [wordOf_list,(contextCode_word width row.val row.property).2]
   exact contextAccept_exact rule supported width positive row.val upper row.property
@@ -79,7 +81,7 @@ theorem rank_realized (width : Nat) (i : Fin (classCount width)) :
     simp only [List.getElem?_ofFn,dif_pos j.isLt] at joined
     exact Option.some.inj joined
   refine ⟨donor,?_⟩
-  rw [rank,recovered]
+  rw [rank,LocalDfaCode.Machine.CountCache.encode_exact,recovered]
   exact generatedMachine.encode_decode (width+1) 0 i
 
 theorem rank_equiv (rule : Rule) (supported : rule = life ∨ rule = highLife)
