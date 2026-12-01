@@ -4,16 +4,16 @@ namespace CVLab.ContiguousSeam.CountTransfer
 
 /-- A backwards pass computes each suffix table once. The forwards
     pass only retains the next two-bit endpoint and emits one new bit. -/
-private def prepare : List CountSpec → Transfer × List (CountSpec × Transfer)
+def prepareSuffixes : List CountSpec → Transfer × List (CountSpec × Transfer)
   | [] => (identity,[])
   | allowed :: rest =>
-    let after := prepare rest
+    let after := prepareSuffixes rest
     (join (one allowed) after.1,(allowed,after.1) :: after.2)
 
-private theorem prepare_table (checks : List CountSpec) : (prepare checks).1 = scan checks := by
+theorem prepareSuffixes_scan (checks : List CountSpec) : (prepareSuffixes checks).1 = scan checks := by
   induction checks with
   | nil => rfl
-  | cons allowed rest ih => simp only [prepare,scan,ih]
+  | cons allowed rest ih => simp only [prepareSuffixes,scan,ih]
 
 private def restoreFrom : List (CountSpec × Transfer) → Pair → Pair → Option (List Bool)
   | [], start, finish => if start = finish then some [] else none
@@ -22,7 +22,7 @@ private def restoreFrom : List (CountSpec × Transfer) → Pair → Pair → Opt
     choice.bind fun next => (restoreFrom rest next finish).map (next.2 :: ·)
 
 def restore (checks : List CountSpec) (start finish : Pair) : Option (List Bool) :=
-  restoreFrom (prepare checks).2 start finish
+  restoreFrom (prepareSuffixes checks).2 start finish
 
 /-- The emitted suffix consists of exactly one bit per row tested. -/
 def ValidSuffix : List CountSpec → Pair → List Bool → Pair → Prop
@@ -36,16 +36,16 @@ private theorem restore_cons (allowed : CountSpec) (rest : List CountSpec) (star
     restore (allowed::rest) start finish =
       (seedOptions.find? fun next => read (one allowed) start next && read (scan rest) next finish).bind
         fun next => (restore rest next finish).map (next.2 :: ·) := by
-  simp only [restore,prepare,restoreFrom,prepare_table]
+  simp only [restore,prepareSuffixes,restoreFrom,prepareSuffixes_scan]
 
 theorem restore_sound (checks : List CountSpec) (start finish : Pair) (suffix : List Bool)
     (found : restore checks start finish = some suffix) : ValidSuffix checks start suffix finish := by
   induction checks generalizing start suffix with
   | nil =>
     by_cases same : start = finish
-    · have eq : [] = suffix := by simpa [restore,prepare,restoreFrom,same] using found
+    · have eq : [] = suffix := by simpa [restore,prepareSuffixes,restoreFrom,same] using found
       exact ⟨eq.symm,same⟩
-    · simp [restore,prepare,restoreFrom,same] at found
+    · simp [restore,prepareSuffixes,restoreFrom,same] at found
   | cons allowed rest ih =>
     rw [restore_cons] at found
     let search := fun next => read (one allowed) start next && read (scan rest) next finish
@@ -75,7 +75,7 @@ theorem restore_complete (checks : List CountSpec) (start finish : Pair)
   induction checks generalizing start with
   | nil =>
     have pin : start = finish := by simpa [scan,identity] using permitted
-    exact ⟨[],by simp [restore,prepare,restoreFrom,pin]⟩
+    exact ⟨[],by simp [restore,prepareSuffixes,restoreFrom,pin]⟩
   | cons allowed rest ih =>
     rw [scan,read_join] at permitted
     obtain ⟨next,here,after⟩ := permitted
@@ -118,6 +118,42 @@ theorem valid_suffix_reads (checks : List CountSpec) (start finish : Pair) (suff
         rw [column_tail,column_tail]
         exact last
       · exact ⟨count,by simpa only [column_tail] using tailFits⟩
+
+theorem valid_suffix_iff (checks : List CountSpec) (start finish : Pair) (suffix : List Bool) :
+    ValidSuffix checks start suffix finish ↔ suffix.length = checks.length ∧
+      edgeBits (asColumn start suffix) checks.length = finish ∧ fits checks (asColumn start suffix) := by
+  refine ⟨fun h => let ⟨size,_,last,well⟩ := valid_suffix_reads _ _ _ _ h; ⟨size,last,well⟩,?_⟩
+  induction checks generalizing start suffix with
+  | nil =>
+    rintro ⟨size,last,_⟩
+    have empty := List.length_eq_zero_iff.mp size
+    exact ⟨empty,last⟩
+  | cons check rest prior =>
+    cases suffix with
+    | nil => simp
+    | cons next tail =>
+      rintro ⟨size,last,first,well⟩
+      refine ⟨first,prior (start.2,next) tail ⟨by simpa using size,?_,?_⟩⟩
+      · change (asColumn start (next::tail) (rest.length+1),
+          asColumn start (next::tail) (rest.length+1+1)) = finish at last
+        rw [column_tail,column_tail] at last
+        exact last
+      · simpa only [column_tail] using well
+
+def emitSuffix (size : Nat) (input : Nat → Bool) : List Bool :=
+  List.ofFn fun i : Fin size => input (i.val+2)
+
+@[simp] theorem emitSuffix_length (size : Nat) (input : Nat → Bool) : (emitSuffix size input).length = size := by
+  simp [emitSuffix]
+
+theorem emitSuffix_read (size : Nat) (input : Nat → Bool) (x : Nat) (inside : x < size+2) :
+    asColumn (edgeBits input 0) (emitSuffix size input) x = input x := by
+  match x with
+  | 0 | 1 => rfl
+  | i+2 =>
+    change (emitSuffix size input)[i]?.getD false = _
+    have h : i < size := by omega
+    simp [emitSuffix,List.getElem?_ofFn,h]
 
 theorem restore_result (checks : List CountSpec) (start finish : Pair) :
     (restore checks start finish).isSome = read (scan checks) start finish := by

@@ -241,6 +241,7 @@ import CVLab.MovingBandSeamExpressions
 import CVLab.MovingBandSeamProfiles
 import CVLab.MovingBandSeamCapacity
 import CVLab.MovingBandSpacedRequests
+import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandLateSeams
 import CVLab.MovingBandCompactSeam
 import CVLab.MovingBandBitSeam

@@ -361,4 +361,59 @@ theorem checkPair_iff_spaced_requirements (rule : Rule) (supported : rule = life
       simpa only [run,first] using test
     | succ t => simpa only [after (t+1) x.val (by omega),Nat.zero_add] using late (t+1) (by omega) early x
 
+/-- Support a context on the row immediately above the seam. -/
+def windowContext (width : Nat) (values : Nat → Bool) : MovingBand width :=
+  stripRow width 1 values
+
+theorem windowContext_congr (width : Nat) (a b : Nat → Bool) (same : ∀ x, x < width+1 → a x = b x) :
+    windowContext width a = windowContext width b := by
+  funext y x
+  unfold windowContext stripRow
+  rw [same x.val x.isLt]
+
+/-- For two one-step rows the entire permanent compatibility problem
+    reduces to the initial triple counts. -/
+theorem oneStepRows_compatible (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (width : Nat) (positive : 0 < width) (below above : Nat → Bool)
+    (sparseA : ∀ x, windowCount width below x ≤ 2)
+    (sparseB : ∀ x, windowCount width above x ≤ 2) :
+    checkPair rule 0 (windowDonor width below) (windowContext width above) = true ↔
+      ∀ x : Fin (width+1), rule false (windowCount width below x.val + windowCount width above x.val) = false := by
+  have dead (row : Int) (bits : Nat → Bool) (sparse : ∀ x, windowCount width bits x ≤ 2) :
+      (stripRow width row bits).advance rule = (fun _ _ => false) :=
+    stripRow_dies rule supported width row bits (fun x => gap_of_small _ _ _ (sparse x))
+  have initial (line : Int) (bits : Nat → Bool) (x : Nat) :
+      (stripRow width line bits).contribution line x = windowCount width bits x := by
+    simp [contribution,strip_read,windowCount,tripleReading]
+  have after (line : Int) (bits : Nat → Bool) (sparse : ∀ x, windowCount width bits x ≤ 2)
+      (time x : Nat) (later : 0 < time) :
+      ((stripRow width line bits).run rule time).contribution line x = 0 := by
+    rw [after_death rule supported _ (dead line bits sparse) _ later]
+    simp [contribution,read,tripleCount,bit]
+  rw [checkPair_iff_contributions rule supported]
+  have horizon : 0 < separatorHorizon width := by unfold separatorHorizon; omega
+  simp only [windowDonor,windowContext,strip_checks rule supported width (-1) (by decide) _ (dead _ _ sparseA),
+    strip_checks rule supported width 1 (by decide) _ (dead _ _ sparseB),
+    true_and,show (0 : Int)-1 = -1 by rfl,show (0 : Int)+1 = 1 by rfl]
+  constructor
+  · intro all x
+    simpa only [run,initial] using all 0 horizon x
+  · intro checked time _ x
+    cases time with
+    | zero => simpa only [run,initial] using checked x
+    | succ t =>
+      rw [after (-1) below sparseA (t+1) x.val (by omega),after 1 above sparseB (t+1) x.val (by omega)]
+      exact quiet_birth_small rule supported _ (by decide)
+
+theorem windowCount_as_triple (width : Nat) (row : Nat → Bool) :
+    windowCount width row = tripleReading (fun j => if j < width+1 then row j else false) := by
+  have same : trim width row = fun j => if j < width+1 then row j else false := by
+    funext j
+    unfold trim
+    by_cases inside : j < width+1
+    · rw [if_pos (show j ≤ width by omega),if_pos inside]
+    · rw [if_neg (show ¬ j ≤ width by omega),if_neg inside]
+  funext x
+  simp only [windowCount,same]
+
 end CVLab.CausalColumnSeam.ExteriorCut.MovingBand
