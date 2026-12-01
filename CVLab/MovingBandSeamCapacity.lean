@@ -50,14 +50,37 @@ private theorem stripRow_dies (rule : Rule) (supported : rule = life ∨ rule = 
 private def payload (bits : Nat → Bool) (col : Nat) : Bool :=
   (col%3 == 1) && bits (col/3)
 
-private def testCells (i col : Nat) : Bool := col == 3*i || col == 3*i+2
+def tripleReading (values : Nat → Bool) (col : Nat) : Nat :=
+  tripleCount (values col) (values (col+1)) (values (col+2))
+
+private def testCells (start col : Nat) : Bool := col == start || col == start+2
+
+/-- Support a donor on the row immediately below the seam. -/
+def windowDonor (width : Nat) (values : Nat → Bool) : MovingBand width :=
+  stripRow width (-1) values
+
+/-- The two endpoints probe a sliding triple on the opposite row. -/
+def windowTest (width start : Nat) : MovingBand width := stripRow width 1 (testCells start)
+
+def windowCount (width : Nat) (values : Nat → Bool) (start : Nat) : Nat :=
+  tripleReading (trim width values) start
+
+theorem windowCount_untrimmed (width : Nat) (values : Nat → Bool)
+    (outside : ∀ x, width < x → values x = false) : windowCount width values = tripleReading values := by
+  have intact : trim width values = values := by
+    funext x
+    by_cases fits : x ≤ width
+    · exact if_pos fits
+    · rw [trim,if_neg fits,outside x (by omega)]
+  funext x
+  simp only [windowCount,intact]
 
 /-- Store one optional live cell in the middle of each three-column block. -/
 def bitDonor (width : Nat) (bits : Nat → Bool) : MovingBand width :=
-  stripRow width (-1) (payload bits)
+  windowDonor width (payload bits)
 
 /-- The two outer cells of a block test its middle bit. -/
-def bitTest (width : Nat) (i : Nat) : MovingBand width := stripRow width 1 (testCells i)
+def bitTest (width : Nat) (i : Nat) : MovingBand width := windowTest width (3*i)
 
 private theorem trim_true (width : Nat) (values : Nat → Bool) (x : Nat)
     (lit : trim width values x = true) : values x = true := by
@@ -88,10 +111,10 @@ private theorem payload_count (width : Nat) (bits : Nat → Bool) (x : Nat) :
     omega
 
 private theorem test_pos (width i x : Nat) (lit : trim width (testCells i) x = true) :
-    x = 3*i ∨ x = 3*i+2 := by
+    x = i ∨ x = i+2 := by
   simpa [testCells] using trim_true width _ x lit
 
-private theorem test_count_off (width i x : Nat) (other : x ≠ 3*i) :
+private theorem test_count_off (width i x : Nat) (other : x ≠ i) :
     tripleCount (trim width (testCells i) x) (trim width (testCells i) (x+1))
       (trim width (testCells i) (x+2)) ≤ 1 := by
   apply triple_at_most_one <;> intro a b
@@ -114,34 +137,34 @@ private theorem payload_count_on (width i : Nat) (bits : Nat → Bool) (fits : 3
   have address : (3*i+1)/3 = i := by omega
   simp [trim,payload,a,b,c,address,tripleCount,show 3*i+1 ≤ width by omega,show bit false = 0 from rfl]
 
-private theorem test_count_on (width i : Nat) (fits : 3*i+2 ≤ width) :
-    tripleCount (trim width (testCells i) (3*i)) (trim width (testCells i) (3*i+1))
-      (trim width (testCells i) (3*i+2)) = 2 := by
-  simp [trim,testCells,tripleCount,bit,fits,show 3*i ≤ width by omega,
-    show 3*i+1 ≤ width by omega,show 3*i+1 ≠ 3*i by omega]
+private theorem test_count_on (width i : Nat) (fits : i+2 ≤ width) :
+    tripleCount (trim width (testCells i) (i)) (trim width (testCells i) (i+1))
+      (trim width (testCells i) (i+2)) = 2 := by
+  simp [trim,testCells,tripleCount,bit,fits,show i ≤ width by omega,
+    show i+1 ≤ width by omega,show i+1 ≠ i by omega]
 
 private theorem gap_of_small (a b c : Bool) (small : tripleCount a b c ≤ 2) :
     a = false ∨ b = false ∨ c = false := by
   cases a <;> cases b <;> cases c <;> simp_all [tripleCount,bit]
 
-private theorem bitDonor_dies (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    (width : Nat) (bits : Nat → Bool) : (bitDonor width bits).advance rule = fun _ _ => false := by
+private theorem windowDonor_dies (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (width : Nat) (values : Nat → Bool) (sparse : ∀ x, windowCount width values x ≤ 1) :
+    (windowDonor width values).advance rule = fun _ _ => false := by
   apply stripRow_dies rule supported
   intro x
   apply gap_of_small
-  have := payload_count width bits x
-  omega
+  have low := sparse x
+  exact Nat.le_trans low (by decide)
 
-private theorem bitTest_dies (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    (width i : Nat) (fits : 3*i+2 ≤ width) : (bitTest width i).advance rule = fun _ _ => false := by
+private theorem windowTest_dies (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (width start : Nat) (fits : start+2 ≤ width) : (windowTest width start).advance rule = fun _ _ => false := by
   apply stripRow_dies rule supported
   intro x
   apply gap_of_small
-  by_cases same : x = 3*i
-  · rw [same,test_count_on width i fits]
+  by_cases same : x = start
+  · rw [same,test_count_on width start fits]
     exact Nat.le_refl _
-  · have := test_count_off width i x same
-    omega
+  · exact Nat.le_trans (test_count_off width start x same) (by decide)
 
 private theorem after_death (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (band : MovingBand width) (dead : band.advance rule = fun _ _ => false) (t : Nat) (positive : 0 < t) :
@@ -179,53 +202,68 @@ private theorem quiet_birth_small (rule : Rule) (supported : rule = life ∨ rul
   have few : n = 0 ∨ n = 1 ∨ n = 2 := by omega
   rcases supported with rfl|rfl <;> rcases few with rfl|rfl|rfl <;> decide
 
+/-- One upper context detects whether any lower cell occupies its sliding
+    three-column window. Each isolated half dies after one step. -/
+theorem windowTest_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (width start : Nat) (fits : start+2 ≤ width) (values : Nat → Bool)
+    (sparse : ∀ x, windowCount width values x ≤ 1) :
+    checkPair rule 0 (windowDonor width values) (windowTest width start) = (windowCount width values start == 0) := by
+  have deadA := windowDonor_dies rule supported width values sparse
+  have deadB := windowTest_dies rule supported width start fits
+  have a := strip_checks rule supported width (-1) (by decide) _ deadA
+  have b := strip_checks rule supported width 1 (by decide) _ deadB
+  have noCount : ∀ (state : MovingBand width), ∀ t x y,
+      state.run rule t = (fun _ _ => false) → (state.run rule t).contribution y x = 0 := by
+    intro state t x y dead
+    rw [dead]
+    simp [contribution,read,tripleCount,bit]
+  have lower (x : Nat) : (windowDonor width values).contribution (-1) x = windowCount width values x := by
+    simp [windowDonor,contribution,strip_read,windowCount,tripleReading]
+  have upper (x : Nat) : (windowTest width start).contribution 1 x = windowCount width (testCells start) x := by
+    simp [windowTest,contribution,strip_read,windowCount,tripleReading]
+  apply Bool.eq_iff_iff.mpr
+  rw [checkPair_iff_contributions rule supported,beq_iff_eq]
+  constructor
+  · rintro ⟨_,_,checks⟩
+    have initial := checks 0 (by unfold separatorHorizon; omega) ⟨start,by omega⟩
+    simp only [run,lower,upper,show (0 : Int)-1 = -1 from rfl,show (0 : Int)+1 = 1 from rfl,
+      Fin.val_mk] at initial
+    change rule false (windowCount width values start + _) = false at initial
+    have two : windowCount width (testCells start) start = 2 := test_count_on width start fits
+    rw [two] at initial
+    by_cases zero : windowCount width values start = 0
+    · exact zero
+    · have one : windowCount width values start = 1 := by have := sparse start; omega
+      rw [one] at initial
+      rcases supported with rfl|rfl <;> contradiction
+  · intro unseen
+    refine ⟨a,b,?_⟩
+    intro t _ x
+    cases t with
+    | zero =>
+      simp only [run,lower,upper,show (0 : Int)-1 = -1 from rfl,show (0 : Int)+1 = 1 from rfl]
+      by_cases same : x.val = start
+      · rw [same,unseen,show windowCount width (testCells start) start = 2 from test_count_on width start fits]
+        exact quiet_birth_small rule supported _ (by decide)
+      · apply quiet_birth_small rule supported
+        have first := sparse x.val
+        have second : windowCount width (testCells start) x.val ≤ 1 := test_count_off width start x.val same
+        omega
+    | succ t =>
+      rw [noCount _ _ _ _ (after_death rule supported _ deadA _ (by omega)),
+          noCount _ _ _ _ (after_death rule supported _ deadB _ (by omega))]
+      exact quiet_birth_small rule supported _ (by decide)
+
 /-- A particular upper context accepts exactly when the tested input bit
     is absent. All other payload bits remain arbitrary. -/
 theorem bitTest_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (width i : Nat) (fits : 3*i+2 ≤ width) (bits : Nat → Bool) :
     checkPair rule 0 (bitDonor width bits) (bitTest width i) = !bits i := by
-  have deadA := bitDonor_dies rule supported width bits
-  have deadB := bitTest_dies rule supported width i fits
-  have a := strip_checks rule supported width (-1) (by decide) _ deadA
-  have b := strip_checks rule supported width 1 (by decide) _ deadB
-  have liveAt : ∀ (state : MovingBand width), ∀ t x y,
-      state.run rule t = (fun _ _ => false) → (state.run rule t).contribution y x = 0 := by
-    intro state t x y dead
-    rw [dead]
-    simp [contribution,read,tripleCount,bit]
-  apply Bool.eq_iff_iff.mpr
-  rw [checkPair_iff_contributions rule supported]
-  change ((bitDonor width bits).checkSeparator rule 0 = true ∧
-      (bitTest width i).checkSeparator rule 0 = true ∧ _) ↔ _
-  constructor
-  · rintro ⟨_,_,checks⟩
-    have start := checks 0 (by unfold separatorHorizon; omega) ⟨3*i,by omega⟩
-    simp only [run,contribution,bitDonor,bitTest,strip_read,show (0 : Int)-1 = -1 from rfl,
-      show (0 : Int)+1 = 1 from rfl,decide_true,Bool.true_and,Fin.val_mk,
-      payload_count_on width i bits fits,test_count_on width i fits] at start
-    cases tested : bits i
-    · rfl
-    · rw [tested] at start
-      rcases supported with rfl|rfl <;> contradiction
-  · intro off
-    have tested : bits i = false := by simpa only [Bool.not_eq_true'] using off
-    refine ⟨a,b,?_⟩
-    intro t time x
-    cases t with
-    | zero =>
-      simp only [run,contribution,bitDonor,bitTest,strip_read,show (0 : Int)-1 = -1 from rfl,
-        show (0 : Int)+1 = 1 from rfl,decide_true,Bool.true_and]
-      by_cases same : x.val = 3*i
-      · rw [same,payload_count_on width i bits fits,test_count_on width i fits,tested]
-        exact quiet_birth_small rule supported _ (by decide)
-      · apply quiet_birth_small rule supported
-        have first := payload_count width bits x.val
-        have second := test_count_off width i x.val same
-        omega
-    | succ t =>
-      rw [liveAt _ _ _ _ (after_death rule supported _ deadA _ (by omega)),
-          liveAt _ _ _ _ (after_death rule supported _ deadB _ (by omega))]
-      exact quiet_birth_small rule supported _ (by decide)
+  unfold bitDonor bitTest
+  rw [windowTest_exact rule supported width (3*i) fits (payload bits) (payload_count width bits)]
+  change (tripleCount _ _ _ == 0) = _
+  rw [payload_count_on width i bits fits]
+  cases bits i <;> rfl
 
 /-- Even a decoder required to answer only this fixed family of opposite
     contexts needs at least one bit for every three columns. -/

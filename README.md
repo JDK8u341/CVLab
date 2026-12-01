@@ -190,6 +190,7 @@ python experiments/sparse_run_search.py
 python experiments/moving_band_separators.py
 python experiments/moving_band_seam_chain.py
 python experiments/moving_band_seam_capacity.py
+python experiments/moving_band_spaced_seam.py
 lake env lean experiments/moving_band_compact_seam.lean
 lake env lean --run experiments/moving_band_bit_seam.lean
 python experiments/moving_band_seam_candidates.py
