@@ -196,6 +196,7 @@ python experiments/delayed_block_grid.py
 python experiments/delayed_block_dense.py
 python experiments/delayed_block_named.py
 python experiments/delayed_block_independent.py
+python experiments/delayed_block_tree.py
 python experiments/moving_band_spaced_seam.py
 python experiments/moving_band_one_step_seam.py
 python experiments/moving_band_one_step_capacity.py
