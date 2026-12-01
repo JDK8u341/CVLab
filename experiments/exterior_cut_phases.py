@@ -1,7 +1,9 @@
 """Compare contracting cut windows and joint ranks with sparse plane evolution."""
 
 from itertools import product
+from math import prod
 from random import Random
+from typing import Literal
 
 from cvlab.life import Rule, highlife_rule, local_rule, step
 
@@ -44,7 +46,12 @@ def physical(rule: Rule, plane: set[tuple[int, int]], groups: Groups, origin: in
     return tuple(checked)
 
 
-def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups, sparse: bool = False) -> bool:
+def crossing_keys(groups: Groups, cut: int) -> list[list[int]]:
+    return [sorted({1} | {q.lo + 2 for q in group if not q.live and q.lo < cut <= q.hi}) for _, group in groups[:-1]]
+
+
+def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups,
+         mode: Literal["dense", "sparse", "moving"] = "dense") -> bool:
     retained = sorted({1} | {q.lo + 2 for _, group in groups[:-1] for q in group if not q.live})
     states = list(product(range(1 << width), repeat=2 * depth))
     old = {p: {(1,) * (len(groups) - 1): 1} for p in states}
@@ -52,7 +59,10 @@ def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups, sp
         clears = [any(q.covers(i) for q in group) for _, group in groups]
         lives = [any(q.live and q.covers(i) for q in group) for _, group in groups]
         deadlines = [max((q.lo + 2 for q in group if not q.live and q.hi == i), default=0) for _, group in groups]
-        keys = list(product(retained if sparse else range(1, i + 3), repeat=len(groups) - 1))
+        if mode == "moving":
+            keys = list(product(*crossing_keys(groups, i + 1)))
+        else:
+            keys = list(product(retained if mode == "sparse" else range(1, i + 3), repeat=len(groups) - 1))
         new = {}
         for prior, previous in old.items():
             for append in range(1 << width):
@@ -110,6 +120,37 @@ def packed_verdict(high: bool, width: int, depth: int, span: int, bits: list[int
     return tuple(result)
 
 
+def verify_crossing_probes(rule: Rule) -> None:
+    for cut in (0, 1, 2, 4, 8, 16, 24):
+        thresholds = list(product(range(cut), (False, True)))
+        probes = [(1, [Query(cut, cut - lo, live)]) for lo, live in thresholds]
+        seen = set()
+        for tag in range(cut + 1):
+            plane = {(0, y) for y in range(-1, 2 * cut + 2)}
+            if tag:
+                plane.add((1, tag - 2))
+            actual = physical(rule, plane, probes, 0)
+            expected = tuple(tag <= lo if live else lo < tag for lo, live in thresholds)
+            assert actual == expected
+            seen.add(actual)
+        assert len(seen) == cut + 1
+
+
+def verify_panel_probes(rule: Rule) -> None:
+    for cut, panels in ((2, 3), (5, 2)):
+        offsets = [j * (2 * cut + 4) for j in range(panels)]
+        indices = list(product(range(panels), range(cut), (False, True)))
+        groups = [(1, [Query(offsets[j] + cut, cut - lo, live)]) for j, lo, live in indices]
+        seam = {(0, y + offset) for offset in offsets for y in range(-1, 2 * cut + 2)}
+        seen = set()
+        for tags in product(range(cut + 1), repeat=panels):
+            plane = seam | {(1, offset + tag - 2) for offset, tag in zip(offsets, tags) if tag}
+            actual = physical(rule, plane, groups, 0)
+            assert actual == tuple(tags[j] <= lo if live else lo < tags[j] for j, lo, live in indices)
+            seen.add(actual)
+        assert len(seen) == (cut + 1) ** panels
+
+
 def verify(rule: Rule) -> None:
     rng = Random(463)
     for _ in range(64):
@@ -142,7 +183,7 @@ def verify(rule: Rule) -> None:
         bits = [rng.randrange(2) for _ in range(n + 2 * depth)]
         oracle = any(all(physical(rule, seed(bits, rows, width, origin - depth), groups, origin))
                      for rows in product(range(1 << width), repeat=len(bits)))
-        assert scan(rule, width, depth, bits, groups) == scan(rule, width, depth, bits, groups, sparse=True) == oracle
+        assert all(scan(rule, width, depth, bits, groups, mode) == oracle for mode in ("dense", "sparse", "moving"))
 
     for trial in range(80):
         width = rng.randrange(4)
@@ -165,7 +206,8 @@ def verify(rule: Rule) -> None:
     groups = [(0, [Query(2, 0, False), Query(3, 1, False), Query(12, 0, False)]),
               (1, [Query(4, 2, False)]), (2, [Query(14, 3, False)])]
     bits = [0] * (span + 4)
-    assert scan(rule, 1, 2, bits, groups) and scan(rule, 1, 2, bits, groups, sparse=True)
+    assert all(scan(rule, 1, 2, bits, groups, mode) for mode in ("dense", "sparse", "moving"))
+    assert sum(prod(len(keys) for keys in crossing_keys(groups, cut)) for cut in range(1, span + 1)) == 26
 
     pinned_cases = [
         (3, 3, 0, 138, (1, 2, 3, 3, 2, 1),
@@ -187,7 +229,10 @@ def verify(rule: Rule) -> None:
         assert {tuple(i != drop for i in range(depth)) for drop in range(depth)} <= patterns
         assert (True,) * depth not in patterns
 
-    print(f"{rule.__name__}: 64 contracting windows, 80 packed replays, 31 sparse searches, and 5440 pinned prefixes")
+    verify_crossing_probes(rule)
+    verify_panel_probes(rule)
+    print(f"{rule.__name__}: 64 contracting windows, 80 packed replays, 31 searches in three modes, "
+          "5440 pinned prefixes, crossing-probe separation through cut 24, and 63 panel histories")
 
 
 if __name__ == "__main__":

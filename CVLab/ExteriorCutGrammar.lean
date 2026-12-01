@@ -100,11 +100,28 @@ theorem Form.solvesSparse_exact (form : Form Slot tracked span) (bindings : ∀ 
   rw [solvesSparse,Bank.acceptsSparse_exact]
   exact exists_congr (form.compile_physical bindings time high origin line)
 
+def Form.solvesMoving (form : Form Slot tracked span) (bindings : ∀ {n}, Slot n → Requests tracked n)
+    (time : Fin (tracked+1) → Fin (depth+1)) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) : Bool :=
+  (form.compile bindings time).acceptsMoving high origin line width
+
+theorem Form.solvesMoving_exact (form : Form Slot tracked span) (bindings : ∀ {n}, Slot n → Requests tracked n)
+    (time : Fin (tracked+1) → Fin (depth+1)) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
+    form.solvesMoving bindings time high origin line width = true ↔ ∃ rows : Int → Row width, form.Holds bindings time high origin line rows := by
+  rw [solvesMoving,Bank.acceptsMoving_exact]
+  exact exists_congr (form.compile_physical bindings time high origin line)
+
 theorem Form.solves_substitute (form : Form Slot tracked span) (replace : ∀ {n}, Slot n → Form Next tracked n)
     (bindings : ∀ {n}, Next n → Requests tracked n) (time : Fin (tracked+1) → Fin (depth+1))
     (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
     (form.substitute replace).solves bindings time high origin line width =
       form.solves (fun name => ((replace name).compile bindings time).requests) time high origin line width := by
   simp only [solves,compile_substitute]
+
+theorem Form.solvesMoving_substitute (form : Form Slot tracked span) (replace : ∀ {n}, Slot n → Form Next tracked n)
+    (bindings : ∀ {n}, Next n → Requests tracked n) (time : Fin (tracked+1) → Fin (depth+1))
+    (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
+    (form.substitute replace).solvesMoving bindings time high origin line width =
+      form.solvesMoving (fun name => ((replace name).compile bindings time).requests) time high origin line width := by
+  simp only [solvesMoving,compile_substitute]
 
 end CVLab.CausalColumnSeam.ExteriorCut

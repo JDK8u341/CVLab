@@ -84,6 +84,7 @@ import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay
 import CVLab.ExteriorCutSixWay
 import CVLab.ExteriorCutAbsorb
+import CVLab.PhysicalRankPanels
 import CVLab.FrontierControlObstruction
 import CVLab.BlankColumnFront
 import CVLab.ThreeStepLateColumnSeam

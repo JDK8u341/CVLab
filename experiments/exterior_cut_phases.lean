@@ -4,6 +4,8 @@ import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay
 import CVLab.ExteriorCutSixWay
 import CVLab.ExteriorCutAbsorb
+import CVLab.PhysicalSeamRank
+import CVLab.PhysicalRankPanels
 
 open CVLab CVLab.CausalColumnSeam CVLab.CausalColumnSeam.ExteriorCut
 
@@ -39,11 +41,14 @@ example (high live : Bool) :
 #guard (parent.substitute replacement).verifyPacked (bindings true) threeTime true (-4) blank (fun _ => (0 : Row 1)) == false
 #guard (parent.substitute replacement).solvesSparse (bindings false) threeTime false (-4) blank 1 == true
 #guard (parent.substitute replacement).solvesSparse (bindings true) threeTime true (-4) blank 1 == false
+#guard (parent.substitute replacement).solvesMoving (bindings false) threeTime false (-4) blank 1 == true
+#guard (parent.substitute replacement).solvesMoving (bindings true) threeTime true (-4) blank 1 == false
 
 private def sixCuts : Bank 5 5 1 := ⟨id,fun _ => [⟨0,0,false,by decide,by decide⟩]⟩
 
 #guard sixCuts.accepts true (-8) blank 0 == true
 #guard sixCuts.acceptsSparse true (-8) blank 0 == true
+#guard sixCuts.acceptsMoving true (-8) blank 0 == true
 
 private def longBank : Bank 2 2 18 :=
   ⟨id,fun stage => if stage = 0 then
@@ -54,6 +59,13 @@ private def longBank : Bank 2 2 18 :=
 #guard longBank.thresholdKeys.length == 3
 #guard longBank.acceptsSparse true (-8) blank 1 == true
 #guard longBank.verifyPacked false (-8) blank (fun _ => (0 : Row 1)) == true
+#guard longBank.acceptsMoving true (-8) blank 1 == true
+#guard ((List.range' 1 18).map longBank.crossingTuples).sum == 26
+#guard longBank.crossingThresholds 0 0 == [1]
+#guard longBank.crossingThresholds 0 3 == [1,4]
+#guard longBank.crossingThresholds 0 5 == [1]
+#guard longBank.crossingThresholds 1 6 == [1,4]
+#guard longBank.crossingThresholds 1 7 == [1]
 
 private def wideDead : QuietProbe.Observation 5 := ⟨2,2,false,by decide,by decide⟩
 
@@ -99,6 +111,19 @@ example (high live : Bool) : (mergeAndShrink live).acceptsSparse high (-9) blank
 #guard (mergeAndShrink false).acceptsSparse false (-9) blank 1 == true
 #guard (mergeAndShrink true).acceptsSparse true (-9) blank 1 == false
 
+private def crossing : Bank 1 0 13 := ⟨fun _ => 1,fun _ => [(PhysicalRank.deadProbe 6 3 (by decide)).val]⟩
+
+#guard crossing.verifyPacked false 0 (PhysicalRank.finiteLine 6) (PhysicalRank.representative 4) == true
+#guard crossing.verifyPacked false 0 (PhysicalRank.finiteLine 6) (PhysicalRank.representative 3) == false
+#guard crossing.verifyPacked true 0 (PhysicalRank.finiteLine 6) (PhysicalRank.representative 4) == true
+#guard crossing.verifyPacked true 0 (PhysicalRank.finiteLine 6) (PhysicalRank.representative 3) == false
+
+example (high : Bool) :
+    ¬ (∃ code : PhysicalRank.Panels high 2 2 → Fin 8,
+      ExactCutCode PhysicalRank.panelPasses PhysicalRank.panelFollows code) := by
+  rw [PhysicalRank.panel_code_size]
+  decide
+
 example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysical high rows stage) :=
   (three_way_obstruction high).2.2.2
 
@@ -128,3 +153,11 @@ example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysi
 #print axioms Form.solvesSparse_exact
 #print axioms Bank.LastTransfer.holds_iff
 #print axioms Bank.rebound_acceptsSparse
+#print axioms ConditionalRanks.Moving.read_scan
+#print axioms ConditionalRanks.Moving.scan_split
+#print axioms Bank.crossingThresholds_exact
+#print axioms Form.solvesMoving_exact
+#print axioms PhysicalRank.sample_rank
+#print axioms PhysicalRank.rank_code_size
+#print axioms physical_packPanels
+#print axioms PhysicalRank.panel_code_size
