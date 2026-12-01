@@ -253,6 +253,13 @@ import CVLab.DelayedBlockRows
 import CVLab.DelayedBlockRowSpacing
 import CVLab.DelayedBlockGrid
 import CVLab.DelayedGridExpressions
+import CVLab.StencilCover
+import CVLab.TightRectangles
+import CVLab.TightRectangleExamples
+import CVLab.DelayedBlockDensePairs
+import CVLab.DelayedBlockDenseFootprint
+import CVLab.DelayedBlockDenseGrid
+import CVLab.DelayedBlockDensePrograms
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

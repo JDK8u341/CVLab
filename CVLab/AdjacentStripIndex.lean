@@ -37,35 +37,42 @@ private theorem index_bounds (period : Nat) (positive : 0 < period) (left x : In
   rw [Int.mul_add,Int.mul_one]
   omega
 
+theorem near_slot (period : Nat) (two : 2 ≤ period) (left center x : Int)
+    (lo : center-1 ≤ x) (hi : x ≤ center+1) :
+    slot period left x = slot period left (center-1) ∨
+      slot period left x = slot period left (center-1)+1 := by
+  let i := slot period left (center-1)
+  let j := slot period left x
+  have dx : 0 < period := by omega
+  have loFrame := index_bounds period dx left (center-1)
+  have live := index_bounds period dx left x
+  change (period : Int)*i ≤ center-1-left ∧ center-1-left < (period : Int)*(i+1) at loFrame
+  change (period : Int)*j ≤ x-left ∧ x-left < (period : Int)*(j+1) at live
+  rw [Int.mul_add,Int.mul_one] at loFrame live
+  have ge : i ≤ j := by
+    by_cases small : j < i
+    · have mult : (period : Int)*(j+1) ≤ (period : Int)*i :=
+        Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+      rw [Int.mul_add,Int.mul_one] at mult
+      omega
+    · omega
+  have le : j ≤ i+1 := by
+    by_cases large : i+1 < j
+    · have mult : (period : Int)*(i+2) ≤ (period : Int)*j :=
+        Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+      rw [Int.mul_add] at mult
+      omega
+    · omega
+  change j = i ∨ j = i+1
+  omega
+
 private theorem live_candidate (period width : Nat) (two : 2 ≤ period) (room : width ≤ period)
     (left index : Int) (frame : Config) (p q : Point) (near : within 1 p q)
     (bounded : ∀ loc, frame loc = true → InStrip width left loc)
     (lit : place period index frame q = true) :
     index = slot period left (p.1-1) ∨ index = slot period left (p.1-1)+1 := by
-  have positive : 0 < period := by omega
-  let i := slot period left (p.1-1)
-  have low := index_bounds period positive left (p.1-1)
-  have expanded : (period : Int)*(i+1) = (period : Int)*i + (period : Int) := by
-    rw [Int.mul_add,Int.mul_one]
-  change (period : Int)*i ≤ p.1-1-left ∧ p.1-1-left < (period : Int)*(i+1) at low
-  have live := period_of_support period width positive room left index frame q bounded lit
-  have hi := index_bounds period positive left q.1
-  rw [live,Int.mul_add,Int.mul_one] at hi
-  have ge : i ≤ index := by
-    by_cases small : index < i
-    · have mult : (period : Int)*(index+1) ≤ (period : Int)*i :=
-        Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
-      rw [Int.mul_add,Int.mul_one] at mult
-      omega
-    · omega
-  have le : index ≤ i+1 := by
-    by_cases large : i+1 < index
-    · have mult : (period : Int)*(i+2) ≤ (period : Int)*index :=
-        Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
-      rw [Int.mul_add] at mult
-      omega
-    · omega
-  omega
+  rw [← period_of_support period width (by omega) room left index frame q bounded lit]
+  exact near_slot period two left p.1 q.1 (by omega) (by omega)
 
 /-- Compatibility is checked only for adjacent pairs. Any stencil meets
     at most two candidates even when there is only one blank column. -/

@@ -82,4 +82,56 @@ theorem checksPairSteps_sound {box : PlanarRaster} {high : Bool} {time : Nat} {l
     ← box.encode_exact right (fun p member => of_decide_eq_true (List.all_eq_true.mp b p member))]
   exact box.pairSteps_sound high time _ _ pass
 
+/-- Check a disagreement after one joint step from two independently
+    evolved inputs. The witness does not assume prior pair compatibility. -/
+@[nospecialize] def checksPairConflict (box : PlanarRaster) (high : Bool) (time : Nat)
+    (left right : List Point) (site : Point) : Bool :=
+  left.all (fun p => decide (box.contains p)) && right.all (fun p => decide (box.contains p)) &&
+    (match box.replay high time (box.encode left),box.replay high time (box.encode right) with
+      | some a,some b =>
+        match box.replay high 1 a,box.replay high 1 b,box.replay high 1 (a ||| b) with
+        | some aNext,some bNext,some jointNext =>
+          box.read jointNext site != (box.read aNext site || box.read bNext site)
+        | _,_,_ => false
+      | _,_ => false)
+
+theorem checksPairConflict_sound {box : PlanarRaster} {high : Bool} {time : Nat} {left right : List Point}
+    {site : Point} (checked : box.checksPairConflict high time left right site = true) :
+    let a := evolve (rasterRule high) time (finitePattern left)
+    let b := evolve (rasterRule high) time (finitePattern right)
+    step (rasterRule high) (configOr a b) site ≠
+      configOr (step (rasterRule high) a) (step (rasterRule high) b) site := by
+  unfold checksPairConflict at checked
+  have ⟨⟨fitsA,fitsB⟩,passes⟩ := Bool.and_eq_true_iff.mp checked |>.imp Bool.and_eq_true_iff.mp id
+  cases a : box.replay high time (box.encode left) <;> rw [a] at passes
+  · contradiction
+  rename_i aWord
+  cases b : box.replay high time (box.encode right) <;> rw [b] at passes
+  · contradiction
+  rename_i bWord
+  change (match box.replay high 1 aWord,box.replay high 1 bWord,box.replay high 1 (aWord ||| bWord) with
+    | some aNext,some bNext,some jointNext =>
+      box.read jointNext site != (box.read aNext site || box.read bNext site)
+    | _,_,_ => false) = true at passes
+  cases aStep : box.replay high 1 aWord <;> rw [aStep] at passes
+  · contradiction
+  rename_i aNext
+  cases bStep : box.replay high 1 bWord <;> rw [bStep] at passes
+  · contradiction
+  rename_i bNext
+  cases both : box.replay high 1 (aWord ||| bWord) <;> rw [both] at passes
+  · contradiction
+  rename_i bothNext
+  have aExact := box.replay_exact high time _ _ a
+  have bExact := box.replay_exact high time _ _ b
+  rw [box.encode_exact left (fun p mem => of_decide_eq_true (List.all_eq_true.mp fitsA p mem))] at aExact
+  rw [box.encode_exact right (fun p mem => of_decide_eq_true (List.all_eq_true.mp fitsB p mem))] at bExact
+  have aUpdate : step (rasterRule high) (box.read aWord) = box.read aNext := box.replay_exact high 1 _ _ aStep
+  have bUpdate : step (rasterRule high) (box.read bWord) = box.read bNext := box.replay_exact high 1 _ _ bStep
+  have combined : step (rasterRule high) (configOr (box.read aWord) (box.read bWord)) = box.read bothNext := by
+    rw [← read_union]
+    exact box.replay_exact high 1 _ _ both
+  simp only [aExact,bExact,combined,aUpdate,bUpdate]
+  exact bne_iff_ne.mp passes
+
 end CVLab.PlanarRaster
