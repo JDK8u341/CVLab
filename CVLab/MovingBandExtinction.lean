@@ -139,70 +139,140 @@ theorem InWedge.rows {band : MovingBand width} {origin : Int} {height : Nat}
     have half : ((width/2 : Nat) : Int) = (width : Int)/2 := by omega
     omega
 
-private theorem last_extinct (band : MovingBand width) (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    (origin : Int) (height passes : Nat) (rows : band.InRows origin height)
-    (enough : height ≤ 2*passes) (y : Int) :
-    band.run rule passes y (Fin.last width) = false := by
-  cases bitAt : band.run rule passes y (Fin.last width)
+def columnBudget (height : Nat → Nat) (x : Nat) : Nat := (height x+1)/2
+
+def peelBudget (height : Nat → Nat) : Nat → Nat
+  | 0 => columnBudget height 0
+  | width+1 => columnBudget height (width+1)+peelBudget height width
+
+private theorem last_by_height (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (band : MovingBand width) (bottom : Int) (height delay : Nat) (fits : height ≤ 2*delay)
+    (support : ∀ y, y < bottom ∨ bottom+(height : Int) ≤ y → band y (Fin.last width) = false) (p : Int) :
+    band.run rule delay p (Fin.last width) = false := by
+  cases state : band.run rule delay p (Fin.last width)
   · rfl
-  · have all := (last_live_iff band rule supported passes y).mp bitAt
-    have first : origin ≤ y-(passes : Int) := by
+  · have reads := (last_live_iff band rule supported delay p).mp state
+    have first : bottom ≤ p-(delay : Int) := by
       apply Int.le_of_not_gt
       intro out
-      have lit := all (y-(passes : Int)) (Int.le_refl _) (by omega)
-      rw [rows _ _ (.inl out)] at lit
+      have mark := reads (p-(delay : Int)) (Int.le_refl _) (by omega)
+      rw [support _ (.inl out)] at mark
       contradiction
-    have last : y+(passes : Int) < origin+(height : Int) := by
+    have last : p+(delay : Int) < bottom+(height : Int) := by
       apply Int.lt_of_not_ge
       intro out
-      have lit := all (y+(passes : Int)) (by omega) (Int.le_refl _)
-      rw [rows _ _ (.inr out)] at lit
+      have mark := reads (p+(delay : Int)) (by omega) (Int.le_refl _)
+      rw [support _ (.inr out)] at mark
       contradiction
     omega
 
-private theorem peel (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    (origin : Int) (height passes : Nat) (enough : height ≤ 2*passes) (band : MovingBand width)
-    (stays : ∀ t, (band.run rule t).InRows origin height) :
-    ∀ y x, band.run rule ((width+1)*passes) y x = false := by
+theorem peel_by_column (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (band : MovingBand width) (origin : Nat → Int) (height : Nat → Nat)
+    (stays : ∀ t y (x : Fin (width+1)), y < origin x.val ∨ origin x.val+(height x.val : Int) ≤ y →
+      band.run rule t y x = false) :
+    ∀ y x, band.run rule (peelBudget height width) y x = false := by
+  have quiet := quietOf rule supported
   induction width with
   | zero =>
     intro y x
     have last : x = Fin.last 0 := Fin.ext (by have := x.isLt; omega)
-    rw [last,Nat.one_mul]
-    exact last_extinct band rule supported origin height passes (stays 0) enough y
+    rw [last,peelBudget]
+    apply last_by_height rule supported band (origin 0) (height 0) (columnBudget height 0)
+    · unfold columnBudget
+      omega
+    · exact fun q out => stays 0 q (Fin.last 0) out
   | succ width prior =>
-    let after := band.run rule passes
+    let stop := columnBudget height (width+1)
+    let after := band.run rule stop
     let fits : width ≤ width+1 := Nat.le_succ _
     let narrow : MovingBand width := after.trimRight fits
     have dropped (y : Int) (x : Fin (width+1+1)) (past : width < x.val) : after y x = false := by
       have last : x = Fin.last (width+1) := Fin.ext (by have := x.isLt; simp only [Fin.val_last]; omega)
       rw [last]
-      exact last_extinct band rule supported origin height passes (stays 0) enough y
-    have restart (t : Nat) : band.run rule (passes+t) = (narrow.run rule t).padRight fits := by
-      rw [run_add,trim_certificate rule (quietOf rule supported) after fits dropped t]
-    have narrower (t : Nat) : (narrow.run rule t).InRows origin height := by
-      intro y x out
+      apply last_by_height rule supported band (origin (width+1)) (height (width+1)) stop
+      · unfold stop columnBudget
+        omega
+      · exact fun q out => stays 0 q (Fin.last (width+1)) out
+    have restart (t : Nat) : band.run rule (stop+t) = (narrow.run rule t).padRight fits := by
+      rw [run_add,trim_certificate rule quiet after fits dropped t]
+    have narrower (t : Nat) (y : Int) (x : Fin (width+1))
+        (out : y < origin x.val ∨ origin x.val+(height x.val : Int) ≤ y) : narrow.run rule t y x = false := by
       let col : Fin (width+1+1) := x.castLE (by omega)
-      have old := stays (passes+t) y col out
+      have old := stays (stop+t) y col out
       rw [restart] at old
       change (narrow.run rule t).read x.val y = false at old
       rwa [read,dif_pos x.isLt] at old
     intro y x
-    have when : (width+1+1)*passes = passes+(width+1)*passes := by rw [Nat.add_mul,Nat.one_mul,Nat.add_comm]
-    rw [when,restart]
-    change (narrow.run rule ((width+1)*passes)).read x.val y = false
+    change band.run rule (stop+peelBudget height width) y x = false
+    rw [restart]
+    change (narrow.run rule (peelBudget height width)).read x.val y = false
     by_cases inside : x.val < width+1
     · rw [read,dif_pos inside]
       exact prior narrow narrower y ⟨x.val,inside⟩
     · rw [read,dif_neg inside]
 
-/-- A finite-height band is empty by a time polynomial in its width
-    and initial height. The argument uses only the wedge and erosion. -/
-theorem finite_band_extinct (rule : Rule) (supported : rule = life ∨ rule = highLife)
+private theorem finite_band_extinct_by_column (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (band : MovingBand width) (origin : Int) (height : Nat) (fits : band.InRows origin height) :
-    ∀ y x, band.run rule ((width+1)*((height+1)/2+width/2)) y x = false := by
-  refine peel rule supported (origin-((width/2 : Nat) : Int)) (height+2*(width/2)) _ (by omega) band ?_
-  exact fun t => (fits.wedge.run rule supported t).rows
+    ∀ y x, band.run rule (peelBudget (fun j => height+2*((width-j)/2)) width) y x = false := by
+  apply peel_by_column rule supported band (fun j => origin-(((width-j)/2 : Nat) : Int))
+      (fun j => height+2*((width-j)/2))
+  intro t y x out
+  cases bitAt : band.run rule t y x
+  · rfl
+  · have alive : (band.run rule t).read x.val y = true := by rw [read,dif_pos x.isLt]; exact bitAt
+    have wedge := (fits.wedge.run rule supported t) x.val y alive
+    have col := x.isLt
+    omega
+
+private theorem peelBudget_shift (height : Nat → Nat) (width : Nat) :
+    peelBudget height (width+1) = columnBudget height 0 + peelBudget (fun j => height (j+1)) width := by
+  induction width with
+  | zero => simp [peelBudget,columnBudget,Nat.add_comm]
+  | succ width prior =>
+    rw [peelBudget,prior,peelBudget]
+    exact Nat.add_left_comm _ _ _
+
+/-- Number of generations sufficient to peel columns using their
+    individual vertical envelopes. -/
+def wedgeBudget (width height : Nat) : Nat :=
+  peelBudget (fun j => height+2*((width-j)/2)) width
+
+theorem wedgeBudget_step (width height : Nat) :
+    wedgeBudget (width+1) height = (height+1)/2+(width+1)/2+wedgeBudget width height := by
+  rw [wedgeBudget,peelBudget_shift]
+  have first : columnBudget (fun j => height+2*((width+1-j)/2)) 0 = (height+1)/2+(width+1)/2 := by
+    unfold columnBudget
+    simp only [Nat.sub_zero]
+    omega
+  have remaining : (fun j => height+2*((width+1-(j+1))/2)) =
+      (fun j => height+2*((width-j)/2)) := by
+    funext j
+    rw [Nat.succ_sub_succ_eq_sub]
+  rw [first,remaining,wedgeBudget]
+
+private theorem halfProduct_step (width : Nat) :
+    ((width+1)/2)*((width+2)/2) = (width/2)*((width+1)/2)+(width+1)/2 := by
+  let k := width/2
+  rcases (show width = 2*k ∨ width = 2*k+1 by dsimp [k]; omega) with even | odd
+  · have a : width/2 = k := rfl
+    have b : (width+1)/2 = k := by omega
+    have c : (width+2)/2 = k+1 := by omega
+    rw [b,c,a,Nat.mul_succ]
+  · have a : width/2 = k := rfl
+    have b : (width+1)/2 = k+1 := by omega
+    have c : (width+2)/2 = k+1 := by omega
+    rw [b,c,a,Nat.succ_mul]
+
+theorem wedgeBudget_formula (width height : Nat) :
+    wedgeBudget width height = (width+1)*((height+1)/2)+(width/2)*((width+1)/2) := by
+  induction width with
+  | zero => simp [wedgeBudget,peelBudget,columnBudget]
+  | succ width prior =>
+    rw [wedgeBudget_step,prior,halfProduct_step]
+    have widened : (width+1+1)*((height+1)/2) =
+        (width+1)*((height+1)/2)+(height+1)/2 := by rw [Nat.add_mul,Nat.one_mul]
+    rw [widened]
+    ac_rfl
 
 private def zeroBand (width : Nat) : MovingBand width := fun _ _ => false
 
@@ -221,29 +291,59 @@ private theorem zero_run (rule : Rule) (quiet : rule false 0 = false) (time : Na
     rw [readEmpty,readEmpty,readEmpty]
     exact quiet
 
-theorem finite_band_extinct_from (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem wedgeBudget_le_uniform (width height : Nat) :
+    wedgeBudget width height ≤ (width+1)*((height+1)/2+width/2) := by
+  rw [wedgeBudget_formula,Nat.mul_add]
+  apply Nat.add_le_add_left
+  rw [Nat.mul_comm (width+1) (width/2)]
+  have half : (width+1)/2 ≤ width+1 := Nat.div_le_self _ _
+  exact Nat.mul_le_mul_left _ half
+
+/-- The finite band stays empty from the sum of its column budgets. -/
+theorem finite_band_extinct_by_wedge (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (band : MovingBand width) (origin : Int) (height : Nat) (fits : band.InRows origin height)
-    (time : Nat) (after : (width+1)*((height+1)/2+width/2) ≤ time) :
+    (time : Nat) (after : wedgeBudget width height ≤ time) :
     ∀ y x, band.run rule time y x = false := by
-  let t := (width+1)*((height+1)/2+width/2)
+  let t := wedgeBudget width height
   have vanished : band.run rule t = zeroBand width :=
-    funext fun y => funext (finite_band_extinct rule supported band origin height fits y)
+    funext fun y => funext (finite_band_extinct_by_column rule supported band origin height fits y)
   rw [show time = t+(time-t) by dsimp [t]; omega,run_add,vanished,zero_run rule (quietOf rule supported)]
   exact fun _ _ => rfl
 
+theorem finite_band_extinct_from (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (band : MovingBand width) (origin : Int) (height : Nat) (fits : band.InRows origin height)
+    (time : Nat) (after : (width+1)*((height+1)/2+width/2) ≤ time) :
+    ∀ y x, band.run rule time y x = false :=
+  finite_band_extinct_by_wedge rule supported band origin height fits time
+    (Nat.le_trans (wedgeBudget_le_uniform width height) after)
+
+theorem finite_band_extinct (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (band : MovingBand width) (origin : Int) (height : Nat) (fits : band.InRows origin height) :
+    ∀ y x, band.run rule ((width+1)*((height+1)/2+width/2)) y x = false :=
+  finite_band_extinct_from rule supported band origin height fits _ (Nat.le_refl _)
+
 /-- The bound concerns the full plane to the east of the moving ray.
     The plane west of the initial cut can contain arbitrary cells. -/
+theorem physical_extinct_by_wedge {width : Nat} (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (grid : Config) (column origin : Int) (height : Nat)
+    (east : ∀ p, column+(width : Int) < p.1 → grid p = false)
+    (rows : (project (width := width) grid column).InRows origin height)
+    (time : Nat) (after : wedgeBudget width height ≤ time) (x : Nat) (y : Int) :
+    evolve rule time grid (column+(time : Int)+(x : Int),y) = false := by
+  rw [← run_project_exact rule (quietOf rule supported) grid column east time x y]
+  by_cases inside : x < width+1
+  · rw [read,dif_pos inside]
+    exact finite_band_extinct_by_wedge rule supported _ origin height rows time after y ⟨x,inside⟩
+  · rw [read,dif_neg inside]
+
 theorem physical_extinct_from {width : Nat} (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (grid : Config) (column origin : Int) (height : Nat)
     (east : ∀ p, column+(width : Int) < p.1 → grid p = false)
     (rows : (project (width := width) grid column).InRows origin height)
     (time : Nat) (after : (width+1)*((height+1)/2+width/2) ≤ time) (x : Nat) (y : Int) :
-    evolve rule time grid (column+(time : Int)+(x : Int),y) = false := by
-  rw [← run_project_exact rule (quietOf rule supported) grid column east time x y]
-  by_cases inside : x < width+1
-  · rw [read,dif_pos inside]
-    exact finite_band_extinct_from rule supported _ origin height rows time after y ⟨x,inside⟩
-  · rw [read,dif_neg inside]
+    evolve rule time grid (column+(time : Int)+(x : Int),y) = false :=
+  physical_extinct_by_wedge rule supported grid column origin height east rows time
+    (Nat.le_trans (wedgeBudget_le_uniform width height) after) x y
 
 /-- A full finite row reaches the top edge allowed by the wedge. -/
 def filledRow (width : Nat) : MovingBand width := fun y _ => y == 0

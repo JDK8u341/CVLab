@@ -2,6 +2,7 @@ import CVLab.ExteriorCutGrammar
 import CVLab.MovingExteriorBank
 import CVLab.AdaptiveBandHalo
 import CVLab.MovingBandExtinction
+import CVLab.ShiftedExteriorBand
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay
@@ -166,6 +167,8 @@ private def isolatedOuter : MovingBand.Raster 6 11 :=
   .ofFn fun y => .ofFn fun x => x.val == 0 || (x.val == 6 && y.val == 10)
 
 #guard MovingBand.traceUpdates 6 1 5 == 175
+#guard MovingBand.wedgeBudget 6 1 == 16
+#guard MovingBand.wedgeBudget 5 2 == 12
 #guard (MovingBand.adaptiveTrace life 1 5 isolatedOuter).updates == 79
 #guard (MovingBand.adaptiveTrace highLife 1 5 isolatedOuter).updates == 79
 #guard ((List.finRange 6).map fun t => ((MovingBand.adaptiveTrace life 1 5 isolatedOuter).layer t).width) ==
@@ -186,6 +189,22 @@ example : ((MovingBand.filledRow 8).run highLife 5).read 0 5 = false := by
   · rfl
   · have impossible := (MovingBand.filledRow_tip highLife (.inr rfl) 8 5 0).mp tip
     omega
+
+example : MovingBand.EastSufficient life 6 (-4) 2 :=
+  (MovingBand.rational_halo_iff life (.inl rfl) 0 1 3 2 4 (by decide)).mpr (by decide)
+
+example : ¬ MovingBand.EastSufficient highLife 6 (-3) 2 := by
+  intro keeps
+  have tooSmall := (MovingBand.rational_halo_iff highLife (.inr rfl) 0 1 3 2 3 (by decide)).mp keeps
+  omega
+
+private def sampleSlow (rule : Rule) (hole : Option Int) : Bool :=
+  (MovingBand.observeShifted rule 0 1 6 2 (MovingBand.edgeSeed (-4) 6 hole) 0 0).front 0
+
+#guard sampleSlow life none
+#guard sampleSlow highLife none
+#guard !(sampleSlow life (some 0))
+#guard !(sampleSlow highLife (some 6))
 
 example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysical high rows stage) :=
   (three_way_obstruction high).2.2.2
@@ -252,3 +271,10 @@ example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysi
 #print axioms MovingBand.InWedge.run
 #print axioms MovingBand.physical_extinct_from
 #print axioms MovingBand.filledRow_tip
+#print axioms MovingBand.wedgeBudget_formula
+#print axioms MovingBand.physical_extinct_by_wedge
+#print axioms MovingBand.edgeSeed_point_flip
+#print axioms MovingBand.edgeSeed_changes_one
+#print axioms MovingBand.eastSufficient_iff
+#print axioms MovingBand.observeShifted_exact
+#print axioms MovingBand.no_constant_west_halo

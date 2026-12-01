@@ -82,6 +82,7 @@ import CVLab.ExteriorCutGrammar
 import CVLab.MovingExteriorBank
 import CVLab.AdaptiveBandHalo
 import CVLab.MovingBandExtinction
+import CVLab.ShiftedExteriorBand
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay

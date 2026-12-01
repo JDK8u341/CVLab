@@ -320,7 +320,7 @@ def verify_wedge(rule: Rule) -> None:
         width = run % 7
         height = rng.randrange(9)
         origin = rng.randrange(-6, 7)
-        cutoff = (width + 1) * ((height + 1) // 2 + width // 2)
+        cutoff = (width + 1) * ((height + 1) // 2) + (width // 2) * ((width + 1) // 2)
         plane = {(x, origin + y) for x, y in product(range(width + 1), range(height)) if rng.randrange(2)}
         plane |= {(-rng.randrange(1, 6), origin + rng.randrange(-3, height + 4)) for _ in range(8)}
         for time in range(cutoff + 3):
@@ -330,6 +330,47 @@ def verify_wedge(rule: Rule) -> None:
             if time >= cutoff:
                 assert not band
             plane = step(plane, rule=rule)
+
+
+def verify_shifted_band(rule: Rule) -> None:
+    rng = Random(1841)
+    for trial in range(40):
+        width = trial % 6
+        time = trial % 11
+        shift = rng.randrange(time + 1)
+        height = rng.randrange(1, 7)
+        column = rng.randrange(-10, 11)
+        origin = rng.randrange(-10, 11)
+        left = column + shift - time
+        input_width = width + time - shift
+        plane = {(x, y) for x, y in product(range(left - 3, column + width + 1),
+                                            range(origin - time - 2, origin + height + time + 2))
+                 if rng.randrange(3) == 0}
+        y_values = range(origin - time, origin + height + time)
+        seam = [int((left, y) in plane) for y in y_values]
+        rows = tuple(sum(1 << (dx - 1) for dx in range(1, input_width + 1) if (left + dx, y) in plane)
+                     for y in y_values)
+        compact = moving_trace(rule, input_width, time, height, seam, rows, adaptive=True)[-1]
+        for _ in range(time):
+            plane = step(plane, rule=rule)
+        actual = {(x, y) for x, y in plane if x >= column + shift and origin <= y < origin + height}
+        expected = {(column + shift + x, origin + y) for y, row in enumerate(compact)
+                    for x, alive in enumerate(row) if alive}
+        assert actual == expected
+
+    for time in (0, 1, 2, 4, 6, 9):
+        world_shift = time // 3
+        left = world_shift - time
+        seam = {(left, y) for y in range(-time, time + 1)}
+        full = seam
+        for _ in range(time):
+            full = step(full, rule=rule)
+        assert (world_shift, 0) in full
+        for point in seam:
+            with_hole = seam - {point}
+            for _ in range(time):
+                with_hole = step(with_hole, rule=rule)
+            assert (world_shift, 0) not in with_hole
 
 
 def verify(rule: Rule) -> None:
@@ -431,9 +472,11 @@ def verify(rule: Rule) -> None:
     verify_band_cost(rule)
     verify_far_halo(rule)
     verify_wedge(rule)
+    verify_shifted_band(rule)
     print(f"{rule.__name__}: 64 moving windows, 80 packed and moving replays, 31 searches in five modes, "
           f"5440 pinned prefixes, crossing-probe separation through cut 24, 63 panel histories, "
-          f"{shared_histories} shared-seam histories, 7 halo witnesses, 49 wedge cases, "
+          f"{shared_histories} shared-seam histories, 7 halo witnesses, 49 wedge cases, 40 shifted windows, "
+          "50 single-cell west-edge witnesses, "
           "and 79 versus 175 local evaluations when the outer cells clear")
 
 
