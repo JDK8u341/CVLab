@@ -33,19 +33,19 @@ private theorem prepend_target (word : Window) : prepend (target word) (word.get
   revert word
   decide +kernel
 
-def maskStep (mask : Mask) (tag : Label) : Mask :=
-  let fits := fun word => mask.getLsbD (source word).val && (label word == tag)
+def maskStepBy (mask : Mask) (allowed : Window → Bool) : Mask :=
+  let fits := fun word => mask.getLsbD (source word).val && allowed word
   pack (fun dst => fits (prepend dst false) || fits (prepend dst true))
 
-theorem maskStep_exact (mask : Mask) (tag : Label) (dst : Tail) :
-    (maskStep mask tag).getLsbD dst.val = true ↔
-      ∃ word : Window, mask.getLsbD (source word).val = true ∧ label word = tag ∧ target word = dst := by
+theorem maskStepBy_exact (mask : Mask) (allowed : Window → Bool) (dst : Tail) :
+    (maskStepBy mask allowed).getLsbD dst.val = true ↔
+      ∃ word : Window, mask.getLsbD (source word).val = true ∧ allowed word = true ∧ target word = dst := by
   have unfolded := congrFun (bits_pack (fun j : Tail =>
-    (mask.getLsbD (source (prepend j false)).val && (label (prepend j false) == tag)) ||
-    (mask.getLsbD (source (prepend j true)).val && (label (prepend j true) == tag)))) dst
-  change (maskStep mask tag).getLsbD dst.val = _ at unfolded
+    (mask.getLsbD (source (prepend j false)).val && allowed (prepend j false)) ||
+    (mask.getLsbD (source (prepend j true)).val && allowed (prepend j true)))) dst
+  change (maskStepBy mask allowed).getLsbD dst.val = _ at unfolded
   rw [unfolded]
-  simp only [Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq]
+  simp only [Bool.or_eq_true,Bool.and_eq_true]
   constructor
   · rintro (⟨present,same⟩|⟨present,same⟩)
     · exact ⟨prepend dst false,present,same,target_prepend _ _⟩
@@ -57,6 +57,14 @@ theorem maskStep_exact (mask : Mask) (tag : Label) (dst : Tail) :
       exact Or.inl ⟨present,same⟩
     · rw [recovered]
       exact Or.inr ⟨present,same⟩
+
+def maskStep (mask : Mask) (tag : Label) : Mask :=
+  maskStepBy mask (fun word => label word == tag)
+
+theorem maskStep_exact (mask : Mask) (tag : Label) (dst : Tail) :
+    (maskStep mask tag).getLsbD dst.val = true ↔
+      ∃ word : Window, mask.getLsbD (source word).val = true ∧ label word = tag ∧ target word = dst := by
+  simpa only [maskStep,beq_iff_eq] using maskStepBy_exact mask (fun word => label word == tag) dst
 
 /-- Index 0 is rejection. Index 1 starts with all four-row suffixes. -/
 def stateMask (state : State) : Mask :=

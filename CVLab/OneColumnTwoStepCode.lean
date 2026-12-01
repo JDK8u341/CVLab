@@ -43,7 +43,7 @@ private theorem target_shift (word : Window) (i : Fin 4) :
   revert word i
   decide +kernel
 
-private theorem slice_head (tail : Tail) (fresh : Fin (height+1) → Bool) :
+theorem slice_head (tail : Tail) (fresh : Fin (height+1) → Bool) :
     slice (joinColumn tail fresh) 0 = extend tail (fresh 0) := by
   apply BitVec.eq_of_getLsbD_eq
   intro i inside
@@ -83,6 +83,18 @@ private theorem joinColumn_shift (tail : Tail) (fresh : Fin (height+1) → Bool)
     simp only [Fin.val_succ]
     omega
 
+theorem slice_succ (tail : Tail) (fresh : Fin (height+1) → Bool) (row : Fin height) :
+    slice (joinColumn tail fresh) row.succ =
+      slice (joinColumn (target (extend tail (fresh 0))) (fun j => fresh j.succ)) row := by
+  unfold slice
+  congr 1
+  funext j
+  rw [joinColumn_shift]
+  congr 1
+  apply Fin.ext
+  simp only [Fin.val_succ]
+  omega
+
 theorem profile_joinColumn (tail : Tail) (fresh : Fin height → Bool) :
     profile (joinColumn tail fresh) = trace height tail fresh := by
   induction height generalizing tail with
@@ -98,16 +110,7 @@ theorem profile_joinColumn (tail : Tail) (fresh : Fin height → Bool) :
       change label (slice (joinColumn tail fresh) i.succ) =
         trace height (target (extend tail (fresh 0))) shifted i
       rw [← prior (target (extend tail (fresh 0))) shifted]
-      change label (slice (joinColumn tail fresh) i.succ) = label (slice (joinColumn _ shifted) i)
-      congr 1
-      unfold slice
-      congr 1
-      funext j
-      rw [joinColumn_shift]
-      congr 1
-      apply Fin.ext
-      simp only [Fin.val_succ]
-      omega
+      exact congrArg label (slice_succ tail fresh i)
 
 theorem profile_image (tags : LocalDfaCode.Word 22 height) :
     (∃ port : Port height, profile port = tags) ↔ machine.accepts height start tags = true := by
@@ -159,6 +162,33 @@ theorem eastWitness_slice (row : Fin height) (word : Window) : eastSlice (eastWi
   rw [atRow]
   change (oneRow (bits word ⟨i,inside⟩)).val.testBit 0 = bits word ⟨i,inside⟩
   cases bits word ⟨i,inside⟩ <;> rfl
+
+def finiteEast (east : Port height) : Int → Row 1 :=
+  fun y => oneRow (ColumnProfile.stretch east (-2) y)
+
+theorem finiteEast_slice (east : Port height) (row : Fin height) :
+    eastSlice (finiteEast east) row = slice east row := by
+  unfold eastSlice slice
+  apply congrArg pack
+  funext j
+  let index : Fin (height+4) := ⟨row.val+j.val,by have := row.isLt; have := j.isLt; omega⟩
+  have address : (row.val : Int)-2+(j.val : Int) = -2+(index.val : Int) := by dsimp [index]; omega
+  change (oneRow (ColumnProfile.stretch east (-2) ((row.val : Int)-2+(j.val : Int)))).val.testBit 0 = east index
+  rw [address,ColumnProfile.stretch_at]
+  cases east index <;> decide
+
+def sampleEast (height : Nat) (east : Int → Row 1) : Port height :=
+  fun j => (east (-2+(j.val : Int))).val.testBit 0
+
+theorem sampleEast_slice (east : Int → Row 1) (row : Fin height) :
+    eastSlice east row = slice (sampleEast height east) row := by
+  unfold eastSlice slice
+  apply congrArg pack
+  funext j
+  have address : (row.val : Int)-2+(j.val : Int) = -2+((row.val+j.val : Nat) : Int) := by omega
+  change (east ((row.val : Int)-2+(j.val : Int))).val.testBit 0 =
+      (east (-2+((row.val+j.val : Nat) : Int))).val.testBit 0
+  rw [address]
 
 theorem profile_iff_observations (high : Bool) (a b : Port height) :
     profile a = profile b ↔ ∀ east row, measured high a east row = measured high b east row := by

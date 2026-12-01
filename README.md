@@ -178,6 +178,7 @@ python experiments/one_column_two_step.py
 lake env lean experiments/one_column_two_step.lean
 python experiments/one_column_two_step_rank.py | cmp - CVLab/Certificates/OneColumnTwoStepRankData.lean
 lake env lean experiments/one_column_two_step_rank.lean
+python experiments/shared_east_two_step.py
 python experiments/column_seam_probes.py --through 6 --samples 5000
 python experiments/column_seam_probes.py --three-step-data
 python experiments/column_seam_lean.py 4 life | cmp - CVLab/Certificates/ColumnSeam4Life.lean
