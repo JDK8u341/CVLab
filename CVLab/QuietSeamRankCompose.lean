@@ -175,6 +175,21 @@ theorem keys_compose (f g : RankFunction) (k : Nat) (mem : k ∈ keys (compose f
 theorem keys_compose_nodup (f g : RankFunction) : (keys (compose f g)).Nodup :=
   keys_normalize_nodup _
 
+theorem noUnit_compose (f g : RankFunction) (left : NoUnitFloor f) (right : NoUnitFloor g) :
+    NoUnitFloor (compose f g) := by
+  unfold compose
+  apply noUnit_normalize
+  intro c mem
+  rcases List.mem_append.mp mem with first | last
+  · cases cutoff : continuation f g with
+    | none => simp [restrict,cutoff] at first
+    | some cut =>
+      simp only [restrict,cutoff,Option.elim_some] at first
+      obtain ⟨prior,atSource,rfl⟩ := List.mem_map.mp first
+      exact left prior atSource
+  · obtain ⟨after,atSource,_,_,rfl⟩ := (mem_pull f g c).mp last
+    exact right after atSource
+
 private theorem min_shift (offset : Nat) (values : List Nat) :
     (values.map (shiftIndex offset)).min? = values.min?.map (shiftIndex offset) := by
   cases chosen : values.min? with

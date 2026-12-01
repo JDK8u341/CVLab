@@ -70,6 +70,10 @@ import CVLab.QuietSeamBuilder
 import CVLab.QuietSeamBankWitness
 import CVLab.QuietSeamBankObstruction
 import CVLab.QuietSeamBankPlacement
+import CVLab.QuietSeamRelocation
+import CVLab.QuietSeamSecondGrammar
+import CVLab.QuietSeamSecondWidth
+import CVLab.QuietSeamSecondObstruction
 import CVLab.FrontierControlObstruction
 import CVLab.BlankColumnFront
 import CVLab.ThreeStepLateColumnSeam

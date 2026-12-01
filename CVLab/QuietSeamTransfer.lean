@@ -289,6 +289,35 @@ theorem shift_zero_keys (offset : Nat) (matrix : RankTransfer) (zeroKeys : HasKe
   have zero : i = 0 := by simpa only [List.mem_singleton] using zeroKeys source target i inside
   simp [zero]
 
+def NoUnitFloor (matrix : RankTransfer) : Prop := ∀ a b, RankFunction.NoUnitFloor (entry matrix a b)
+
+theorem noUnit_identity : NoUnitFloor identity := by
+  intro a b
+  by_cases same : a = b <;> simp [identity,same,RankFunction.NoUnitFloor]
+
+private theorem noUnit_merge {A : Type} (choices : List A) (f : A → RankFunction)
+    (inside : ∀ a ∈ choices, RankFunction.NoUnitFloor (f a)) : RankFunction.NoUnitFloor (merge choices f) := by
+  apply RankFunction.noUnit_normalize
+  intro c mem
+  obtain ⟨a,listed,has⟩ := List.mem_flatMap.mp mem
+  exact inside a listed c has
+
+theorem noUnit_extend (matrix : RankTransfer) (check : MonitorRow) (valid : NoUnitFloor matrix) (stamp : check.stamp ≠ 1) :
+    NoUnitFloor (extend matrix check) := by
+  intro a b
+  rw [extend,entry_table]
+  apply noUnit_merge
+  intro row _
+  exact RankFunction.noUnit_compose _ _ (valid _ _) (RankFunction.noUnit_fromRow check _ _ _ stamp)
+
+theorem noUnit_multiply (left right : RankTransfer) (first : NoUnitFloor left) (last : NoUnitFloor right) :
+    NoUnitFloor (multiply left right) := by
+  intro a b
+  rw [multiply,entry_table]
+  apply noUnit_merge
+  intro middle _
+  exact RankFunction.noUnit_compose _ _ (first a middle) (last middle b)
+
 end RankTransfer
 
 end CVLab.CausalColumnSeam.QuietProbe

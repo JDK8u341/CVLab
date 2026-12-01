@@ -56,36 +56,48 @@ theorem BankForm.compile_substitute (form : BankForm Slot span)
   | both left right il ir => simp only [substitute,compile,il,ir]
   | place offset fits child ih => simp only [substitute,compile,ih]
 
-def BankForm.Holds (bindings : ∀ {n}, Slot n → List (Observation n))
-    (high : Bool) (line : Int → Bool) (rows : Int → Row) :
+def BankForm.HoldsWith (bindings : ∀ {n}, Slot n → List (Observation n))
+    (test : ∀ {n}, Observation n → Int → Prop) :
     {span : Nat} → BankForm Slot span → Int → Prop
   | _, .empty, _ => True
-  | _, .observe q, origin => q.physical high origin line rows
-  | _, .hole name, origin => ∀ q ∈ bindings name, q.physical high origin line rows
-  | _, .both left right, origin => left.Holds bindings high line rows origin ∧ right.Holds bindings high line rows origin
-  | _, .place offset _ child, origin => child.Holds bindings high line rows (origin+(offset : Int))
+  | _, .observe q, origin => test q origin
+  | _, .hole name, origin => ∀ q ∈ bindings name, test q origin
+  | _, .both left right, origin => left.HoldsWith bindings test origin ∧ right.HoldsWith bindings test origin
+  | _, .place offset _ child, origin => child.HoldsWith bindings test (origin+(offset : Int))
 
-theorem BankForm.compile_physical (form : BankForm Slot span) (bindings : ∀ {n}, Slot n → List (Observation n))
-    (high : Bool) (line : Int → Bool) (rows : Int → Row) (origin : Int) :
-    (∀ q ∈ form.compile bindings, q.physical high origin line rows) ↔ form.Holds bindings high line rows origin := by
+theorem BankForm.compile_with (form : BankForm Slot span) (bindings : ∀ {n}, Slot n → List (Observation n))
+    (test : ∀ {n}, Observation n → Int → Prop)
+    (coherent : ∀ {width span} (q : Observation width) (offset : Nat) (fits : offset+width ≤ span) (origin : Int),
+      test (q.place offset fits) origin ↔ test q (origin+(offset : Int))) (origin : Int) :
+    (∀ q ∈ form.compile bindings, test q origin) ↔ form.HoldsWith bindings test origin := by
   induction form generalizing origin with
-  | empty => simp [compile,Holds]
-  | observe q => simp [compile,Holds]
+  | empty => simp [compile,HoldsWith]
+  | observe q => simp [compile,HoldsWith]
   | hole name => rfl
   | both left right il ir =>
-    simp only [compile,Holds,List.mem_append]
+    simp only [compile,HoldsWith,List.mem_append]
     exact ⟨fun all => ⟨(il origin).mp (fun q mem => all q (.inl mem)),(ir origin).mp (fun q mem => all q (.inr mem))⟩,
       fun ⟨l,r⟩ q mem => mem.elim ((il origin).mpr l q) ((ir origin).mpr r q)⟩
   | place offset fits child ih =>
-    simp only [compile,Holds]
+    simp only [compile,HoldsWith]
     rw [← ih]
     constructor
     · intro all q member
-      exact (q.place_physical offset fits high origin line rows).mp (all _ (List.mem_map.mpr ⟨q,member,rfl⟩))
+      exact (coherent q offset fits origin).mp (all _ (List.mem_map.mpr ⟨q,member,rfl⟩))
     · intro all placed member
       obtain ⟨q,within,equal⟩ := List.mem_map.mp member
       rw [← equal]
-      exact (q.place_physical offset fits high origin line rows).mpr (all q within)
+      exact (coherent q offset fits origin).mpr (all q within)
+
+def BankForm.Holds (bindings : ∀ {n}, Slot n → List (Observation n)) (high : Bool) (line : Int → Bool) (rows : Int → Row)
+    (form : BankForm Slot span) (origin : Int) : Prop :=
+  form.HoldsWith bindings (fun q atY => q.physical high atY line rows) origin
+
+theorem BankForm.compile_physical (form : BankForm Slot span) (bindings : ∀ {n}, Slot n → List (Observation n))
+    (high : Bool) (line : Int → Bool) (rows : Int → Row) (origin : Int) :
+    (∀ q ∈ form.compile bindings, q.physical high origin line rows) ↔ form.Holds bindings high line rows origin :=
+  form.compile_with bindings (fun q atY => q.physical high atY line rows)
+    (fun q offset fits atY => q.place_physical offset fits high atY line rows) origin
 
 def BankForm.solves (form : BankForm Slot span) (bindings : ∀ {n}, Slot n → List (Observation n))
     (high : Bool) (origin : Int) (line : Int → Bool) : Bool :=

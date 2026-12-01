@@ -46,7 +46,7 @@ def Observation.physical (q : Observation span) (high : Bool) (origin : Int)
   (∀ y, q.inCone origin y → clearAt high rows y = true) ∧
   readout (probeRule high) q.delay line (exterior rows) (origin+(q.center : Int)) = q.live
 
-private theorem false_in_interval (q : Observation span) (front : Nat → Bool) :
+theorem false_in_interval (q : Observation span) (front : Nat → Bool) :
     (¬ ∀ i, q.lo ≤ i → i ≤ q.hi → front i = true) ↔
       ∃ i, q.lo ≤ i ∧ i ≤ q.hi ∧ front i = false := by
   constructor

@@ -195,6 +195,40 @@ theorem keys_fromRow (check : MonitorRow) (a b c : Row) (k : Nat) (mem : k ∈ k
     · by_cases stamp : check.deadline ≤ check.stamp <;> simp [fromRow,seen,keys,stamp] at mem <;> simp [mem]
     · exact .inr (by simpa [fromRow,seen,keys] using mem)
 
+def NoUnitFloor (f : RankFunction) : Prop := ∀ c ∈ f, c.floor ≠ 1
+
+private theorem noUnit_insert (f : RankFunction) (c : RankClause) (rest : NoUnitFloor f) (head : c.floor ≠ 1) :
+    NoUnitFloor (insert c f) := by
+  induction f with
+  | nil => simpa [insert,NoUnitFloor]
+  | cons old tail ih =>
+    have bottom := rest old List.mem_cons_self
+    have next : NoUnitFloor tail := fun d h => rest d (List.mem_cons_of_mem _ h)
+    by_cases same : old.key = c.key
+    · rw [insert,if_pos same]
+      intro d mem
+      rcases List.mem_cons.mp mem with rfl | mem
+      · change max old.floor c.floor ≠ 1
+        omega
+      · exact next d mem
+    · rw [insert,if_neg same]
+      intro d mem
+      rcases List.mem_cons.mp mem with rfl | mem
+      · exact bottom
+      · exact ih next d mem
+
+theorem noUnit_normalize (f : RankFunction) (valid : NoUnitFloor f) : NoUnitFloor (normalize f) := by
+  induction f with
+  | nil => exact valid
+  | cons c rest ih =>
+    exact noUnit_insert (normalize rest) c (ih (fun d h => valid d (List.mem_cons_of_mem _ h))) (valid c List.mem_cons_self)
+
+theorem noUnit_fromRow (check : MonitorRow) (a b c : Row) (stamp : check.stamp ≠ 1) :
+    NoUnitFloor (fromRow check a b c) := by
+  cases seen : check.test a b c with
+  | none => simp [fromRow,seen,NoUnitFloor]
+  | some live => cases live <;> simp [fromRow,seen,NoUnitFloor,stamp]
+
 end RankFunction
 
 end CVLab.CausalColumnSeam.QuietProbe

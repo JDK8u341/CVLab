@@ -72,6 +72,15 @@ theorem compile_entry_length_rows (rows : List MonitorRow) (source target : Seam
     List.mem_cons_self (fun check has => List.mem_cons_of_mem _ (List.mem_map.mpr ⟨check,has,rfl⟩))
   simpa only [List.length_cons,List.length_map] using bound
 
+theorem noUnit_compile (rows : List MonitorRow) (stamps : ∀ row ∈ rows, row.stamp ≠ 1) : NoUnitFloor (compile rows) := by
+  have build (start : RankTransfer) (valid : NoUnitFloor start) : NoUnitFloor (rows.foldl extend start) := by
+    induction rows generalizing start with
+    | nil => exact valid
+    | cons c rest ih =>
+      exact ih (fun row has => stamps row (List.mem_cons_of_mem _ has)) (extend start c)
+        (noUnit_extend start c valid (stamps c List.mem_cons_self))
+  exact build identity noUnit_identity
+
 /-- Point queries on one entrance state recover individual matrix entries. -/
 def singleRank (source : SeamPair) (rank : Nat) : RankMessage :=
   rankTable fun a b => if (a,b) = source then rank else 0
