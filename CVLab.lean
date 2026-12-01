@@ -260,6 +260,10 @@ import CVLab.DelayedBlockDensePairs
 import CVLab.DelayedBlockDenseFootprint
 import CVLab.DelayedBlockDenseGrid
 import CVLab.DelayedBlockDensePrograms
+import CVLab.FiniteBlocking
+import CVLab.DelayedBlockNamedGraph
+import CVLab.DelayedBlockNamedPrograms
+import CVLab.DelayedBlockNamedObservations
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

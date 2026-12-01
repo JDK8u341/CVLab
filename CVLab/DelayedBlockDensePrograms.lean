@@ -11,7 +11,7 @@ structure Matrix (α : Type) where
   cols : Nat
   entries : Vector α (rows*cols)
 
-private def Matrix.Inside (matrix : Matrix α) (b : Block) : Prop :=
+def Matrix.Inside (matrix : Matrix α) (b : Block) : Prop :=
   0 ≤ b.1 ∧ b.1 < (matrix.rows : Int) ∧ 0 ≤ b.2 ∧ b.2 < (matrix.cols : Int)
 
 private instance (matrix : Matrix α) (b : Block) : Decidable (matrix.Inside b) := by
@@ -30,6 +30,9 @@ private theorem Matrix.index_lt (matrix : Matrix α) (b : Block) (inside : matri
 def Matrix.get (matrix : Matrix α) (blank : α) (b : Block) : α :=
   if h : matrix.Inside b then matrix.entries.get ⟨b.1.toNat*matrix.cols+b.2.toNat,matrix.index_lt b h⟩
   else blank
+
+theorem Matrix.get_outside (matrix : Matrix α) (blank : α) (b : Block) (outside : ¬ matrix.Inside b) :
+    matrix.get blank b = blank := by simp only [Matrix.get,dif_neg outside]
 
 def Matrix.map (f : α → β) (matrix : Matrix α) : Matrix β :=
   ⟨matrix.rows,matrix.cols,matrix.entries.map f⟩
