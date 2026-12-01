@@ -150,8 +150,10 @@ python experiments/stencil_recontact.py --minimize
 lake env lean experiments/causal_separator_width.lean
 lake env lean experiments/causal_strip.lean
 python experiments/causal_strip_frontier.py
+python experiments/causal_tree_width.py
 lake env lean experiments/rectangular_sweep_width.lean
 python experiments/uniform_rows.py
+lake env lean experiments/highlife_verified_coefficients.lean
 g++ -O3 -std=c++20 -fopenmp experiments/highlife_row_coefficients.cpp -o /tmp/cvlab-highlife-row-coefficients
 OMP_NUM_THREADS=3 /tmp/cvlab-highlife-row-coefficients 23
 python experiments/periodic_columns.py

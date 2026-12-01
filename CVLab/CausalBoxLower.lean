@@ -57,7 +57,7 @@ private theorem first_full {ι α : Type} [DecidableEq α] {n : Nat}
   obtain ⟨b,atB⟩ := adds y finished
   exact notX (separate (atB.trans atA.symm))
 
-private theorem fin_line_change {n : Nat} (color : Fin n → Bool) (a b : Fin n)
+theorem fin_line_change {n : Nat} (color : Fin n → Bool) (a b : Fin n)
     (different : color a ≠ color b) :
     ∃ k : Nat, ∃ after : k+1 < n,
       color ⟨k,by omega⟩ ≠ color ⟨k+1,after⟩ := by

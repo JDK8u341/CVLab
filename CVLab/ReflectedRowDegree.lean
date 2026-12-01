@@ -212,7 +212,7 @@ theorem replay_local (high : Bool) (time : Nat) (a b : Signal) (y : Int)
 def windowReadout (high : Bool) (time : Nat) (input : Fin (2*time+1) → Bool) : Bool :=
   replay high time (fromWindow time input) 0
 
-private theorem fromWindow_reflect (time : Nat) (input : Fin (2*time+1) → Bool) :
+theorem fromWindow_reflect (time : Nat) (input : Fin (2*time+1) → Bool) :
     fromWindow time (fun i => input i.rev) = reflect (fromWindow time input) := by
   funext y
   have both : (0 ≤ y+(time : Int) ∧ y+(time : Int) < ((2*time+1 : Nat) : Int)) ↔
