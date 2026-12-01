@@ -134,7 +134,7 @@ theorem compile_seed (origin : Int) (word : List Bool) :
     listSeed (compile origin word).pieces = tape origin word :=
   parse_seed origin word
 
-private theorem tape_window (east : Line) (origin : Int) (height : Nat) (y : Int) :
+theorem tape_window (east : Line) (origin : Int) (height : Nat) (y : Int) :
     tape origin (List.ofFn fun i : Fin height => east (origin+(i.val : Int))) y =
       if origin ≤ y ∧ y < origin+(height : Int) then east y else false := by
   induction height generalizing origin with

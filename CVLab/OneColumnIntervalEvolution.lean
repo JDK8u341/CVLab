@@ -141,7 +141,7 @@ private theorem run_reflect (west east : Line) (time : Nat) :
   | zero => rfl
   | succ time prior => simp only [run,prior,inner_reflect,outer_reflect]
 
-private theorem run_local (west east otherWest otherEast : Line) (time : Nat) (y : Int)
+theorem run_local (west east otherWest otherEast : Line) (time : Nat) (y : Int)
     (same : ∀ j, y-(time : Int) ≤ j → j ≤ y+(time : Int) → west j = otherWest j ∧ east j = otherEast j) :
     (run time west east).1 y = (run time otherWest otherEast).1 y ∧
       (run time west east).2 y = (run time otherWest otherEast).2 y := by
@@ -299,9 +299,9 @@ theorem physical_predict (high : Bool) (grid : Config) (column lo hi : Int)
   exact physical_isolateRun high grid column lo hi blankRight blankWest live darkLow darkHigh time y whereLow whereHigh offset
 
 
-private def translate (delta : Int) (line : Line) : Line := fun y => line (y-delta)
+def translate (delta : Int) (line : Line) : Line := fun y => line (y-delta)
 
-private theorem run_translate (delta : Int) (west east : Line) (time : Nat) :
+theorem run_translate (delta : Int) (west east : Line) (time : Nat) :
     run time (translate delta west) (translate delta east) =
       (translate delta (run time west east).1,translate delta (run time west east).2) := by
   have inner_moves (a b : Line) : inner (translate delta a) (translate delta b) = translate delta (inner a b) := by
@@ -398,5 +398,158 @@ theorem contact_after_blocks (copies : Nat) (lo : Int) :
   · have emptyReflected : empty = reflect empty := rfl
     rw [upperHalfLine,emptyReflected,run_reflect,show 4*copies+5 = 4*(copies+1)+1 by omega,halfLine_phaseZero]
     exact decide_eq_false (by omega)
+
+def phaseMargin (phase : Fin 4) : Int := (phase.val / 2 : Nat)
+
+def phaseFront (phase : Fin 4) (lo : Int) : Line :=
+  if phase.val % 2 = 0 then halfLine (lo+phaseMargin phase) else pulse (lo+phaseMargin phase)
+
+private theorem half_phase (phase : Fin 4) (lo : Int) :
+    (run phase.val (halfLine lo) (halfLine lo)).1 = phaseFront phase lo := by
+  have which : phase = 0 ∨ phase = 1 ∨ phase = 2 ∨ phase = 3 := by
+    have fits := phase.isLt
+    have numbers : phase.val = 0 ∨ phase.val = 1 ∨ phase.val = 2 ∨ phase.val = 3 := by omega
+    rcases numbers with a|b|c|d
+    · exact Or.inl (Fin.ext a)
+    · exact Or.inr (Or.inl (Fin.ext b))
+    · exact Or.inr (Or.inr (Or.inl (Fin.ext c)))
+    · exact Or.inr (Or.inr (Or.inr (Fin.ext d)))
+  rcases which with rfl|rfl|rfl|rfl
+  · change halfLine lo = halfLine (lo+0)
+    rw [Int.add_zero]
+  · change inner (halfLine lo) (halfLine lo) = pulse (lo+0)
+    rw [Int.add_zero,equal_edge]
+  · change inner (inner (halfLine lo) (halfLine lo)) (outer (halfLine lo)) = halfLine (lo+1)
+    rw [equal_edge,outer_halfLine,near_edge]
+  · change inner (inner (inner (halfLine lo) (halfLine lo)) (outer (halfLine lo)))
+      (outer (outer (halfLine lo))) = pulse (lo+1)
+    rw [equal_edge,outer_halfLine,outer_halfLine,near_edge,lag_edge]
+
+def intervalPhase (phase : Fin 4) (lo hi : Int) : Line :=
+  let margin := phaseMargin phase
+  if phase.val % 2 = 0 then interval (lo+margin) (hi-margin)
+  else fun y => pulse (lo+margin) y || pulse (hi-margin) y
+
+private theorem margin_le_phase (phase : Fin 4) : phaseMargin phase ≤ (phase.val : Int) := by
+  unfold phaseMargin
+  omega
+
+private theorem margin_lt_odd_phase (phase : Fin 4) (odd : ¬ phase.val % 2 = 0) :
+    phaseMargin phase < (phase.val : Int) := by
+  unfold phaseMargin
+  omega
+
+theorem interval_phase (phase : Fin 4) (lo hi : Int) (room : lo+7 ≤ hi) :
+    (run phase.val (interval lo hi) (interval lo hi)).1 = intervalPhase phase lo hi := by
+  funext y
+  have fits : (phase.val : Int) ≤ 3 := by have := phase.isLt; omega
+  have margin := margin_le_phase phase
+  by_cases left : y+(phase.val : Int) ≤ hi
+  · have same := (run_local (interval lo hi) (interval lo hi) (halfLine lo) (halfLine lo) phase.val y (by
+      intro j _ far
+      have upper : j ≤ hi := by omega
+      simp only [interval,halfLine,upper,and_true,and_self])).1
+    rw [same,half_phase]
+    unfold phaseFront intervalPhase
+    by_cases even : phase.val % 2 = 0
+    · simp only [if_pos even,halfLine,interval,show y ≤ hi-phaseMargin phase by omega,and_true]
+    · have margin' := margin_lt_odd_phase phase even
+      simp only [if_neg even,pulse,decide_eq_false (show y ≠ hi-phaseMargin phase by omega),Bool.or_false]
+  · have right : lo ≤ y-(phase.val : Int) := by omega
+    have same := (run_local (interval lo hi) (interval lo hi) (reflect (halfLine (-hi)))
+      (reflect (halfLine (-hi))) phase.val y (by
+        intro j loBound _
+        have lower : lo ≤ j := by omega
+        have reflects : j ≤ hi ↔ -hi ≤ -j := by omega
+        simp only [interval,reflect,halfLine,lower,true_and,reflects,and_self])).1
+    rw [same,run_reflect]
+    change (run phase.val (halfLine (-hi)) (halfLine (-hi))).1 (-y) = _
+    rw [half_phase]
+    unfold phaseFront intervalPhase
+    by_cases even : phase.val % 2 = 0
+    · have agrees : -hi+phaseMargin phase ≤ -y ↔ lo+phaseMargin phase ≤ y ∧ y ≤ hi-phaseMargin phase := by omega
+      simp only [if_pos even,halfLine,interval,agrees]
+    · have margin' := margin_lt_odd_phase phase even
+      have agrees : -y = -hi+phaseMargin phase ↔ y = hi-phaseMargin phase := by omega
+      simp only [if_neg even,pulse,agrees,decide_eq_false (show y ≠ lo+phaseMargin phase by omega),Bool.false_or]
+
+
+private theorem run_outer_interval (time : Nat) (west : Line) (lo hi : Int) :
+    (run time west (interval lo hi)).2 = interval (lo+(time : Int)) (hi-(time : Int)) := by
+  induction time with
+  | zero => simp [run]
+  | succ time prior =>
+    simp only [run,prior,outer_interval]
+    rw [show lo+(time : Int)+1 = lo+((time+1 : Nat) : Int) by omega,
+      show hi-(time : Int)-1 = hi-((time+1 : Nat) : Int) by omega]
+
+def phasePair (phase : Fin 4) (lo hi : Int) : Line × Line :=
+  (intervalPhase phase lo hi,interval (lo+(phase.val : Int)) (hi-(phase.val : Int)))
+
+theorem phasePair_exact (phase : Fin 4) (lo hi : Int) (room : lo+7 ≤ hi) :
+    phasePair phase lo hi = run phase.val (interval lo hi) (interval lo hi) :=
+  Prod.ext (interval_phase phase lo hi room).symm (run_outer_interval _ _ _ _).symm
+
+private theorem blocks_too_short (blocks : Nat) (phase : Fin 4) (lo hi : Int)
+    (tooShort : hi < lo+8*((blocks-1 : Nat) : Int)-1) :
+    run (4*blocks+phase.val) (interval lo hi) (interval lo hi) = (empty,empty) := by
+  by_cases valid : lo ≤ hi
+  · let copies := (hi-lo+1).toNat/8
+    have room : lo+8*(copies : Int)-1 ≤ hi := by dsimp [copies]; omega
+    have earlier : copies+2 ≤ blocks := by dsimp [copies]; omega
+    have remaining : hi-4*(copies : Int) < lo+4*(copies : Int)+7 := by dsimp [copies]; omega
+    have timeSplit : 4*blocks+phase.val = 4*copies+(4*blocks+phase.val-4*copies) := by omega
+    rw [timeSplit,run_add,interval_blocks copies lo hi room]
+    exact interval_dead _ _ 7 _ remaining (by omega)
+  · rw [interval_empty lo hi (by omega),empty_fixed]
+
+/-- The arbitrary-time observation has one unbounded family of terminal
+    lengths and two ranges of eight residual lengths each. All smaller
+    terminals are already dark. -/
+def alignedPhase (blocks : Nat) (phase : Fin 4) (lo hi : Int) : Line × Line :=
+  let inward : Int := 4*(blocks : Int)
+  if lo+2*inward+7 ≤ hi then
+    phasePair phase (lo+inward) (hi-inward)
+  else if lo+2*inward-1 ≤ hi then
+    run phase.val (interval (lo+inward) (hi-inward)) (interval (lo+inward) (hi-inward))
+  else
+    let earlier : Int := 4*((blocks-1 : Nat) : Int)
+    if 0 < blocks ∧ lo+2*earlier-1 ≤ hi then
+      run (4+phase.val) (interval (lo+earlier) (hi-earlier)) (interval (lo+earlier) (hi-earlier))
+    else (empty,empty)
+
+theorem alignedPhase_exact (blocks : Nat) (phase : Fin 4) (lo hi : Int) :
+    alignedPhase blocks phase lo hi = run (4*blocks+phase.val) (interval lo hi) (interval lo hi) := by
+  unfold alignedPhase
+  dsimp only
+  split
+  · rename_i long
+    rw [run_add,interval_blocks blocks lo hi (by omega)]
+    exact phasePair_exact _ _ _ (by omega)
+  · split
+    · rename_i room
+      rw [run_add,interval_blocks blocks lo hi (by omega)]
+    · rename_i recent
+      split
+      · rename_i earlier
+        rw [show 4*blocks+phase.val = 4*(blocks-1)+(4+phase.val) by have := earlier.1; omega,
+          run_add (4*(blocks-1)) (4+phase.val),interval_blocks (blocks-1) lo hi (by have := earlier.2; omega)]
+      · rename_i past
+        exact (blocks_too_short blocks phase lo hi (by omega)).symm
+
+/-- An exact predictor using arithmetic on the long family and one fixed
+    residual computation on the sixteen exceptional length classes. -/
+def phasePredict : Nat → Int → Int → Line × Line
+  | 0, lo, hi => (empty,interval lo hi)
+  | time+1, lo, hi => alignedPhase (time/4) ⟨time%4,Nat.mod_lt _ (by decide)⟩ (lo+1) (hi-1)
+
+theorem phasePredict_exact (time : Nat) (lo hi : Int) :
+    phasePredict time lo hi = run time empty (interval lo hi) := by
+  cases time with
+  | zero => rfl
+  | succ time =>
+    simp only [phasePredict,alignedPhase_exact,Fin.val_mk]
+    rw [show 4*(time/4)+time%4 = time by omega,
+      show time+1 = 1+time by omega,run_add 1 time,first_interval]
 
 end CVLab.CausalColumnSeam.ExteriorCut.BlankWestRuns
