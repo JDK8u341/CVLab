@@ -65,12 +65,13 @@ def update(center: int, neighbors: tuple[int, ...], high: bool) -> int:
 NEIGHBORS = tuple((x, y) for x, y in product(range(3), repeat=2) if (x, y) != (1, 1))
 
 
-def sample_output(time: int, high: bool, lanes: tuple[int, ...], exterior: int) -> int:
+def sample_output(time: int, high: bool, lanes: tuple[int, ...], exterior: int, column: int = 0) -> int:
     side = 2 * time + 1
     full = (1 << (1 << side)) - 1
-    grid = [list(lanes)] + [
-        [full if exterior >> (x * side + y) & 1 else 0 for y in range(side)]
-        for x in range(side - 1)
+    grid = [
+        list(lanes) if x == column else
+        [full if exterior >> ((x - (x > column)) * side + y) & 1 else 0 for y in range(side)]
+        for x in range(side)
     ]
     for width in range(side - 2, 0, -2):
         grid = [

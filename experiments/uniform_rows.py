@@ -74,16 +74,25 @@ def verify_highlife_front() -> None:
         edited = {y for y in base if y < edge} | {
             y for y in range(edge, 49) if rng.getrandbits(1)
         }
-        leading = (edge in base) ^ (edge in edited)
-        trailing = (edge + 1 in base) ^ (edge + 1 in edited)
+        width = 2 + (edge + 8) % 11
+        band = [((edge + i) in base) ^ ((edge + i) in edited) for i in range(width)]
+        leading, trailing = band[:2]
         for age in range(25):
             position = edge - age
+            observed = [((position + i) in base) ^ ((position + i) in edited) for i in range(width)]
+            assert band == observed
             assert leading == ((position in base) ^ (position in edited))
             assert trailing == ((position + 1 in base) ^ (position + 1 in edited))
             leading, trailing = (
                 leading and position - 2 not in base,
                 leading ^ (trailing and position - 1 not in base),
             )
+            padded = [False, False] + band
+            band = [
+                y ^ (x and (position + i not in base))
+                ^ (z and (position + i - 2 not in base)) ^ (x and z)
+                for i, (x, y, z) in enumerate(zip(padded, padded[1:], padded[2:]))
+            ]
             base = next_rows(base, 54)
             edited = next_rows(edited, 54)
 
@@ -130,6 +139,6 @@ if __name__ == "__main__":
     assert all(count % 2 == 0 for count in counts)
     print(f"rule 54 symmetric preimage counts: {counts}")
     verify_highlife_front()
-    print("rule 54 leading and trailing differences agree with 64 direct replays through generation 24")
+    print("rule 54 front bands of widths 2–12 agree with 64 direct replays through generation 24")
     verify_cross_scan()
     print("rule 54 combined scan agrees with direct differences on all cores through radius 5")

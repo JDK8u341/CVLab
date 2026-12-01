@@ -152,8 +152,13 @@ lake env lean experiments/causal_strip.lean
 python experiments/causal_strip_frontier.py
 python experiments/causal_tree_width.py
 python experiments/contiguous_seam_codes.py
+python experiments/column_seam_late.py --through 6
+python experiments/column_seam_late.py --three-step-data
+python experiments/seam_count_transfer.py
 python experiments/column_seam_probes.py --through 6 --samples 5000
 python experiments/column_seam_probes.py --three-step-data
+python experiments/column_seam_lean.py 4 life | cmp - CVLab/Certificates/ColumnSeam4Life.lean
+python experiments/column_seam_lean.py 4 highlife | cmp - CVLab/Certificates/ColumnSeam4HighLife.lean
 python experiments/column_seam_probes.py --isolated-counts --through 5 --samples 5000
 lake env lean experiments/rectangular_sweep_width.lean
 python experiments/uniform_rows.py
@@ -178,4 +183,21 @@ HighLife 第 18 代精确次数的独立 Lean 重放首次约需 15 分钟。默
 
 ```sh
 python experiments/highlife18_kernel.py --directory /tmp/cvlab-highlife18
+```
+
+最早到达接缝的五步锐界可以分别重放。每条规则首次约需 4 分钟。外侧试验和响应由 Python 生成，Lean 内核逐批检查局部回放、响应分区和锐界，并报告最终定理的公理依赖。
+
+```sh
+python experiments/column_seam_lean.py 5 life --split 8 --audit > /tmp/ColumnSeam5Life.lean
+lake env lean /tmp/ColumnSeam5Life.lean
+python experiments/column_seam_lean.py 5 highlife --split 8 --audit > /tmp/ColumnSeam5HighLife.lean
+lake env lean /tmp/ColumnSeam5HighLife.lean
+```
+
+六步证书可用 `--minimize` 去掉冗余试验。分模块重放会在指定目录保留生成的源码和验证结果，默认每次核验一个模块。
+
+```sh
+python experiments/column_seam_lean.py 6 life --minimize --split 8 --audit > /tmp/ColumnSeam6Life.lean
+lake env lean /tmp/ColumnSeam6Life.lean
+python experiments/column_seam_lean.py 6 highlife --minimize --split 8 --audit --directory /tmp/cvlab-seam6-highlife
 ```

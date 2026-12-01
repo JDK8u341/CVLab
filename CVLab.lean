@@ -65,6 +65,9 @@ import CVLab.CausalTreeBox
 import CVLab.ContiguousSeamCode
 import CVLab.TwoStepColumnSeam
 import CVLab.ThreeStepColumnSeam
+import CVLab.FourStepColumnSeam
+import CVLab.ThreeStepLateColumnSeam
+import CVLab.SeamParityObstruction
 import CVLab.UniformRows
 import CVLab.ReflectedRowDegree
 import CVLab.HighLifeRowDegree
@@ -73,6 +76,7 @@ import CVLab.HighLifeCrossCoefficient
 import CVLab.HighLifeEdgeDegree
 import CVLab.HighLife18Bridge
 import CVLab.HighLifeFrontDerivative
+import CVLab.HighLifeFrontBand
 import CVLab.PeriodicColumnDegree
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence

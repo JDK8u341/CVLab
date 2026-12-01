@@ -255,7 +255,7 @@ theorem readout_shift (rule : Rule) (delay : Nat) (line : Int → Bool) (inside 
 def rowPort {height : Nat} (delay : Nat) (port : Port height delay) (row : Fin height) : Port 1 delay :=
   port.extractLsb' row.val (1+2*delay+2)
 
-private theorem rowPort_reads {height : Nat} (delay : Nat) (port : Port height delay) (row : Fin height)
+theorem rowPort_reads {height : Nat} (delay : Nat) (port : Port height delay) (row : Fin height)
     (y : Int) (lo : -((delay+1 : Nat) : Int) ≤ y) (hi : y ≤ ((delay+1 : Nat) : Int)) :
     signal (height := height) (delay := delay) port (y+(row.val : Int)) =
       signal (height := 1) (delay := delay) (rowPort delay port row) y := by
