@@ -1,4 +1,4 @@
-import CVLab.MovingExteriorBand
+import CVLab.AdaptiveExteriorBand
 import CVLab.SlidingRankScan
 
 namespace CVLab.CausalColumnSeam.ExteriorCut
@@ -171,21 +171,55 @@ private theorem shared_values (phase peak : Fin (depth+1)) (fits : phase.val ≤
   rfl
 
 private def buildGate (queries : List (QuietProbe.Observation span)) (i : Nat)
-    (checks : Vector Bool (width+1)) : ConditionalRanks.Gate :=
-  let alive := checks.get 0
-  ⟨if bankGuard queries (cleared checks) alive i then some alive else none,deadDeadline queries i⟩
+    (checks : Bool × Bool) : ConditionalRanks.Gate :=
+  ⟨if bankGuard queries checks.1 checks.2 i then some checks.2 else none,deadDeadline queries i⟩
 
-def Bank.script (bank : Bank depth tracked span) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
-    ConditionalRanks.Script (2^width) (2*depth) tracked :=
+private abbrev WindowReader (width : Nat) :=
+  (depth : Nat) → (Fin (1+2*depth) → Bool) → (Fin (1+2*depth) → Row width) →
+    Fin (depth+1) → Bool × Bool
+
+private def adaptiveRead (high : Bool) : WindowReader width := fun depth seam rows =>
+  let history := MovingBand.adaptiveWindow (probeRule high) depth seam rows
+  fun phase =>
+    let cell := history.layer phase
+    (cell.isClear 0,cell.front 0)
+
+private def fixedRead (high : Bool) : WindowReader width := fun depth seam rows =>
+  let history := MovingBand.windowTrace (probeRule high) depth seam rows
+  fun phase =>
+    let cell := (MovingBand.layer history phase).get 0
+    (cleared cell,cell.get 0)
+
+private theorem adaptiveRead_eq (high : Bool) : adaptiveRead (width := width) high = fixedRead high := by
+  funext depth seam rows phase
+  simp only [adaptiveRead,fixedRead,MovingBand.CompactRaster.clear_expand,MovingBand.CompactRaster.front_expand,
+    MovingBand.adaptiveWindow_exact _ (quietRule high)]
+  rfl
+
+private def Bank.scriptFrom (bank : Bank depth tracked span) (origin : Int) (line : Int → Bool)
+    (evaluate : WindowReader width) : ConditionalRanks.Script (2^width) (2*depth) tracked :=
   let peak := bank.maxPhase
   fun i target tag =>
     let frame := ConditionalRanks.frame target tag
-    let trace := MovingBand.windowTrace (probeRule high) peak.val
-      (window peak.val line (origin+(i : Int))) (crop peak frame)
+    let reads := evaluate peak.val (window peak.val line (origin+(i : Int))) (crop peak frame)
     let check := fun stage =>
       let phase : Fin (peak.val+1) := ⟨(bank.time stage).val,by have := bank.time_le_maxPhase stage; omega⟩
-      buildGate (bank.requests stage) i ((MovingBand.layer trace phase).get 0)
+      buildGate (bank.requests stage) i (reads phase)
     (fun j => check j.castSucc,check (Fin.last tracked))
+
+def Bank.script (bank : Bank depth tracked span) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
+    ConditionalRanks.Script (2^width) (2*depth) tracked :=
+  bank.scriptFrom origin line (adaptiveRead high)
+
+/-- The fixed trace also serves small concrete certificates evaluated by
+    kernel reduction, for which shape changes add conversion work. -/
+def Bank.scriptFixed (bank : Bank depth tracked span) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
+    ConditionalRanks.Script (2^width) (2*depth) tracked :=
+  bank.scriptFrom origin line (fixedRead high)
+
+theorem Bank.script_eq_fixed (bank : Bank depth tracked span) (high : Bool) (origin : Int) (line : Int → Bool)
+    (width : Nat) : bank.script high origin line width = bank.scriptFixed high origin line width := by
+  simp only [script,scriptFixed,adaptiveRead_eq]
 
 def sampled (depth : Nat) (origin : Int) (rows : Int → Row width) (i : Nat) : Row width := rows (origin-(depth : Int)+(i : Int))
 
@@ -212,11 +246,14 @@ theorem rankAt_step (bank : Bank depth tracked span) (high : Bool) (origin : Int
     (rows : Nat → Row width) (stage : Fin (tracked+1)) (n : Nat) :
     rankAt (ConditionalRanks.run (bank.script high origin line width) rows (n+1)) stage =
       (buildGate (bank.requests stage) n
-        (values (bank.time stage) high origin line n (ConditionalRanks.boundary rows (2*depth+1) n))).advance n
+        (let cell := values (bank.time stage) high origin line n (ConditionalRanks.boundary rows (2*depth+1) n)
+         (cleared cell,cell.get 0))).advance n
         (rankAt (ConditionalRanks.run (bank.script high origin line width) rows n) stage) := by
+  rw [bank.script_eq_fixed]
   cases stage using Fin.lastCases <;>
-    simp only [ConditionalRanks.run,rankAt_last,rankAt_castSucc,
-      ConditionalRanks.streamGate,Bank.script,ConditionalRanks.frame_reads,shared_values _ _ (bank.time_le_maxPhase _)]
+    simp only [ConditionalRanks.run,rankAt_last,rankAt_castSucc,ConditionalRanks.streamGate,
+      Bank.scriptFixed,Bank.scriptFrom,fixedRead,ConditionalRanks.frame_reads,
+      shared_values _ _ (bank.time_le_maxPhase _)]
 
 /-- Before a cut's shorter window has passed the start of the stored
     boundary, that cut's entire rank is determined by the boundary. -/

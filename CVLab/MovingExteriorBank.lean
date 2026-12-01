@@ -10,12 +10,13 @@ def Bank.verifyBand (bank : Bank depth tracked span) (high : Bool) (origin : Int
     (rows : Int → Row width) : Bool :=
   let halo := bank.maxPhase.val
   let initial := MovingBand.sample (MovingBand.initial line rows) (span+2*halo) (origin-(halo : Int))
-  let trace := MovingBand.trace (probeRule high) span halo initial
+  let trace := MovingBand.adaptiveTrace (probeRule high) span halo initial
   (List.finRange (tracked+1)).all fun stage =>
     let phase : Fin (halo+1) := ⟨(bank.time stage).val,by have := bank.time_le_maxPhase stage; omega⟩
-    let layer := MovingBand.layer trace phase
-    let row := fun i : Nat => if fits : i < span then layer[i] else Vector.replicate (width+1) false
-    (bank.requests stage).all fun q => checkInterval q (fun i => cleared (row i)) (fun i => (row i).get 0)
+    let layer := trace.layer phase
+    let clear := fun i : Nat => if fits : i < span then layer.isClear ⟨i,fits⟩ else true
+    let front := fun i : Nat => if fits : i < span then layer.front ⟨i,fits⟩ else false
+    (bank.requests stage).all fun q => checkInterval q clear front
 
 theorem Bank.verifyBand_exact (bank : Bank depth tracked span) (high : Bool) (origin : Int)
     (line : Int → Bool) (rows : Int → Row width) :
@@ -31,7 +32,8 @@ theorem Bank.verifyBand_exact (bank : Bank depth tracked span) (high : Bool) (or
     _ (fun i => frontAt high (bank.time stage).val line rows (origin+(i : Int))),
     checkInterval_exact,physical_exact]
   intro i fits
-  simp only [dif_pos fits]
+  simp only [dif_pos fits,MovingBand.CompactRaster.clear_expand,MovingBand.CompactRaster.front_expand,
+    MovingBand.adaptiveLayer_exact _ (movingQuiet high)]
   have computed := MovingBand.layer_seed (probeRule high) (movingQuiet high) line rows span bank.maxPhase.val origin
     (⟨(bank.time stage).val,by have := bank.time_le_maxPhase stage; omega⟩) ⟨i,fits⟩
   change (cleared ((MovingBand.layer _ _).get ⟨i,fits⟩) = _) ∧ ((MovingBand.layer _ _).get ⟨i,fits⟩).get 0 = _

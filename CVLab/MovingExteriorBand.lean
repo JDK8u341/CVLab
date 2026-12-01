@@ -254,7 +254,7 @@ theorem shrink_sample (rule : Rule) (band : MovingBand width) (height : Nat) (or
   have last : origin+1+(y : Int)+1 = origin+((y+2 : Nat) : Int) := by omega
   rw [advance,first,last,mid]
 
-private def center (height halo : Nat) (data : Raster width (height+2*halo)) : Raster width height :=
+def center (height halo : Nat) (data : Raster width (height+2*halo)) : Raster width height :=
   .ofFn fun i => data[i.val+halo]
 
 private theorem center_sample (band : MovingBand width) (height halo : Nat) (origin : Int) :

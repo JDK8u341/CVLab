@@ -17,12 +17,13 @@ def PinnedBank.holds (exampleBank : PinnedBank depth tracked span) (high : Bool)
 
 def PinnedBank.rank (exampleBank : PinnedBank depth tracked span) (high : Bool) (stream : Nat → Row 2)
     (stage : Fin (tracked+1)) : Nat :=
-  rankAt (ConditionalRanks.run (exampleBank.bank.script high 0 exampleBank.line 2) stream span) stage
+  rankAt (ConditionalRanks.run (exampleBank.bank.scriptFixed high 0 exampleBank.line 2) stream span) stage
 
 theorem PinnedBank.rank_exact (exampleBank : PinnedBank depth tracked span) (high : Bool)
     (rows : Int → Row 2) (stage : Fin (tracked+1)) :
-    0 < exampleBank.rank high (sampled depth 0 rows) stage ↔ exampleBank.holds high rows stage :=
-  bank_stage_exact exampleBank.bank high 0 exampleBank.line rows stage
+    0 < exampleBank.rank high (sampled depth 0 rows) stage ↔ exampleBank.holds high rows stage := by
+  rw [PinnedBank.rank,← exampleBank.bank.script_eq_fixed]
+  exact bank_stage_exact exampleBank.bank high 0 exampleBank.line rows stage
 
 def PinnedBank.stream (exampleBank : PinnedBank depth tracked span) (before : Fin span → Row 2) (i : Nat) : Row 2 :=
   if first : i < span then before ⟨i,first⟩
@@ -114,7 +115,7 @@ theorem PinnedBank.realize (exampleBank : PinnedBank depth tracked span) (high :
     ∃ rows, exampleBank.pinned rows ∧ ∀ stage, stages stage → exampleBank.holds high rows stage := by
   let stream := exampleBank.stream before
   let rows := exampleBank.fill before
-  have matchesRun := ConditionalRanks.run_congr (exampleBank.bank.script high 0 exampleBank.line 2) (sampled depth 0 rows) stream span
+  have matchesRun := ConditionalRanks.run_congr (exampleBank.bank.scriptFixed high 0 exampleBank.line 2) (sampled depth 0 rows) stream span
     (sample_place depth span 0 stream)
   refine ⟨rows,exampleBank.fill_pinned before,?_⟩
   intro stage included
@@ -128,7 +129,7 @@ theorem PinnedBank.exclude (exampleBank : PinnedBank depth tracked span) (high :
     ¬ ∃ rows, exampleBank.pinned rows ∧ ∀ stage, exampleBank.holds high rows stage := by
   rintro ⟨rows,pinned,all⟩
   let stream := sampled depth 0 rows
-  have same := ConditionalRanks.run_congr (exampleBank.bank.script high 0 exampleBank.line 2) _ _ span
+  have same := ConditionalRanks.run_congr (exampleBank.bank.scriptFixed high 0 exampleBank.line 2) _ _ span
     (exampleBank.stream_agrees stream pinned)
   apply fail (fun i => stream i.val)
   intro stage

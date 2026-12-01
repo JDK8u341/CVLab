@@ -1,5 +1,7 @@
 import CVLab.ExteriorCutGrammar
 import CVLab.MovingExteriorBank
+import CVLab.AdaptiveBandHalo
+import CVLab.MovingBandExtinction
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay
@@ -160,6 +162,31 @@ private def algebraicOutput {rule : Rule} (encoding : LocalPolynomialRule rule) 
 #guard (algebraicOutput lifeLocalPolynomial).toList == [false,true,false]
 #guard (algebraicOutput highLifeLocalPolynomial).toList == [true,true,false]
 
+private def isolatedOuter : MovingBand.Raster 6 11 :=
+  .ofFn fun y => .ofFn fun x => x.val == 0 || (x.val == 6 && y.val == 10)
+
+#guard MovingBand.traceUpdates 6 1 5 == 175
+#guard (MovingBand.adaptiveTrace life 1 5 isolatedOuter).updates == 79
+#guard (MovingBand.adaptiveTrace highLife 1 5 isolatedOuter).updates == 79
+#guard ((List.finRange 6).map fun t => ((MovingBand.adaptiveTrace life 1 5 isolatedOuter).layer t).width) ==
+  [6,0,0,0,0,0]
+
+example (high : Bool) :
+    ((MovingBand.adaptiveTrace (probeRule high) 1 12 (MovingBand.haloRaster 12 false)).layer
+      (Fin.last 12)).front 0 = true ∧
+    ((MovingBand.adaptiveTrace (probeRule high) 1 12 (MovingBand.haloRaster 12 true)).layer
+      (Fin.last 12)).front 0 = false :=
+  MovingBand.halo_front_separates high 11
+
+example : ((MovingBand.filledRow 8).run life 4).read 0 4 = true :=
+  (MovingBand.filledRow_tip life (.inl rfl) 8 4 0).mpr (by decide)
+
+example : ((MovingBand.filledRow 8).run highLife 5).read 0 5 = false := by
+  cases tip : ((MovingBand.filledRow 8).run highLife 5).read 0 5
+  · rfl
+  · have impossible := (MovingBand.filledRow_tip highLife (.inr rfl) 8 5 0).mp tip
+    omega
+
 example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysical high rows stage) :=
   (three_way_obstruction high).2.2.2
 
@@ -215,3 +242,13 @@ example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysi
 #print axioms MovingBand.polynomialTrace_eq
 #print axioms Bank.verifyBand_exact
 #print axioms Form.verifyBand_substitute
+#print axioms MovingBand.compact_minimal
+#print axioms MovingBand.adaptiveSample_minimal
+#print axioms MovingBand.adaptiveLayer_exact
+#print axioms MovingBand.adaptiveTrace_width_monotone
+#print axioms MovingBand.adaptiveTrace_updates_sum
+#print axioms MovingBand.halo_one_cell
+#print axioms MovingBand.halo_front_separates
+#print axioms MovingBand.InWedge.run
+#print axioms MovingBand.physical_extinct_from
+#print axioms MovingBand.filledRow_tip
