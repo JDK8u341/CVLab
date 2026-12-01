@@ -118,15 +118,33 @@ end
 private theorem get_ofFn (f : Fin n → α) (i : Fin n) : (Vector.ofFn f).get i = f i :=
   Vector.getElem_ofFn i.isLt
 
+abbrev Tree.Allowed (t : Tree d) (r : t.Restriction) (s : Fin d) :=
+  Passing (t.Witness s) (t.accepts r s)
+
+abbrev Forest.Allowed (f : Forest d) (r : f.Restriction) (s : Fin d) :=
+  Passing (f.Witness s) (f.accepts r s)
+
+def filteredNodeChart (weight : Fin d → Nat) (below : Forest d)
+    (test : (s : Fin d) → Fin (weight s) → Bool) (r : below.Restriction)
+    (child : Chart (below.Allowed r)) : Chart ((Tree.node weight below).Allowed ⟨test,r⟩) :=
+  let row := Vector.ofFn fun s => acceptCount (test s) * child.row.get s
+  ⟨row,fun s => (get_ofFn _ s) ▸ (localCode (test s)).filteredPair (child.code s)⟩
+
+def filteredBranchChart (weight : Fin d → Fin d → Nat) (a : Tree d) (b : Forest d)
+    (test : (s t : Fin d) → Fin (weight s t) → Bool) (r : a.Restriction) (v : b.Restriction)
+    (child : Chart (a.Allowed r)) (siblings : Chart (b.Allowed v)) :
+    Chart ((Forest.add weight a b).Allowed ⟨test,r,v⟩) :=
+  let edges := fun s k => acceptCount (test s k)
+  let row := Vector.ofFn fun s => pass edges child.row s * siblings.row.get s
+  ⟨row,fun s =>
+    let choice := Code.filteredChoice fun k => (localCode (test s k)).filteredPair (child.code k)
+    (get_ofFn _ s) ▸ choice.filteredPair (siblings.code s)⟩
+
 mutual
   def Tree.prepareRestricted : (t : Tree d) → (r : t.Restriction) →
       Chart (fun s => Passing (t.Witness s) (t.accepts r s))
-    | .node _ kids,⟨test,rest⟩ =>
-      let lower := kids.prepareRestricted rest
-      let row := Vector.ofFn fun s => acceptCount (test s) * lower.row.get s
-      ⟨row,fun s =>
-        have count : row.get s = acceptCount (test s) * lower.row.get s := get_ofFn _ _
-        count ▸ (localCode (test s)).filteredPair (lower.code s)⟩
+    | .node weight kids,⟨test,rest⟩ =>
+      filteredNodeChart weight kids test rest (kids.prepareRestricted rest)
 
   def Forest.prepareRestricted : (f : Forest d) → (r : f.Restriction) →
       Chart (fun s => Passing (f.Witness s) (f.accepts r s))
@@ -135,35 +153,31 @@ mutual
       ⟨row,fun s =>
         have count : row.get s = 1 := Vector.getElem_replicate s.isLt
         count ▸ Code.single.transport (fun i => ⟨i,rfl⟩) Subtype.val (fun _ => rfl) (fun _ => rfl)⟩
-    | .add _ a b,⟨test,branch,rest⟩ =>
-      let first := a.prepareRestricted branch
-      let right := b.prepareRestricted rest
-      let weights := fun s k => acceptCount (test s k)
-      let row := Vector.ofFn fun s => pass weights first.row s * right.row.get s
-      ⟨row,fun s =>
-        have count : row.get s = pass weights first.row s * right.row.get s := get_ofFn _ _
-        let choices := Code.filteredChoice fun k => (localCode (test s k)).filteredPair (first.code k)
-        count ▸ choices.filteredPair (right.code s)⟩
+    | .add weight a b,⟨test,branch,rest⟩ =>
+      filteredBranchChart weight a b test branch rest (a.prepareRestricted branch) (b.prepareRestricted rest)
 end
 
 mutual
   theorem Tree.prepareRestricted_row : (t : Tree d) → (r : t.Restriction) →
       (t.prepareRestricted r).row = (t.restrict r).compile
     | .node _ kids,⟨test,rest⟩ => by
-      simp only [Tree.prepareRestricted,Tree.restrict,Tree.compile,Forest.prepareRestricted_row kids rest]
+      simp only [Tree.prepareRestricted,Tree.restrict,Tree.compile,filteredNodeChart,Forest.prepareRestricted_row kids rest]
 
   theorem Forest.prepareRestricted_row : (f : Forest d) → (r : f.Restriction) →
       (f.prepareRestricted r).row = (f.restrict r).compile
     | .empty,_ => rfl
     | .add _ a b,⟨test,branch,rest⟩ => by
-      simp only [Forest.prepareRestricted,Forest.restrict,Forest.compile,Tree.prepareRestricted_row a branch,
+      simp only [Forest.prepareRestricted,Forest.restrict,Forest.compile,filteredBranchChart,Tree.prepareRestricted_row a branch,
         Forest.prepareRestricted_row b rest]
 end
 
+def Tree.restrictedCatalogUsing (t : Tree d) (r : t.Restriction) (chart : Chart (t.Allowed r)) :
+    Counted (Passing ((s : Fin d) × t.Witness s) (fun w => t.accepts r w.1 w.2)) :=
+  ⟨WeightedChoiceCode.total d chart.row.get,Code.filteredChoice chart.code⟩
+
 def Tree.restrictedCatalog (t : Tree d) (r : t.Restriction) :
     Counted (Passing ((s : Fin d) × t.Witness s) (fun w => t.accepts r w.1 w.2)) :=
-  let chart := t.prepareRestricted r
-  ⟨WeightedChoiceCode.total d chart.row.get,Code.filteredChoice chart.code⟩
+  t.restrictedCatalogUsing r (t.prepareRestricted r)
 
 theorem Tree.restrictedCatalog_count (t : Tree d) (r : t.Restriction) :
     (t.restrictedCatalog r).count = (t.restrict r).card := by

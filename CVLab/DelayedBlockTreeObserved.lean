@@ -1,4 +1,5 @@
-import CVLab.DelayedBlockTreeConditions
+import CVLab.DelayedBlockTreeConditionAccess
+import CVLab.DelayedBlockOrdinalView
 import CVLab.DelayedBlockTreePrograms
 import CVLab.DelayedBlockNamedObservations
 
@@ -151,42 +152,143 @@ private theorem canonicalMasks_exact (masks : Vector Mask (f.size+1+f.edges.size
   rw [LifeIndependent.program_values,IndependentEncoding.selected_chosen]
   rfl
 
+private theorem rejectedMasks {W : Type} {problem : Problem n} {high : Bool}
+    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
+    (compiled : problem.observationMasks atlas requests = none) :
+    {w : W // (physical w).Matches requests} → False := by
+  intro w
+  have data := ((physical w.val).matches_iff requests).mp w.property
+  have invalid := (problem.observationMasks_exact atlas requests _).mpr data
+  rw [compiled] at invalid
+  exact invalid
+
+private theorem compiledMasks {W : Type} {problem : Problem n} {high : Bool}
+    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
+    {masks : Vector Mask n} (compiled : problem.observationMasks atlas requests = some masks) (w : W) :
+    AllAllowed masks (physical w).values.get ↔ (physical w).Matches requests := by
+  have accepted := problem.observationMasks_exact atlas requests (physical w).values.get
+  rw [compiled] at accepted
+  exact accepted.trans ((physical w).matches_iff requests).symm
+
 private def withObservations {W : Type} {problem : Problem n} {high : Bool}
     (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
     (certify : (masks : Vector Mask n) → Counted {w : W // AllAllowed masks (physical w).values.get}) :
     Counted {w : W // (physical w).Matches requests} :=
   match compiled : problem.observationMasks atlas requests with
-  | none => Counted.empty fun w => by
-      have data := ((physical w.val).matches_iff requests).mp w.property
-      have invalid := (problem.observationMasks_exact atlas requests _).mpr data
-      rw [compiled] at invalid
-      exact invalid
+  | none => Counted.empty (rejectedMasks physical atlas requests compiled)
   | some masks =>
-    (certify masks).transportWhere id id (fun _ => rfl) (fun _ => rfl) (fun w => by
-      have accepted := problem.observationMasks_exact atlas requests (physical w).values.get
-      rw [compiled] at accepted
-      exact accepted.trans ((physical w).matches_iff requests).symm)
+    (certify masks).transportWhere id id (fun _ => rfl) (fun _ => rfl)
+      (compiledMasks physical atlas requests compiled)
+
+private def highMaskCatalog (masks : Vector Mask (f.size+1))
+    (source : Counted {a : State false f // a.condition (highPins masks) (acceptEdges f)}) :
+    Counted {p : HighProgram f // AllAllowed masks p.values.get} :=
+  source.transportWhere highProgram highState highState_program highProgram_state (highMasks_exact masks)
+
+private def lifeMaskCatalog (masks : Vector Mask (f.size+1+f.edges.size))
+    (source : Counted {a : State true f // a.condition (lifePins f masks) (lifeEdges f false masks)}) :
+    Counted {p : LifeProgram f // AllAllowed masks p.values.get} :=
+  source.transportWhere lifeProgram lifeState lifeState_program lifeProgram_state (rawLifeMasks_exact masks)
+
+private def canonicalMaskCatalog (masks : Vector Mask (f.size+1+f.edges.size))
+    (source : Counted {a : State false f // a.condition (lifePins f masks) (lifeEdges f true masks)}) :
+    Counted {p : CanonicalProgram f // AllAllowed masks p.val.values.get} :=
+  source.transportWhere (canonicalProgram ∘ highProgram) (highState ∘ canonicalHigh)
+    (fun a => by simp only [Function.comp_apply,canonicalHigh_program,highState_program])
+    (fun p => by simp only [Function.comp_apply,highProgram_state,canonicalProgram_high])
+    (canonicalMasks_exact masks)
 
 def highObserved (f : Shape) (atlas : Atlas true) (requests : List Observation) :
     Counted {p : HighProgram f // p.Matches requests} :=
   withObservations (fun p : HighProgram f => p) atlas requests fun masks =>
-    (restrictedStates false f (highPins masks) (acceptEdges f)).transportWhere
-      highProgram highState highState_program highProgram_state (highMasks_exact masks)
+    highMaskCatalog masks (restrictedStates false f (highPins masks) (acceptEdges f))
 
 def lifeObserved (f : Shape) (atlas : Atlas false) (requests : List Observation) :
     Counted {p : LifeProgram f // p.Matches requests} :=
   withObservations (fun p : LifeProgram f => p) atlas requests fun masks =>
-    (restrictedStates true f (lifePins f masks) (lifeEdges f false masks)).transportWhere
-      lifeProgram lifeState lifeState_program lifeProgram_state (rawLifeMasks_exact masks)
+    lifeMaskCatalog masks (restrictedStates true f (lifePins f masks) (lifeEdges f false masks))
 
 def canonicalObserved (f : Shape) (atlas : Atlas false) (requests : List Observation) :
     Counted {p : CanonicalProgram f // p.val.Matches requests} :=
   withObservations (fun p : CanonicalProgram f => p.val) atlas requests fun masks =>
-    (restrictedStates false f (lifePins f masks) (lifeEdges f true masks)).transportWhere
-      (canonicalProgram ∘ highProgram) (highState ∘ canonicalHigh)
-      (fun a => by simp only [Function.comp_apply,canonicalHigh_program,highState_program])
-      (fun p => by simp only [Function.comp_apply,highProgram_state,canonicalProgram_high])
-      (canonicalMasks_exact masks)
+    canonicalMaskCatalog masks (restrictedStates false f (lifePins f masks) (lifeEdges f true masks))
+
+/-- Full decoding and direct finite-window queries over the same ordinal space. -/
+structure OrdinalCatalog (high : Bool) {W : Type} (decode : W → Config) where
+  catalog : Counted W
+  view : OrdinalView high catalog.count (fun key => decode (catalog.code.unrank key))
+
+private def withObservedView {W : Type} {problem : Problem n} {high : Bool}
+    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
+    (prepare : (masks : Vector Mask n) →
+      OrdinalCatalog high (fun w : {w : W // AllAllowed masks (physical w).values.get} => (physical w.val).decode)) :
+    OrdinalCatalog high (fun w : {w : W // (physical w).Matches requests} => (physical w.val).decode) :=
+  match compiled : problem.observationMasks atlas requests with
+  | none =>
+    let empty := Counted.empty (rejectedMasks physical atlas requests compiled)
+    ⟨empty,
+      OrdinalView.fromPrograms (problem := problem) (high := high)
+        (fun key => physical (empty.code.unrank key).val) (fun key => key.elim0) (fun key => key.elim0)⟩
+  | some masks =>
+    let ready := prepare masks
+    ⟨ready.catalog.transportWhere id id (fun _ => rfl) (fun _ => rfl)
+      (compiledMasks physical atlas requests compiled), ready.view⟩
+
+private theorem withObservedView_catalog {W : Type} {problem : Problem n} {high : Bool}
+    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
+    (prepare : (masks : Vector Mask n) →
+      OrdinalCatalog high (fun w : {w : W // AllAllowed masks (physical w).values.get} => (physical w.val).decode)) :
+    (withObservedView physical atlas requests prepare).catalog =
+      withObservations physical atlas requests (fun masks => (prepare masks).catalog) := by
+  unfold withObservedView withObservations
+  split <;> rfl
+
+def highObservedView (f : Shape) (atlas : Atlas true) (requests : List Observation) :
+    OrdinalCatalog true (fun p : {p : HighProgram f // p.Matches requests} => p.val.decode) :=
+  withObservedView (fun p : HighProgram f => p) atlas requests fun masks =>
+    let ready := prepareConditionAccess false f (highPins masks) (acceptEdges f)
+    ⟨highMaskCatalog masks ready.catalog,
+      highStateView (fun key => (ready.catalog.code.unrank key).val) ready.bits ready.bits_exact⟩
+
+def lifeObservedView (f : Shape) (atlas : Atlas false) (requests : List Observation) :
+    OrdinalCatalog false (fun p : {p : LifeProgram f // p.Matches requests} => p.val.decode) :=
+  withObservedView (fun p : LifeProgram f => p) atlas requests fun masks =>
+    let ready := prepareConditionAccess true f (lifePins f masks) (lifeEdges f false masks)
+    ⟨lifeMaskCatalog masks ready.catalog,
+      lifeStateView ready.index (fun key => (ready.catalog.code.unrank key).val) ready.bits
+        (fun key i => (ready.readMark key i).value) ready.bits_exact ready.readMark_exact⟩
+
+def canonicalObservedView (f : Shape) (atlas : Atlas false) (requests : List Observation) :
+    OrdinalCatalog false (fun p : {p : CanonicalProgram f // p.val.Matches requests} => p.val.val.decode) :=
+  withObservedView (fun p : CanonicalProgram f => p.val) atlas requests fun masks =>
+    let ready := prepareConditionAccess false f (lifePins f masks) (lifeEdges f true masks)
+    ⟨canonicalMaskCatalog masks ready.catalog,
+      canonicalStateView ready.index (fun key => (ready.catalog.code.unrank key).val)
+        ready.bits ready.bits_exact⟩
+
+theorem highObservedView_catalog (f : Shape) (atlas : Atlas true) (requests : List Observation) :
+    (highObservedView f atlas requests).catalog = highObserved f atlas requests := by
+  unfold highObservedView highObserved
+  rw [withObservedView_catalog]
+  congr 1
+  funext masks
+  simp only [prepareConditionAccess_catalog]
+
+theorem lifeObservedView_catalog (f : Shape) (atlas : Atlas false) (requests : List Observation) :
+    (lifeObservedView f atlas requests).catalog = lifeObserved f atlas requests := by
+  unfold lifeObservedView lifeObserved
+  rw [withObservedView_catalog]
+  congr 1
+  funext masks
+  simp only [prepareConditionAccess_catalog]
+
+theorem canonicalObservedView_catalog (f : Shape) (atlas : Atlas false) (requests : List Observation) :
+    (canonicalObservedView f atlas requests).catalog = canonicalObserved f atlas requests := by
+  unfold canonicalObservedView canonicalObserved
+  rw [withObservedView_catalog]
+  congr 1
+  funext masks
+  simp only [prepareConditionAccess_catalog]
 
 theorem highObserved_capacity (f : Shape) (atlas : Atlas true) (requests : List Observation) (labels : Nat) :
     (∃ (encode : {p : HighProgram f // p.Matches requests} → Fin labels) (decode : Fin labels → Config),

@@ -101,12 +101,18 @@ structure Access (allLife : Bool) (f : Shape) where
 def prepareAccess (allLife : Bool) (f : Shape) : Access allLife f :=
   ⟨(f.tree allLife).pathCache,prepareIndex allLife f⟩
 
-def Access.vertexRoute (cache : Access allLife f) (i : Fin (f.size+1)) : (f.tree allLife).Location :=
-  let atIndex : Fin (cache.index.span+1) := Fin.cast (congrArg Nat.succ cache.index.size_exact).symm i
-  routeCases none (fun j => some (cache.index.locate false j)) atIndex
+def LocationIndex.vertexRoute (index : LocationIndex allLife f) (i : Fin (f.size+1)) : (f.tree allLife).Location :=
+  let atIndex : Fin (index.span+1) := Fin.cast (congrArg Nat.succ index.size_exact).symm i
+  routeCases none (fun j => some (index.locate false j)) atIndex
 
-def Access.markRoute (cache : Access allLife f) (i : Fin f.size) : (f.tree allLife).Location :=
-  some (cache.index.locate true (Fin.cast cache.index.size_exact.symm i))
+def LocationIndex.markRoute (index : LocationIndex allLife f) (i : Fin f.size) : (f.tree allLife).Location :=
+  some (index.locate true (Fin.cast index.size_exact.symm i))
+
+abbrev Access.vertexRoute (cache : Access allLife f) (i : Fin (f.size+1)) : (f.tree allLife).Location :=
+  cache.index.vertexRoute i
+
+abbrev Access.markRoute (cache : Access allLife f) (i : Fin f.size) : (f.tree allLife).Location :=
+  cache.index.markRoute i
 
 private def Access.readPath (cache : Access allLife f) (key : Fin (f.tree allLife).card)
     (p : (f.tree allLife).Location) : Reading :=
@@ -116,24 +122,24 @@ private theorem Access.readPath_exact (cache : Access allLife f) (key : Fin (f.t
     (p : (f.tree allLife).Location) :
     cache.readPath key p = (f.tree allLife).readOrdinal cache.path key p := rfl
 
-private theorem vertexRoute_zero (cache : Access allLife f) :
-    cache.vertexRoute 0 = none := by
-  unfold Access.vertexRoute
-  rw [show (Fin.cast (congrArg Nat.succ cache.index.size_exact).symm (0 : Fin (f.size+1))) = 0 from
+theorem LocationIndex.vertexRoute_zero (index : LocationIndex allLife f) :
+    index.vertexRoute 0 = none := by
+  unfold LocationIndex.vertexRoute
+  rw [show (Fin.cast (congrArg Nat.succ index.size_exact).symm (0 : Fin (f.size+1))) = 0 from
     Fin.ext rfl]
   rfl
 
-private theorem vertexRoute_succ (cache : Access allLife f) (i : Fin f.size) :
-    cache.vertexRoute i.succ = some (forestLocation allLife f false i) := by
-  unfold Access.vertexRoute
-  rw [show Fin.cast (congrArg Nat.succ cache.index.size_exact).symm i.succ =
-    (Fin.cast cache.index.size_exact.symm i).succ from Fin.ext rfl]
-  simp only [routeCases_succ,cache.index.locate_exact]
+theorem LocationIndex.vertexRoute_succ (index : LocationIndex allLife f) (i : Fin f.size) :
+    index.vertexRoute i.succ = some (forestLocation allLife f false i) := by
+  unfold LocationIndex.vertexRoute
+  rw [show Fin.cast (congrArg Nat.succ index.size_exact).symm i.succ =
+    (Fin.cast index.size_exact.symm i).succ from Fin.ext rfl]
+  simp only [routeCases_succ,index.locate_exact]
   congr 1
 
-private theorem markRoute_exact (cache : Access allLife f) (i : Fin f.size) :
-    cache.markRoute i = some (forestLocation allLife f true i) := by
-  simp only [Access.markRoute,cache.index.locate_exact]
+theorem LocationIndex.markRoute_exact (index : LocationIndex allLife f) (i : Fin f.size) :
+    index.markRoute i = some (forestLocation allLife f true i) := by
+  simp only [LocationIndex.markRoute,index.locate_exact]
   congr 1
 
 def Access.readVertex (cache : Access allLife f) (key : Fin (f.tree allLife).card) (i : Fin (f.size+1)) :
@@ -149,12 +155,12 @@ theorem Access.readVertex_exact (cache : Access allLife f)
     ((cache.readVertex key i).value == 1) = ((f.code allLife (f.prepare allLife)).unrank key).bits i := by
   rw [Access.readVertex,Access.readPath_exact,NamedTreeCounts.Tree.readOrdinal_exact]
   let w := ((f.tree allLife).allCodeUsing (f.tree allLife).cache).unrank key
-  change ((f.tree allLife).observe w.1 w.2 (cache.vertexRoute i) == 1) =
+  change ((f.tree allLife).observe w.1 w.2 (cache.index.vertexRoute i) == 1) =
     State.bits (⟨w.1,unpack allLife f w.1 w.2.2⟩ : State allLife f) i
   cases i using Fin.cases with
-  | zero => rw [vertexRoute_zero]; rfl
+  | zero => rw [cache.index.vertexRoute_zero]; rfl
   | succ j =>
-    rw [vertexRoute_succ]
+    rw [cache.index.vertexRoute_succ]
     change ((f.model allLife).observe w.1 w.2.2 (forestLocation allLife f false j) == 1) =
       bitOf ((unpack allLife f w.1 w.2.2).values j)
     rw [forestLocation_exact]
@@ -162,7 +168,8 @@ theorem Access.readVertex_exact (cache : Access allLife f)
 
 theorem Access.readMark_exact (cache : Access allLife f) (key : Fin (f.tree allLife).card) (i : Fin f.size) :
     (cache.readMark key i).value = ((f.code allLife (f.prepare allLife)).unrank key).2.marks i := by
-  rw [Access.readMark,Access.readPath_exact,NamedTreeCounts.Tree.readOrdinal_exact,markRoute_exact]
+  rw [Access.readMark,Access.readPath_exact,NamedTreeCounts.Tree.readOrdinal_exact,
+    Access.markRoute,cache.index.markRoute_exact]
   let w := ((f.tree allLife).allCodeUsing (f.tree allLife).cache).unrank key
   change (f.model allLife).observe w.1 w.2.2 (forestLocation allLife f true i) =
     (unpack allLife f w.1 w.2.2).marks i

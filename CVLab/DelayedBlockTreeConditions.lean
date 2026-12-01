@@ -152,10 +152,10 @@ private theorem treeCondition_exact (allLife : Bool) (f : Shape)
   rw [Bool.and_eq_true_iff,forestCondition_exact]
   rfl
 
-def restrictedStates (allLife : Bool) (f : Shape) (pins : Fin (f.size+1) → Fin 2 → Bool)
-    (links : EdgeTests f) :
+def restrictedStatesUsing (allLife : Bool) (f : Shape) (pins : Fin (f.size+1) → Fin 2 → Bool)
+    (links : EdgeTests f) (chart : NamedTreeCounts.Chart ((f.tree allLife).Allowed (treeCondition allLife f pins links))) :
     Counted {a : State allLife f // a.condition pins links} :=
-  let code := (f.tree allLife).restrictedCatalog (treeCondition allLife f pins links)
+  let code := (f.tree allLife).restrictedCatalogUsing (treeCondition allLife f pins links) chart
   code.transport
     (fun w => ⟨⟨w.val.1,unpack allLife f w.val.1 w.val.2.2⟩,
       (treeCondition_exact allLife f pins links w.val).mp w.property⟩)
@@ -172,6 +172,10 @@ def restrictedStates (allLife : Bool) (f : Shape) (pins : Fin (f.size+1) → Fin
       subst one
       simp [pack_unpack])
     (fun a => by apply Subtype.ext; simp [unpack_pack])
+
+def restrictedStates (allLife : Bool) (f : Shape) (pins : Fin (f.size+1) → Fin 2 → Bool)
+    (links : EdgeTests f) : Counted {a : State allLife f // a.condition pins links} :=
+  restrictedStatesUsing allLife f pins links ((f.tree allLife).prepareRestricted (treeCondition allLife f pins links))
 
 theorem restrictedStates_count (allLife : Bool) (f : Shape) (pins : Fin (f.size+1) → Fin 2 → Bool)
     (links : EdgeTests f) :

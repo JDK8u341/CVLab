@@ -40,7 +40,7 @@ theorem OrdinalView.readWindow_exact (view : OrdinalView high capacity initial) 
   funext b
   exact atlas.atTime_read time _
 
-private def fromPrograms {high : Bool} {n capacity : Nat} {problem : Problem n}
+def OrdinalView.fromPrograms {high : Bool} {n capacity : Nat} {problem : Problem n}
     (program : Fin capacity → Program problem high) (pick : Fin capacity → Fin n → Glyph)
     (agrees : ∀ key, pick key = (program key).values.get) :
     OrdinalView high capacity (fun key => (program key).decode) where
@@ -63,17 +63,15 @@ theorem Access.bits_exact (cache : Access allLife f) (key : Fin (f.tree allLife)
     cache.bits key = ((f.code allLife (f.prepare allLife)).unrank key).bits :=
   funext fun i => cache.readVertex_exact key i
 
-def highView (f : Shape) (cache : Access false f) :
-    OrdinalView true (f.tree false).card (fun key => ((highCode f).unrank key).decode) :=
-  let pick := fun key i => glyphOf (cache.bits key i)
-  fromPrograms (highCode f).unrank pick (fun key => by
+def highStateView (state : Fin capacity → State false f) (bits : Fin capacity → Fin (f.size+1) → Bool)
+    (exactBits : ∀ key, bits key = (state key).bits) :
+    OrdinalView true capacity (fun key => (highProgram (state key)).decode) :=
+  let pick := fun key i => glyphOf (bits key i)
+  OrdinalView.fromPrograms (highProgram ∘ state) pick (fun key => by
     unfold pick
-    rw [cache.bits_exact]
-    let data := (f.code false (f.prepare false)).unrank key
-    change (fun i => glyphOf (data.bits i)) =
-      (IndependentEncoding.chosenProgram f.edges.toList data.bits data.independent).values.get
+    rw [exactBits]
     funext i
-    exact (Vector.getElem_ofFn (f := fun i => glyphOf (data.bits i)) i.isLt).symm)
+    exact (Vector.getElem_ofFn (f := fun i => glyphOf ((state key).bits i)) i.isLt).symm)
 
 private def lifePalette (es : LifeIndependent.Edges n) (bits : Fin n → Bool)
     (marks : Fin es.size → Bool) : LifeIndependent.Values es :=
@@ -95,39 +93,52 @@ private theorem cachedPalette_exact (count : Nat) (same : count = n) (es : LifeI
   cases same
   rfl
 
-def lifeView (f : Shape) (cache : Access true f) :
-    OrdinalView false (f.tree true).card (fun key => ((lifeCode f).unrank key).decode) :=
+def lifeStateView (index : LocationIndex true f) (state : Fin capacity → State true f)
+    (bits : Fin capacity → Fin (f.size+1) → Bool) (marks : Fin capacity → Fin f.size → Nat)
+    (exactBits : ∀ key, bits key = (state key).bits)
+    (exactMarks : ∀ key i, marks key i = (state key).2.marks i) :
+    OrdinalView false capacity (fun key => (lifeProgram (state key)).decode) :=
   let es := f.edges
-  let pick := fun key => cachedPalette _ (congrArg Nat.succ cache.index.size_exact) es (cache.bits key)
-    (fun j => (cache.readMark key (f.indexOfEdge j)).value == 1)
-  fromPrograms (lifeCode f).unrank pick (fun key => by
+  let pick := fun key => cachedPalette _ (congrArg Nat.succ index.size_exact) es (bits key)
+    (fun j => marks key (f.indexOfEdge j) == 1)
+  OrdinalView.fromPrograms (lifeProgram ∘ state) pick (fun key => by
     unfold pick
-    rw [cachedPalette_exact,cache.bits_exact]
-    let data := (f.code true (f.prepare true)).unrank key
-    change lifePalette es data.bits (fun j => (cache.readMark key (f.indexOfEdge j)).value == 1) =
-      (LifeIndependent.program es data.bits (lifePayload data) data.independent).values.get
+    rw [cachedPalette_exact,exactBits]
+    change _ = (LifeIndependent.program es (state key).bits (lifePayload (state key))
+      (state key).independent).values.get
     rw [LifeIndependent.program_values]
-    have payload : (fun j : LifeIndependent.FreeName es data.bits =>
-        (cache.readMark key (f.indexOfEdge j.val)).value == 1) = lifePayload data := by
+    have payload : (fun j : LifeIndependent.FreeName es (state key).bits =>
+        marks key (f.indexOfEdge j.val) == 1) = lifePayload (state key) := by
       funext j
-      rw [cache.readMark_exact]
+      rw [exactMarks]
       rfl
-    exact congrArg (LifeIndependent.extend es data.bits) payload)
+    exact congrArg (LifeIndependent.extend es (state key).bits) payload)
 
-def canonicalView (f : Shape) (cache : Access false f) :
-    OrdinalView false (f.tree false).card (fun key => ((canonicalCode f).unrank key).val.decode) :=
+def canonicalStateView (index : LocationIndex false f) (state : Fin capacity → State false f)
+    (bits : Fin capacity → Fin (f.size+1) → Bool) (exactBits : ∀ key, bits key = (state key).bits) :
+    OrdinalView false capacity (fun key => (canonicalProgram (highProgram (state key))).val.decode) :=
   let es := f.edges
-  let pick := fun key => cachedPalette _ (congrArg Nat.succ cache.index.size_exact) es (cache.bits key) (fun _ => true)
-  fromPrograms (fun key => ((canonicalCode f).unrank key).val) pick (fun key => by
+  let pick := fun key => cachedPalette _ (congrArg Nat.succ index.size_exact) es (bits key) (fun _ => true)
+  OrdinalView.fromPrograms (fun key => (canonicalProgram (highProgram (state key))).val) pick (fun key => by
     unfold pick
-    rw [cachedPalette_exact,cache.bits_exact]
-    let data := (f.code false (f.prepare false)).unrank key
-    change lifePalette es data.bits (fun _ => true) =
-      (canonicalProgram (highProgram data)).val.values.get
+    rw [cachedPalette_exact,exactBits]
+    change _ = (canonicalProgram (highProgram (state key))).val.values.get
     unfold canonicalProgram highProgram
     rw [LifeIndependent.program_values,IndependentEncoding.selected_chosen]
     rfl)
 
+def highView (f : Shape) (cache : Access false f) :
+    OrdinalView true (f.tree false).card (fun key => ((highCode f).unrank key).decode) :=
+  highStateView (f.code false (f.prepare false)).unrank cache.bits cache.bits_exact
+
+def lifeView (f : Shape) (cache : Access true f) :
+    OrdinalView false (f.tree true).card (fun key => ((lifeCode f).unrank key).decode) :=
+  lifeStateView cache.index (f.code true (f.prepare true)).unrank cache.bits
+    (fun key i => (cache.readMark key i).value) cache.bits_exact cache.readMark_exact
+
+def canonicalView (f : Shape) (cache : Access false f) :
+    OrdinalView false (f.tree false).card (fun key => ((canonicalCode f).unrank key).val.decode) :=
+  canonicalStateView cache.index (f.code false (f.prepare false)).unrank cache.bits cache.bits_exact
 
 open Std (HashMap)
 
@@ -186,18 +197,18 @@ private theorem Memo.member_read (table : Memo n) (pick : Fin n → Glyph)
         ← HashMap.mem_iff_contains,Option.some.injEq]
       exact or_comm
 
-private abbrev Request (n : Nat) := Option (Fin n) × Point
+private abbrev Request (n : Nat) (α : Type := Point) := Option (Fin n) × α
 
-private def raw (pick : Fin n → Glyph) (cell : Glyph → Config) (req : Request n) : Bool :=
+private def raw (pick : Fin n → Glyph) (cell : Glyph → α → Bool) (req : Request n α) : Bool :=
   cell (Placement.render pick req.1) req.2
 
-private def accumulate (pick : Fin n → Glyph) (cell : Glyph → Config)
-    (seen : Memo n × List Bool) (req : Request n) : Memo n × List Bool :=
+private def accumulate (pick : Fin n → Glyph) (cell : Glyph → α → Bool)
+    (seen : Memo n × List Bool) (req : Request n α) : Memo n × List Bool :=
   let found := seen.1.read pick req.1
   (found.2,cell found.1 req.2 :: seen.2)
 
-private theorem accumulate_ok (pick : Fin n → Glyph) (cell : Glyph → Config)
-    (reqs : List (Request n)) (seen : Memo n × List Bool) (sound : seen.1.Sound pick) :
+private theorem accumulate_ok (pick : Fin n → Glyph) (cell : Glyph → α → Bool)
+    (reqs : List (Request n α)) (seen : Memo n × List Bool) (sound : seen.1.Sound pick) :
     ((reqs.foldl (accumulate pick cell) seen).2).reverse = seen.2.reverse ++ reqs.map (raw pick cell) := by
   induction reqs generalizing seen with
   | nil => simp
@@ -207,8 +218,8 @@ private theorem accumulate_ok (pick : Fin n → Glyph) (cell : Glyph → Config)
     rw [prior _ read.2]
     simp [accumulate,raw,read.1,List.append_assoc]
 
-private theorem accumulate_members (pick : Fin n → Glyph) (cell : Glyph → Config)
-    (reqs : List (Request n)) (seen : Memo n × List Bool) (name : Fin n) :
+private theorem accumulate_members (pick : Fin n → Glyph) (cell : Glyph → α → Bool)
+    (reqs : List (Request n α)) (seen : Memo n × List Bool) (name : Fin n) :
     name ∈ (reqs.foldl (accumulate pick cell) seen).1 ↔
       name ∈ seen.1 ∨ ∃ req ∈ reqs, req.1 = some name := by
   induction reqs generalizing seen with
@@ -233,19 +244,19 @@ structure WindowResult where
   names : Nat
   deriving Repr
 
-private def runMemo (pick : Fin n → Glyph) (cell : Glyph → Config) (reqs : List (Request n)) :=
+private def runMemo (pick : Fin n → Glyph) (cell : Glyph → α → Bool) (reqs : List (Request n α)) :=
   reqs.foldl (accumulate pick cell) ((∅ : Memo n),[])
 
-def memoWindow (pick : Fin n → Glyph) (cell : Glyph → Config) (reqs : List (Request n)) : WindowResult :=
+def memoWindow (pick : Fin n → Glyph) (cell : Glyph → α → Bool) (reqs : List (Request n α)) : WindowResult :=
   let done := runMemo pick cell reqs
   ⟨done.2.reverse,done.1.size⟩
 
-theorem memoWindow_cells (pick : Fin n → Glyph) (cell : Glyph → Config) (reqs : List (Request n)) :
+theorem memoWindow_cells (pick : Fin n → Glyph) (cell : Glyph → α → Bool) (reqs : List (Request n α)) :
     (memoWindow pick cell reqs).cells = reqs.map (raw pick cell) := by
   have emptySound : Memo.Sound (∅ : Memo n) pick := by intro i v h; simp at h
   simpa [memoWindow,runMemo] using accumulate_ok pick cell reqs (∅,[]) emptySound
 
-theorem memoWindow_names (pick : Fin n → Glyph) (cell : Glyph → Config) (reqs : List (Request n)) :
+theorem memoWindow_names (pick : Fin n → Glyph) (cell : Glyph → α → Bool) (reqs : List (Request n α)) :
     ∃ names : List (Fin n), names.Nodup ∧ names.length = (memoWindow pick cell reqs).names ∧
       ∀ name, name ∈ names ↔ ∃ req ∈ reqs, req.1 = some name := by
   let m := (runMemo pick cell reqs).1
@@ -299,5 +310,58 @@ theorem OrdinalView.readWindowShared_names (view : OrdinalView high capacity ini
     exact ⟨p,seen,selected⟩
   · rintro ⟨p,seen,selected⟩
     exact ⟨_,⟨p,seen,rfl⟩,selected⟩
+
+private def windowRequests (view : OrdinalView high capacity initial) (atlas : Atlas high)
+    (window : Nat × List Point) : List (Request view.nameCount (Frame × Point)) :=
+  let frame := atlas.atTime window.1
+  let position := slotRequest view frame.left (bottomAt high window.1)
+  window.2.map fun site =>
+    let target := position site
+    (target.1,(frame,target.2))
+
+private def frameCell (glyph : Glyph) (atSite : Frame × Point) : Bool :=
+  atSite.1.read glyph atSite.2
+
+/-- Flatten the windows in input order. All frames for one ordinal share the name cache. -/
+def OrdinalView.readWindowsShared (view : OrdinalView high capacity initial) (atlas : Atlas high)
+    (key : Fin capacity) (windows : List (Nat × List Point)) : WindowResult :=
+  memoWindow (view.values key) frameCell (windows.flatMap (windowRequests view atlas))
+
+theorem OrdinalView.readWindowsShared_cells (view : OrdinalView high capacity initial) (atlas : Atlas high)
+    (key : Fin capacity) (windows : List (Nat × List Point)) :
+    (view.readWindowsShared atlas key windows).cells =
+      windows.flatMap (fun (time,sites) => view.readWindow atlas key time sites) := by
+  unfold OrdinalView.readWindowsShared
+  rw [memoWindow_cells]
+  induction windows with
+  | nil => rfl
+  | cons window rest prior =>
+    simp only [List.flatMap_cons,List.map_append,prior]
+    congr 1
+    simp only [windowRequests,List.map_map]
+    rfl
+
+theorem OrdinalView.readWindowsShared_exact (view : OrdinalView high capacity initial) (atlas : Atlas high)
+    (key : Fin capacity) (windows : List (Nat × List Point)) :
+    (view.readWindowsShared atlas key windows).cells =
+      windows.flatMap (fun (time,sites) => sites.map (evolve (rule high) time (initial key))) := by
+  simp only [view.readWindowsShared_cells,view.readWindow_exact]
+
+theorem OrdinalView.readWindowsShared_names (view : OrdinalView high capacity initial) (atlas : Atlas high)
+    (key : Fin capacity) (windows : List (Nat × List Point)) :
+    ∃ names : List (Fin view.nameCount), names.Nodup ∧
+      names.length = (view.readWindowsShared atlas key windows).names ∧
+      ∀ name, name ∈ names ↔ ∃ window ∈ windows, ∃ site ∈ window.2,
+        (slotRequest view (atlas.atTime window.1).left (bottomAt high window.1) site).1 = some name := by
+  obtain ⟨names,distinct,count,exactNames⟩ := memoWindow_names (view.values key) frameCell
+    (windows.flatMap (windowRequests view atlas))
+  refine ⟨names,distinct,count,fun name => ?_⟩
+  rw [exactNames]
+  simp only [List.mem_flatMap,windowRequests,List.mem_map]
+  constructor
+  · rintro ⟨_,⟨window,seen,site,inside,rfl⟩,selected⟩
+    exact ⟨window,seen,site,inside,selected⟩
+  · rintro ⟨window,seen,site,inside,selected⟩
+    exact ⟨_,⟨window,seen,site,inside,rfl⟩,selected⟩
 
 end CVLab.DelayedBlocks.Dense.Named.TreeEncoding

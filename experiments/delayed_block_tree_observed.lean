@@ -2,7 +2,6 @@ import CVLab.DelayedBlockTreeObserved
 
 open CVLab CVLab.DelayedBlocks CVLab.DelayedBlocks.Dense CVLab.DelayedBlocks.Dense.Named
 open CVLab.DelayedBlocks.Dense.Named.TreeEncoding
-open CVLab.NamedTreeCounts (Counted)
 
 private def chain : Nat → Shape
   | 0 => .empty
@@ -35,9 +34,10 @@ private def scenarios (high : Bool) (vertices : List Point) (edges : Nat) : List
 private def showBits (bits : List Bool) : String :=
   String.mk (bits.map fun b => if b then '1' else '0')
 
-private def emit {A : Type} {problem : Problem n} {high : Bool} (catalog : Counted A)
-    (program : A → Program problem high) (atlas : Atlas high) (requests : List Observation)
-    (vertices aux : List Point) : IO Unit := do
+private def emit {A : Type} {problem : Problem n} {high : Bool}
+    (program : A → Program problem high) (ready : OrdinalCatalog high (fun a => (program a).decode))
+    (atlas : Atlas high) (requests : List Observation) (vertices aux : List Point) : IO Unit := do
+  let catalog := ready.catalog
   let first := catalog.first?
   unless first.isSome == (catalog.count > 0) do
     throw (IO.userError "first witness disagrees with count")
@@ -49,7 +49,44 @@ private def emit {A : Type} {problem : Problem n} {high : Bool} (catalog : Count
       throw (IO.userError "conditional rank differs after unrank")
     unless requests.all (fun obs => p.readWindow atlas obs.time [obs.site] == [obs.value]) do
       throw (IO.userError "conditional witness fails an observation in readWindow")
-    IO.println (showBits (p.readWindow atlas 2 vertices ++ p.readWindow atlas 0 aux))
+    unless requests.all (fun obs => ready.view.readWindow atlas k obs.time [obs.site] == [obs.value]) do
+      throw (IO.userError "direct view fails an observation")
+    let probes := vertices ++ aux ++ [(0,2),(0,-2),(-900,-900)]
+    let times := [0,2,25,late]
+    let mut result := []
+    for time in times do
+      let direct := ready.view.readWindow atlas k time probes
+      let shared := ready.view.readWindowShared atlas k time probes
+      unless direct == p.readWindow atlas time probes && direct == shared.cells do
+        throw (IO.userError "direct and shared views must agree with full witness decoding")
+      result := result ++ direct
+    let batch := ready.view.readWindowsShared atlas k (times.map fun t => (t,probes))
+    unless batch.cells == result do
+      throw (IO.userError "cross-time memoization changed the reads")
+    IO.println (showBits (p.readWindow atlas 2 vertices ++ p.readWindow atlas 0 aux) ++
+      " " ++ showBits result)
+
+private def checkAuxiliary {Up Down : Type} {upDecode : Up → Config} {downDecode : Down → Config}
+    (rawUp : OrdinalCatalog false upDecode) (rawDown : OrdinalCatalog false downDecode)
+    (atlasLife : Atlas false) (laterUp : Observation) (far : Int) : IO Unit := do
+  let probes : List Point := [(0,2),(0,-2),(0,far+2),(0,far-2)]
+  if upNonempty : 0 < rawUp.catalog.count then
+    let first : Fin rawUp.catalog.count := ⟨0,upNonempty⟩
+    let last : Fin rawUp.catalog.count := ⟨rawUp.catalog.count-1,Nat.sub_lt upNonempty Nat.one_pos⟩
+    let windows := [(0,(List.replicate 5000 probes).flatten),(25,[]),(late,List.replicate 20000 laterUp.site)]
+    let expected := (List.replicate 5000 [true,false,true,false]).flatten ++ List.replicate 20000 true
+    for key in [first,last] do
+      let read := rawUp.view.readWindowsShared atlasLife key windows
+      unless read.names == 1 && read.cells == expected do
+        throw (IO.userError "queries across slots and frames must share one lookup")
+  else
+    throw (IO.userError "first auxiliary up condition must have witnesses")
+  if downNonempty : 0 < rawDown.catalog.count then
+    let read := rawDown.view.readWindowShared atlasLife ⟨0,downNonempty⟩ 0 probes
+    unless read.names == 1 && read.cells == [false,true,false,true] do
+      throw (IO.userError "misread conditioned auxiliary ordinal")
+  else
+    throw (IO.userError "first auxiliary down condition must have witnesses")
 
 def main : IO Unit := do
   let atlasHigh := Atlas.build true
@@ -61,10 +98,11 @@ def main : IO Unit := do
     let lifeSites := names.map fun i => outputSite false (LifeIndependent.address es i)
     let auxSites := (List.finRange es.size).map fun i => ((0,(36*i.val : Nat)+2) : Point)
     for requests in scenarios true highSites es.size do
-      emit (highObserved f atlasHigh requests) Subtype.val atlasHigh requests highSites []
+      emit Subtype.val (highObservedView f atlasHigh requests) atlasHigh requests highSites []
     for requests in scenarios false lifeSites es.size do
-      emit (lifeObserved f atlasLife requests) Subtype.val atlasLife requests lifeSites auxSites
-      emit (canonicalObserved f atlasLife requests) (fun p => p.val.val) atlasLife requests lifeSites auxSites
+      emit Subtype.val (lifeObservedView f atlasLife requests) atlasLife requests lifeSites auxSites
+      let physical (p : {p : CanonicalProgram f // p.val.Matches requests}) : LifeProgram f := p.val.val
+      emit physical (canonicalObservedView f atlasLife requests) atlasLife requests lifeSites auxSites
 
   let m := 4096
   let f := Shape.star m
@@ -72,13 +110,14 @@ def main : IO Unit := do
   let lifeRootOff : Observation := ⟨2,outputSite false (LifeIndependent.address es 0),false⟩
   let laterUp : Observation := ⟨late,(0,2),true⟩
   let down : Observation := ⟨0,(0,(36*m+12 : Nat)-2),true⟩
-  let rawUp := (lifeObserved f atlasLife [laterUp]).count
+  let rawUp := lifeObservedView f atlasLife [laterUp]
   let visibleUp := (canonicalObserved f atlasLife [laterUp]).count
-  let rawDown := (lifeObserved f atlasLife [lifeRootOff,down]).count
+  let rawDown := lifeObservedView f atlasLife [lifeRootOff,down]
   let visibleDown := (canonicalObserved f atlasLife [lifeRootOff,down]).count
   let conflict := (lifeObserved f atlasLife [laterUp,down]).count
-  IO.println rawUp
+  IO.println rawUp.catalog.count
   IO.println visibleUp
-  IO.println rawDown
+  IO.println rawDown.catalog.count
   IO.println visibleDown
   IO.println conflict
+  checkAuxiliary rawUp rawDown atlasLife laterUp (36*m+12 : Nat)

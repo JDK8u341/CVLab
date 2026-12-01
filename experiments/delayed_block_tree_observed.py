@@ -48,14 +48,21 @@ def candidate_orbits(parents, high):
             label = visible + string(side == 2 for side in sides)
             cases.append((label, orbit(layout.seed(seed, dx, dy), rule), high or sides == canonical))
     sites = tuple((1, 11*(m+i) if high else 36*(2*m+i)) for i in range(n))
-    return cases, scenarios(high, sites, m)
+    auxiliary = () if high else tuple((0, 36 * i + 2) for i in range(m))
+    probes = (*sites, *auxiliary, (0, 2), (0, -2), (-900, -900))
+    return cases, scenarios(high, sites, m), probes
 
 
 def check_catalog(lines, expected):
     count = int(next(lines))
     assert count == len(expected)
-    seen = {next(lines) for _ in range(count)}
-    assert seen == expected
+    seen = set()
+    for _ in range(count):
+        label, cells = next(lines).split()
+        assert label not in seen
+        assert cells == expected[label]
+        seen.add(label)
+    assert seen == set(expected)
     return count
 
 
@@ -65,20 +72,25 @@ def main():
     if result.returncode:
         raise SystemExit(result.stdout[-2500:] + result.stderr[:3000])
     lines = iter(result.stdout.splitlines())
-    catalogs = witnesses = zeros = 0
+    catalogs = witnesses = zeros = cells = 0
     for parents in PARENTS:
         for high in (True, False):
-            candidates, rows = candidate_orbits(parents, high)
+            candidates, rows, probes = candidate_orbits(parents, high)
+            snapshots = [(label, path, canonical, string(p in path.at(time)
+                         for time in (0, 2, 25, LATE) for p in probes))
+                         for label, path, canonical in candidates]
             for requests in rows:
-                valid = [(label, canonical) for label, path, canonical in candidates
+                valid = [(label, canonical, bits) for label, path, canonical, bits in snapshots
                          if all((p in path.at(time)) == value for time, p, value in requests)]
-                expected = {label for label, _ in valid}
+                expected = {label: bits for label, _, bits in valid}
                 witnesses += check_catalog(lines, expected)
+                cells += 4 * len(probes) * len(expected)
                 catalogs += 1
                 zeros += not expected
                 if not high:
-                    expected = {label for label, canonical in valid if canonical}
+                    expected = {label: bits for label, canonical, bits in valid if canonical}
                     witnesses += check_catalog(lines, expected)
+                    cells += 4 * len(probes) * len(expected)
                     catalogs += 1
                     zeros += not expected
 
@@ -91,7 +103,9 @@ def main():
     assert next(lines, None) is None
     print(f"{catalogs} conditioned catalogs and {witnesses} ranked witnesses agree with sparse replay")
     print(f"{zeros} zero-count catalogs include cross-slot conflicts, repeated reads and blank-space failures")
+    print(f"{4 * witnesses} direct windows and {cells} cells agree at times 0, 2, 25 and {LATE}")
     print("Five exact counts agree on a 4,096-edge star with far-future joint observations")
+    print("One name lookup per ordinal serves 40,000 cells across two slots and two active times")
 
 
 if __name__ == "__main__":
