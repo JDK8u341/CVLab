@@ -57,27 +57,65 @@ private theorem encodeWithWeights_exact {weight reference : Fin alphabet → Nat
   cases same
   rfl
 
-def encode {machine : Machine states alphabet} {limit : Nat} (cache : CountCache machine limit) :
-    (height : Nat) → height ≤ limit → (state : Fin states) →
-    Accepted machine height state → Fin (machine.count height state)
-  | 0, _, state, word => machine.encode 0 state word
-  | height+1, enough, state, word =>
+private def suffix {length : Nat} (read : Fin length → Fin alphabet) (start height : Nat)
+    (fits : start+height ≤ length) (i : Fin height) : Fin alphabet :=
+  read ⟨start+i.val,by have := i.isLt; omega⟩
+
+private theorem suffix_tail {length : Nat} (read : Fin length → Fin alphabet) (start height : Nat)
+    (fits : start+(height+1) ≤ length) :
+    (fun j : Fin height => suffix read start (height+1) fits j.succ) =
+      suffix read (start+1) height (by omega) := by
+  funext j
+  unfold suffix
+  congr 1
+  apply Fin.ext
+  simp [Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+
+private def encodeFrom {machine : Machine states alphabet} {limit length : Nat}
+    (cache : CountCache machine limit) (read : Fin length → Fin alphabet) :
+    (height : Nat) → height ≤ limit → (start : Nat) → (fits : start+height ≤ length) →
+    (state : Fin states) → machine.accepts height state (suffix read start height fits) = true →
+    Fin (machine.count height state)
+  | 0, _, start, fits, state, accepted => machine.encode 0 state ⟨suffix read start 0 fits,accepted⟩
+  | height+1, enough, start, fits, state, accepted =>
     let h : Fin (limit+1) := ⟨height,by omega⟩
-    let tag := word.val 0
-    let tail : Accepted machine height (machine.next state tag) :=
-      ⟨fun j => word.val j.succ,word.property⟩
-    let code := encode cache height (by omega) (machine.next state tag) tail
+    let tag := suffix read start (height+1) fits 0
+    have tail : machine.accepts height (machine.next state tag)
+        (suffix read (start+1) height (by omega)) = true := by
+      rw [← suffix_tail read start height fits]
+      exact accepted
+    let code := encodeFrom cache read height (by omega) (start+1) (by omega) (machine.next state tag) tail
     Fin.cast (machine.count_succ height state).symm
       (encodeWithWeights (cache.weights_exact h state) tag code)
+
+private theorem encodeFrom_exact {machine : Machine states alphabet} {limit length : Nat}
+    (cache : CountCache machine limit) (read : Fin length → Fin alphabet)
+    (height : Nat) (enough : height ≤ limit) (start : Nat) (fits : start+height ≤ length)
+    (state : Fin states) (accepted : machine.accepts height state (suffix read start height fits) = true) :
+    cache.encodeFrom read height enough start fits state accepted =
+      machine.encode height state ⟨suffix read start height fits,accepted⟩ := by
+  induction height generalizing state start with
+  | zero => rfl
+  | succ height before =>
+    rw [encodeFrom,encodeWithWeights_exact,before,Machine.encode]
+    congr 3
+    exact Subtype.ext (suffix_tail read start height fits).symm
+
+/-- Read each symbol once at its absolute index while using the cached suffix counts. -/
+def encode {machine : Machine states alphabet} {limit : Nat} (cache : CountCache machine limit)
+    (height : Nat) (enough : height ≤ limit) (state : Fin states)
+    (word : Accepted machine height state) : Fin (machine.count height state) :=
+  cache.encodeFrom word.val height enough 0 (by simp) state (by
+    have whole : suffix word.val 0 height (by simp) = word.val := by funext i; simp [suffix]
+    rw [whole]
+    exact word.property)
 
 theorem encode_exact {machine : Machine states alphabet} {limit : Nat} (cache : CountCache machine limit)
     (height : Nat) (enough : height ≤ limit) (state : Fin states)
     (word : Accepted machine height state) : cache.encode height enough state word = machine.encode height state word := by
-  induction height generalizing state with
-  | zero => rfl
-  | succ height before =>
-    rw [encode,encodeWithWeights_exact,before]
-    rfl
+  rw [encode,encodeFrom_exact]
+  congr 1
+  exact Subtype.ext (by funext i; simp [suffix])
 
 
 private def decodeWithWeights {weight reference : Fin alphabet → Nat} (same : weight = reference)
