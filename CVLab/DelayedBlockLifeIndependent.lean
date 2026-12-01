@@ -123,6 +123,27 @@ theorem extend_auxiliary (es : Edges n) (bits : Fin n → Bool) (payload : FreeN
     (if free : Free es bits j then (if payload ⟨j,free⟩ then up else low)
      else if bits (es[j.val]).1 then low else up) := Fin.addCases_right j
 
+def auxiliaryGlyph (parent child ticket : Bool) : Glyph :=
+  if parent then Named.low else if child || ticket then Named.up else Named.low
+
+theorem extend_auxiliaryGlyph (es : LifeIndependent.Edges n) (bits : Fin n → Bool)
+    (marks : Fin es.size → Bool) (j : Fin es.size) :
+    LifeIndependent.extend es bits (fun key => marks key.val) (LifeIndependent.auxiliary n j) =
+      auxiliaryGlyph (bits es[j.val].1) (bits es[j.val].2) (marks j) := by
+  rw [LifeIndependent.extend_auxiliary]
+  by_cases free : LifeIndependent.Free es bits j
+  · rw [dif_pos free]
+    rcases free with ⟨left,right⟩
+    simp [auxiliaryGlyph,left,right]
+  · rw [dif_neg free]
+    cases h : bits es[j.val].1
+    · have child : bits es[j.val].2 = true := by
+        cases c : bits es[j.val].2
+        · exact False.elim (free ⟨h,c⟩)
+        · rfl
+      simp [auxiliaryGlyph,h,child]
+    · simp [auxiliaryGlyph,h]
+
 def decodeFree (es : Edges n) (bits : Fin n → Bool) (pick : Values es) (j : FreeName es bits) : Bool :=
   (pick (auxiliary n j.val)).above
 

@@ -282,6 +282,10 @@ import CVLab.DelayedBlockTreeConditions
 import CVLab.DelayedBlockTreeConditionAccess
 import CVLab.DelayedBlockTreeOrdinalIndex
 import CVLab.DelayedBlockTreeObserved
+import CVLab.NamedBoundaryChain
+import CVLab.NamedRingCounts
+import CVLab.DelayedBlockRingPrograms
+import CVLab.DelayedBlockRingObserved
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

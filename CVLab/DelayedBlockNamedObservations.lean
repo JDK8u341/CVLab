@@ -1,4 +1,5 @@
 import CVLab.DelayedBlockNamedPrograms
+import CVLab.NamedTreeRestrictions
 
 namespace CVLab.DelayedBlocks.Dense.Named
 
@@ -196,5 +197,38 @@ theorem Problem.solveObserved_exact (problem : Problem n) (atlas : Atlas high) (
       subst pins
       rw [solved]
       exact ⟨_,rfl⟩
+
+open NamedTreeCounts (Counted)
+
+def AllAllowed (masks : Vector Mask n) (pick : Fin n → Glyph) : Prop :=
+  ∀ i, (masks.get i).allows (pick i) = true
+
+theorem rejectedMasks {W : Type} {problem : Problem n} {high : Bool}
+    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
+    (compiled : problem.observationMasks atlas requests = none) :
+    {w : W // (physical w).Matches requests} → False := by
+  intro w
+  have data := ((physical w.val).matches_iff requests).mp w.property
+  have invalid := (problem.observationMasks_exact atlas requests _).mpr data
+  rw [compiled] at invalid
+  exact invalid
+
+theorem compiledMasks {W : Type} {problem : Problem n} {high : Bool}
+    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
+    {masks : Vector Mask n} (compiled : problem.observationMasks atlas requests = some masks) (w : W) :
+    AllAllowed masks (physical w).values.get ↔ (physical w).Matches requests := by
+  have accepted := problem.observationMasks_exact atlas requests (physical w).values.get
+  rw [compiled] at accepted
+  exact accepted.trans ((physical w).matches_iff requests).symm
+
+def withObservations {W : Type} {problem : Problem n} {high : Bool}
+    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
+    (certify : (masks : Vector Mask n) → Counted {w : W // AllAllowed masks (physical w).values.get}) :
+    Counted {w : W // (physical w).Matches requests} :=
+  match compiled : problem.observationMasks atlas requests with
+  | none => Counted.empty (rejectedMasks physical atlas requests compiled)
+  | some masks =>
+    (certify masks).transportWhere id id (fun _ => rfl) (fun _ => rfl)
+      (compiledMasks physical atlas requests compiled)
 
 end CVLab.DelayedBlocks.Dense.Named

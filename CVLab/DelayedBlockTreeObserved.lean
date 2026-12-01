@@ -11,9 +11,6 @@ open IndependentEncoding.Path (bitOf symbolOf bit_symbol symbol_bit)
 
 variable {f : Shape}
 
-def AllAllowed (masks : Vector Mask n) (pick : Fin n → Glyph) : Prop :=
-  ∀ i, (masks.get i).allows (pick i) = true
-
 private theorem condition_flat (a : State allLife f) (pins : Fin (f.size+1) → Fin 2 → Bool)
     (links : EdgeTests f) :
     a.condition pins links ↔
@@ -34,27 +31,6 @@ private theorem condition_flat (a : State allLife f) (pins : Fin (f.size+1) → 
     · simpa only [root] using p 0
     · intro j
       simpa only [bits_read_child,symbol_bit] using p j.succ
-
-private def auxGlyph (parent child ticket : Bool) : Glyph :=
-  if parent then Named.low else if child || ticket then Named.up else Named.low
-
-private theorem extend_read_aux (es : LifeIndependent.Edges n) (bits : Fin n → Bool)
-    (marks : Fin es.size → Bool) (j : Fin es.size) :
-    LifeIndependent.extend es bits (fun key => marks key.val) (LifeIndependent.auxiliary n j) =
-      auxGlyph (bits es[j.val].1) (bits es[j.val].2) (marks j) := by
-  rw [LifeIndependent.extend_auxiliary]
-  by_cases free : LifeIndependent.Free es bits j
-  · rw [dif_pos free]
-    rcases free with ⟨left,right⟩
-    simp [auxGlyph,left,right]
-  · rw [dif_neg free]
-    cases h : bits es[j.val].1
-    · have child : bits es[j.val].2 = true := by
-        cases c : bits es[j.val].2
-        · exact False.elim (free ⟨h,c⟩)
-        · rfl
-      simp [auxGlyph,h,child]
-    · simp [auxGlyph,h]
 
 private def highPins (masks : Vector Mask (f.size+1)) (i : Fin (f.size+1)) (s : Fin 2) :=
   (masks.get i).allows (glyphOf (bitOf s))
@@ -92,7 +68,7 @@ private theorem maskEdge_exact (f : Shape) (masks : Vector Mask (f.size+1+f.edge
 private def lifeEdges (f : Shape) (canonical : Bool) (masks : Vector Mask (f.size+1+f.edges.size))
     (i : Fin f.size) (s t : Fin 2) (m : Nat) :=
   (masks.get (maskEdge f masks i)).allows
-    (auxGlyph (bitOf s) (bitOf t) (canonical || m == 1))
+    (LifeIndependent.auxiliaryGlyph (bitOf s) (bitOf t) (canonical || m == 1))
 
 private theorem lifeMasks_exact (f : Shape) (canonical : Bool) (masks : Vector Mask (f.size+1+f.edges.size))
     (a : State allLife f) :
@@ -114,7 +90,7 @@ private theorem lifeMasks_exact (f : Shape) (canonical : Bool) (masks : Vector M
           (pick (LifeIndependent.auxiliary (f.size+1) (f.edgeIndex i))) =
         lifeEdges f canonical masks i (symbolOf (a.bits (f.edgeSource i))) (symbolOf (a.bits i.succ))
           (a.2.marks i) := by
-    have localRead := extend_read_aux f.edges a.bits marks (f.edgeIndex i)
+    have localRead := LifeIndependent.extend_auxiliaryGlyph f.edges a.bits marks (f.edgeIndex i)
     rw [show f.edges[(f.edgeIndex i).val] = (f.edgeSource i,i.succ) from f.edge_read i] at localRead
     change _ = _
     unfold lifeEdges
@@ -151,34 +127,6 @@ private theorem canonicalMasks_exact (masks : Vector Mask (f.size+1+f.edges.size
   unfold canonicalProgram highProgram
   rw [LifeIndependent.program_values,IndependentEncoding.selected_chosen]
   rfl
-
-private theorem rejectedMasks {W : Type} {problem : Problem n} {high : Bool}
-    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
-    (compiled : problem.observationMasks atlas requests = none) :
-    {w : W // (physical w).Matches requests} → False := by
-  intro w
-  have data := ((physical w.val).matches_iff requests).mp w.property
-  have invalid := (problem.observationMasks_exact atlas requests _).mpr data
-  rw [compiled] at invalid
-  exact invalid
-
-private theorem compiledMasks {W : Type} {problem : Problem n} {high : Bool}
-    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
-    {masks : Vector Mask n} (compiled : problem.observationMasks atlas requests = some masks) (w : W) :
-    AllAllowed masks (physical w).values.get ↔ (physical w).Matches requests := by
-  have accepted := problem.observationMasks_exact atlas requests (physical w).values.get
-  rw [compiled] at accepted
-  exact accepted.trans ((physical w).matches_iff requests).symm
-
-private def withObservations {W : Type} {problem : Problem n} {high : Bool}
-    (physical : W → Program problem high) (atlas : Atlas high) (requests : List Observation)
-    (certify : (masks : Vector Mask n) → Counted {w : W // AllAllowed masks (physical w).values.get}) :
-    Counted {w : W // (physical w).Matches requests} :=
-  match compiled : problem.observationMasks atlas requests with
-  | none => Counted.empty (rejectedMasks physical atlas requests compiled)
-  | some masks =>
-    (certify masks).transportWhere id id (fun _ => rfl) (fun _ => rfl)
-      (compiledMasks physical atlas requests compiled)
 
 private def highMaskCatalog (masks : Vector Mask (f.size+1))
     (source : Counted {a : State false f // a.condition (highPins masks) (acceptEdges f)}) :
@@ -241,7 +189,22 @@ private theorem withObservedView_catalog {W : Type} {problem : Problem n} {high 
     (withObservedView physical atlas requests prepare).catalog =
       withObservations physical atlas requests (fun masks => (prepare masks).catalog) := by
   unfold withObservedView withObservations
-  split <;> rfl
+  split
+  · rename_i rejected
+    split
+    · rfl
+    · rename_i masks accepted
+      rw [rejected] at accepted
+      contradiction
+  · rename_i first accepted
+    split
+    · rename_i rejected
+      rw [rejected] at accepted
+      contradiction
+    · rename_i second again
+      have same := Option.some.inj (accepted.symm.trans again)
+      subst second
+      rfl
 
 def highObservedView (f : Shape) (atlas : Atlas true) (requests : List Observation) :
     OrdinalCatalog true (fun p : {p : HighProgram f // p.Matches requests} => p.val.decode) :=
