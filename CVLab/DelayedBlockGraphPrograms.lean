@@ -104,6 +104,16 @@ private def freeMark (es : LifeIndependent.Edges n) (bits : Fin n → Bool)
 def lifeProgram (a : State true es) : LifeIndependent.LifeProgram es :=
   LifeIndependent.program es a.bits (fun j => a.marks j.val == 1) a.independent
 
+theorem lifeProgram_vertex (a : State true es) (i : Fin n) :
+    (lifeProgram a).values.get (LifeIndependent.vertex es.size i) = IndependentEncoding.glyphOf (a.bits i) := by
+  rw [lifeProgram,LifeIndependent.program_values,LifeIndependent.extend_vertex]
+
+theorem lifeProgram_auxiliary (a : State true es) (i : Fin es.size) :
+    (lifeProgram a).values.get (LifeIndependent.auxiliary n i) =
+      LifeIndependent.auxiliaryGlyph (a.bits es[i.val].1) (a.bits es[i.val].2) (a.marks i == 1) := by
+  rw [lifeProgram,LifeIndependent.program_values,
+    LifeIndependent.extend_auxiliaryGlyph es a.bits (fun j => a.marks j == 1) i]
+
 private theorem lifeProgram_bits (bits : Fin n → Bool) (side : LifeIndependent.FreeName es bits → Bool)
     (ok : IndependentEncoding.Independent es.toList bits) :
     lifeBits (LifeIndependent.program es bits side ok) = bits := by

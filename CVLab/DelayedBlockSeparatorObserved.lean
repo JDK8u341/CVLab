@@ -68,9 +68,7 @@ private theorem life_exact (e : Expression k r m) (masks : Vector Mask (k+r+(edg
   let read := (GraphEncoding.lifeProgram g).values.get
   have vertex (i : Fin (k+r)) :
       read (LifeIndependent.vertex (edges e).size i) = glyphOf (bitOf (g.states i)) := by
-    unfold read GraphEncoding.lifeProgram
-    rw [LifeIndependent.program_values,LifeIndependent.extend_vertex]
-    rfl
+    exact GraphEncoding.lifeProgram_vertex g i
   have ports (v : Fin k ⊕ Fin r) : g.states (flatName v) = a.2.ports v := by
     cases v <;> simp [g,flatName,toGraph,NamedSeparatorGlue.Witness.ports]
   have aux (i : Fin m) :
@@ -78,10 +76,8 @@ private theorem life_exact (e : Expression k r m) (masks : Vector Mask (k+r+(edg
         let p := e.piece (weight true) i
         LifeIndependent.auxiliaryGlyph (bitOf (a.2.ports p.source)) (bitOf (a.2.ports p.target))
           (a.2.tickets i == 1) := by
-    unfold read GraphEncoding.lifeProgram
-    rw [LifeIndependent.program_values,
-      LifeIndependent.extend_auxiliaryGlyph (edges e) g.bits (fun j => g.marks j == 1) (edgeIndex e i),
-      edge_read e true]
+    change (GraphEncoding.lifeProgram g).values.get (LifeIndependent.auxiliary (k+r) (edgeIndex e i)) = _
+    rw [GraphEncoding.lifeProgram_auxiliary,edge_read e true]
     simp only [GraphEncoding.State.bits,ports]
     rfl
   change ConditionsHold (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks)) (lifeTicket e masks) a ↔
@@ -110,23 +106,27 @@ private theorem life_exact (e : Expression k r m) (masks : Vector Mask (k+r+(edg
       rw [aux] at h
       exact h
 
+def highMaskCatalog (e : Expression k r m) (masks : Vector Mask (k+r)) :
+    Counted {a : GraphEncoding.State false (edges e) // AllAllowed masks (GraphEncoding.highProgram a).values.get} :=
+  (restricted e (weight false) (boundaryPins (highPin masks)) (privatePins (highPin masks)) (allTickets e)).transportWhere
+    (toGraph e) (fromGraph e) (fromGraph_toGraph e) (toGraph_fromGraph e) (high_exact e masks)
+
+def lifeMaskCatalog (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size)) :
+    Counted {a : GraphEncoding.State true (edges e) // AllAllowed masks (GraphEncoding.lifeProgram a).values.get} :=
+  (restricted e (weight true) (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks)) (lifeTicket e masks)).transportWhere
+    (toGraph e) (fromGraph e) (fromGraph_toGraph e) (toGraph_fromGraph e) (life_exact e masks)
+
 def highObserved (e : Expression k r m) (atlas : Atlas true) (requests : List Observation) :
     Counted {p : HighProgram e // p.Matches requests} :=
   withObservations (fun p : HighProgram e => p) atlas requests fun masks =>
-    (restricted e (weight false) (boundaryPins (highPin masks)) (privatePins (highPin masks)) (allTickets e)).transportWhere
-      (GraphEncoding.highProgram ∘ toGraph e) (fromGraph e ∘ GraphEncoding.highState)
-      (fun a => by simp only [Function.comp_apply,GraphEncoding.highState_program,fromGraph_toGraph])
-      (fun p => by simp only [Function.comp_apply,toGraph_fromGraph,GraphEncoding.highProgram_state])
-      (high_exact e masks)
+    (highMaskCatalog e masks).transportWhere GraphEncoding.highProgram GraphEncoding.highState
+      GraphEncoding.highState_program GraphEncoding.highProgram_state (fun _ => Iff.rfl)
 
 def lifeObserved (e : Expression k r m) (atlas : Atlas false) (requests : List Observation) :
     Counted {p : LifeProgram e // p.Matches requests} :=
   withObservations (fun p : LifeProgram e => p) atlas requests fun masks =>
-    (restricted e (weight true) (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks)) (lifeTicket e masks)).transportWhere
-      (GraphEncoding.lifeProgram ∘ toGraph e) (fromGraph e ∘ GraphEncoding.lifeState)
-      (fun a => by simp only [Function.comp_apply,GraphEncoding.lifeState_program,fromGraph_toGraph])
-      (fun p => by simp only [Function.comp_apply,toGraph_fromGraph,GraphEncoding.lifeProgram_state])
-      (life_exact e masks)
+    (lifeMaskCatalog e masks).transportWhere GraphEncoding.lifeProgram GraphEncoding.lifeState
+      GraphEncoding.lifeState_program GraphEncoding.lifeProgram_state (fun _ => Iff.rfl)
 
 theorem highObserved_capacity (e : Expression k r m) (atlas : Atlas true) (requests : List Observation)
     (labels : Nat) :

@@ -200,6 +200,7 @@ python experiments/delayed_block_tree.py
 python experiments/delayed_block_tree_observed.py
 python experiments/delayed_block_ring.py
 python experiments/delayed_block_book.py
+python experiments/delayed_block_input_graph.py
 python experiments/moving_band_spaced_seam.py
 python experiments/moving_band_one_step_seam.py
 python experiments/moving_band_one_step_capacity.py
