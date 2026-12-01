@@ -4,8 +4,8 @@ from itertools import product
 from pathlib import Path
 from subprocess import run
 
-from cvlab.life import highlife_rule
-from delayed_block_named import GLYPHS, Scenario, orbit
+from cvlab.life import highlife_rule, local_rule
+from delayed_block_named import Scenario, orbit
 
 REPO = Path(__file__).resolve().parents[1]
 GRAPHS = (
@@ -15,6 +15,7 @@ GRAPHS = (
     (5, ((0, 1), (1, 2), (2, 3), (3, 4), (4, 0))),
 )
 TIMES = (0, 2, 23, 39, 10**15 + 1)
+LIFE_TIMES = (0, 2, 25, 10**15 + 1)
 
 
 def bits(values) -> str:
@@ -26,6 +27,51 @@ def capacity(n: int) -> int:
     for _ in range(n):
         a, b = a + b, a
     return a
+
+
+def life_graphs(lines) -> None:
+    completed = windows = cells = 0
+    for n, edges in GRAPHS:
+        m = len(edges)
+        pieces = [(n + j, a, None, None) for j, (a, _) in enumerate(edges)]
+        pieces += [(b, None, n + j, None) for j, (_, b) in enumerate(edges)]
+        pieces += [(i, None, None, None) for i in range(n)]
+        rows = tuple(row for a, b, c, d in pieces for row in ((a, b), (c, d), (None, None)))
+        scenario = Scenario(rows, ())
+        sites = list(product(range(-5, 17), range(-5, len(rows) * 12 + 7)))
+        reps = [(1, (2 * m + i) * 36) for i in range(n)]
+        aux_sites = [(0, j * 36 + 2) for j in range(m)]
+        for mask in range(2**n):
+            raw = next(lines)
+            selected = tuple(bool(mask & (1 << i)) for i in range(n))
+            choices = tuple(
+                () if selected[u] and selected[v]
+                else (1,) if selected[u] else (2,) if selected[v] else (1, 2)
+                for u, v in edges
+            )
+            if () in choices:
+                assert raw == "none", (n, edges, mask)
+                continue
+            assert raw == bits(selected)
+            completions = list(product(*choices))
+            # Lean visits the free choices by binary numeral, with edge 0 the low bit.
+            completions.sort(key=lambda values: sum((value == 2) << j
+                                                    for j, value in enumerate(values)))
+            for extra in completions:
+                pick = tuple(3 * active for active in selected) + extra
+                replay = orbit(scenario.seed(pick, 11, 12), local_rule)
+                assert next(lines) == bits(p in replay.at(0) for p in aux_sites)
+                assert bits(selected) == bits(p in replay.at(2) for p in reps)
+                completed += 1
+                for t in LIFE_TIMES:
+                    assert next(lines) == bits(p in replay.at(t) for p in sites), (n, edges, pick, t)
+                    windows += 1
+                    cells += len(sites)
+    assert next(lines) == "0" * 64
+    assert next(lines) == "0" * 128
+    assert next(lines) == "1" * 64
+    assert next(lines) == "0" * 128
+    print(f"{completed} Life completions, {windows} windows and {cells} cells agree")
 
 
 def main() -> None:
@@ -72,9 +118,10 @@ def main() -> None:
     assert width == (capacity(1000) - 1).bit_length()
     assert next(lines) == "00000000"
     assert next(lines) == "10101010"
-    assert next(lines, None) is None
-    print(f"{checked} graph assignments, {accepted} accepted, {windows} windows and {cells} cells agree")
+    print(f"{checked} HighLife assignments, {accepted} accepted, {windows} windows and {cells} cells agree")
     print(f"{ranks} path ranks agree exactly. The 1,000-name path needs {width} fixed bits.")
+    life_graphs(lines)
+    assert next(lines, None) is None
 
 
 if __name__ == "__main__":

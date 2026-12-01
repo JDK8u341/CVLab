@@ -266,6 +266,9 @@ import CVLab.DelayedBlockNamedPrograms
 import CVLab.DelayedBlockNamedObservations
 import CVLab.DelayedBlockIndependentGraphs
 import CVLab.DelayedBlockIndependentPath
+import CVLab.DelayedBlockNamedMotifs
+import CVLab.DelayedBlockLifeIndependent
+import CVLab.DelayedBlockLifeFibres
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts
