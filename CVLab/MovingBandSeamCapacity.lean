@@ -309,4 +309,56 @@ theorem seam_code_bits (rule : Rule) (supported : rule = life ∨ rule = highLif
   exact (Nat.pow_le_pow_iff_right (by decide : 1 < 2)).mp
     (seam_code_capacity rule supported width bits (2^budget) room encode accepts exactly)
 
+/-- Initial occupancy demanded by an opposing count. -/
+def allowedOccupancy (upper low : Nat) : Bool :=
+  decide (low ≤ 1) && (upper != 2 || low == 0) && (upper != 3 || low == 1)
+
+private theorem allowedTruth (high : Bool) (upper : Fin 4) (low : Fin 2) :
+    allowedOccupancy upper.val low.val = !(if high then highLife else life) false (low.val+upper.val) := by
+  revert high upper low
+  decide +kernel
+
+theorem allowedOccupancy_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (upper low : Nat) (up : upper ≤ 3) (down : low ≤ 1) :
+    allowedOccupancy upper low = !rule false (low+upper) := by
+  rcases supported with rfl|rfl
+  · exact allowedTruth false ⟨upper,by omega⟩ ⟨low,by omega⟩
+  · exact allowedTruth true ⟨upper,by omega⟩ ⟨low,by omega⟩
+
+/-- An arbitrary opposing donor imposes the same late condition on every
+    sparse row. Its remaining conditions are on the initial sliding counts. -/
+theorem checkPair_iff_spaced_requirements (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (upper : MovingBand width) (row : Nat → Bool) (sparse : ∀ x, windowCount width row x ≤ 1) :
+    checkPair rule 0 (windowDonor width row) upper = true ↔
+      upper.checkSeparator rule 0 = true ∧
+      (∀ t, 0 < t → t < separatorHorizon width → ∀ x : Fin (width+1),
+          rule false ((upper.run rule t).contribution 1 x.val) = false) ∧
+      (∀ x : Fin (width+1), separatorHorizon width > 0 →
+          allowedOccupancy (upper.contribution 1 x.val) (windowCount width row x.val) = true) := by
+  have dead := windowDonor_dies rule supported width row sparse
+  have quiet : (windowDonor width row).checkSeparator rule 0 = true :=
+    strip_checks rule supported width (-1) (by decide) row dead
+  have first (x : Nat) : (windowDonor width row).contribution (-1) x = windowCount width row x := by
+    simp [windowDonor,contribution,strip_read,windowCount,tripleReading]
+  have after (t x : Nat) (positive : 0 < t) :
+      ((windowDonor width row).run rule t).contribution (-1) x = 0 := by
+    rw [after_death rule supported _ dead _ positive]
+    simp [contribution,read,tripleCount,bit]
+  rw [checkPair_iff_contributions rule supported]
+  simp only [quiet,true_and,show (0 : Int)-1 = -1 by rfl,show (0 : Int)+1 = 1 by rfl]
+  constructor
+  · rintro ⟨ok,tests⟩
+    refine ⟨ok,fun t pos early x => ?_,fun x early => ?_⟩
+    · simpa only [after t x.val pos,Nat.zero_add] using tests t early x
+    · rw [allowedOccupancy_exact rule supported _ _ (contribution_le ..) (sparse x.val),Bool.not_eq_true']
+      simpa only [run,first] using tests 0 early x
+  · rintro ⟨ok,late,initial⟩
+    refine ⟨ok,fun t early x => ?_⟩
+    cases t with
+    | zero =>
+      have test := initial x early
+      rw [allowedOccupancy_exact rule supported _ _ (contribution_le ..) (sparse x.val),Bool.not_eq_true'] at test
+      simpa only [run,first] using test
+    | succ t => simpa only [after (t+1) x.val (by omega),Nat.zero_add] using late (t+1) (by omega) early x
+
 end CVLab.CausalColumnSeam.ExteriorCut.MovingBand

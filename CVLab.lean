@@ -240,7 +240,7 @@ import CVLab.MovingBandSeparatorExamples
 import CVLab.MovingBandSeamExpressions
 import CVLab.MovingBandSeamProfiles
 import CVLab.MovingBandSeamCapacity
-import CVLab.MovingBandSpacedCapacity
+import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandLateSeams
 import CVLab.MovingBandCompactSeam
 import CVLab.MovingBandBitSeam
