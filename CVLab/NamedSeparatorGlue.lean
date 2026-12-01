@@ -236,7 +236,7 @@ def Catalog.edge (s t : Fin k) (weight : Fin d → Fin d → Nat) : Catalog (edg
 def introduce (P : Piece d k r m) : Piece d (k+1) r m :=
   fun i => (P i).map (Sum.map Fin.castSucc id)
 
-private theorem introduced_eval (edge : Edge d (Fin k ⊕ Fin r))
+theorem introduced_eval (edge : Edge d (Fin k ⊕ Fin r))
     (boundary : Fin (k+1) → Fin d) (inside : Fin r → Fin d) :
     edgeWeight (edge.map (Sum.map Fin.castSucc id)) (Sum.elim boundary inside) =
       edgeWeight edge (Sum.elim (fun i => boundary i.castSucc) inside) := by

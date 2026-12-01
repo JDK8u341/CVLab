@@ -288,7 +288,9 @@ import CVLab.DelayedBlockGraphPrograms
 import CVLab.DelayedBlockRingPrograms
 import CVLab.DelayedBlockRingObserved
 import CVLab.NamedSeparatorGlue
+import CVLab.NamedSeparatorRestrictions
 import CVLab.DelayedBlockSeparatorPrograms
+import CVLab.DelayedBlockSeparatorObserved
 import CVLab.DelayedBlockBookPrograms
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples

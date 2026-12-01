@@ -9,7 +9,7 @@ open TreeEncoding (weight image_capacity)
 
 abbrev Closed (P : Piece 2 k r m) := (boundary : Fin k → Fin 2) × NamedSeparatorGlue.Witness P boundary
 
-private def flatName : Fin k ⊕ Fin r → Fin (k+r) := Sum.elim (Fin.castAdd r) (Fin.natAdd k)
+def flatName : Fin k ⊕ Fin r → Fin (k+r) := Sum.elim (Fin.castAdd r) (Fin.natAdd k)
 
 private theorem read_flat (boundary : Fin k → α) (states : Fin r → α) (i : Fin k ⊕ Fin r) :
     Fin.addCases boundary states (flatName i) = Sum.elim boundary states i := by
@@ -36,7 +36,7 @@ theorem edge_read (e : Expression k r m) (full : Bool) (i : Fin m) :
   exact atIndex.trans (congrArg (fun pair => (flatName pair.1,flatName pair.2))
     (e.piece_ports (fun (_ _ : Fin 2) => 0) (weight full) i))
 
-private def toGraph (e : Expression k r m) (a : Closed (e.piece (weight full))) :
+def toGraph (e : Expression k r m) (a : Closed (e.piece (weight full))) :
     GraphEncoding.State full (edges e) where
   states := Fin.addCases a.1 a.2.states
   marks := fun j => a.2.tickets (Fin.cast (edges_size e) j)
@@ -49,7 +49,7 @@ private def toGraph (e : Expression k r m) (a : Closed (e.piece (weight full))) 
     have ok := a.2.valid i
     simpa only [edgeWeight,e.piece_weight] using ok
 
-private def fromGraph (e : Expression k r m) (a : GraphEncoding.State full (edges e)) :
+def fromGraph (e : Expression k r m) (a : GraphEncoding.State full (edges e)) :
     Closed (e.piece (weight full)) :=
   ⟨fun j => a.states (j.castAdd r),
     ⟨fun j => a.states (j.natAdd k),fun i => a.marks (edgeIndex e i),
@@ -62,7 +62,7 @@ private def fromGraph (e : Expression k r m) (a : GraphEncoding.State full (edge
         rw [edge_read] at ok
         simpa only [edgeWeight,e.piece_weight,reads] using ok⟩⟩
 
-private theorem fromGraph_toGraph (e : Expression k r m) (a : Closed (e.piece (weight full))) :
+theorem fromGraph_toGraph (e : Expression k r m) (a : Closed (e.piece (weight full))) :
     fromGraph e (toGraph e a) = a := by
   have boundary : (fromGraph e (toGraph e a)).1 = a.1 := by
     funext j
@@ -80,7 +80,7 @@ private theorem fromGraph_toGraph (e : Expression k r m) (a : Closed (e.piece (w
     rw [Fin.addCases_right]
   · rfl
 
-private theorem toGraph_fromGraph (e : Expression k r m) (a : GraphEncoding.State full (edges e)) :
+theorem toGraph_fromGraph (e : Expression k r m) (a : GraphEncoding.State full (edges e)) :
     toGraph e (fromGraph e a) = a := by
   apply GraphEncoding.State.extensional
   · funext j

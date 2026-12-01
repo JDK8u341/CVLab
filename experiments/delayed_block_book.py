@@ -12,6 +12,20 @@ REPO = Path(__file__).resolve().parents[1]
 TIMES = (0, 2, 25, 10**15 + 1)
 
 
+def scenarios(pages, copies, high, vertices):
+    a, b = vertices[:2]
+    child = vertices[2] if pages else a
+    a_on, b_on, a_off = (2, a, True), (2, b, True), (2, a, False)
+    common = [[], [a_on], [b_on], [a_on, b_on], [a_on, a_off], [a_off, (2, child, True)],
+              [(TIMES[-1], (-900, -900), True)]]
+    if high or not copies:
+        return common
+    up = (TIMES[-1], (0, 36 * (2 * pages) + 2), True)
+    down = (0, (0, 36 * (4 * pages + copies) + 10), True)
+    other = (0, (0, 36 * (4 * pages + copies + 1) + 10), True)
+    return common + [[up], [down], [up, down]] + ([[up, other]] if copies > 1 else [])
+
+
 def reference(pages, copies, high):
     n = pages + 2
     arms = tuple(e for v in range(2, n) for e in ((0, v), (v, 1)))
@@ -33,8 +47,8 @@ def reference(pages, copies, high):
             label = selected + string(glyph == 2 for glyph in payload)
             seed = tuple(3 * int(bit) for bit in selected) + payload
             path = orbit(layout.seed(seed, dx, dy), local)
-            expected[label] = string(pt in path.at(t) for t in TIMES for pt in probes)
-    return expected, len(probes)
+            expected[label] = (path, string(pt in path.at(t) for t in TIMES for pt in probes))
+    return expected, len(probes), scenarios(pages, copies, high, vertices)
 
 
 def repeated_count(pages, copies, full):
@@ -58,33 +72,45 @@ def main():
     if result.returncode:
         raise SystemExit(result.stdout[-2000:] + result.stderr[:3000])
     lines = iter(result.stdout.splitlines())
-    families = witnesses = cells = 0
+    families = catalogs = empty = witnesses = cells = 0
     for pages, copies in product(range(4), range(3)):
         assert tuple(map(int, next(lines).split())) == (pages, copies)
         for high in (True, False):
-            expected, width = reference(pages, copies, high)
-            count = int(next(lines))
-            assert len(expected) == count == repeated_count(pages, copies, full=not high)
-            if pages == 2 and copies in (1, 2):
-                assert count == (6 if high else (58 if copies == 1 else 108))
+            candidates, width, observations = reference(pages, copies, high)
             families += 1
-            witnesses += count
-            cells += count * len(TIMES) * width
-            actual = set()
-            for _ in range(count):
-                label, bits = next(lines).split()
-                assert expected.pop(label) == bits
-                actual.add(label[:2])
-            assert not expected
-            assert "10" in actual and "01" in actual
-            assert ("11" in actual) == (copies == 0)
+            for requested in observations:
+                expected = {label: bits for label, (path, bits) in candidates.items()
+                            if all((pt in path.at(t)) == value for t, pt, value in requested)}
+                count = int(next(lines))
+                assert len(expected) == count
+                catalogs += 1
+                empty += count == 0
+                witnesses += count
+                cells += count * len(TIMES) * width
+                actual = set()
+                for _ in range(count):
+                    label, bits = next(lines).split()
+                    assert expected.pop(label) == bits
+                    actual.add(label[:2])
+                assert not expected
+                if not requested:
+                    assert count == repeated_count(pages, copies, full=not high)
+                    if pages == 2 and copies in (1, 2):
+                        assert count == (6 if high else (58 if copies == 1 else 108))
+                    assert "10" in actual and "01" in actual
+                    assert ("11" in actual) == (copies == 0)
 
     high, life, parallel = (int(next(lines)) for _ in range(3))
     assert high == repeated_count(4096, 1, full=False)
     assert life == repeated_count(4096, 1, full=True)
     assert parallel == repeated_count(4096, 2, full=True)
+    conditioned, conflict = (int(next(lines)) for _ in range(2))
+    assert conditioned == 5**512 and conflict == 0
     assert next(lines, None) is None
-    print(f"{families} rule and layout cases, {witnesses} programs and {cells} physical cells agree")
+    print(f"{families} rule and layout cases, {catalogs} conditioned catalogs including {empty} empty ones")
+    print(f"{witnesses} witnesses and {cells} physical cells agree with independent sparse replay")
+    print("The private isolated name is constrained in both rules")
+    print("512 pages with parallel edges give 5^512 witnesses for separate reads and zero for a shared conflict")
     print("Two triangles have 6 HighLife and 58 Life programs with a shared edge")
     print("Adding a parallel edge leaves 6 HighLife programs and raises the Life count to 108")
     print(f"4,096-page counts match independent composition, with {high.bit_length()}, "
