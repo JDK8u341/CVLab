@@ -183,6 +183,8 @@ python experiments/one_column_run_frames.py
 lake env lean experiments/one_column_run_frames.lean
 python experiments/one_column_run_inverse.py
 lake env lean experiments/one_column_run_inverse.lean
+python experiments/one_column_time_schedule.py
+lake env lean experiments/one_column_time_schedule.lean
 python experiments/column_seam_probes.py --through 6 --samples 5000
 python experiments/column_seam_probes.py --three-step-data
 python experiments/column_seam_lean.py 4 life | cmp - CVLab/Certificates/ColumnSeam4Life.lean

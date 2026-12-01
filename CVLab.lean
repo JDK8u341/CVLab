@@ -90,6 +90,7 @@ import CVLab.BlankWestSharedEast
 import CVLab.OneColumnRunCompiler
 import CVLab.OneColumnCompactInverse
 import CVLab.OneColumnTemporalConflict
+import CVLab.OneColumnTimedCompact
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay

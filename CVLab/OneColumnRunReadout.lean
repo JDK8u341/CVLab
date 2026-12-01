@@ -38,7 +38,7 @@ theorem checkRows_append (first second : List Check) (tracks : Line × Line) (or
 def permitsRun (time : Nat) (count : Nat) (requests : List Check) : Bool :=
   checkRows (phasePredict time 0 ((count : Int)-1)) 0 requests
 
-private theorem interval_translate (origin endRow : Int) :
+theorem interval_translate (origin endRow : Int) :
     interval origin (origin+endRow) = translate origin (interval 0 endRow) := by
   funext y
   have same : (origin ≤ y ∧ y ≤ origin+endRow) ↔ (0 ≤ y-origin ∧ y-origin ≤ endRow) := by omega
@@ -96,7 +96,7 @@ private theorem allLive_after (origin y : Int) (count : Nat) (rest : List Bool)
 private theorem tape_before (origin y : Int) (bits : List Bool) (before : y < origin) :
     tape origin bits y = false := by rw [tape_get,if_neg (by omega)]
 
-private theorem tape_dead_head (origin : Int) (rest : List Bool) : tape origin (false::rest) origin = false := by
+theorem tape_dead_head (origin : Int) (rest : List Bool) : tape origin (false::rest) origin = false := by
   simp [tape]
 
 private theorem tape_dead_tail (origin y : Int) (rest : List Bool) (after : origin < y) :
@@ -107,34 +107,36 @@ private theorem tape_after_end (origin y : Int) (bits : List Bool) (after : orig
   rw [tape_get,if_pos (by omega),List.getElem?_eq_none (by omega)]
   rfl
 
-/-- This only compares requests within the first run. Its right neighbor is either
-    the end of the finite tape or a prescribed dead row. -/
-private theorem chunk_check (time : Nat) (origin : Int) (head : List Check) (rest : List Bool)
-    (gap : rest = [] ∨ ∃ tail, rest = false::tail) :
-    checkRows (run time empty (tape origin (List.replicate head.length true ++ rest))) origin head =
-      permitsRun time head.length head := by
-  rw [permitsRun_at time head.length head origin]
-  apply checkRows_eq
-  intro y lower upper
-  let signal := tape origin (List.replicate head.length true ++ rest)
-  have upperDark : signal (origin+(head.length : Int)) = false := by
+/-- A run ending at a dead guard has the same local observations as an isolated interval. -/
+theorem chunk_seen (time : Nat) (origin : Int) (count : Nat) (rest : List Bool)
+    (gap : rest = [] ∨ ∃ tail, rest = false::tail) (y : Int)
+    (lower : origin ≤ y) (upper : y < origin+(count : Int)) :
+    seen (run time empty (tape origin (List.replicate count true ++ rest))) y =
+      seen (run time empty (interval origin (origin+(count : Int)-1))) y := by
+  let signal := tape origin (List.replicate count true ++ rest)
+  have upperDark : signal (origin+(count : Int)) = false := by
     dsimp [signal]
     rw [allLive_after origin _ _ _ (by omega)]
     rcases gap with rfl|⟨extra,rfl⟩
     · rfl
     · exact tape_dead_head _ _
-  have boundary : origin+(head.length : Int)-1+1 = origin+(head.length : Int) := by omega
-  have same := isolateRun_exact signal origin (origin+(head.length : Int)-1)
+  have boundary : origin+(count : Int)-1+1 = origin+(count : Int) := by omega
+  have same := isolateRun_exact signal origin (origin+(count : Int)-1)
     (fun row lo hi => allLive_inside origin row _ _ lo (by omega))
     (tape_before _ _ _ (by omega))
     (by rw [boundary]; exact upperDark) time y lower (by omega)
   exact Prod.ext same.1 same.2
 
-private theorem tail_after_dead (time : Nat) (origin : Int) (input : List Bool) (requests : List Check) :
-    checkRows (run time empty (tape origin (false::input))) (origin+1) requests =
-      checkRows (run time empty (tape (origin+1) input)) (origin+1) requests := by
-  apply checkRows_eq
-  intro y after _
+private theorem chunk_check (time : Nat) (origin : Int) (head : List Check) (rest : List Bool)
+    (gap : rest = [] ∨ ∃ tail, rest = false::tail) :
+    checkRows (run time empty (tape origin (List.replicate head.length true ++ rest))) origin head =
+      permitsRun time head.length head := by
+  rw [permitsRun_at time head.length head origin]
+  exact checkRows_eq _ _ _ origin (chunk_seen time origin head.length rest gap)
+
+theorem after_dead_seen (time : Nat) (origin : Int) (input : List Bool) (y : Int) (after : origin+1 ≤ y) :
+    seen (run time empty (tape origin (false::input))) y =
+      seen (run time empty (tape (origin+1) input)) y := by
   have same := barrier false (tape origin (false::input)) (tape (origin+1) input) origin
     (tape_dead_head _ _) (tape_before _ _ _ (by omega))
     (by
@@ -146,21 +148,35 @@ private theorem tail_after_dead (time : Nat) (origin : Int) (input : List Bool) 
       · exact tape_dead_tail origin j input (by omega)) time y (by change origin ≤ y; omega)
   exact Prod.ext same.1 same.2
 
-private theorem tail_after_run (time : Nat) (origin : Int) (count : Nat) (input : List Bool) (requests : List Check) :
-    checkRows (run time empty (tape origin (List.replicate count true ++ false::input)))
-      (origin+(count : Int)+1) requests =
-        checkRows (run time empty (tape (origin+(count : Int)) (false::input)))
-          (origin+(count : Int)+1) requests := by
+theorem after_run_seen (time : Nat) (origin : Int) (count : Nat) (input : List Bool)
+    (y : Int) (after : origin+(count : Int)+1 ≤ y) :
+    seen (run time empty (tape origin (List.replicate count true ++ false::input))) y =
+      seen (run time empty (tape (origin+(count : Int)+1) input)) y := by
   let cut := origin+(count : Int)
-  apply checkRows_eq
-  intro y after _
   have equal (j : Int) (within : cut ≤ j) :
       tape origin (List.replicate count true ++ false::input) j = tape cut (false::input) j :=
     allLive_after origin j count _ within
   have zero := tape_dead_head cut input
   have same := barrier false (tape origin (List.replicate count true ++ false::input)) (tape cut (false::input)) cut
     ((equal cut (by omega)).trans zero) zero equal time y (by change cut ≤ y; dsimp [cut]; omega)
-  exact Prod.ext same.1 same.2
+  exact (Prod.ext same.1 same.2 : seen (run time empty (tape origin (List.replicate count true ++ false::input))) y =
+    seen (run time empty (tape cut (false::input))) y).trans (after_dead_seen time cut input y after)
+
+theorem run_guard_dark (origin : Int) (count : Nat) (input : List Bool) :
+    tape origin (List.replicate count true ++ false::input) (origin+(count : Int)) = false := by
+  rw [allLive_after _ _ _ _ (by omega),tape_dead_head]
+
+private theorem tail_after_dead (time : Nat) (origin : Int) (input : List Bool) (requests : List Check) :
+    checkRows (run time empty (tape origin (false::input))) (origin+1) requests =
+      checkRows (run time empty (tape (origin+1) input)) (origin+1) requests :=
+  checkRows_eq _ _ _ _ (fun y after _ => after_dead_seen time origin input y after)
+
+private theorem tail_after_run (time : Nat) (origin : Int) (count : Nat) (input : List Bool) (requests : List Check) :
+    checkRows (run time empty (tape origin (List.replicate count true ++ false::input)))
+      (origin+(count : Int)+1) requests =
+        checkRows (run time empty (tape (origin+(count : Int)+1) input))
+          (origin+(count : Int)+1) requests :=
+  checkRows_eq _ _ _ _ (fun y after _ => after_run_seen time origin count input y after)
 
 theorem deadCons_check (time : Nat) (origin : Int) (check : Check) (rest : List Check) (input : List Bool) :
     checkRows (run time empty (tape origin (false::input))) origin (check::rest) =
@@ -181,10 +197,8 @@ theorem runCons_check (time : Nat) (origin : Int) (head : List Check) (gap : Che
       (permitsRun time head.length head && gap dark &&
         checkRows (run time empty (tape (origin+(head.length : Int)+1) input)) (origin+(head.length : Int)+1) rest) := by
   rw [checkRows_append,chunk_check _ _ head _ (.inr ⟨input,rfl⟩)]
-  simp only [checkRows,tail_after_run,tail_after_dead,Bool.and_assoc]
-  have dry : tape origin (List.replicate head.length true ++ false::input) (origin+(head.length : Int)) = false := by
-    rw [allLive_after _ _ _ _ (by omega),tape_dead_head]
-  have space := dead_row _ _ dry time
+  simp only [checkRows,tail_after_run,Bool.and_assoc]
+  have space := dead_row _ _ (run_guard_dark origin head.length input) time
   simp only [seen,dark,space.1,space.2]
 
 end CVLab.CausalColumnSeam.ExteriorCut.BlankWestRuns.Inverse

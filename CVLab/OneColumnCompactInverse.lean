@@ -1,4 +1,5 @@
 import CVLab.OneColumnReadoutParity
+import CVLab.OneColumnRunSurvival
 
 namespace CVLab.CausalColumnSeam.ExteriorCut.BlankWestRuns.Inverse
 
@@ -14,39 +15,49 @@ def Seed.line : Seed → Line
   | .finite origin input => tape origin input
   | .interval lo hi => BlankWestRuns.interval lo hi
 
-private def startAt (origin : Int) (time padding : Nat) : Int :=
+def startAt (origin : Int) (time padding : Nat) : Int :=
   origin-(time : Int)+(padding : Int)
 
-private def endAt (origin : Int) (height time padding : Nat) : Int :=
+def endAt (origin : Int) (height time padding : Nat) : Int :=
   origin+(height : Int)+(time : Int)-1-(padding : Int)
 
-private def pairs (height : Nat) : List (Nat × Nat) :=
-  (List.range (height+15)).flatMap fun left => (List.range (height+15-left)).map (left,·)
+def paddingPairs (budget : Nat) : List (Nat × Nat) :=
+  (List.range (budget+1)).flatMap fun left => (List.range (budget+1-left)).map (left,·)
 
-private theorem pairs_exact (height left right : Nat) :
-    (left,right) ∈ pairs height ↔ left+right ≤ height+14 := by
-  simp only [pairs,List.mem_flatMap,List.mem_range,List.mem_map,Prod.mk.injEq]
+theorem paddingPairs_exact (budget left right : Nat) :
+    (left,right) ∈ paddingPairs budget ↔ left+right ≤ budget := by
+  simp only [paddingPairs,List.mem_flatMap,List.mem_range,List.mem_map,Prod.mk.injEq]
   constructor
   · rintro ⟨a,fits,b,short,rfl,rfl⟩
     omega
   · intro bound
     exact ⟨left,by omega,right,by omega,rfl,rfl⟩
 
-def candidateCount (height : Nat) : Nat := (pairs height).length
-
-theorem candidateCount_le (height : Nat) : candidateCount height ≤ (height+15)*(height+15) := by
-  unfold candidateCount pairs
+theorem paddingPairs_length_le (budget : Nat) :
+    (paddingPairs budget).length ≤ (budget+1)*(budget+1) := by
+  unfold paddingPairs
   rw [List.length_flatMap]
   simp only [List.length_map,List.length_range]
   have sumBound (indices : List Nat) :
-      (indices.map (fun left => height+15-left)).sum ≤ indices.length*(height+15) := by
+      (indices.map (fun left => budget+1-left)).sum ≤ indices.length*(budget+1) := by
     induction indices with
     | nil => simp
     | cons left rest prior =>
       simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.succ_mul]
-      have bound : height+15-left ≤ height+15 := Nat.sub_le _ _
+      have bound : budget+1-left ≤ budget+1 := Nat.sub_le _ _
       omega
-  simpa only [List.length_range] using sumBound (List.range (height+15))
+  simpa only [List.length_range] using sumBound (List.range (budget+1))
+
+private def pairs (height : Nat) : List (Nat × Nat) := paddingPairs (height+14)
+
+private theorem pairs_exact (height left right : Nat) :
+    (left,right) ∈ pairs height ↔ left+right ≤ height+14 :=
+  paddingPairs_exact (height+14) left right
+
+def candidateCount (height : Nat) : Nat := (pairs height).length
+
+theorem candidateCount_le (height : Nat) : candidateCount height ≤ (height+15)*(height+15) :=
+  paddingPairs_length_le (height+14)
 
 private def intervalCheck (time : Nat) (origin : Int) (requests : List Check) (choice : Nat × Nat) : Bool :=
   checkRows (phasePredict time (startAt origin time choice.1) (endAt origin requests.length time choice.2))
@@ -65,18 +76,18 @@ def solveCompact (time : Nat) (origin : Int) (requests : List Check) : Option Se
     (solve time requests).map (.finite (origin-(time : Int)))
   else wideCheck time origin requests
 
-private def Large (time : Nat) (piece : Piece) : Prop :=
-  2*(time : Int)-14 ≤ piece.hi-piece.lo+1
+def Large (time : Nat) (piece : Piece) : Prop :=
+  2*(time : Int)-3 ≤ piece.hi-piece.lo+1
 
-private theorem small_dark (time : Nat) (late : 8 ≤ time) (piece : Piece) (small : ¬ Large time piece)
+private theorem small_dark (lower time : Nat) (ordered : lower ≤ time)
+    (piece : Piece) (small : ¬ Large lower piece)
     (row : Int) (offset : Fin 2) : piece.output time row offset = false := by
   unfold Piece.output
-  rw [predict_exact,short_run_empty time late _ _ (by unfold Large at small; omega)]
+  rw [predict_exact,short_run_empty_sharp time _ _ (by unfold Large at small; omega)]
   cases offset using Fin.cases <;> rfl
 
-private theorem unique_large (frame : Frame low high) (time height : Nat)
-    (width : high-low+1 ≤ (height : Int)+2*(time : Int))
-    (long : height+27 < 2*time)
+theorem unique_large (frame : Frame low high) (time : Nat)
+    (width : high-low+1+5 < 4*(time : Int))
     {a b : Piece} (first : a ∈ frame.pieces) (second : b ∈ frame.pieces)
     (largeA : Large time a) (largeB : Large time b) : a = b := by
   by_cases same : a = b
@@ -88,32 +99,32 @@ private theorem unique_large (frame : Frame low high) (time height : Nat)
     unfold Piece.Before at spaced
     rcases spaced with forward|backward <;> omega
 
-private theorem all_dark (time : Nat) (late : 8 ≤ time) (pieces : List Piece)
-    (short : ∀ piece ∈ pieces, ¬ Large time piece) (row : Int) (offset : Fin 2) :
+theorem all_dark (lower time : Nat) (ordered : lower ≤ time) (pieces : List Piece)
+    (short : ∀ piece ∈ pieces, ¬ Large lower piece) (row : Int) (offset : Fin 2) :
     listOutput pieces time row offset = false := by
   apply Bool.eq_false_iff.mpr
   rintro lit
   obtain ⟨piece,member,shows⟩ := List.any_eq_true.mp lit
-  rw [small_dark time late piece (short piece member)] at shows
+  rw [small_dark lower time ordered piece (short piece member)] at shows
   cases shows
 
-private theorem only_large (frame : Frame low high) (time height : Nat)
-    (width : high-low+1 ≤ (height : Int)+2*(time : Int)) (long : height+27 < 2*time)
-    (piece : Piece) (listed : piece ∈ frame.pieces) (large : Large time piece) (row : Int) (offset : Fin 2) :
+theorem only_large (frame : Frame low high) (lower time : Nat)
+    (width : high-low+1+5 < 4*(lower : Int)) (ordered : lower ≤ time)
+    (piece : Piece) (listed : piece ∈ frame.pieces) (large : Large lower piece) (row : Int) (offset : Fin 2) :
     listOutput frame.pieces time row offset = piece.output time row offset := by
   apply Bool.eq_iff_iff.mpr
   constructor
   · intro lit
     obtain ⟨other,member,shows⟩ := List.any_eq_true.mp lit
-    by_cases big : Large time other
-    · have same := unique_large frame time height width long listed member large big
+    by_cases big : Large lower other
+    · have same := unique_large frame lower width listed member large big
       simpa only [same] using shows
-    · rw [small_dark time (by omega) other big] at shows
+    · rw [small_dark lower time ordered other big] at shows
       cases shows
   · intro lit
     exact List.any_eq_true.mpr ⟨piece,listed,lit⟩
 
-private theorem track_pair (time : Nat) (pieces : List Piece) (valid : pieces.Pairwise Piece.Before)
+theorem track_pair (time : Nat) (pieces : List Piece) (valid : pieces.Pairwise Piece.Before)
     (tracks : Line × Line)
     (reads : ∀ row offset, listOutput pieces time row offset = paired tracks.1 tracks.2 row offset) :
     run time empty (listSeed pieces) = tracks := by
@@ -141,13 +152,13 @@ private theorem wideCheck_complete (time : Nat) (origin : Int) (requests : List 
       intro missing
       have noLight := track_pair time frame.pieces frame.separated (empty,empty) (by
         intro y offset
-        rw [all_dark time (by omega) frame.pieces (fun p member big => missing ⟨p,member,big⟩)]
+        rw [all_dark time time (Nat.le_refl _) frame.pieces (fun p member big => missing ⟨p,member,big⟩)]
         cases offset using Fin.cases <;> rfl)
       rw [noLight] at accepted
       exact needsLight accepted
     obtain ⟨piece,listed,large⟩ := someLarge
     have retained := track_pair time frame.pieces frame.separated
-      (predict time piece.lo piece.hi) (only_large frame time requests.length width long piece listed large)
+      (predict time piece.lo piece.hi) (only_large frame time time (by omega) (Nat.le_refl _) piece listed large)
     rw [retained, predict_exact] at accepted
     obtain ⟨loBound,hiBound⟩ := frame.contained piece listed
     have hiLimit : piece.hi ≤ origin+(requests.length : Int)+(time : Int)-1 := by dsimp [low] at hiBound; omega
@@ -218,7 +229,7 @@ theorem solveCompact_replays_planar (high : Bool) (column : Int) (time : Nat) (o
   simpa only [installs,if_pos rfl] using solveCompact_replays time origin requests seed solved
 
 
-private theorem grow_four (time : Nat) (positive : 0 < time) (lo hi : Int) (fits : lo+1 ≤ hi) :
+theorem grow_four (time : Nat) (positive : 0 < time) (lo hi : Int) (fits : lo+1 ≤ hi) :
     run (time+4) empty (interval (lo-4) (hi+4)) = run time empty (interval lo hi) := by
   have clock : time+4 = 1+(4+(time-1)) := by omega
   have core := run_add 4 (time-1) (interval (lo-4+1) (hi+4-1)) (interval (lo-4+1) (hi+4-1))
