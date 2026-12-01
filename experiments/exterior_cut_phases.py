@@ -151,6 +151,60 @@ def verify_panel_probes(rule: Rule) -> None:
         assert len(seen) == (cut + 1) ** panels
 
 
+def verify_shared_ranks(rule: Rule) -> int:
+    histories = 0
+    for n, halo in ((0, 3), (1, 0), (2, 1), (3, 5), (6, 3), (8, 7)):
+        cut = n + halo
+        indices = list(product(range(halo + 1), range(n), (False, True)))
+        groups = [(1 + elapsed, [Query(cut, cut - elapsed - left, live)]) for elapsed, left, live in indices]
+        seam = {(0, y) for y in range(-1, 2 * cut + 2)}
+        seen = set()
+        for tag in range(n + 1):
+            plane = seam | ({(1, tag - 2)} if tag else set())
+            actual = physical(rule, plane, groups, 0)
+            assert actual == tuple(tag <= left if live else left < tag for _, left, live in indices)
+            seen.add(actual)
+            histories += 1
+        assert len(seen) == n + 1
+    return histories
+
+
+def verify_shared_prefix(rule: Rule) -> None:
+    partial_line = {(0, y) for y in range(-6, 16)}
+    common_suffix = {(1, 9), (2, 9), (1, 11)}
+    for earlier_death in (False, True):
+        plane = partial_line | common_suffix | ({(1, 4)} if earlier_death else set())
+        early = step(plane, rule=rule)
+        late = step(early, rule=rule)
+        assert (2, 10) in early
+        rank = max((i + 2 for i in range(6) if (1, i) not in early), default=1)
+        assert (rank >= 3) == earlier_death
+        prefix_dead = rank >= 3 or (1, 6) not in early
+        suffix_dead = any((2, i) not in late for i in range(6, 11))
+        suffix_clear = not any(x > 2 and 6 <= y <= 10 for x, y in late)
+        for wants_live in (False, True):
+            groups = [
+                (1, [Query(4, 3, not earlier_death)]),
+                (2, [Query(6, 4, wants_live)]),
+                (1, [Query(6, 5, wants_live)]),
+            ]
+            early_verified, late_read, full_promotion = physical(rule, plane, groups, 0)
+            assert early_verified and not full_promotion
+            assert late_read == (suffix_clear and wants_live == (not (prefix_dead or suffix_dead)))
+
+    collision_line = {(0, -1)} | {(0, y) for y in range(2, 6)}
+    first = collision_line | {(1, 0), (1, 1)}
+    second = first | {(1, -1)}
+    before, after = (step(plane, rule=rule) for plane in (first, second))
+    assert second ^ first == {(1, -1)}
+    assert {(x, y) for x, y in first if y >= 0} == {(x, y) for x, y in second if y >= 0}
+    assert all(((1, i) in before) == ((1, i) in after) for i in range(2))
+    groups = [(1, [Query(0, 0, True)]), (2, [Query(2, 1, False)])]
+    assert physical(rule, first, groups, 0) == (True, False)
+    assert physical(rule, second, groups, 0) == (False, True)
+    assert physical(rule, first, [(2, [Query(2, 1, True)])], 0) == (True,)
+
+
 def verify(rule: Rule) -> None:
     rng = Random(463)
     for _ in range(64):
@@ -231,8 +285,11 @@ def verify(rule: Rule) -> None:
 
     verify_crossing_probes(rule)
     verify_panel_probes(rule)
+    shared_histories = verify_shared_ranks(rule)
+    verify_shared_prefix(rule)
     print(f"{rule.__name__}: 64 contracting windows, 80 packed replays, 31 searches in three modes, "
-          "5440 pinned prefixes, crossing-probe separation through cut 24, and 63 panel histories")
+          f"5440 pinned prefixes, crossing-probe separation through cut 24, 63 panel histories, "
+          f"{shared_histories} shared-seam histories, and two shared-prefix examples")
 
 
 if __name__ == "__main__":

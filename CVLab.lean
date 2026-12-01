@@ -85,6 +85,8 @@ import CVLab.ExteriorCutFiveWay
 import CVLab.ExteriorCutSixWay
 import CVLab.ExteriorCutAbsorb
 import CVLab.PhysicalRankPanels
+import CVLab.SharedSeamRankSize
+import CVLab.SharedSeamRankExamples
 import CVLab.FrontierControlObstruction
 import CVLab.BlankColumnFront
 import CVLab.ThreeStepLateColumnSeam

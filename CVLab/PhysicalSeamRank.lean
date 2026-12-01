@@ -79,7 +79,7 @@ theorem representative_clear (high : Bool) (tag : Nat) (y : Int) :
     change probeRule high false (verticalCount (marked tag) y) = false
     exact bits high ⟨verticalCount (marked tag) y,Nat.lt_succ_of_le small⟩
 
-private theorem finite_front (high : Bool) (cut : Nat) (rows : Int → Row 1) (i : Nat) (fits : i < 2*cut+1) :
+theorem finite_front (high : Bool) (cut : Nat) (rows : Int → Row 1) (i : Nat) (fits : i < 2*cut+1) :
     frontAt high 1 (finiteLine cut) rows (i : Int) = frontAt high 1 fullLine rows (i : Int) := by
   have seam : window 1 (finiteLine cut) (i : Int) = window 1 fullLine (i : Int) := by
     funext j

@@ -6,6 +6,8 @@ import CVLab.ExteriorCutSixWay
 import CVLab.ExteriorCutAbsorb
 import CVLab.PhysicalSeamRank
 import CVLab.PhysicalRankPanels
+import CVLab.SharedSeamRankSize
+import CVLab.SharedSeamRankExamples
 
 open CVLab CVLab.CausalColumnSeam CVLab.CausalColumnSeam.ExteriorCut
 
@@ -124,6 +126,20 @@ example (high : Bool) :
   rw [PhysicalRank.panel_code_size]
   decide
 
+example (high : Bool) : ¬ (∃ code : PhysicalRank.History high 4 → Fin 4,
+    ExactCutCode (PhysicalRank.sharedPasses 5) (PhysicalRank.sharedFollows (halo := 5)) code) := by
+  rw [PhysicalRank.shared_code_size]
+  decide
+
+example (high : Bool) :
+    ∃ code : PhysicalRank.History high 4 → Fin 5,
+      ExactCutCode (PhysicalRank.sharedPasses 5) (PhysicalRank.sharedFollows (halo := 5)) code :=
+  (PhysicalRank.shared_code_size high 4 5 5).mpr (by decide)
+
+#guard SharedExamples.partialCrossing.coveredBy [SharedExamples.partialEarly]
+#guard SharedExamples.partialCrossing.resume false 1 0 SharedExamples.partialLine SharedExamples.partialRows 7
+#guard SharedExamples.partialCrossing.resume true 1 0 SharedExamples.partialLine SharedExamples.partialRows 7
+
 example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysical high rows stage) :=
   (three_way_obstruction high).2.2.2
 
@@ -161,3 +177,11 @@ example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysi
 #print axioms PhysicalRank.rank_code_size
 #print axioms physical_packPanels
 #print axioms PhysicalRank.panel_code_size
+#print axioms deadRange_later_rank
+#print axioms CrossingQuery.resume_exact
+#print axioms exactSharedCode
+#print axioms PhysicalRank.shared_code_size
+#print axioms PhysicalRank.shared_stage_code_size
+#print axioms SharedExamples.partial_not_full
+#print axioms SharedExamples.collision_fronts
+#print axioms SharedExamples.collision_requires_more
