@@ -193,6 +193,9 @@ python experiments/moving_band_seam_capacity.py
 python experiments/moving_band_spaced_seam.py
 python experiments/moving_band_one_step_seam.py
 python experiments/moving_band_one_step_capacity.py
+python experiments/moving_band_one_step_capacity.py --lean | cmp - CVLab/Certificates/OneStepSeamDfa.lean
+python experiments/moving_band_one_step_capacity.py --counts-lean | cmp - CVLab/Certificates/OneStepSeamCounts.lean
+lake env lean --run experiments/moving_band_one_step_capacity.lean
 lake env lean experiments/moving_band_compact_seam.lean
 lake env lean --run experiments/moving_band_bit_seam.lean
 python experiments/moving_band_seam_candidates.py
