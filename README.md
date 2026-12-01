@@ -161,6 +161,8 @@ python experiments/seam_periods.py
 python experiments/column_front.py
 python experiments/quiet_seam_probes.py
 lake env lean experiments/quiet_seam_probes.lean
+python experiments/quiet_seam_banks.py
+lake env lean experiments/quiet_seam_banks.lean
 python experiments/column_seam_probes.py --through 6 --samples 5000
 python experiments/column_seam_probes.py --three-step-data
 python experiments/column_seam_lean.py 4 life | cmp - CVLab/Certificates/ColumnSeam4Life.lean
