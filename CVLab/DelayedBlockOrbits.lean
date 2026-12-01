@@ -220,6 +220,33 @@ private theorem joint_phase (high : Bool) (time : Nat) :
     rw [phaseAt,joint_settles]
     conv => rhs; rw [timeAt,evolve_add,joint_settles,fixed_runs _ _ (joint_fixed high)]
 
+/-- Once the joint orbit settles, the same two time residues cover all four
+    payloads, including the isolated blinker. -/
+theorem Glyph.evolve_tail_phase (high : Bool) (glyph : Glyph) (t : Nat) (late : settles high ≤ t) :
+    evolve (rule high) t glyph.seed =
+      evolve (rule high) (settles high+(t-settles high)%2) glyph.seed := by
+  let cycle := settles high+(t-settles high)%2
+  have cycleBound : settles high ≤ cycle := by dsimp [cycle]; omega
+  have threshold : 2 ≤ settles high := by cases high <;> decide
+  obtain ⟨below,above⟩ := glyph
+  cases below <;> cases above
+  · exact (empty_runs high t).trans (empty_runs high cycle).symm
+  · change evolve (rule high) t (finitePattern DelayedProbe.upper) =
+      evolve (rule high) cycle (finitePattern DelayedProbe.upper)
+    rw [upper_exact,upper_exact]
+    have fixed (n : Nat) (large : 2 ≤ n) : upperCells n = DelayedProbe.upperFixed := by
+      obtain ⟨u,rfl⟩ : ∃ u, n = u+2 := ⟨n-2,by omega⟩
+      rfl
+    rw [fixed t (by omega),fixed cycle (by omega)]
+  · change evolve (rule high) t (finitePattern DelayedProbe.lower) =
+      evolve (rule high) cycle (finitePattern DelayedProbe.lower)
+    rw [lower_exact,lower_exact]
+    have parity : t%2 = cycle%2 := by dsimp [cycle]; omega
+    simp only [lowerCells,parity]
+  · change evolve (rule high) t joint.seed = evolve (rule high) cycle joint.seed
+    rw [← joint_phase high t,← joint_phase high cycle]
+    simp [phase,Nat.min_eq_right late,Nat.min_eq_right cycleBound]
+
 /-- The table is shared by every site and every layout using the same rule. -/
 structure Atlas (high : Bool) where
   words : Vector (BitVec box.capacity) (settles high+1)

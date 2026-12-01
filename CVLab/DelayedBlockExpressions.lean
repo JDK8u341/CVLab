@@ -3,6 +3,23 @@ import CVLab.SharedProgram
 
 namespace CVLab.DelayedBlocks
 
+namespace IndexedArray
+
+def finiteAt (blank : α) (first : Int) (entries : Array α) (i : Int) : α :=
+  if first ≤ i then entries[(i-first).toNat]?.getD blank else blank
+
+def periodicAt (entries : Array α) (nonempty : 0 < entries.size) (i : Int) : α :=
+  let period : Int := entries.size
+  let offset := (i%period).toNat
+  have positive : 0 < period := by omega
+  have inside : offset < entries.size := by
+    have a := Int.emod_nonneg i (show period ≠ 0 by omega)
+    have b := Int.emod_lt_of_pos i positive
+    omega
+  entries[offset]
+
+end IndexedArray
+
 /-- A finite interval of payloads or a nonempty repeating word. Both describe
     slot data, with the first periodic entry anchored at slot zero. -/
 inductive Layout where
@@ -10,21 +27,12 @@ inductive Layout where
   | periodic (glyphs : Array Glyph) (nonempty : 0 < glyphs.size)
 
 def Layout.get : Layout → Int → Glyph
-  | .finite first glyphs, i =>
-    if first ≤ i then glyphs[(i-first).toNat]?.getD Glyph.blank else Glyph.blank
-  | .periodic glyphs nonempty, i =>
-    let period : Int := glyphs.size
-    let offset := (i%period).toNat
-    have positive : 0 < period := by omega
-    have inside : offset < glyphs.size := by
-      have a := Int.emod_nonneg i (show period ≠ 0 by omega)
-      have b := Int.emod_lt_of_pos i positive
-      omega
-    glyphs[offset]
+  | .finite first glyphs, i => IndexedArray.finiteAt Glyph.blank first glyphs i
+  | .periodic glyphs nonempty, i => IndexedArray.periodicAt glyphs nonempty i
 
 theorem Layout.get_periodic_shift (glyphs : Array Glyph) (nonempty : 0 < glyphs.size) (i : Int) :
     (Layout.periodic glyphs nonempty).get (i+(glyphs.size : Int)) = (Layout.periodic glyphs nonempty).get i := by
-  simp [Layout.get,Int.add_emod]
+  simp [Layout.get,IndexedArray.periodicAt,Int.add_emod]
 
 structure State (high : Bool) where
   layout : Layout

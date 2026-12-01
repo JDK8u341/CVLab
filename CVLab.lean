@@ -246,6 +246,13 @@ import CVLab.IndexedStrips
 import CVLab.DelayedBlockOrbits
 import CVLab.DelayedBlockSpacing
 import CVLab.DelayedBlockExpressions
+import CVLab.AdjacentStripIndex
+import CVLab.IndexedRectangles
+import CVLab.PackedPairReplay
+import CVLab.DelayedBlockRows
+import CVLab.DelayedBlockRowSpacing
+import CVLab.DelayedBlockGrid
+import CVLab.DelayedGridExpressions
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts
