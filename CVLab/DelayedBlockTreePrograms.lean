@@ -206,14 +206,14 @@ theorem canonical_bits (p : HighProgram f) :
   lifeProgram_bits f (IndependentEncoding.selectedOf p) (fun _ => true)
     (IndependentEncoding.selectedOf_exact p)
 
-private def canonicalHigh (q : CanonicalProgram f) : HighProgram f :=
+def canonicalHigh (q : CanonicalProgram f) : HighProgram f :=
   IndependentEncoding.chosenProgram f.edges.toList (lifeBits q.val) (lifeBits_valid q.val)
 
-private theorem canonicalHigh_program (p : HighProgram f) : canonicalHigh (canonicalProgram p) = p := by
+theorem canonicalHigh_program (p : HighProgram f) : canonicalHigh (canonicalProgram p) = p := by
   apply IndependentEncoding.selected_injective
   rw [canonicalHigh,IndependentEncoding.selected_chosen,canonical_bits]
 
-private theorem canonicalProgram_high (p : CanonicalProgram f) : canonicalProgram (canonicalHigh p) = p := by
+theorem canonicalProgram_high (p : CanonicalProgram f) : canonicalProgram (canonicalHigh p) = p := by
   apply Subtype.ext
   apply same_life_program
   change (LifeIndependent.program f.edges (IndependentEncoding.selectedOf (canonicalHigh p)) (fun _ => true)
@@ -249,7 +249,7 @@ theorem canonical_root_read (f : Shape) (cache : f.Cache false) (i : Fin (f.tree
   simp only [canonical_bits,highCode,Code.transport,highProgram,IndependentEncoding.selected_chosen,State.bits,
     Fin.cases_zero]
 
-private theorem image_capacity (code : Code α n) (image : α → β) (default : β)
+theorem image_capacity (code : Code α n) (image : α → β) (default : β)
     (distinct : ∀ a b, image a = image b → a = b) (labels : Nat) :
     (∃ (encode : α → Fin labels) (decode : Fin labels → β), ∀ a, decode (encode a) = image a) ↔
       n ≤ labels := by

@@ -131,8 +131,30 @@ private theorem pins_exact (domains : Vector Mask n) (requests : List (Fin n × 
 private def east (b : Block) : Block := (b.1,b.2+1)
 private def north (b : Block) : Block := (b.1+1,b.2)
 
+def mergePins (requests : List (Fin n × Mask)) : Vector Mask n :=
+  requests.foldl pin (Vector.replicate n Mask.all)
+
+theorem mergePins_read (requests : List (Fin n × Mask)) (i : Fin n) (g : Glyph) :
+    ((mergePins requests).get i).allows g = true ↔
+      ∀ request ∈ requests, request.1 = i → request.2.allows g = true := by
+  unfold mergePins
+  rw [pins_exact,show (Vector.replicate n Mask.all).get i = Mask.all from Vector.getElem_replicate i.isLt]
+  have allowed (g : Glyph) : Mask.all.allows g = true := by
+    rcases g with ⟨a,b⟩
+    cases a <;> cases b <;> rfl
+  simp only [allowed,true_and]
+
+theorem mergePins_exact (requests : List (Fin n × Mask)) (pick : Fin n → Glyph) :
+    (∀ i, ((mergePins requests).get i).allows (pick i) = true) ↔
+      ∀ request ∈ requests, request.2.allows (pick request.1) = true := by
+  constructor
+  · intro all request listed
+    exact (mergePins_read requests request.1 _).mp (all request.1) request listed rfl
+  · intro all i
+    exact (mergePins_read requests i _).mpr (fun r listed same => same ▸ all r listed)
+
 def Problem.compile (problem : Problem n) : Graph n :=
-  ⟨problem.pins.foldl pin (Vector.replicate n Mask.all),
+  ⟨mergePins problem.pins,
     Placement.edges problem.placements east,Placement.edges problem.placements north⟩
 
 def Problem.PinsHold (problem : Problem n) (pick : Fin n → Glyph) : Prop :=
@@ -156,12 +178,7 @@ theorem Problem.compile_exact (problem : Problem n) (high : Bool) (pick : Fin n 
   have domain (i : Fin n) :
       (problem.compile.domains.get i).allows (pick i) = true ↔
       ∀ request ∈ problem.pins, request.1 = i → request.2.allows (pick i) = true := by
-    change ((problem.pins.foldl pin (Vector.replicate n Mask.all)).get i).allows (pick i) = true ↔ _
-    rw [pins_exact,show (Vector.replicate n Mask.all).get i = Mask.all from Vector.getElem_replicate i.isLt]
-    have permitted (g : Glyph) : Mask.all.allows g = true := by
-      rcases g with ⟨a,b⟩
-      cases a <;> cases b <;> rfl
-    simp only [permitted,true_and]
+    exact mergePins_read problem.pins i (pick i)
   have hor := Placement.edges_exact problem.placements east (horizontal high) pick
     (fun g => (blankHorizontal high g).1) (fun g => (blankHorizontal high g).2)
   have ver := Placement.edges_exact problem.placements north (vertical high) pick

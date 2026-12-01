@@ -118,7 +118,7 @@ def extend (es : Edges n) (bits : Fin n → Bool) (payload : FreeName es bits �
 theorem extend_vertex (es : Edges n) (bits : Fin n → Bool) (payload : FreeName es bits → Bool)
     (i : Fin n) : extend es bits payload (vertex es.size i) = glyphOf (bits i) := Fin.addCases_left i
 
-private theorem extend_auxiliary (es : Edges n) (bits : Fin n → Bool) (payload : FreeName es bits → Bool)
+theorem extend_auxiliary (es : Edges n) (bits : Fin n → Bool) (payload : FreeName es bits → Bool)
     (j : Fin es.size) : extend es bits payload (auxiliary n j) =
     (if free : Free es bits j then (if payload ⟨j,free⟩ then up else low)
      else if bits (es[j.val]).1 then low else up) := Fin.addCases_right j

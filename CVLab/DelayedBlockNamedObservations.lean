@@ -115,6 +115,36 @@ private theorem effects_exact (problem : Problem n) (atlas : Atlas high) (reques
     obtain ⟨obs,member,rfl⟩ := List.mem_map.mp listed
     exact (obs.effect_exact atlas problem pick).mpr (all obs member)
 
+/-- Intersect all reads of one logical name before solving or counting.
+    A failed read of an unoccupied slot rejects the request list. -/
+def Problem.observationMasks (problem : Problem n) (atlas : Atlas high) (requests : List Observation) :
+    Option (Vector Mask n) :=
+  (collect (problem.effects atlas requests)).map mergePins
+
+theorem Problem.observationMasks_exact (problem : Problem n) (atlas : Atlas high) (requests : List Observation)
+    (pick : Fin n → Glyph) :
+    (match problem.observationMasks atlas requests with
+      | none => False
+      | some masks => ∀ i, (masks.get i).allows (pick i) = true) ↔ problem.Observes high pick requests := by
+  rw [← effects_exact problem atlas requests pick]
+  unfold observationMasks
+  cases selected : collect (problem.effects atlas requests) with
+  | none => simp [selected]
+  | some pins => simpa [selected,permits] using mergePins_exact pins pick
+
+def Program.Matches {problem : Problem n} {high : Bool} (program : Program problem high)
+    (requests : List Observation) : Prop :=
+  ∀ obs ∈ requests, evolve (rule high) obs.time program.decode obs.site = obs.value
+
+theorem Program.matches_iff {problem : Problem n} {high : Bool} (program : Program problem high)
+    (requests : List Observation) :
+    program.Matches requests ↔ problem.Observes high program.values.get requests := by
+  constructor <;> intro holds obs listed
+  · exact (congrFun (evolve_forecast high program.glyphs program.legal obs.time) obs.site).symm.trans
+      (holds obs listed)
+  · exact (congrFun (evolve_forecast high program.glyphs program.legal obs.time) obs.site).trans
+      (holds obs listed)
+
 structure ObservedProgram (problem : Problem n) (high : Bool) (requests : List Observation) where
   program : Program problem high
   correct : ∀ obs ∈ requests, evolve (rule high) obs.time program.decode obs.site = obs.value

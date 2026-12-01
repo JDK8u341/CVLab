@@ -275,6 +275,9 @@ import CVLab.DelayedBlockTreePrograms
 import CVLab.NamedTreeOrdinal
 import CVLab.DelayedBlockTreeAccess
 import CVLab.DelayedBlockOrdinalView
+import CVLab.NamedTreeRestrictions
+import CVLab.DelayedBlockTreeConditions
+import CVLab.DelayedBlockTreeObserved
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

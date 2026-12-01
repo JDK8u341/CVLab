@@ -1,0 +1,174 @@
+import CVLab.NamedTreeCounts
+
+namespace CVLab.NamedTreeCounts
+
+abbrev Passing (A : Type) (test : A → Bool) := {a : A // test a = true}
+
+structure Counted (A : Type) where
+  count : Nat
+  code : Code A count
+
+def Counted.empty (contradiction : A → False) : Counted A :=
+  ⟨0,⟨fun a => (contradiction a).elim,Fin.elim0,fun a => (contradiction a).elim,fun i => i.elim0⟩⟩
+
+def Counted.transport (catalog : Counted A) (embed : A → B) (recover : B → A)
+    (left : ∀ a, recover (embed a) = a) (right : ∀ b, embed (recover b) = b) : Counted B :=
+  ⟨catalog.count,catalog.code.transport embed recover left right⟩
+
+def Counted.transportWhere {A B : Type} {test : A → Prop} {target : B → Prop} (catalog : Counted {a // test a})
+    (embed : A → B) (recover : B → A)
+    (left : ∀ a, recover (embed a) = a) (right : ∀ b, embed (recover b) = b)
+    (equivalent : ∀ a, test a ↔ target (embed a)) : Counted {b // target b} :=
+  catalog.transport
+    (fun a => ⟨embed a.val,(equivalent _).mp a.property⟩)
+    (fun b => ⟨recover b.val,(equivalent _).mpr (by rw [right]; exact b.property)⟩)
+    (fun a => Subtype.ext (left a.val)) (fun b => Subtype.ext (right b.val))
+
+theorem Counted.nonempty (catalog : Counted A) : 0 < catalog.count ↔ Nonempty A := by
+  constructor
+  · intro positive
+    exact ⟨catalog.code.unrank ⟨0,positive⟩⟩
+  · rintro ⟨a⟩
+    exact Nat.zero_lt_of_lt (catalog.code.rank a).isLt
+
+def Counted.first? (catalog : Counted A) : Option A :=
+  if available : 0 < catalog.count then some (catalog.code.unrank ⟨0,available⟩) else none
+
+theorem Counted.first?_some (catalog : Counted A) :
+    (∃ a, catalog.first? = some a) ↔ Nonempty A := by
+  rw [← catalog.nonempty]
+  unfold Counted.first?
+  split <;> simp_all
+
+def indicator (b : Bool) : Nat := if b then 1 else 0
+
+def acceptCount {n : Nat} (test : Fin n → Bool) : Nat :=
+  WeightedChoiceCode.total n fun j => indicator (test j)
+
+/-- Enumerate only the local choice range of a vertex or edge. -/
+def localCode {n : Nat} (test : Fin n → Bool) : Code (Passing (Fin n) test) (acceptCount test) :=
+  let weighted := Code.choice (fun j => Code.identity (indicator (test j)))
+  weighted.transport
+    (fun ⟨j,i⟩ => ⟨j,by
+      cases h : test j with
+      | true => rfl
+      | false =>
+        have bound := i.isLt
+        simp [indicator,h] at bound⟩)
+    (fun j => ⟨j.val,⟨0,by simp [indicator,j.property]⟩⟩)
+    (fun ⟨j,i⟩ => by
+      dsimp only
+      congr 1
+      apply Fin.ext
+      have bound := i.isLt
+      change 0 = i.val
+      have cap (b : Bool) : indicator b ≤ 1 := by cases b <;> decide
+      have := cap (test j)
+      omega)
+    (fun j => Subtype.ext rfl)
+
+def Code.filteredPair {testA : A → Bool} {testB : B → Bool}
+    (a : Code (Passing A testA) n) (b : Code (Passing B testB) m) :
+    Code (Passing (A × B) (fun p => testA p.1 && testB p.2)) (n*m) :=
+  (a.product b).transport
+    (fun ⟨x,y⟩ => ⟨(x.val,y.val),Bool.and_eq_true_iff.mpr ⟨x.property,y.property⟩⟩)
+    (fun p => ⟨⟨p.val.1,(Bool.and_eq_true_iff.mp p.property).1⟩,⟨p.val.2,(Bool.and_eq_true_iff.mp p.property).2⟩⟩)
+    (fun _ => rfl) (fun _ => rfl)
+
+def Code.filteredChoice {W : Fin d → Type} {count : Fin d → Nat}
+    {test : (s : Fin d) → W s → Bool}
+    (choices : ∀ i, Code (Passing (W i) (test i)) (count i)) :
+    Code (Passing ((i : Fin d) × W i) (fun w => test w.1 w.2))
+      (WeightedChoiceCode.total d count) :=
+  (Code.choice choices).transport
+    (fun ⟨s,w⟩ => ⟨⟨s,w.val⟩,w.property⟩)
+    (fun ⟨⟨s,w⟩,ok⟩ => ⟨s,⟨w,ok⟩⟩)
+    (fun _ => rfl) (fun _ => rfl)
+
+mutual
+  def Tree.Restriction : Tree d → Type
+    | .node weight children => ((s : Fin d) → Fin (weight s) → Bool) × children.Restriction
+
+  def Forest.Restriction : Forest d → Type
+    | .empty => Unit
+    | .add e a b => ((s t : Fin d) → Fin (e s t) → Bool) × a.Restriction × b.Restriction
+end
+
+mutual
+  def Tree.accepts : (t : Tree d) → t.Restriction → (s : Fin d) → t.Witness s → Bool
+    | .node _ children,⟨test,rest⟩,s,⟨value,body⟩ => test s value && children.accepts rest s body
+
+  def Forest.accepts : (f : Forest d) → f.Restriction → (s : Fin d) → f.Witness s → Bool
+    | .empty,_,_,_ => true
+    | .add _ a b,⟨test,branch,rest⟩,s,⟨⟨k,ticket,descendant⟩,neighbors⟩ =>
+      (test s k ticket && a.accepts branch k descendant) && b.accepts rest s neighbors
+end
+
+mutual
+  def Tree.restrict : (t : Tree d) → t.Restriction → Tree d
+    | .node _ children,⟨test,rest⟩ =>
+      .node (fun s => acceptCount (test s)) (children.restrict rest)
+
+  def Forest.restrict : (f : Forest d) → f.Restriction → Forest d
+    | .empty,_ => .empty
+    | .add _ a b,⟨test,branch,rest⟩ =>
+      .add (fun s k => acceptCount (test s k)) (a.restrict branch) (b.restrict rest)
+end
+
+private theorem get_ofFn (f : Fin n → α) (i : Fin n) : (Vector.ofFn f).get i = f i :=
+  Vector.getElem_ofFn i.isLt
+
+mutual
+  def Tree.prepareRestricted : (t : Tree d) → (r : t.Restriction) →
+      Chart (fun s => Passing (t.Witness s) (t.accepts r s))
+    | .node _ kids,⟨test,rest⟩ =>
+      let lower := kids.prepareRestricted rest
+      let row := Vector.ofFn fun s => acceptCount (test s) * lower.row.get s
+      ⟨row,fun s =>
+        have count : row.get s = acceptCount (test s) * lower.row.get s := get_ofFn _ _
+        count ▸ (localCode (test s)).filteredPair (lower.code s)⟩
+
+  def Forest.prepareRestricted : (f : Forest d) → (r : f.Restriction) →
+      Chart (fun s => Passing (f.Witness s) (f.accepts r s))
+    | .empty,_ =>
+      let row := Vector.replicate d 1
+      ⟨row,fun s =>
+        have count : row.get s = 1 := Vector.getElem_replicate s.isLt
+        count ▸ Code.single.transport (fun i => ⟨i,rfl⟩) Subtype.val (fun _ => rfl) (fun _ => rfl)⟩
+    | .add _ a b,⟨test,branch,rest⟩ =>
+      let first := a.prepareRestricted branch
+      let right := b.prepareRestricted rest
+      let weights := fun s k => acceptCount (test s k)
+      let row := Vector.ofFn fun s => pass weights first.row s * right.row.get s
+      ⟨row,fun s =>
+        have count : row.get s = pass weights first.row s * right.row.get s := get_ofFn _ _
+        let choices := Code.filteredChoice fun k => (localCode (test s k)).filteredPair (first.code k)
+        count ▸ choices.filteredPair (right.code s)⟩
+end
+
+mutual
+  theorem Tree.prepareRestricted_row : (t : Tree d) → (r : t.Restriction) →
+      (t.prepareRestricted r).row = (t.restrict r).compile
+    | .node _ kids,⟨test,rest⟩ => by
+      simp only [Tree.prepareRestricted,Tree.restrict,Tree.compile,Forest.prepareRestricted_row kids rest]
+
+  theorem Forest.prepareRestricted_row : (f : Forest d) → (r : f.Restriction) →
+      (f.prepareRestricted r).row = (f.restrict r).compile
+    | .empty,_ => rfl
+    | .add _ a b,⟨test,branch,rest⟩ => by
+      simp only [Forest.prepareRestricted,Forest.restrict,Forest.compile,Tree.prepareRestricted_row a branch,
+        Forest.prepareRestricted_row b rest]
+end
+
+def Tree.restrictedCatalog (t : Tree d) (r : t.Restriction) :
+    Counted (Passing ((s : Fin d) × t.Witness s) (fun w => t.accepts r w.1 w.2)) :=
+  let chart := t.prepareRestricted r
+  ⟨WeightedChoiceCode.total d chart.row.get,Code.filteredChoice chart.code⟩
+
+theorem Tree.restrictedCatalog_count (t : Tree d) (r : t.Restriction) :
+    (t.restrictedCatalog r).count = (t.restrict r).card := by
+  change WeightedChoiceCode.total d (t.prepareRestricted r).row.get =
+    WeightedChoiceCode.total d (t.restrict r).compile.get
+  rw [t.prepareRestricted_row]
+
+end CVLab.NamedTreeCounts
