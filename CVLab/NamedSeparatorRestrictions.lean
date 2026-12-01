@@ -1,4 +1,6 @@
 import CVLab.NamedSeparatorGlue
+import CVLab.NamedBalancedFold
+import CVLab.NamedSeparatorReassociation
 
 namespace CVLab.NamedSeparatorGlue
 
@@ -180,7 +182,7 @@ private def glueMasked {A : Piece d k r m} {B : Piece d k r' m'} {b : Fin k → 
     | left j => simpa only [glue,Fin.addCases_left] using data.1.property j
     | right j => simpa only [glue,Fin.addCases_right] using data.2.property j⟩
 
-private def splitMasked {A : Piece d k r m} {B : Piece d k r' m'} {b : Fin k → Fin d}
+def splitMasked {A : Piece d k r m} {B : Piece d k r' m'} {b : Fin k → Fin d}
     (pins : Pins d (r+r'))
     (data : {a : Witness (combine A B) b // Satisfies pins a}) :
     {a : Witness A b // Satisfies (leftPins r' pins) a} ×
@@ -209,6 +211,85 @@ def Chart.combine {A : Piece d k r m} {B : Piece d k r' m'} (pins : Pins d (r+r'
     let joined := (left.code i).product (right.code i)
     (rowGet _ i).symm ▸ joined.transport (glueMasked pins) (splitMasked pins)
       (split_glue_mask pins) (glue_split_mask pins)⟩
+
+/-- The capacity and zero-based rank for an assignment at a fixed boundary row. -/
+def Chart.score {P : Piece d k r m} {pins : Pins d r} (chart : Chart P pins) (row : Fin (d^k))
+    (witness : {w : Witness P ((boundaryCode d k).unrank row) // Satisfies pins w}) : NamedBalancedFold.Radix :=
+  ⟨chart.row.get row,((chart.code row).rank witness).val⟩
+
+theorem Chart.combine_score {A : Piece d k r m} {B : Piece d k r' m'}
+    (pins : Pins d (r+r')) (left : Chart A (leftPins r' pins)) (right : Chart B (rightPins r pins))
+    (row : Fin (d^k))
+    (witness : {w : Witness (NamedSeparatorGlue.combine A B) ((boundaryCode d k).unrank row) // Satisfies pins w}) :
+    (left.combine pins right).score row witness =
+      (left.score row (splitMasked pins witness).1).join (right.score row (splitMasked pins witness).2) := by
+  unfold Chart.score Chart.combine
+  simp only [NamedTreeCounts.rank_cast,NamedBalancedFold.Radix.join,Code.transport, Code.product,
+    NamedTreeCounts.rankPair,Fin.cast,Fin.val_mk,rowGet]
+
+private theorem split_associated_left {A : Piece d k a x} {B : Piece d k b y} {C : Piece d k c z}
+    {boundary : Fin k → Fin d} (w : Witness (NamedSeparatorGlue.combine (NamedSeparatorGlue.combine A B) C) boundary) :
+    (split A (NamedSeparatorGlue.combine B C) (associateWitness A B C w)).1 =
+      (split A B (split (NamedSeparatorGlue.combine A B) C w).1).1 := by
+  simp only [associateWitness,split_glue]
+
+private theorem split_associated_middle {A : Piece d k a x} {B : Piece d k b y} {C : Piece d k c z}
+    {boundary : Fin k → Fin d} (w : Witness (NamedSeparatorGlue.combine (NamedSeparatorGlue.combine A B) C) boundary) :
+    (split B C (split A (NamedSeparatorGlue.combine B C) (associateWitness A B C w)).2).1 =
+      (split A B (split (NamedSeparatorGlue.combine A B) C w).1).2 := by
+  simp only [associateWitness,split_glue]
+
+private theorem split_associated_right {A : Piece d k a x} {B : Piece d k b y} {C : Piece d k c z}
+    {boundary : Fin k → Fin d} (w : Witness (NamedSeparatorGlue.combine (NamedSeparatorGlue.combine A B) C) boundary) :
+    (split B C (split A (NamedSeparatorGlue.combine B C) (associateWitness A B C w)).2).2 =
+      (split (NamedSeparatorGlue.combine A B) C w).2 := by
+  simp only [associateWitness,split_glue]
+
+private theorem Chart.score_castPins {P : Piece d k r m} {left right : Pins d r}
+    (same : left = right) (c : Chart P left) (row : Fin (d^k))
+    (a : {w : Witness P ((boundaryCode d k).unrank row) // Satisfies right w})
+    (b : {w : Witness P ((boundaryCode d k).unrank row) // Satisfies left w})
+    (values : a.val = b.val) : (same ▸ c : Chart P right).score row a = c.score row b := by
+  cases same
+  rw [Subtype.ext values]
+
+/-- The same three masked factors have equal ordered rank after a rotation.
+    This uses the same private-name slots and the same local witnesses. -/
+theorem Chart.combine_assoc_score {A : Piece d k a x} {B : Piece d k b y} {C : Piece d k c z}
+    (outer : Pins d (a+(b+c)))
+    (first : Chart A (leftPins (b+c) outer))
+    (second : Chart B (leftPins c (rightPins a outer))) (third : Chart C (rightPins b (rightPins a outer)))
+    (row : Fin (d^k))
+    (w : Witness (NamedSeparatorGlue.combine (NamedSeparatorGlue.combine A B) C) ((boundaryCode d k).unrank row))
+    (oldMask : Satisfies (fun i => outer (Fin.cast (Nat.add_assoc a b c) i)) w) :
+    let old := fun i : Fin ((a+b)+c) => outer (Fin.cast (Nat.add_assoc a b c) i)
+    let oldFirst : Chart A (leftPins b (leftPins c old)) := first
+    let oldSecond : Chart B (rightPins a (leftPins c old)) := second
+    let oldThird : Chart C (rightPins (a+b) old) := (show rightPins b (rightPins a outer) = rightPins (a+b) old by
+      funext i state
+      exact congrArg (fun j => outer j state) (Fin.ext ((Nat.add_assoc a b i.val).symm))) ▸ third
+    let rightWitness := associateWitness A B C w
+    let rightMask : Satisfies outer rightWitness := fun i => by
+      rw [associateWitness_states]
+      have same : Fin.cast (Nat.add_assoc a b c) (Fin.cast (Nat.add_assoc a b c).symm i) = i := Fin.ext rfl
+      have checked := oldMask (Fin.cast (Nat.add_assoc a b c).symm i)
+      change outer (Fin.cast (Nat.add_assoc a b c) (Fin.cast (Nat.add_assoc a b c).symm i)) _ = true at checked
+      simpa only [same] using checked
+    ((oldFirst.combine (leftPins c old) oldSecond).combine old oldThird).score row ⟨w,oldMask⟩ =
+      (first.combine outer (second.combine (rightPins a outer) third)).score row ⟨rightWitness,rightMask⟩ := by
+  dsimp only
+  simp only [Chart.combine_score]
+  rw [NamedBalancedFold.Radix.join_assoc]
+  congr 1
+  · apply congrArg (first.score row)
+    apply Subtype.ext
+    exact (split_associated_left w).symm
+  · congr 1
+    · apply congrArg (second.score row)
+      apply Subtype.ext
+      exact (split_associated_middle w).symm
+    · apply Chart.score_castPins
+      exact (split_associated_right w).symm
 
 private def vacuous {P : Piece d k 0 m} (pins : Pins d 0) (c : Catalog P) : Chart P pins :=
   ⟨c.row,fun i => (c.code i).transport

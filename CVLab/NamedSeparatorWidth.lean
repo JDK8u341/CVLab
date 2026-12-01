@@ -7,6 +7,12 @@ def Expression.nodes : Expression k r m → Nat
   | .combine a b => a.nodes+b.nodes+1
   | .introduce e | .reindex e _ | .hide e => e.nodes+1
 
+/-- The longest branch in the expression, counted in edges. -/
+def Expression.depth : Expression k r m → Nat
+  | .empty | .edge .. => 0
+  | .combine a b => max a.depth b.depth + 1
+  | .introduce e | .reindex e _ | .hide e => e.depth+1
+
 def Expression.width : Expression k r m → Nat
   | .empty | .edge .. => k
   | .combine a b => max a.width b.width

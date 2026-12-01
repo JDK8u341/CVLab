@@ -71,10 +71,12 @@ def main():
             assert not expected
     assert int(next(rows)) == 5**512 and int(next(rows)) == 0
     assert next(rows, None) is None
+    assert "512 pages, depths 17 and 519" in result.stderr
     print("Rejected a merged isolated vertex, merged parallel edges, and wrong edge orientation")
     print("Rejected six malformed named decompositions")
+    print("Swapping two hidden binders preserves capacity but exchanges the ordinal-one witness")
     print(f"{catalogs} direct-window catalogs ({empty} empty), {witnesses} witnesses, and {cells} cells agree")
-    print("Automatic width-three compilation of a reversed 512-page graph gives counts 5^512 and zero")
+    print("The balanced 512-page expression has depth 17, down from 519, with counts 5^512 and zero")
     print("The last legal ordinal answers 12,288 probes using two cached auxiliary names")
 
 
