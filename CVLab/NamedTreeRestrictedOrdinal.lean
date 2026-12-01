@@ -9,25 +9,13 @@ abbrev Tree.RestrictedPath (t : Tree d) (r : t.Restriction) :=
 abbrev Forest.RestrictedPath (f : Forest d) (r : f.Restriction) :=
   PathChart (f.Allowed r) f.Location (fun s w p => f.observe s w.val p) f.visits
 
-private theorem arrayRead (f : Fin n → α) (i : Fin n) : (Vector.ofFn f).get i = f i :=
-  Vector.getElem_ofFn i.isLt
-
-private theorem unrankCast {n m : Nat} (codec : Code A n) (same : n = m) (i : Fin m) :
-    (same ▸ codec : Code A m).unrank i = codec.unrank (Fin.cast same.symm i) := by cases same; rfl
-
 private def filteredNode (weight : Fin d → Nat) (below : Forest d)
     (test : (s : Fin d) → Fin (weight s) → Bool) (r : below.Restriction)
     (child : below.RestrictedPath r) :
     (Tree.node weight below).RestrictedPath ⟨test,r⟩ :=
   let chart := filteredNodeChart weight below test r child.chart
-  have count (s : Fin d) : chart.row.get s = acceptCount (test s)*child.chart.row.get s := arrayRead _ _
-  let tail (s : Fin d) (key : Fin (chart.row.get s)) := (unrankPair (Fin.cast (count s) key)).2
-  have tailRead (s : Fin d) (key : Fin (chart.row.get s)) :
-      ((chart.code s).unrank key).val.2 = ((child.chart.code s).unrank (tail s key)).val := by
-    let whole := (localCode (test s)).filteredPair (child.chart.code s)
-    change (((count s).symm ▸ whole).unrank key).val.2 = _
-    rw [unrankCast]
-    rfl
+  let tail (s : Fin d) (key : Fin (chart.row.get s)) :=
+    (unrankPair (Fin.cast (filteredNodeChart_row weight below test r child.chart s) key)).2
   ⟨chart,fun s k p => match p with
     | none => ⟨s.val,1⟩
     | some rest => (child.lookup s (tail s k) rest).enter,
@@ -37,7 +25,7 @@ private def filteredNode (weight : Fin d → Nat) (below : Forest d)
       | some rest =>
         change (child.lookup s (tail s k) rest).enter =
           ⟨below.observe s ((chart.code s).unrank k).val.2 rest,below.visits rest+1⟩
-        rw [tailRead,child.lookup_exact]
+        rw [filteredNodeChart_children,child.lookup_exact]
         rfl⟩
 
 private def filteredBranch (weight : Fin d → Fin d → Nat) (a : Tree d) (b : Forest d)
@@ -45,41 +33,23 @@ private def filteredBranch (weight : Fin d → Fin d → Nat) (a : Tree d) (b : 
     (child : a.RestrictedPath r) (siblings : b.RestrictedPath v) :
     (Forest.add weight a b).RestrictedPath ⟨test,r,v⟩ :=
   let chart := filteredBranchChart weight a b test r v child.chart siblings.chart
-  let edges := fun s k => acceptCount (test s k)
-  have count (s : Fin d) : chart.row.get s = pass edges child.chart.row s*siblings.chart.row.get s :=
-    arrayRead _ _
-  let split (s : Fin d) (k : Fin (chart.row.get s)) := unrankPair (Fin.cast (count s) k)
-  let choose (s : Fin d) (k : Fin (pass edges child.chart.row s)) :=
-    WeightedChoiceCode.decode (fun x => edges s x * child.chart.row.get x) k
-  have splitRead (s : Fin d) (k : Fin (chart.row.get s)) :
-      ((chart.code s).unrank k).val =
-        let fork := split s k
-        let branch := choose s fork.1
-        let part := unrankPair branch.2
-        (⟨branch.1,((localCode (test s branch.1)).unrank part.1).val,
-          ((child.chart.code branch.1).unrank part.2).val⟩,
-          ((siblings.chart.code s).unrank fork.2).val) := by
-    let first := Code.filteredChoice fun x => (localCode (test s x)).filteredPair (child.chart.code x)
-    let whole := first.filteredPair (siblings.chart.code s)
-    change (((count s).symm ▸ whole).unrank k).val = _
-    rw [unrankCast]
-    rfl
+  let split (s : Fin d) (k : Fin (chart.row.get s)) :=
+    unrankPair (Fin.cast (filteredBranchChart_row weight a b test r v child.chart siblings.chart s) k)
   ⟨chart,fun s k p =>
     let fork := split s k
     match p with
     | .inr rest => (siblings.lookup s fork.2 rest).enter
     | .inl branch =>
-      let selected := choose s fork.1
-      let part := unrankPair selected.2
+      let selected := filteredBranchChoice test child.chart.row s fork.1
       match branch with
-      | none => ⟨((localCode (test s selected.1)).unrank part.1).val.val,1⟩
-      | some rest => (child.lookup selected.1 part.2 rest).enter,
+      | none => ⟨((localCode (test s selected.1)).unrank selected.2.1).val.val,1⟩
+      | some rest => (child.lookup selected.1 selected.2.2 rest).enter,
     fun s k p => by
       cases p with
       | inr rest =>
         change (siblings.lookup s (split s k).2 rest).enter =
           ⟨b.observe s ((chart.code s).unrank k).val.2 rest,b.visits rest+1⟩
-        rw [splitRead]
+        rw [filteredBranchChart_unrank]
         dsimp only
         rw [siblings.lookup_exact]
         rfl
@@ -87,11 +57,11 @@ private def filteredBranch (weight : Fin d → Fin d → Nat) (a : Tree d) (b : 
         cases branch with
         | none =>
           change _ = (⟨((chart.code s).unrank k).val.1.2.1.val,1⟩ : Reading)
-          rw [splitRead]
+          rw [filteredBranchChart_unrank]
         | some rest =>
           change _ = (⟨a.observe ((chart.code s).unrank k).val.1.1
             ((chart.code s).unrank k).val.1.2.2 rest,a.visits rest+1⟩ : Reading)
-          rw [splitRead]
+          rw [filteredBranchChart_unrank]
           dsimp only
           rw [child.lookup_exact]
           rfl⟩

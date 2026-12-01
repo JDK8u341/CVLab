@@ -1,4 +1,5 @@
 import CVLab.DelayedBlockTreeObserved
+import CVLab.DelayedBlockTreeConditionAccess
 
 open CVLab CVLab.DelayedBlocks CVLab.DelayedBlocks.Dense CVLab.DelayedBlocks.Dense.Named
 open CVLab.DelayedBlocks.Dense.Named.TreeEncoding
@@ -68,7 +69,7 @@ private def emit {A : Type} {problem : Problem n} {high : Bool}
 
 private def checkAuxiliary {Up Down : Type} {upDecode : Up → Config} {downDecode : Down → Config}
     (rawUp : OrdinalCatalog false upDecode) (rawDown : OrdinalCatalog false downDecode)
-    (atlasLife : Atlas false) (laterUp : Observation) (far : Int) : IO Unit := do
+    (atlasLife : Atlas false) (laterUp : Observation) (far lastAux : Int) (lastChild : Point) : IO Unit := do
   let probes : List Point := [(0,2),(0,-2),(0,far+2),(0,far-2)]
   if upNonempty : 0 < rawUp.catalog.count then
     let first : Fin rawUp.catalog.count := ⟨0,upNonempty⟩
@@ -79,6 +80,13 @@ private def checkAuxiliary {Up Down : Type} {upDecode : Up → Config} {downDeco
       let read := rawUp.view.readWindowsShared atlasLife key windows
       unless read.names == 1 && read.cells == expected do
         throw (IO.userError "queries across slots and frames must share one lookup")
+    let lastSlots := [(0,[(0,lastAux+2),(0,lastAux-2)]),(2,[lastChild])]
+    unless (rawUp.view.readWindowsShared atlasLife first lastSlots).cells == [false,true,false] &&
+        (rawUp.view.readWindowsShared atlasLife last lastSlots).cells == [true,false,true] do
+      throw (IO.userError "last-sibling reads disagree with their mixed-radix endpoints")
+    if second : 1 < rawUp.catalog.count then
+      unless (rawUp.view.readWindowsShared atlasLife ⟨1,second⟩ lastSlots).cells == [true,false,false] do
+        throw (IO.userError "the last sibling's independent auxiliary choice was lost")
   else
     throw (IO.userError "first auxiliary up condition must have witnesses")
   if downNonempty : 0 < rawDown.catalog.count then
@@ -87,6 +95,32 @@ private def checkAuxiliary {Up Down : Type} {upDecode : Up → Config} {downDeco
       throw (IO.userError "misread conditioned auxiliary ordinal")
   else
     throw (IO.userError "first auxiliary down condition must have witnesses")
+
+private def checkStarIndex (m : Nat) (comparePath : Bool) : IO Unit := do
+  let f := Shape.star m
+  let pins : Fin (f.size+1) → Fin 2 → Bool := fun _ _ => true
+  let links : EdgeTests f := fun _ _ _ _ => true
+  let index := prepareIndexedCondition true f pins links
+  if atEnd : m-1 < f.size then
+    let endEdge : Fin f.size := ⟨m-1,atEnd⟩
+    for rank in [0,1,2] do
+      if inside : rank < index.catalog.count then
+        let label := index.read ⟨rank,inside⟩ endEdge.succ
+        let expected := if rank == 2 then (1,0) else (0,rank)
+        unless (label.state.val,label.mark) == expected && label.depth == 1 do
+          throw (IO.userError "last child should be one edge away with an unchanged mixed-radix digit")
+    if comparePath then
+      let path := prepareConditionAccess true f pins links
+      if available : 1 < path.catalog.count then
+        let key : Fin path.catalog.count := ⟨1,available⟩
+        let vertex := path.readVertex key endEdge.succ
+        let mark := path.readMark key endEdge
+        unless vertex.value == 0 && mark.value == 1 && vertex.visits == m+2 && mark.visits == m+1 do
+          throw (IO.userError "unexpected lookup result along the reference sibling chain")
+      else
+        throw (IO.userError "expected a second witness")
+  else
+    throw (IO.userError "expected a nonempty star")
 
 def main : IO Unit := do
   let atlasHigh := Atlas.build true
@@ -120,4 +154,10 @@ def main : IO Unit := do
   IO.println rawDown.catalog.count
   IO.println visibleDown
   IO.println conflict
-  checkAuxiliary rawUp rawDown atlasLife laterUp (36*m+12 : Nat)
+  if lastChild : m < f.size+1 then
+    let site := outputSite false (LifeIndependent.address es ⟨m,lastChild⟩)
+    checkAuxiliary rawUp rawDown atlasLife laterUp (36*m+12 : Nat) (36*(m-1) : Nat) site
+  else
+    throw (IO.userError "expected a last child")
+  checkStarIndex 256 true
+  checkStarIndex 4096 false

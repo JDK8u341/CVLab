@@ -106,6 +106,8 @@ def main():
     print(f"{4 * witnesses} direct windows and {cells} cells agree at times 0, 2, 25 and {LATE}")
     print("Five exact counts agree on a 4,096-edge star with far-future joint observations")
     print("One name lookup per ordinal serves 40,000 cells across two slots and two active times")
+    print("The farthest child of the 4,096-edge star takes one ancestor step, with both physical bits intact")
+    print("On the 256-edge star the reference path visits 258 nodes for the last child and 257 for its edge")
 
 
 if __name__ == "__main__":

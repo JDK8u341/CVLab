@@ -93,13 +93,13 @@ private theorem cachedPalette_exact (count : Nat) (same : count = n) (es : LifeI
   cases same
   rfl
 
-def lifeStateView (index : LocationIndex true f) (state : Fin capacity → State true f)
+def lifeStateViewUsing (count : Nat) (same : count = f.size+1) (state : Fin capacity → State true f)
     (bits : Fin capacity → Fin (f.size+1) → Bool) (marks : Fin capacity → Fin f.size → Nat)
     (exactBits : ∀ key, bits key = (state key).bits)
     (exactMarks : ∀ key i, marks key i = (state key).2.marks i) :
     OrdinalView false capacity (fun key => (lifeProgram (state key)).decode) :=
   let es := f.edges
-  let pick := fun key => cachedPalette _ (congrArg Nat.succ index.size_exact) es (bits key)
+  let pick := fun key => cachedPalette count same es (bits key)
     (fun j => marks key (f.indexOfEdge j) == 1)
   OrdinalView.fromPrograms (lifeProgram ∘ state) pick (fun key => by
     unfold pick
@@ -114,11 +114,11 @@ def lifeStateView (index : LocationIndex true f) (state : Fin capacity → State
       rfl
     exact congrArg (LifeIndependent.extend es (state key).bits) payload)
 
-def canonicalStateView (index : LocationIndex false f) (state : Fin capacity → State false f)
+def canonicalStateViewUsing (count : Nat) (same : count = f.size+1) (state : Fin capacity → State false f)
     (bits : Fin capacity → Fin (f.size+1) → Bool) (exactBits : ∀ key, bits key = (state key).bits) :
     OrdinalView false capacity (fun key => (canonicalProgram (highProgram (state key))).val.decode) :=
   let es := f.edges
-  let pick := fun key => cachedPalette _ (congrArg Nat.succ index.size_exact) es (bits key) (fun _ => true)
+  let pick := fun key => cachedPalette count same es (bits key) (fun _ => true)
   OrdinalView.fromPrograms (fun key => (canonicalProgram (highProgram (state key))).val) pick (fun key => by
     unfold pick
     rw [cachedPalette_exact,exactBits]
@@ -126,6 +126,12 @@ def canonicalStateView (index : LocationIndex false f) (state : Fin capacity →
     unfold canonicalProgram highProgram
     rw [LifeIndependent.program_values,IndependentEncoding.selected_chosen]
     rfl)
+
+abbrev lifeStateView {capacity : Nat} (index : LocationIndex true f) :=
+  lifeStateViewUsing (index.span+1) (congrArg Nat.succ index.size_exact) (capacity := capacity)
+
+abbrev canonicalStateView {capacity : Nat} (index : LocationIndex false f) :=
+  canonicalStateViewUsing (index.span+1) (congrArg Nat.succ index.size_exact) (capacity := capacity)
 
 def highView (f : Shape) (cache : Access false f) :
     OrdinalView true (f.tree false).card (fun key => ((highCode f).unrank key).decode) :=

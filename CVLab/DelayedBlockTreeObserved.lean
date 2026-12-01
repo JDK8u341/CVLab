@@ -1,4 +1,4 @@
-import CVLab.DelayedBlockTreeConditionAccess
+import CVLab.DelayedBlockTreeOrdinalIndex
 import CVLab.DelayedBlockOrdinalView
 import CVLab.DelayedBlockTreePrograms
 import CVLab.DelayedBlockNamedObservations
@@ -246,24 +246,24 @@ private theorem withObservedView_catalog {W : Type} {problem : Problem n} {high 
 def highObservedView (f : Shape) (atlas : Atlas true) (requests : List Observation) :
     OrdinalCatalog true (fun p : {p : HighProgram f // p.Matches requests} => p.val.decode) :=
   withObservedView (fun p : HighProgram f => p) atlas requests fun masks =>
-    let ready := prepareConditionAccess false f (highPins masks) (acceptEdges f)
+    let ready := prepareIndexedCondition false f (highPins masks) (acceptEdges f)
     ⟨highMaskCatalog masks ready.catalog,
       highStateView (fun key => (ready.catalog.code.unrank key).val) ready.bits ready.bits_exact⟩
 
 def lifeObservedView (f : Shape) (atlas : Atlas false) (requests : List Observation) :
     OrdinalCatalog false (fun p : {p : LifeProgram f // p.Matches requests} => p.val.decode) :=
   withObservedView (fun p : LifeProgram f => p) atlas requests fun masks =>
-    let ready := prepareConditionAccess true f (lifePins f masks) (lifeEdges f false masks)
+    let ready := prepareIndexedCondition true f (lifePins f masks) (lifeEdges f false masks)
     ⟨lifeMaskCatalog masks ready.catalog,
-      lifeStateView ready.index (fun key => (ready.catalog.code.unrank key).val) ready.bits
-        (fun key i => (ready.readMark key i).value) ready.bits_exact ready.readMark_exact⟩
+      lifeStateViewUsing ready.nameCount ready.nameCount_exact (fun key => (ready.catalog.code.unrank key).val) ready.bits
+        (fun key i => (ready.read key i.succ).mark) ready.bits_exact ready.mark_exact⟩
 
 def canonicalObservedView (f : Shape) (atlas : Atlas false) (requests : List Observation) :
     OrdinalCatalog false (fun p : {p : CanonicalProgram f // p.val.Matches requests} => p.val.val.decode) :=
   withObservedView (fun p : CanonicalProgram f => p.val) atlas requests fun masks =>
-    let ready := prepareConditionAccess false f (lifePins f masks) (lifeEdges f true masks)
+    let ready := prepareIndexedCondition false f (lifePins f masks) (lifeEdges f true masks)
     ⟨canonicalMaskCatalog masks ready.catalog,
-      canonicalStateView ready.index (fun key => (ready.catalog.code.unrank key).val)
+      canonicalStateViewUsing ready.nameCount ready.nameCount_exact (fun key => (ready.catalog.code.unrank key).val)
         ready.bits ready.bits_exact⟩
 
 theorem highObservedView_catalog (f : Shape) (atlas : Atlas true) (requests : List Observation) :
@@ -272,7 +272,7 @@ theorem highObservedView_catalog (f : Shape) (atlas : Atlas true) (requests : Li
   rw [withObservedView_catalog]
   congr 1
   funext masks
-  simp only [prepareConditionAccess_catalog]
+  simp only [prepareIndexedCondition_catalog]
 
 theorem lifeObservedView_catalog (f : Shape) (atlas : Atlas false) (requests : List Observation) :
     (lifeObservedView f atlas requests).catalog = lifeObserved f atlas requests := by
@@ -280,7 +280,7 @@ theorem lifeObservedView_catalog (f : Shape) (atlas : Atlas false) (requests : L
   rw [withObservedView_catalog]
   congr 1
   funext masks
-  simp only [prepareConditionAccess_catalog]
+  simp only [prepareIndexedCondition_catalog]
 
 theorem canonicalObservedView_catalog (f : Shape) (atlas : Atlas false) (requests : List Observation) :
     (canonicalObservedView f atlas requests).catalog = canonicalObserved f atlas requests := by
@@ -288,7 +288,7 @@ theorem canonicalObservedView_catalog (f : Shape) (atlas : Atlas false) (request
   rw [withObservedView_catalog]
   congr 1
   funext masks
-  simp only [prepareConditionAccess_catalog]
+  simp only [prepareIndexedCondition_catalog]
 
 theorem highObserved_capacity (f : Shape) (atlas : Atlas true) (requests : List Observation) (labels : Nat) :
     (∃ (encode : {p : HighProgram f // p.Matches requests} → Fin labels) (decode : Fin labels → Config),

@@ -140,6 +140,56 @@ def filteredBranchChart (weight : Fin d → Fin d → Nat) (a : Tree d) (b : For
     let choice := Code.filteredChoice fun k => (localCode (test s k)).filteredPair (child.code k)
     (get_ofFn _ s) ▸ choice.filteredPair (siblings.code s)⟩
 
+private theorem unrankCast {n m : Nat} (codec : Code A n) (same : n = m) (i : Fin m) :
+    (same ▸ codec : Code A m).unrank i = codec.unrank (Fin.cast same.symm i) := by cases same; rfl
+
+theorem filteredNodeChart_row (weight : Fin d → Nat) (below : Forest d)
+    (test : (s : Fin d) → Fin (weight s) → Bool) (r : below.Restriction)
+    (child : Chart (below.Allowed r)) (s : Fin d) :
+    (filteredNodeChart weight below test r child).row.get s = acceptCount (test s) * child.row.get s :=
+  get_ofFn _ s
+
+theorem filteredNodeChart_children (weight : Fin d → Nat) (below : Forest d)
+    (test : (s : Fin d) → Fin (weight s) → Bool) (r : below.Restriction)
+    (child : Chart (below.Allowed r)) (s : Fin d)
+    (key : Fin ((filteredNodeChart weight below test r child).row.get s)) :
+    (((filteredNodeChart weight below test r child).code s).unrank key).val.2 =
+      ((child.code s).unrank (unrankPair (Fin.cast (filteredNodeChart_row weight below test r child s) key)).2).val := by
+  let whole := (localCode (test s)).filteredPair (child.code s)
+  change (((filteredNodeChart_row weight below test r child s).symm ▸ whole).unrank key).val.2 = _
+  rw [unrankCast]
+  rfl
+
+theorem filteredBranchChart_row (weight : Fin d → Fin d → Nat) (a : Tree d) (b : Forest d)
+    (test : (s t : Fin d) → Fin (weight s t) → Bool) (r : a.Restriction) (v : b.Restriction)
+    (child : Chart (a.Allowed r)) (siblings : Chart (b.Allowed v)) (s : Fin d) :
+    (filteredBranchChart weight a b test r v child siblings).row.get s =
+      pass (fun parent k => acceptCount (test parent k)) child.row s * siblings.row.get s :=
+  get_ofFn _ s
+
+/-- Read the child state and the two local ranks from the left factor of a sibling product. -/
+def filteredBranchChoice {weight : Fin d → Fin d → Nat}
+    (test : (s t : Fin d) → Fin (weight s t) → Bool) (below : Row d)
+    (s : Fin d) (key : Fin (pass (fun p k => acceptCount (test p k)) below s)) :
+    (k : Fin d) × (Fin (acceptCount (test s k)) × Fin (below.get k)) :=
+  let branch := WeightedChoiceCode.decode (fun k => acceptCount (test s k) * below.get k) key
+  ⟨branch.1,unrankPair branch.2⟩
+
+theorem filteredBranchChart_unrank (weight : Fin d → Fin d → Nat) (a : Tree d) (b : Forest d)
+    (test : (s t : Fin d) → Fin (weight s t) → Bool) (r : a.Restriction) (v : b.Restriction)
+    (child : Chart (a.Allowed r)) (siblings : Chart (b.Allowed v)) (s : Fin d)
+    (key : Fin ((filteredBranchChart weight a b test r v child siblings).row.get s)) :
+    (((filteredBranchChart weight a b test r v child siblings).code s).unrank key).val =
+      let split := unrankPair (Fin.cast (filteredBranchChart_row weight a b test r v child siblings s) key)
+      let branch := filteredBranchChoice test child.row s split.1
+      (⟨branch.1,((localCode (test s branch.1)).unrank branch.2.1).val,
+        ((child.code branch.1).unrank branch.2.2).val⟩,((siblings.code s).unrank split.2).val) := by
+  let first := Code.filteredChoice fun k => (localCode (test s k)).filteredPair (child.code k)
+  let whole := first.filteredPair (siblings.code s)
+  change (((filteredBranchChart_row weight a b test r v child siblings s).symm ▸ whole).unrank key).val = _
+  rw [unrankCast]
+  rfl
+
 mutual
   def Tree.prepareRestricted : (t : Tree d) → (r : t.Restriction) →
       Chart (fun s => Passing (t.Witness s) (t.accepts r s))

@@ -186,7 +186,7 @@ structure Assignment (allLife : Bool) (f : Shape) (boundary : Fin 2) where
   marks : Fin f.size → Nat
   fits : ∀ i, marks i < weight allLife (parentRead f boundary values i) (values i)
 
-private def stitch (below rest : Shape) (head : α) (lower : Fin below.size → α)
+def stitch (below rest : Shape) (head : α) (lower : Fin below.size → α)
     (other : Fin rest.size → α) : Fin (Shape.branch below rest).size → α :=
   Fin.addCases (Fin.cases head lower) other
 
