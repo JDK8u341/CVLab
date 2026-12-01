@@ -72,10 +72,14 @@ def Program.eval (interpret : Interpreter Op Value) (env : Env Value Γ) (p : Pr
     let value := interpret op (inputs.map (fun ref => env.lookup ref))
     body.eval interpret (.cons value env)
 
-def Program.nodes (p : Program Op Γ s) : Nat :=
+/-- Sum an instruction-local cost once per node, regardless of reference count. -/
+def Program.instructionCost (p : Program Op Γ s) (cost : ∀ {inputs output}, Op inputs output → Nat) : Nat :=
   match p with
   | .ret _ => 0
-  | .node _ _ body => body.nodes+1
+  | .node op _ body => body.instructionCost cost + cost op
+
+def Program.nodes (p : Program Op Γ s) : Nat :=
+  p.instructionCost (fun _ => 1)
 
 /-- The number of operand references. The final output reference is counted separately. -/
 def Program.edges (p : Program Op Γ s) : Nat :=
@@ -142,24 +146,34 @@ theorem Program.eval_bind (interpret : Interpreter Op Value) (p : Program Op Γ 
     (p.bind body).eval interpret env = body.eval interpret (.cons (p.eval interpret env) env) :=
   Program.eval_bindInto interpret p (fun ref => ref) body env env (fun _ => rfl)
 
-theorem Program.rename_nodes (rename : Renaming Γ Δ) (p : Program Op Γ s) :
-    (p.rename rename).nodes = p.nodes := by
+theorem Program.rename_instructionCost (rename : Renaming Γ Δ) (p : Program Op Γ s)
+    (cost : ∀ {inputs output}, Op inputs output → Nat) :
+    (p.rename rename).instructionCost cost = p.instructionCost cost := by
   induction p generalizing Δ with
   | ret _ => rfl
-  | node op args body prior => simp only [Program.rename,Program.nodes,prior]
+  | node op args body prior => simp only [Program.rename,Program.instructionCost,prior]
 
-private theorem Program.bindInto_nodes (p : Program Op Γ val) (rename : Renaming Δ Γ)
-    (body : Program Op (val::Δ) out) :
-    (p.bindInto rename body).nodes = p.nodes + body.nodes := by
+theorem Program.rename_nodes (rename : Renaming Γ Δ) (p : Program Op Γ s) :
+    (p.rename rename).nodes = p.nodes :=
+  Program.rename_instructionCost rename p (fun _ => 1)
+
+private theorem Program.bindInto_instructionCost (p : Program Op Γ val) (rename : Renaming Δ Γ)
+    (body : Program Op (val::Δ) out) (cost : ∀ {inputs output}, Op inputs output → Nat) :
+    (p.bindInto rename body).instructionCost cost = p.instructionCost cost + body.instructionCost cost := by
   induction p with
-  | ret _ => simp [Program.bindInto,Program.rename_nodes,Program.nodes]
+  | ret _ => simp [Program.bindInto,Program.rename_instructionCost,Program.instructionCost]
   | node op args next prior =>
-    simp only [Program.bindInto,Program.nodes,prior]
+    simp only [Program.bindInto,Program.instructionCost,prior]
     omega
+
+theorem Program.bind_instructionCost (p : Program Op Γ val) (body : Program Op (val::Γ) out)
+    (cost : ∀ {inputs output}, Op inputs output → Nat) :
+    (p.bind body).instructionCost cost = p.instructionCost cost + body.instructionCost cost :=
+  Program.bindInto_instructionCost p (fun ref => ref) body cost
 
 theorem Program.bind_nodes (p : Program Op Γ val) (body : Program Op (val::Γ) out) :
     (p.bind body).nodes = p.nodes + body.nodes :=
-  Program.bindInto_nodes p (fun ref => ref) body
+  Program.bind_instructionCost p body (fun _ => 1)
 
 theorem Program.eval_bind_assoc (interpret : Interpreter Op Value) (p : Program Op Γ a)
     (q : Program Op (a::Γ) b) (r : Program Op (b::Γ) c) (env : Env Value Γ) :

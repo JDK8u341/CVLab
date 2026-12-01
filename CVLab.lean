@@ -236,3 +236,4 @@ import CVLab.TwoRowCubic
 import CVLab.ComputationalGliders
 import CVLab.ComputationalIntervals
 import CVLab.SparseRunExpressions
+import CVLab.MovingBandSeparatorExamples

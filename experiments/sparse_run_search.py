@@ -28,14 +28,19 @@ def timeline(active: tuple[int, ...], rule: Rule) -> tuple[Pattern, ...]:
     return initial, first, step(first, rule=rule)
 
 
-def accepts(probes: Sequence[Probe], active: tuple[int, ...], rule: Rule) -> bool:
+def observations(probes: Sequence[Probe], active: tuple[int, ...], rule: Rule) -> list[int]:
     history = timeline(active, rule)
-    for time, row, mask in probes:
-        state = history[time]
-        pair = 2 * ((time, row) in state) + ((time + 1, row) in state)
-        if not mask & (1 << pair):
-            return False
-    return True
+    return [
+        2 * ((time, row) in history[time]) + ((time + 1, row) in history[time])
+        for time, row, _ in probes
+    ]
+
+
+def accepts(probes: Sequence[Probe], active: tuple[int, ...], rule: Rule) -> bool:
+    return all(
+        mask & (1 << pair)
+        for (_, _, mask), pair in zip(probes, observations(probes, active, rule), strict=True)
+    )
 
 
 def earliest_end(probes: Sequence[Probe], rule: Rule) -> int | None:
@@ -68,7 +73,9 @@ def main() -> None:
             continue
 
         satisfiable += 1
-        marker, *coordinates = result.split()
+        encoded, sampled = result.split("|")
+        reported = list(map(int, sampled.split()))
+        marker, *coordinates = encoded.split()
         assert marker == "+"
         intervals = list(zip(map(int, coordinates[::2]), map(int, coordinates[1::2]), strict=True))
         assert len(intervals) <= len(probes)
@@ -77,10 +84,11 @@ def main() -> None:
         active = tuple(sorted(y for lo, hi in intervals for y in range(lo, hi + 1)))
         finish = active[-1] if active else -radius - 2
         for rule in (local_rule, highlife_rule):
+            assert reported == observations(probes, active, rule), (seed, rule.__name__, probes, reported)
             assert accepts(probes, active, rule), (seed, rule.__name__, probes, intervals)
             assert finish == earliest_end(probes, rule), (seed, rule.__name__, probes, intervals)
 
-    print(f"{len(results)} schedules match both rules, including {satisfiable} earliest-finish witnesses")
+    print(f"{len(results)} schedules match both rules, including {satisfiable} witnesses and indexed windows")
 
 
 if __name__ == "__main__":
