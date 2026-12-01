@@ -151,6 +151,7 @@ lake env lean experiments/causal_separator_width.lean
 lake env lean experiments/causal_strip.lean
 python experiments/causal_strip_frontier.py
 python experiments/causal_tree_width.py
+python experiments/contiguous_seam_codes.py
 lake env lean experiments/rectangular_sweep_width.lean
 python experiments/uniform_rows.py
 lake env lean experiments/highlife_verified_coefficients.lean

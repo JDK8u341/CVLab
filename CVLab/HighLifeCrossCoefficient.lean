@@ -3,7 +3,7 @@ import CVLab.RectangularCausalCut
 
 namespace CVLab.UniformRows
 
-private def put (row : Signal) (position : Int) (value : Bool) : Signal :=
+def put (row : Signal) (position : Int) (value : Bool) : Signal :=
   fun y => if y = position then value else row y
 
 private theorem clear_on_core (a b : Signal) (edge : Int) (age : Nat)
@@ -175,7 +175,7 @@ def crossCoreParity (radius : Nat) : Bool :=
     Bool.xor odd (Bool.xor ((replayBits (radius+1) child).testBit 0)
       ((replayBits (radius+1) (child+2)).testBit 0))) false
 
-private def coreRow (radius word : Nat) : Signal :=
+def coreRow (radius word : Nat) : Signal :=
   fun y => if -(radius : Int) ≤ y ∧ y ≤ (radius : Int) then word.testBit (y+(radius : Int)).toNat else false
 
 def crossDifference (radius word : Nat) : Bool :=
@@ -217,7 +217,7 @@ private theorem child_word (radius word : Nat) (bit : Bool) :
       rw [Nat.mul_comm 4 word,if_neg (by omega : ¬ (y-base).toNat < 2),oldIndex] at sample
       simpa only [spatRow,put,if_neg penultimate,coreRow,if_pos inCore] using sample
 
-private theorem cross_word (r word : Nat) :
+theorem cross_word (r word : Nat) :
     crossDifference r word = (prefixClear r word && Bool.xor
       ((replayBits (r+1) (word*4)).testBit 0) ((replayBits (r+1) (word*4+2)).testBit 0)) := by
   have size : coreBase ((r+2 : Nat) : Int) r = -(r : Int) := by simp only [coreBase]; omega
@@ -248,31 +248,29 @@ private theorem count_unique (words : List Nat) (distinct : words.Nodup) (w : Na
       simp
     · simp [List.count_cons_of_ne eq,ih rest,eq,Ne.symm eq]
 
+theorem clearWords_perm (r : Nat) :
+    (clearWords r).Perm ((List.range (2^(2*r+1))).filter (prefixClear r)) := by
+  have same (w : Nat) : w ∈ clearWords r ↔ w ∈ (List.range (2^(2*r+1))).filter (prefixClear r) := by
+    rw [clearWords_exact]
+    simp only [List.mem_filter,List.mem_range]
+  apply List.perm_iff_count.mpr
+  intro w
+  rw [count_unique _ (clearWords_distinct r),count_unique _ (List.nodup_range.filter _)]
+  by_cases kept : w ∈ clearWords r
+  · exact (if_pos kept).trans (if_pos ((same w).mp kept)).symm
+  · exact (if_neg kept).trans (if_neg (fun here => kept ((same w).mpr here))).symm
+
 /-- The pruned coefficient checker computes the XOR of the real mixed
     differences on the entire finite core. Omitted words contribute zero. -/
 theorem crossCoreParity_exact (r : Nat) :
     crossCoreParity r = (List.range (2^(2*r+1))).foldl
       (fun odd word => Bool.xor odd (crossDifference r word)) false := by
-  let candidates := List.range (2^(2*r+1))
-  let legal := candidates.filter (prefixClear r)
-  have same (w : Nat) : w ∈ clearWords r ↔ w ∈ legal := by
-    rw [clearWords_exact]
-    simp only [legal,candidates,List.mem_filter,List.mem_range]
-  have permutation : (clearWords r).Perm legal := by
-    apply List.perm_iff_count.mpr
-    intro w
-    rw [count_unique _ (clearWords_distinct r),count_unique legal (List.nodup_range.filter _)]
-    by_cases kept : w ∈ clearWords r
-    · exact (if_pos kept).trans (if_pos ((same w).mp kept)).symm
-    · exact (if_neg kept).trans (if_neg (fun here => kept ((same w).mpr here))).symm
   unfold crossCoreParity
-  rw [permutation.foldl_eq' (fun a _ b _ c => by
+  rw [(clearWords_perm r).foldl_eq' (fun a _ b _ c => by
     let pa := Bool.xor ((replayBits (r+1) (a*4)).testBit 0) ((replayBits (r+1) (a*4+2)).testBit 0)
     let pb := Bool.xor ((replayBits (r+1) (b*4)).testBit 0) ((replayBits (r+1) (b*4+2)).testBit 0)
     exact (Bool.xor_assoc c pa pb).trans
       ((congrArg (Bool.xor c) (Bool.xor_comm pa pb)).trans (Bool.xor_assoc c pb pa).symm)) false]
-  change legal.foldl _ false = candidates.foldl _ false
-  unfold legal
   rw [List.foldl_filter]
   congr 1
   funext odd word

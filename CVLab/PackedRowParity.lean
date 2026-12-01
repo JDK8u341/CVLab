@@ -133,24 +133,54 @@ theorem seedParity_count (dim : Nat) (f : Nat → Bool) :
     rw [seedParity,ih,xorOn_pointwise,show 2^(k+1) = 2^k+2^k by rw [Nat.pow_succ]; omega,
       List.range_add,xorOn_append,xorOn_map]
 
-private def wideTick (row : Int → Nat) (y : Int) : Nat :=
+theorem seedParity_xor (dim : Nat) (f g : Nat → Bool) :
+    seedParity dim (fun i => Bool.xor (f i) (g i)) = Bool.xor (seedParity dim f) (seedParity dim g) := by
+  simp only [seedParity_count,← xorOn_count,xorOn_pointwise]
+
+theorem seedParity_split (low high : Nat) (f : Nat → Bool) :
+    seedParity (low+high) f = seedParity high (fun upper => seedParity low (fun i => f (2^low*upper+i))) := by
+  induction high generalizing f with
+  | zero => simp only [Nat.add_zero,seedParity,Nat.mul_zero,Nat.zero_add]
+  | succ h ih =>
+    rw [show low+(h+1) = low+h+1 by omega,seedParity,ih,seedParity]
+    apply congrArg (seedParity h)
+    funext upper
+    rw [seedParity_xor]
+    congr 1
+    apply congrArg (seedParity low)
+    funext i
+    simp only [Nat.pow_add,Nat.mul_add,Nat.mul_assoc,Nat.add_assoc,Nat.add_left_comm,Nat.add_comm]
+
+theorem seedParity_fold (dim : Nat) (f : Nat → Bool) :
+    seedParity dim f = (List.range (2^dim)).foldl (fun odd x => Bool.xor odd (f x)) false := by
+  have fold (list : List Nat) (start : Bool) :
+      list.foldl (fun odd x => Bool.xor odd (f x)) start = Bool.xor start (xorOn list f) := by
+    induction list generalizing start with
+    | nil => simp [xorOn]
+    | cons a tail ih =>
+      change tail.foldl (fun odd x => Bool.xor odd (f x)) (Bool.xor start (f a)) =
+        Bool.xor start (Bool.xor (f a) (xorOn tail f))
+      rw [ih,Bool.xor_assoc]
+  rw [fold,Bool.false_xor,seedParity_count,xorOn_count]
+
+def wideTick (row : Int → Nat) (y : Int) : Nat :=
   row y ^^^ (row (y-1) ||| row (y+1))
 
 private theorem high_or (a b c : Bool) : law true a b c = Bool.xor b (a || c) := by
   cases a <;> cases b <;> cases c <;> decide +kernel
 
-private theorem wideTick_bit (row : Int → Nat) (seed : Nat) (y : Int) :
+theorem wideTick_bit (row : Int → Nat) (seed : Nat) (y : Int) :
     (wideTick row y).testBit seed = tick true (fun z => (row z).testBit seed) y := by
   simp [wideTick,tick,high_or]
 
-private def crop (time : Nat) (row : Int → Nat) : Vector Nat (2*time+1) :=
+def crop (time : Nat) (row : Int → Nat) : Vector Nat (2*time+1) :=
   Vector.ofFn fun i => row ((i.val : Int)-(time : Int))
 
-private def level {n : Nat} (values : Vector Nat (n+2)) : Vector Nat n :=
+def level {n : Nat} (values : Vector Nat (n+2)) : Vector Nat n :=
   Vector.ofFn fun (i : Fin n) =>
     values[i.val+1] ^^^ (values[i.val] ||| values[i.val+2])
 
-private theorem level_crop (time : Nat) (row : Int → Nat) :
+theorem level_crop (time : Nat) (row : Int → Nat) :
     level (crop (time+1) row) = crop time (wideTick row) := by
   apply Vector.ext
   intro i hi
@@ -165,13 +195,13 @@ def packedRead : (time : Nat) → Vector Nat (2*time+1) → Nat
   | 0, values => values[0]
   | t+1, values => packedRead t (level values)
 
-private theorem replay_first (time : Nat) (row : Signal) :
+theorem replay_first (time : Nat) (row : Signal) :
     replay true time (tick true row) = replay true (time+1) row := by
   induction time with
   | zero => rfl
   | succ t ih => rw [replay,ih]; rfl
 
-private theorem crop_sound (time : Nat) (row : Int → Nat) (seed : Nat) :
+theorem crop_sound (time : Nat) (row : Int → Nat) (seed : Nat) :
     (packedRead time (crop time row)).testBit seed =
       replay true time (fun y => (row y).testBit seed) 0 := by
   induction time generalizing row with

@@ -70,7 +70,7 @@ theorem high_left_cofactor (a b c d : Signal) (edge : Int)
     (fun y h => sameAC (-y) (by omega)) (by simpa [reflect] using edgeDifference) age
   simpa only [replay_reflect,reflect,show -(-edge-(age : Int)) = edge+(age : Int) by omega] using mirrored
 
-private def masked {α : Type} [DecidableEq α] (sites : List α) (input : α → Bool) : α → Bool :=
+def masked {α : Type} [DecidableEq α] (sites : List α) (input : α → Bool) : α → Bool :=
   fun i => if i ∈ sites then false else input i
 
 private theorem masked_append {α : Type} [DecidableEq α] (xs ys : List α) (input : α → Bool) :
@@ -199,12 +199,28 @@ private theorem degree_mask_two {n : Nat} (f : (Fin n → Bool) → Bool) (sites
       (List.mem_erase_of_ne kj).mpr ((List.mem_erase_of_ne ki).mpr (mem_finRange k))
     simpa only [masked,if_neg inside] using agree k included
 
-private theorem edge_degree {n : Nat} (f : (Fin n → Bool) → Bool) (ll ln rr rn : Fin n)
-    (apart : (ll ≠ rr ∧ ll ≠ rn) ∧ ln ≠ rr ∧ ln ≠ rn)
-    (left : EdgeIdentity f ll ln) (right : EdgeIdentity f rr rn) :
-    SlotDegree (State := fun _ : Fin n => Bool) (n-2) f := by
-  have group (lhs : List (Fin n)) (i : Fin n) (mine : i ∈ lhs) (separate : i ≠ rr ∧ i ≠ rn) :
-      SlotDegree (State := fun _ : Fin n => Bool) (n-2) (fun input => f (masked lhs input)) := by
+private theorem edge_degree_of_slices {n degree : Nat} (f : (Fin n → Bool) → Bool) (ll ln rr rn : Fin n)
+    (left : EdgeIdentity f ll ln) (right : EdgeIdentity f rr rn)
+    (bounds : ∀ i : Fin n, i = ll ∨ i = ln → ∀ j : Fin n, j = rr ∨ j = rn →
+      SlotDegree (State := fun _ : Fin n => Bool) degree (fun input => f (masked [j,i] input))) :
+    SlotDegree (State := fun _ : Fin n => Bool) degree f := by
+  have narrow (i j : Fin n) (li : i = ll ∨ i = ln) (rj : j = rr ∨ j = rn) (extra : List (Fin n)) :
+      SlotDegree (State := fun _ : Fin n => Bool) degree (fun input => f (masked ([j,i]++extra) input)) := by
+    have restrict := slotDegree_pullback (State := fun _ : Fin n => Bool)
+      (Other := fun _ : Fin n => Bool) (fun i b => if i ∈ extra then false else b) (bounds i li j rj)
+    change SlotDegree degree (fun input => f (masked [j,i] (masked extra input))) at restrict
+    simpa only [masked_append] using restrict
+  have order (a b : List (Fin n)) (same : ∀ i, i ∈ a ↔ i ∈ b) :
+      (fun input => f (masked a input)) = fun input => f (masked b input) := by
+    funext input
+    apply congrArg f
+    funext i
+    by_cases inside : i ∈ a
+    · simp only [masked,if_pos inside,if_pos ((same i).mp inside)]
+    · simp only [masked,if_neg inside,if_neg (fun h => inside ((same i).mpr h))]
+  have compress (lhs extra : List (Fin n)) (i : Fin n) (known : i = ll ∨ i = ln)
+      (members : ∀ k, k ∈ lhs ↔ k = i ∨ k ∈ extra) :
+      SlotDegree (State := fun _ : Fin n => Bool) degree (fun input => f (masked lhs input)) := by
     have eq : (fun input => f (masked lhs input)) = fun input =>
         addObservation
           (addObservation (fun input => f (masked ([rr]++lhs) input)) (fun input => f (masked ([rn]++lhs) input)))
@@ -213,18 +229,46 @@ private theorem edge_degree {n : Nat} (f : (Fin n → Bool) → Bool) (ll ln rr 
       have h := right (masked lhs input)
       simpa only [addObservation,masked_append,List.cons_append,List.nil_append] using h
     rw [eq]
-    exact .add (.add
-      (degree_mask_two _ _ i rr separate.1 (List.mem_append_right _ mine) (by simp))
-      (degree_mask_two _ _ i rn separate.2 (List.mem_append_right _ mine) (by simp)))
-      (degree_mask_two _ _ i rr separate.1 (List.mem_append_right _ mine) (by simp))
+    have a := order ([rr]++lhs) ([rr,i]++extra) (fun k => by simp [members k])
+    have b := order ([rn]++lhs) ([rn,i]++extra) (fun k => by simp [members k])
+    have c := order ([rr,rn]++lhs) ([rr,i]++rn::extra)
+      (fun k => by
+        simp only [List.mem_append,List.mem_cons,List.not_mem_nil,or_false,members k]
+        constructor
+        · rintro ((p | p) | p | p)
+          · exact Or.inl (Or.inl p)
+          · exact Or.inr (Or.inl p)
+          · exact Or.inl (Or.inr p)
+          · exact Or.inr (Or.inr p)
+        · rintro ((p | p) | p | p)
+          · exact Or.inl (Or.inl p)
+          · exact Or.inr (Or.inl p)
+          · exact Or.inl (Or.inr p)
+          · exact Or.inr (Or.inr p))
+    exact .add (.add (a ▸ narrow i rr known (Or.inl rfl) extra) (b ▸ narrow i rn known (Or.inr rfl) extra))
+      (c ▸ narrow i rr known (Or.inl rfl) (rn::extra))
   have split : f = fun input => addObservation
       (addObservation (fun input => f (masked [ll] input)) (fun input => f (masked [ln] input)))
       (fun input => f (masked [ll,ln] input)) input := by
     funext input
     simpa only [addObservation,masked_append,List.cons_append,List.nil_append] using left input
   rw [split]
-  exact .add (.add (group [ll] ll (by simp) apart.1) (group [ln] ln (by simp) apart.2))
-    (group [ll,ln] ll (by simp) apart.1)
+  exact .add (.add (compress [ll] [] ll (Or.inl rfl) (by simp)) (compress [ln] [] ln (Or.inr rfl) (by simp)))
+    (compress [ll,ln] [ln] ll (Or.inl rfl) (by simp))
+
+private theorem edge_degree {n : Nat} (f : (Fin n → Bool) → Bool) (ll ln rr rn : Fin n)
+    (apart : (ll ≠ rr ∧ ll ≠ rn) ∧ ln ≠ rr ∧ ln ≠ rn)
+    (left : EdgeIdentity f ll ln) (right : EdgeIdentity f rr rn) :
+    SlotDegree (State := fun _ : Fin n => Bool) (n-2) f := by
+  apply edge_degree_of_slices f ll ln rr rn left right
+  intro i atL j atR
+  have distinct : i ≠ j := by
+    rcases atL with rfl | rfl <;> rcases atR with rfl | rfl
+    · exact apart.1.1
+    · exact apart.1.2
+    · exact apart.2.1
+    · exact apart.2.2
+  exact degree_mask_two f [j,i] i j distinct (by simp) (by simp)
 
 /-- From time two onward, neither of the two extreme adjacent pairs can
     occur together in an ANF monomial. Both pairs are disjoint. -/
@@ -243,6 +287,26 @@ theorem high_window_degree_upper (time : Nat) (large : 2 ≤ time) :
     (by simp only [windowAddress,rn,Fin.val_mk,ite_true]; omega)
   have upper := edge_degree (windowReadout true time) l ln r rn distinct left right
   simpa only [show 2*time+1-2 = 2*time-1 by omega] using upper
+
+/-- Assignment of one zero at each end reduces the full degree question
+    to four subcubes. Other slices are restrictions of these four. -/
+theorem high_degree_of_edge_slices (time degree : Nat) (large : 2 ≤ time)
+    (bounds : ∀ i j : Fin (2*time+1), (i.val = 0 ∨ i.val = 1) → (j.val = 2*time ∨ j.val = 2*time-1) →
+      SlotDegree (State := fun _ : Fin (2*time+1) => Bool) degree
+        (fun input => windowReadout true time (masked [j,i] input))) :
+    SlotDegree (State := fun _ : Fin (2*time+1) => Bool) degree (windowReadout true time) := by
+  let l : Fin (2*time+1) := ⟨0,by omega⟩
+  let ln : Fin (2*time+1) := ⟨1,by omega⟩
+  let r : Fin (2*time+1) := ⟨2*time,by omega⟩
+  let rn : Fin (2*time+1) := ⟨2*time-1,by omega⟩
+  have left := high_edge_identity time l ln false (by simp [windowAddress,l])
+    (by simp [windowAddress,ln]; omega)
+  have right := high_edge_identity time r rn true (by simp [windowAddress,r]; omega)
+    (by simp only [windowAddress,rn,Fin.val_mk,ite_true]; omega)
+  apply edge_degree_of_slices _ l ln r rn left right
+  intro i iIs j jIs
+  exact bounds i j (iIs.imp (congrArg Fin.val) (congrArg Fin.val))
+    (jIs.imp (congrArg Fin.val) (congrArg Fin.val))
 
 theorem high_planar_row_degree_upper (time : Nat) (large : 2 ≤ time) (p : Point) :
     SlotDegree (State := fun _ : Int => Bool) (2*time-1) (fun row : Signal => evolve highLife time (place row) p) := by

@@ -62,11 +62,13 @@ import CVLab.SeparatorAttachmentWidth
 import CVLab.SingleRowSweepWidth
 import CVLab.CausalBoxLower
 import CVLab.CausalTreeBox
+import CVLab.ContiguousSeamCode
 import CVLab.UniformRows
 import CVLab.ReflectedRowDegree
 import CVLab.HighLifeRowDegree
 import CVLab.HighLifeReflectedCoefficients
 import CVLab.HighLifeCrossCoefficient
+import CVLab.HighLifeEdgeDegree
 import CVLab.PeriodicColumnDegree
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence

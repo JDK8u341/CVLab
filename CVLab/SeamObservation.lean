@@ -6,7 +6,7 @@ namespace CVLab
 def seamReadout (rule : Rule) (line : Int → Bool) (inside : Config) (y : Int) : Bool :=
   step rule (selectSites (fun p => decide (p.1 < 0)) (fun p => line p.2) inside) (0, y)
 
-private theorem seamReadout_formula (rule : Rule) (line : Int → Bool) (inside : Config) (y : Int) :
+theorem seamReadout_formula (rule : Rule) (line : Int → Bool) (inside : Config) (y : Int) :
     seamReadout rule line inside y = rule (inside (0, y))
       (tripleCount (line (y - 1)) (line y) (line (y + 1)) +
         maskedNeighborCount (fun p => !decide (p.1 < 0)) inside (0, y)) := by
