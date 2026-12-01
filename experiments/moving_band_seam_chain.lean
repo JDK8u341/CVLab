@@ -1,5 +1,5 @@
 import CVLab.MovingBandSeamExpressions
-import CVLab.MovingBandCompactSeam
+import CVLab.MovingBandBitSeam
 
 open CVLab
 open CVLab.SharedProgram
@@ -79,6 +79,16 @@ private def admitWithCompact (rule : Rule) (supported : rule = life ∨ rule = h
     let above := prepareCompactSeam rule right.val.first cut
     left.joinCompact? rule supported cut right below above
 
+private def admitWithPacked (high : Bool) :
+    SeamChain width → Option (Checked (if high then highLife else life) width)
+  | .last donor => some ⟨.last donor,rfl⟩
+  | .cons donor cut rest => do
+    let right ← admitWithPacked high rest
+    let left : Checked (if high then highLife else life) width := ⟨.last donor,rfl⟩
+    let below := prepareBirthSide high left.val.lastDonor cut false
+    let above := prepareBirthSide high right.val.first cut true
+    left.joinBirth? high cut right below above
+
 private def reuseProfile (rule : Rule) : List Bool :=
   let lower := prepareSeam rule low 0
   [true,false].map fun mode =>
@@ -90,11 +100,14 @@ private def reuseProfile (rule : Rule) : List Bool :=
 private def reads (width : Nat) : List Expressions.Read :=
   (List.range 8).flatMap fun time => (List.range (width+2)).map fun col => (time,col)
 
-def check (rule : Rule) (supported : rule = life ∨ rule = highLife) (width seed : Nat) : String :=
+def check (high : Bool) (width seed : Nat) : String :=
+  let rule := if high then highLife else life
+  have supported : rule = life ∨ rule = highLife := by cases high <;> simp [rule]
   let chain := generated width seed
   let direct := admit rule chain
   let rectangular := admitWithProfiles rule supported chain
   if direct.isSome != rectangular.isSome then "rectangular profile mismatch" else
+  if direct.isSome != (admitWithPacked high chain).isSome then "bit-plane profile mismatch" else
   match admitWithCompact rule supported chain with
   | none => if direct.isSome then "profile mismatch" else "-"
   | some checked =>
@@ -110,5 +123,5 @@ def main : IO Unit := do
   for i in List.range 96 do
     let width := (i+1)%5
     let seed := i+1
-    IO.println (SeamExperiment.check life (.inl rfl) width seed)
-    IO.println (SeamExperiment.check highLife (.inr rfl) width seed)
+    IO.println (SeamExperiment.check false width seed)
+    IO.println (SeamExperiment.check true width seed)
