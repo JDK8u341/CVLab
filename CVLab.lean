@@ -239,7 +239,9 @@ import CVLab.SparseRunExpressions
 import CVLab.MovingBandSeparatorExamples
 import CVLab.MovingBandSeamExpressions
 import CVLab.MovingBandSeamProfiles
+import CVLab.MovingBandHorizontalIsolation
 import CVLab.MovingBandSeamCapacity
+import CVLab.MovingBandDelayedProbe
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

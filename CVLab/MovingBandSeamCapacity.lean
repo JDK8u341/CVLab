@@ -1,4 +1,4 @@
-import CVLab.MovingBandSeamProfiles
+import CVLab.MovingBandHorizontalIsolation
 import CVLab.CutContextCode
 
 namespace CVLab.CausalColumnSeam.ExteriorCut.MovingBand
@@ -264,6 +264,58 @@ theorem bitTest_exact (rule : Rule) (supported : rule = life ∨ rule = highLife
   change (tripleCount _ _ _ == 0) = _
   rw [payload_count_on width i bits fits]
   cases bits i <;> rfl
+
+theorem bitDonor_advance_empty (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (width : Nat) (bits : Nat → Bool) :
+    (bitDonor width bits).advance rule = fun _ _ => false :=
+  windowDonor_dies rule supported width _ (payload_count width bits)
+
+theorem bitTest_advance_empty (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (width i : Nat) (fits : 3*i+2 ≤ width) :
+    (bitTest width i).advance rule = fun _ _ => false :=
+  windowTest_dies rule supported width _ fits
+
+theorem bitDonor_quietRow (width : Nat) (bits : Nat → Bool) : (bitDonor width bits).QuietRow 0 := by
+  intro x
+  simp [bitDonor,windowDonor,strip_read]
+
+theorem bitDonor_blank_off_row (width : Nat) (bits : Nat → Bool) (y : Int) (away : y ≠ -1) (x : Nat) :
+    (bitDonor width bits).read x y = false := by
+  simp [bitDonor,windowDonor,strip_read,away]
+
+theorem bitDonor_middle (width i : Nat) (fits : 3*i+1 ≤ width) (bits : Nat → Bool) :
+    (bitDonor width bits).read (3*i+1) (-1) = bits i := by
+  simp [bitDonor,windowDonor,strip_read,trim,payload,fits,
+    show (3*i+1)%3 = 1 by omega,show (3*i+1)/3 = i by omega]
+
+theorem bitTest_quietRow (width i : Nat) : (bitTest width i).QuietRow 0 := by
+  intro x
+  simp [bitTest,windowTest,strip_read]
+
+theorem bitDonor_westOf (width m : Nat) (bits : Nat → Bool) :
+    (bitDonor width (fun i => decide (i < m) && bits i)).WestOf (3*m) := by
+  intro x after y
+  rw [bitDonor,windowDonor,strip_read]
+  have noPayload : trim width (payload (fun i => decide (i < m) && bits i)) x = false := by
+    have past : ¬ x/3 < m := by omega
+    simp [trim,payload,past]
+  simp [noPayload]
+
+theorem bitTest_westOf (width m i : Nat) (within : i < m) : (bitTest width i).WestOf (3*m) := by
+  intro x after y
+  simp [bitTest,windowTest,strip_read,trim,testCells,show x ≠ 3*i by omega,show x ≠ 3*i+2 by omega]
+
+theorem bitTest_first (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (width i : Nat) (fits : 3*i+2 ≤ width) (bits : Nat → Bool) :
+    ((stitch 0 (bitDonor width bits) (bitTest width i)).run rule 1).read (3*i) 0 = bits i := by
+  rw [run,run,read,dif_pos (show 3*i < width+1 by omega),
+    advance_at_cut rule 0 _ _ (bitDonor_quietRow width bits)]
+  have lower : (bitDonor width bits).contribution (-1) (3*i) = bit (bits i) := by
+    simpa [bitDonor,windowDonor,contribution,strip_read] using payload_count_on width i bits fits
+  have upper : (bitTest width i).contribution 1 (3*i) = 2 := by
+    simpa [bitTest,windowTest,contribution,strip_read] using test_count_on width (3*i) fits
+  simpa only [Fin.val_mk,Int.zero_sub,Int.zero_add,lower,upper] using
+    (show rule false (bit (bits i) + 2) = bits i by rcases supported with rfl|rfl <;> cases bits i <;> decide)
 
 /-- Even a decoder required to answer only this fixed family of opposite
     contexts needs at least one bit for every three columns. -/

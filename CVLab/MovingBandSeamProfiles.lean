@@ -28,7 +28,7 @@ theorem advance_at_cut (rule : Rule) (cut : Int) (a b : MovingBand width)
     Bool.false_eq_true,if_false,Nat.add_zero]
   ac_rfl
 
-private theorem advance_stitch_if_quiet (rule : Rule) (cut : Int) (a b : MovingBand width)
+theorem advance_stitch_if_quiet (rule : Rule) (cut : Int) (a b : MovingBand width)
     (qa : a.QuietRow cut) (qb : b.QuietRow cut)
     (qa' : (a.advance rule).QuietRow cut)
     (joint : ∀ x : Fin (width+1), (stitch cut a b).advance rule cut x = false) :
