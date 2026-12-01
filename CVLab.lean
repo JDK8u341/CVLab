@@ -284,8 +284,12 @@ import CVLab.DelayedBlockTreeOrdinalIndex
 import CVLab.DelayedBlockTreeObserved
 import CVLab.NamedBoundaryChain
 import CVLab.NamedRingCounts
+import CVLab.DelayedBlockGraphPrograms
 import CVLab.DelayedBlockRingPrograms
 import CVLab.DelayedBlockRingObserved
+import CVLab.NamedSeparatorGlue
+import CVLab.DelayedBlockSeparatorPrograms
+import CVLab.DelayedBlockBookPrograms
 import CVLab.MovingBandSpacedRequests
 import CVLab.MovingBandOneStepExamples
 import CVLab.MovingBandContextCounts

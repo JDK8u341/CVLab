@@ -32,11 +32,12 @@ private theorem lifeTest_exact (masks : Vector Mask (n+1+(edges n).size)) (a : S
     a.accepts (lifeTest n masks) ↔ AllAllowed masks (lifeProgram a).values.get := by
   let values := (lifeProgram a).values.get
   have vertex (i : Fin (n+1)) : values (LifeIndependent.vertex (edges n).size i) = glyphOf (a.bits i) := by
-    unfold values lifeProgram
+    unfold values lifeProgram GraphEncoding.lifeProgram
     rw [LifeIndependent.program_values,LifeIndependent.extend_vertex]
+    rfl
   have auxiliary (i : Fin (n+1)) : values (LifeIndependent.auxiliary (n+1) (edgeIndex n i)) =
       LifeIndependent.auxiliaryGlyph (a.bits i) (a.bits (next i)) (a.marks i == 1) := by
-    unfold values lifeProgram
+    unfold values lifeProgram GraphEncoding.lifeProgram
     rw [LifeIndependent.program_values]
     change LifeIndependent.extend (edges n) a.bits
       (fun j => a.marks (Fin.cast (edges_size n) j.val) == 1)
