@@ -1,5 +1,6 @@
 import CVLab.MovingBandSeamCandidates
 import CVLab.MovingBandTwoColumnCode
+import CVLab.MovingBandThreeColumnShift
 import Std.Data.TreeMap.Lemmas
 
 namespace CVLab.CausalColumnSeam.ExteriorCut.MovingBand
@@ -111,11 +112,13 @@ theorem directionKey_outgoing (rule : Rule) (supported : rule = life ∨ rule = 
     rw [equal]
     exact checks t before x
 
-/-- Two columns have an exact four-class code. Wider bands retain the
-    directional projection of the compact profile. -/
+/-- The two- and three-column cases use their minimal behavior codes.
+    Wider bands retain the directional projection of the compact profile. -/
 def boundaryKey (rule : Rule) (cut : Int) (above : Bool) (donor : MovingBand width) : DirectionKey :=
   if size : width = 1 then
     (twoColumnCode rule cut above (size ▸ donor)).map fun n => #[#[n.val]]
+  else if size : width = 2 then
+    some #[#[(ThreeColumnSeam.encodeAt (rule false 6) (!above) cut (size ▸ donor)).val]]
   else (makeCompactSeamProfile rule donor cut).directionKey above
 
 private theorem twoColumnKey_injective (a b : TwoColumnCode)
@@ -131,6 +134,17 @@ private theorem twoColumnKey_injective (a b : TwoColumnCode)
       have equal : a.val = b.val := by simpa using address
       exact congrArg some (Fin.ext equal)
 
+private theorem encodedSingleton_eq {n : Nat} {a b : Fin n}
+    (same : (some #[#[a.val]] : DirectionKey) = some #[#[b.val]]) : a = b := by
+  have keys := Option.some.inj same
+  have first := congrArg (fun rows : Array (Array Nat) => (rows[0]?.getD #[])[0]?) keys
+  apply Fin.ext
+  simpa using first
+
+private theorem rule_of_six (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    (if rule false 6 then highLife else life) = rule := by
+  rcases supported with rfl|rfl <;> rfl
+
 theorem boundaryKey_incoming (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (cut : Int) (a b : MovingBand width) (same : boundaryKey rule cut true a = boundaryKey rule cut true b) :
     SameIncoming rule cut a b := by
@@ -140,7 +154,16 @@ theorem boundaryKey_incoming (rule : Rule) (supported : rule = life ∨ rule = h
     intro lower
     rw [← twoColumn_compatible_exact rule supported cut lower a,
       ← twoColumn_compatible_exact rule supported cut lower b,code]
-  · exact directionKey_incoming rule supported cut a b (by simpa only [boundaryKey,dif_neg size] using same)
+  · by_cases three : width = 2
+    · subst width
+      have code := encodedSingleton_eq (by simpa only [boundaryKey,dif_neg size,dif_pos rfl,Bool.not_true] using same)
+      intro lower
+      have aExact := ThreeColumnSeam.decodeAt_exact (rule false 6) false cut a lower
+      have bExact := ThreeColumnSeam.decodeAt_exact (rule false 6) false cut b lower
+      simp only [Bool.false_eq_true,if_false,rule_of_six rule supported] at aExact bExact
+      rw [← aExact,← bExact,code]
+    · exact directionKey_incoming rule supported cut a b
+        (by simpa only [boundaryKey,dif_neg size,dif_neg three] using same)
 
 theorem boundaryKey_outgoing (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (cut : Int) (a b : MovingBand width) (same : boundaryKey rule cut false a = boundaryKey rule cut false b) :
@@ -151,7 +174,16 @@ theorem boundaryKey_outgoing (rule : Rule) (supported : rule = life ∨ rule = h
     intro upper
     rw [← twoColumn_compatible_exact rule supported cut a upper,
       ← twoColumn_compatible_exact rule supported cut b upper,code]
-  · exact directionKey_outgoing rule supported cut a b (by simpa only [boundaryKey,dif_neg size] using same)
+  · by_cases three : width = 2
+    · subst width
+      have code := encodedSingleton_eq (by simpa only [boundaryKey,dif_neg size,dif_pos rfl,Bool.not_false] using same)
+      intro upper
+      have aExact := ThreeColumnSeam.decodeAt_exact (rule false 6) true cut a upper
+      have bExact := ThreeColumnSeam.decodeAt_exact (rule false 6) true cut b upper
+      simp only [if_true,rule_of_six rule supported] at aExact bExact
+      rw [← aExact,← bExact,code]
+    · exact directionKey_outgoing rule supported cut a b
+        (by simpa only [boundaryKey,dif_neg size,dif_neg three] using same)
 
 namespace SeamChain
 

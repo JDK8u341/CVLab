@@ -245,3 +245,4 @@ import CVLab.MovingBandCompactSeam
 import CVLab.MovingBandSeamCandidates
 import CVLab.MovingBandSeamQuotient
 import CVLab.MovingBandTwoColumnCode
+import CVLab.MovingBandThreeColumnShift
