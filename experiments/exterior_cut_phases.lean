@@ -1,4 +1,5 @@
 import CVLab.ExteriorCutGrammar
+import CVLab.MovingExteriorBank
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay
@@ -41,6 +42,8 @@ example (high live : Bool) :
 #guard (parent.substitute replacement).verify (bindings true) threeTime true (-4) blank (fun _ => (0 : Row 1)) == false
 #guard (parent.substitute replacement).verifyPacked (bindings false) threeTime true (-4) blank (fun _ => (0 : Row 1)) == true
 #guard (parent.substitute replacement).verifyPacked (bindings true) threeTime true (-4) blank (fun _ => (0 : Row 1)) == false
+#guard (parent.substitute replacement).verifyBand (bindings false) threeTime false (-4) blank (fun _ => (0 : Row 1)) == true
+#guard (parent.substitute replacement).verifyBand (bindings true) threeTime true (-4) blank (fun _ => (0 : Row 1)) == false
 #guard (parent.substitute replacement).solvesSparse (bindings false) threeTime false (-4) blank 1 == true
 #guard (parent.substitute replacement).solvesSparse (bindings true) threeTime true (-4) blank 1 == false
 #guard (parent.substitute replacement).solvesMoving (bindings false) threeTime false (-4) blank 1 == true
@@ -140,6 +143,23 @@ example (high : Bool) :
 #guard SharedExamples.partialCrossing.resume false 1 0 SharedExamples.partialLine SharedExamples.partialRows 7
 #guard SharedExamples.partialCrossing.resume true 1 0 SharedExamples.partialLine SharedExamples.partialRows 7
 
+private def spareDepth : Bank 7 1 3 :=
+  ⟨fun stage => if stage = 0 then 1 else 0,fun _ => [⟨1,1,false,by decide,by decide⟩]⟩
+
+#guard spareDepth.maxPhase.val == 1
+#guard spareDepth.verifyBand false (-3) blank (fun _ => (0 : Row 1))
+#guard MovingBand.traceUpdates 2 1 6 == 108
+#guard ((List.range 7).map (Patch.updateCount 3 1)).sum == 763
+
+private def distinguishingRows : MovingBand.Raster 2 3 :=
+  #v[#v[true,true,false],#v[true,false,true],#v[true,true,false]]
+
+private def algebraicOutput {rule : Rule} (encoding : LocalPolynomialRule rule) : Vector Bool 3 :=
+  (MovingBand.layer (MovingBand.polynomialTrace encoding 1 1 distinguishingRows) 1).get 0
+
+#guard (algebraicOutput lifeLocalPolynomial).toList == [false,true,false]
+#guard (algebraicOutput highLifeLocalPolynomial).toList == [true,true,false]
+
 example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysical high rows stage) :=
   (three_way_obstruction high).2.2.2
 
@@ -185,3 +205,13 @@ example (high : Bool) : ¬ (∃ rows, threePinned rows ∧ ∀ stage, threePhysi
 #print axioms SharedExamples.partial_not_full
 #print axioms SharedExamples.collision_fronts
 #print axioms SharedExamples.collision_requires_more
+#print axioms MovingBand.run_exact
+#print axioms MovingBand.project_run
+#print axioms MovingBand.suffix_run
+#print axioms MovingBand.traceUpdates_formula
+#print axioms MovingBand.traceUpdates_lt_contracting
+#print axioms MovingBand.run_agrees_outer
+#print axioms MovingBand.exists_difference_third
+#print axioms MovingBand.polynomialTrace_eq
+#print axioms Bank.verifyBand_exact
+#print axioms Form.verifyBand_substitute

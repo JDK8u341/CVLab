@@ -79,6 +79,7 @@ import CVLab.QuietSeamMixedGrammar
 import CVLab.QuietSeamMixedCollapse
 import CVLab.QuietSeamMixedObstruction
 import CVLab.ExteriorCutGrammar
+import CVLab.MovingExteriorBank
 import CVLab.ExteriorCutThreeWay
 import CVLab.ExteriorCutFourWay
 import CVLab.ExteriorCutFiveWay

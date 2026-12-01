@@ -25,6 +25,24 @@ def window(rule: Rule, stage: int, width: int, seam: list[int], rows: tuple[int,
     return patch[0]
 
 
+def moving_trace(rule: Rule, width: int, depth: int, span: int,
+                 seam: list[int], rows: tuple[int, ...]) -> list[list[list[bool]]]:
+    current = [[bool(bit)] + [bool(row >> i & 1) for i in range(width)] for bit, row in zip(seam, rows)]
+    trace = []
+    for phase in range(depth + 1):
+        halo = depth - phase
+        trace.append(current[halo:halo + span])
+        if halo == 0:
+            break
+        padded = [row + [False, False] for row in current]
+        current = [
+            [rule(b[x + 1], a[x] + b[x] + c[x] + a[x + 1] + c[x + 1]
+                  + a[x + 2] + b[x + 2] + c[x + 2]) for x in range(width + 1)]
+            for a, b, c in zip(padded, padded[1:], padded[2:])
+        ]
+    return trace
+
+
 def seed(bits: list[int], rows: tuple[int, ...], width: int, origin: int) -> set[tuple[int, int]]:
     return {(0, origin + y) for y, bit in enumerate(bits) if bit} | {
         (x + 1, origin + y) for y, row in enumerate(rows) for x in range(width) if row >> x & 1
@@ -51,15 +69,16 @@ def crossing_keys(groups: Groups, cut: int) -> list[list[int]]:
 
 
 def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups,
-         mode: Literal["dense", "sparse", "moving"] = "dense") -> bool:
+         mode: Literal["dense", "sparse", "moving", "band"] = "dense") -> bool:
     retained = sorted({1} | {q.lo + 2 for _, group in groups[:-1] for q in group if not q.live})
+    peak = max(stage for stage, _ in groups)
     states = list(product(range(1 << width), repeat=2 * depth))
     old = {p: {(1,) * (len(groups) - 1): 1} for p in states}
     for i in range(len(bits) - 2 * depth):
         clears = [any(q.covers(i) for q in group) for _, group in groups]
         lives = [any(q.live and q.covers(i) for q in group) for _, group in groups]
         deadlines = [max((q.lo + 2 for q in group if not q.live and q.hi == i), default=0) for _, group in groups]
-        if mode == "moving":
+        if mode in ("moving", "band"):
             keys = list(product(*crossing_keys(groups, i + 1)))
         else:
             keys = list(product(retained if mode == "sparse" else range(1, i + 3), repeat=len(groups) - 1))
@@ -69,10 +88,19 @@ def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups,
                 frame = prior + (append,)
                 target = frame[1:]
                 pulses = []
+                trajectory = None
+                if mode == "band":
+                    start = depth - peak
+                    stop = depth + peak + 1
+                    trajectory = moving_trace(rule, width, peak, 1, bits[i + start:i + stop], frame[start:stop])
                 for j, (stage, _) in enumerate(groups):
-                    start = depth - stage
-                    stop = depth + stage + 1
-                    front, *ahead = window(rule, stage, width, bits[i + start:i + stop], frame[start:stop])
+                    if trajectory is None:
+                        start = depth - stage
+                        stop = depth + stage + 1
+                        values = window(rule, stage, width, bits[i + start:i + stop], frame[start:stop])
+                    else:
+                        values = trajectory[stage][0]
+                    front, *ahead = values
                     if (clears[j] and any(ahead)) or (lives[j] and not front):
                         break
                     pulses.append(front)
@@ -89,6 +117,22 @@ def scan(rule: Rule, width: int, depth: int, bits: list[int], groups: Groups,
                             target_ranks[key] = value
         old = {p: ranks for p, ranks in new.items() if ranks}
     return any((1,) * (len(groups) - 1) in ranks for ranks in old.values())
+
+
+def band_verdict(rule: Rule, width: int, depth: int, span: int, bits: list[int], rows: tuple[int, ...],
+                 groups: Groups) -> tuple[bool, ...]:
+    peak = max(stage for stage, _ in groups)
+    start = depth - peak
+    stop = depth + peak + span
+    trace = moving_trace(rule, width, peak, span, bits[start:stop], rows[start:stop])
+    answer = []
+    for phase, queries in groups:
+        verdict = True
+        for query in queries:
+            cells = trace[phase][query.lo:query.hi + 1]
+            verdict &= all(not any(row[1:]) for row in cells) and all(row[0] for row in cells) == query.live
+        answer.append(verdict)
+    return tuple(answer)
 
 
 def packed_verdict(high: bool, width: int, depth: int, span: int, bits: list[int], rows: tuple[int, ...],
@@ -205,8 +249,34 @@ def verify_shared_prefix(rule: Rule) -> None:
     assert physical(rule, first, [(2, [Query(2, 1, True)])], 0) == (True,)
 
 
+def verify_band_cost(rule: Rule) -> None:
+    calls = 0
+
+    def counted(center: bool, neighbors: int) -> bool:
+        nonlocal calls
+        calls += 1
+        return rule(center, neighbors)
+
+    width, depth = 2, 6
+    bits = [i % 3 == 0 for i in range(13)]
+    rows = tuple(i % 4 for i in range(13))
+    trace = moving_trace(counted, width, depth, 1, bits, rows)
+    assert calls == 108
+    calls = 0
+    for phase in range(depth + 1):
+        start = depth - phase
+        stop = depth + phase + 1
+        assert trace[phase][0] == window(counted, phase, width, bits[start:stop], rows[start:stop])
+    assert calls == 763
+
+    spot = moving_trace(rule, 2, 1, 1, [1, 1, 1], (1, 2, 1))[1][0]
+    assert spot[0] == (rule is highlife_rule)
+    assert spot[1:] == [True, False]
+
+
 def verify(rule: Rule) -> None:
     rng = Random(463)
+    west_rng = Random(467)
     for _ in range(64):
         width = rng.randrange(5)
         stage = rng.randrange(13)
@@ -215,12 +285,20 @@ def verify(rule: Rule) -> None:
         seam = [rng.randrange(2) for _ in range(length)]
         rows = tuple(rng.randrange(1 << width) for _ in range(length))
         center = origin + stage + 2
-        plane = seed(seam, rows, width, origin)
+        column = west_rng.randrange(-10, 11)
+        plane = {(column + x, y) for x, y in seed(seam, rows, width, origin)}
+        plane |= {(column - west_rng.randrange(1, 5), origin + west_rng.randrange(length))
+                  for _ in range(2 * length)}
         for _ in range(stage):
             plane = step(plane, rule=rule)
         values = window(rule, stage, width, seam[2:-2], rows[2:-2])
-        assert values == [((x, center) in plane) for x in range(stage, stage + width + 1)]
-        assert all(x <= stage + width for x, _ in plane)
+        band = moving_trace(rule, width, stage, 1, seam[2:-2], rows[2:-2])
+        assert band[stage][0] == values
+        other_rule = highlife_rule if rule is local_rule else local_rule
+        other_band = moving_trace(other_rule, width, stage, 1, seam[2:-2], rows[2:-2])
+        assert all(a[0][-2:] == b[0][-2:] for a, b in zip(band, other_band))
+        assert values == [((column + x, center) in plane) for x in range(stage, stage + width + 1)]
+        assert all(x <= column + stage + width for x, _ in plane)
         assert values[1:] == window(rule, stage, width, [0] * (2 * stage + 1), rows[2:-2])[1:]
 
     for _ in range(30):
@@ -237,7 +315,8 @@ def verify(rule: Rule) -> None:
         bits = [rng.randrange(2) for _ in range(n + 2 * depth)]
         oracle = any(all(physical(rule, seed(bits, rows, width, origin - depth), groups, origin))
                      for rows in product(range(1 << width), repeat=len(bits)))
-        assert all(scan(rule, width, depth, bits, groups, mode) == oracle for mode in ("dense", "sparse", "moving"))
+        assert all(scan(rule, width, depth, bits, groups, mode) == oracle
+                   for mode in ("dense", "sparse", "moving", "band"))
 
     for trial in range(80):
         width = rng.randrange(4)
@@ -253,6 +332,7 @@ def verify(rule: Rule) -> None:
             groups.append((rng.randrange(depth + 1), [Query(center, delay, bool(rng.randrange(2)))]))
         expected = physical(rule, seed(bits, rows, width, origin - depth), groups, origin)
         assert packed_verdict(rule is highlife_rule, width, depth, span, bits, rows, groups) == expected
+        assert band_verdict(rule, width, depth, span, bits, rows, groups) == expected
 
     # Long banks with many possible rank stamps use just three relevant
     # thresholds. Two different dead requests share the same left end.
@@ -260,7 +340,7 @@ def verify(rule: Rule) -> None:
     groups = [(0, [Query(2, 0, False), Query(3, 1, False), Query(12, 0, False)]),
               (1, [Query(4, 2, False)]), (2, [Query(14, 3, False)])]
     bits = [0] * (span + 4)
-    assert all(scan(rule, 1, 2, bits, groups, mode) for mode in ("dense", "sparse", "moving"))
+    assert all(scan(rule, 1, 2, bits, groups, mode) for mode in ("dense", "sparse", "moving", "band"))
     assert sum(prod(len(keys) for keys in crossing_keys(groups, cut)) for cut in range(1, span + 1)) == 26
 
     pinned_cases = [
@@ -287,9 +367,10 @@ def verify(rule: Rule) -> None:
     verify_panel_probes(rule)
     shared_histories = verify_shared_ranks(rule)
     verify_shared_prefix(rule)
-    print(f"{rule.__name__}: 64 contracting windows, 80 packed replays, 31 searches in three modes, "
+    verify_band_cost(rule)
+    print(f"{rule.__name__}: 64 moving windows, 80 packed and moving replays, 31 searches in four modes, "
           f"5440 pinned prefixes, crossing-probe separation through cut 24, 63 panel histories, "
-          f"{shared_histories} shared-seam histories, and two shared-prefix examples")
+          f"{shared_histories} shared-seam histories, and 108 versus 763 local evaluations")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-import CVLab.ExteriorCutWindow
+import CVLab.MovingExteriorBand
 import CVLab.SlidingRankScan
 
 namespace CVLab.CausalColumnSeam.ExteriorCut
@@ -110,6 +110,32 @@ structure Bank (depth tracked span : Nat) where
   time : Fin (tracked+1) → Fin (depth+1)
   requests : Fin (tracked+1) → List (QuietProbe.Observation span)
 
+private def laterPhase (a b : Fin (depth+1)) : Fin (depth+1) :=
+  if a.val ≤ b.val then b else a
+
+def Bank.maxPhase (bank : Bank depth tracked span) : Fin (depth+1) :=
+  (List.finRange (tracked+1)).foldr (fun j later => laterPhase (bank.time j) later) 0
+
+theorem Bank.time_le_maxPhase (bank : Bank depth tracked span) (stage : Fin (tracked+1)) :
+    (bank.time stage).val ≤ bank.maxPhase.val := by
+  have inList (stages : List (Fin (tracked+1))) (present : stage ∈ stages) :
+      (bank.time stage).val ≤ (stages.foldr (fun j later => laterPhase (bank.time j) later) 0).val := by
+    induction stages with
+    | nil => contradiction
+    | cons j rest earlier =>
+      simp only [List.mem_cons] at present
+      rw [List.foldr_cons,laterPhase]
+      split
+      · rename_i fits
+        rcases present with rfl | member
+        · exact fits
+        · exact earlier member
+      · rename_i bigger
+        rcases present with rfl | member
+        · exact Nat.le_refl _
+        · exact Nat.le_trans (earlier member) (by omega)
+  exact inList _ (mem_finRange stage)
+
 private def crop (phase : Fin (depth+1)) (frame : ConditionalRanks.State (2^width) (2*depth+1))
     (j : Fin (1+2*phase.val)) : Row width :=
   frame ⟨depth-phase.val+j.val,by have a := j.isLt; have b := phase.isLt; omega⟩
@@ -118,16 +144,48 @@ private def values (phase : Fin (depth+1)) (high : Bool) (origin : Int) (line : 
     (i : Nat) (frame : ConditionalRanks.State (2^width) (2*depth+1)) : Vector Bool (width+1) :=
   evaluate (probeRule high) phase.val (window phase.val line (origin+(i : Int))) (crop phase frame)
 
+private theorem shared_values (phase peak : Fin (depth+1)) (fits : phase.val ≤ peak.val)
+    (high : Bool) (origin : Int) (line : Int → Bool) (i : Nat)
+    (frame : ConditionalRanks.State (2^width) (2*depth+1)) :
+    (MovingBand.layer (MovingBand.windowTrace (probeRule high) peak.val
+      (window peak.val line (origin+(i : Int))) (crop peak frame))
+      ⟨phase.val,by omega⟩).get 0 = values phase high origin line i frame := by
+  rw [MovingBand.windowTrace_layer _ (quietRule high)]
+  have seam : (fun j : Fin (1+2*phase.val) => window peak.val line (origin+(i : Int))
+      ⟨peak.val-phase.val+j.val,by omega⟩) = window phase.val line (origin+(i : Int)) := by
+    funext j
+    unfold window
+    congr 1
+    change origin+(i : Int)-(peak.val : Int)+((peak.val-phase.val+j.val : Nat) : Int) =
+      origin+(i : Int)-(phase.val : Int)+(j.val : Int)
+    omega
+  have exterior : (fun j : Fin (1+2*phase.val) => crop peak frame
+      ⟨peak.val-phase.val+j.val,by omega⟩) = crop phase frame := by
+    funext j
+    apply congrArg frame
+    apply Fin.ext
+    have peakFits := peak.isLt
+    change depth-peak.val+(peak.val-phase.val+j.val) = depth-phase.val+j.val
+    omega
+  rw [seam,exterior]
+  rfl
+
 private def buildGate (queries : List (QuietProbe.Observation span)) (i : Nat)
     (checks : Vector Bool (width+1)) : ConditionalRanks.Gate :=
   let alive := checks.get 0
   ⟨if bankGuard queries (cleared checks) alive i then some alive else none,deadDeadline queries i⟩
 
 def Bank.script (bank : Bank depth tracked span) (high : Bool) (origin : Int) (line : Int → Bool) (width : Nat) :
-    ConditionalRanks.Script (2^width) (2*depth) tracked := fun i target tag =>
-  let frame := ConditionalRanks.frame target tag
-  let check := fun phase => buildGate (bank.requests phase) i (values (bank.time phase) high origin line i frame)
-  (fun j => check j.castSucc,check (Fin.last tracked))
+    ConditionalRanks.Script (2^width) (2*depth) tracked :=
+  let peak := bank.maxPhase
+  fun i target tag =>
+    let frame := ConditionalRanks.frame target tag
+    let trace := MovingBand.windowTrace (probeRule high) peak.val
+      (window peak.val line (origin+(i : Int))) (crop peak frame)
+    let check := fun stage =>
+      let phase : Fin (peak.val+1) := ⟨(bank.time stage).val,by have := bank.time_le_maxPhase stage; omega⟩
+      buildGate (bank.requests stage) i ((MovingBand.layer trace phase).get 0)
+    (fun j => check j.castSucc,check (Fin.last tracked))
 
 def sampled (depth : Nat) (origin : Int) (rows : Int → Row width) (i : Nat) : Row width := rows (origin-(depth : Int)+(i : Int))
 
@@ -158,7 +216,7 @@ theorem rankAt_step (bank : Bank depth tracked span) (high : Bool) (origin : Int
         (rankAt (ConditionalRanks.run (bank.script high origin line width) rows n) stage) := by
   cases stage using Fin.lastCases <;>
     simp only [ConditionalRanks.run,rankAt_last,rankAt_castSucc,
-      ConditionalRanks.streamGate,Bank.script,ConditionalRanks.frame_reads]
+      ConditionalRanks.streamGate,Bank.script,ConditionalRanks.frame_reads,shared_values _ _ (bank.time_le_maxPhase _)]
 
 /-- Before a cut's shorter window has passed the start of the stored
     boundary, that cut's entire rank is determined by the boundary. -/
