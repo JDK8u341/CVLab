@@ -93,6 +93,50 @@ theorem compileHistory_exact (name : Int → Name) (history : List Observation) 
 
 namespace Clause
 
+/-- Two names are enough to program any clause into a private pair of
+    consecutive source slots. The fallback is only used for a constant. -/
+def ports (fallback : Name) : Clause Name → Name × Name
+  | .reject => (fallback,fallback)
+  | .pin name _ => (name,name)
+  | .arrow src dst => (src,dst)
+
+def probe (site : Int) : Clause Name → Observation
+  | .reject => ⟨0,(0,4*site),true⟩
+  | .pin _ bit => ⟨0,(0,4*site+1),bit⟩
+  | .arrow _ _ => ⟨1,(0,4*site),true⟩
+
+theorem probe_exact (site : Int) (name : Int → Name) (fallback : Name) (c : Clause Name)
+    (left : name (site-1) = (c.ports fallback).1) (right : name site = (c.ports fallback).2) :
+    (c.probe site).compile name = [c] := by
+  have atZero : (4*site)/4 = site ∧ (4*site)%4 = 0 := by omega
+  have atOne : (4*site+1)/4 = site ∧ (4*site+1)%4 = 1 := by omega
+  have zeroRow (clock : Int) (bit : Bool) :
+      (Observation.mk clock (0,4*site) bit).rowIndex = (0 : Fin 4) := by
+    apply Fin.ext
+    simp [Observation.rowIndex,atZero.2]
+  have firstRow (clock : Int) (bit : Bool) :
+      (Observation.mk clock (0,4*site+1) bit).rowIndex = (1 : Fin 4) := by
+    apply Fin.ext
+    simp [Observation.rowIndex,atOne.2]
+  cases c with
+  | reject =>
+    rw [probe,Observation.compile,zeroRow]
+    rfl
+  | pin key bit =>
+    rw [probe,Observation.compile,firstRow]
+    change [Clause.pin (name ((4*site+1)/4)) (Bool.xor bit false)] = [Clause.pin key bit]
+    rw [atOne.1,right]
+    cases bit <;> rfl
+  | arrow src dst =>
+    rw [probe,Observation.compile,zeroRow]
+    change [Clause.arrow (name ((4*site)/4-1)) (name ((4*site)/4))] = [Clause.arrow src dst]
+    rw [atZero.1,left,right]
+    rfl
+
+end Clause
+
+namespace Clause
+
 private def seeds (clauses : List (Clause Name)) : List Name :=
   clauses.filterMap fun c => match c with
     | .pin key true => some key

@@ -1,4 +1,4 @@
-import CVLab.HighLifeRowObservations
+import CVLab.HighLifeRowWiring
 
 open CVLab CVLab.HighLifeRowBlocks
 
@@ -52,6 +52,26 @@ private def large : IO Unit := do
     throw (IO.userError "a shared source was accidentally split or an independent source merged")
   IO.println s!"Solved with three forced names in a universe of {limit} source names."
 
+private def graphs : IO Unit := do
+  let ordered := (List.finRange 3).flatMap fun src => (List.finRange 3).map fun dst => (src,dst)
+  let mut count := 0
+  let mut impossible := 0
+  for mask in [:512] do
+    let arrows := ordered.zipIdx.filterMap fun ((src,dst),j) =>
+      if mask.testBit j then some (Clause.arrow src dst) else none
+    for (src,dst) in ordered do
+      let clauses := [.pin src true,.pin dst false] ++ arrows
+      let fabric : Fabric (Fin 3) := ⟨src,clauses.toArray⟩
+      unless compileHistory fabric.name fabric.history == clauses do
+        throw (IO.userError "the row fabric changed a constraint or its vertex identity")
+      let possible := brute.any fun value => clauses.all fun c => c.eval value
+      let found := solveCertified fabric.name fabric.history
+      unless found.isSome == possible do
+        throw (IO.userError "wired graph reachability disagrees with the reference")
+      if !possible then impossible := impossible+1
+      count := count+1
+  IO.println s!"{count} wired graph/source/sink cases; {impossible} forced contradictions."
+
 def main : IO Unit := do
   let mut solved := 0
   let mut checked := 0
@@ -63,3 +83,4 @@ def main : IO Unit := do
         checked := checked+1
   IO.println s!"{checked} joint histories checked against all eight assignments; {solved} satisfiable."
   large
+  graphs
