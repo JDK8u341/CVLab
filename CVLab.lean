@@ -386,6 +386,12 @@ import CVLab.ThresholdSingleProbeProfile
 import CVLab.ThresholdSingleProbe
 import CVLab.ThresholdTwoProbeProfile
 import CVLab.ThresholdTwoProbe
+import CVLab.ThresholdProbeTransport
+import CVLab.ThresholdProbeAxis
+import CVLab.ThresholdTwoAxis
+import CVLab.ThresholdPairProfile
+import CVLab.ThresholdPairOptimizer
+import CVLab.ThresholdGlobalPair
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp
