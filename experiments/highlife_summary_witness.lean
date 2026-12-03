@@ -1,4 +1,4 @@
-import CVLab.HighLifeSummaryWitness
+import CVLab.HighLifeWindowPlan
 
 open CVLab CVLab.HighLifeRowBlocks
 open CVLab.HighLifeRowBlocks.Clause
@@ -111,6 +111,69 @@ private def innerRoute :
 example (opened : Session exampleNet.withWitness) :=
   opened.decode_common exampleCertificate (fun i : Int => if i%3 = 2 then innerRoute else sharedRoute (i%3 = 0))
 
+private def sinkRoute :
+    ReadName exampleNet (bagNames ∘ plan.keep) (plan.localClauses.map (rename bagNames) ++ first ++ second) :=
+  ⟨3,.right (.leaf 3),
+    .right plan bagNames (.leaf first _) (.leaf second _ 3 (usesEdge (a := 2) (by simp [second])))
+      ((checkNamedAssembly_exact plan bagNames first second).mp (by decide))⟩
+
+private def windowWire (i : Int) :
+    ReadName exampleNet (bagNames ∘ plan.keep) (plan.localClauses.map (rename bagNames) ++ first ++ second) :=
+  if i%5 < 2 then sharedRoute (i%5 = 0) else if i%5 = 2 then innerRoute else sinkRoute
+
+private def checkWindows : IO Unit := do
+  let view := exampleNet.withWitness
+  let clocks : List Int := [4,1,-1,0,2,-(10^100)+3,1]
+  let points : List Point := [(-14,9),(2,-1),(0,4),(0,4),(-90,-10),(10^70,-4),(-3,0),(3,13),(3,14),(3,15)]
+  let pixels : List Pixel := clocks.flatMap fun clock => points.map fun p => ⟨clock,p⟩
+  let schedule := WindowPlan.compile windowWire pixels
+  let replay := schedule.prepareReplay
+  unless schedule.keys.length == 3 && schedule.cells.length == pixels.length do
+    throw (IO.userError "the mixed window did not compile to exactly its three distinct source names")
+  for mask in [:8] do
+    let bits := (List.range 3).map (fun i => mask.testBit i)
+    unless replayIndexed replay bits == schedule.replay bits do
+      throw (IO.userError "direct array replay disagrees with name-indexed replay")
+  let aliases := WindowPlan.compile windowWire [⟨1,(0,4)⟩,⟨3,(-2,-16)⟩,⟨1,(9,4)⟩]
+  let fixed := WindowPlan.compile windowWire [⟨0,(0,0)⟩,⟨-1,(2,2)⟩,⟨2,(2,-2)⟩,⟨2,(2,-32)⟩]
+  unless aliases.keys.isEmpty && fixed.keys.isEmpty do
+    throw (IO.userError "constant cells and equal-name implications must require no witness inputs")
+  let origin : Point := (-(10^100),-41)
+  let compressed := RectanglePlan.compile windowWire (-3) origin (10^100) 96
+  let strip := Pixel.rectangle (-3) origin 1 96
+  unless compressed.rowPlan.cells.length == 96 && compressed.rowPlan.keys.length == 3 do
+    throw (IO.userError "rectangle compilation expanded the horizontal copies")
+  for source in [false,true] do
+    let wanted : Fin 2 → Bool := fun i => source || i.val == 1
+    let some session := view.openSession wanted
+      | throw (IO.userError "the window example must accept a true sink")
+    let reference (p : Pixel) := read (fun i => source || decide (3 ≤ i%5)) p.clock p.point
+    let first := schedule.read view session.requested
+    unless first == pixels.map reference && first == pixels.map (fun p => session.decode windowWire p.clock p.point) &&
+        session.window windowWire [] == [] do
+      throw (IO.userError "general window replay changed the ordering, duplicates, or source identity")
+    unless aliases.read view session.requested == [true,true,true] &&
+        fixed.read view session.requested == [false,true,false,false] do
+      throw (IO.userError "constant recipes disagreed with their expected bits")
+    let dense := session.rectangle windowWire (-3) origin 17 96
+    unless dense == (Pixel.rectangle (-3) origin 17 96).map reference &&
+        compressed.readRows view session.requested == strip.map reference &&
+        session.rectangle windowWire (-3) origin 0 13 == [] &&
+        session.rectangle windowWire (-3) origin 17 0 == [] do
+      throw (IO.userError "row-major dense or compressed rectangle replay differed")
+  let a : Fin 2 → Bool := fun i => i.val = 1
+  let b : Fin 2 → Bool := fun _ => true
+  let bitsA := schedule.sample view a
+  let bitsB := schedule.sample view b
+  let combined := schedule.replay (List.zipWith (· || ·) bitsA bitsB)
+  unless combined == schedule.read view (unionValues a b) &&
+      replayIndexed replay (List.zipWith (· || ·) bitsA bitsB) == combined &&
+      combined != List.zipWith (· || ·) (schedule.replay bitsA) (schedule.replay bitsB) do
+    throw (IO.userError "union must replay the witness bits before applying the cell recipes")
+  IO.println s!"Reused one {schedule.cells.length}-cell schedule with {schedule.keys.length} witness reads per session."
+  IO.println "A rectangle of width 10^100 retained 96 row recipes and never allocated the dense output."
+  IO.println "Direct array and union replay agreed with the named cache; pixelwise union gave a different result."
+
 private def checkPhysical : IO Unit := do
   let wire := fun i : Int => if i%3 = 2 then innerRoute else sharedRoute (i%3 = 0)
   let mut checks := 0
@@ -166,3 +229,4 @@ def main : IO Unit := do
   checked
   checkPhysical
   checkShared
+  checkWindows
