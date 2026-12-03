@@ -451,4 +451,39 @@ theorem solve_calls (cost : List Nat → Nat) (budget target : Nat) (box : Box) 
     (solve cost budget target box).calls ≤ 2*(solve cost budget target box).visited :=
   solveFuel_calls cost budget target _ box
 
+/-- Search using a Boolean comparison at the fixed target. -/
+def solveByTarget (within : List Nat → Bool) (budget : Nat) (box : Box) : Result :=
+  solve (fun xs => if within xs then 0 else 1) budget 0 box
+
+theorem solveByTarget_exact (cost : List Nat → Nat) (within : List Nat → Bool)
+    (budget target : Nat) (box : Box)
+    (sound : ∀ xs, Contains box xs → (within xs = true ↔ cost xs ≤ target))
+    (mono : MonotoneOn cost box) (stable : StableOn cost box) :
+    Correct cost budget target box (solveByTarget within budget box).point := by
+  let tag (xs : List Nat) : Nat := if within xs then 0 else 1
+  have tag_exact xs (fits : Contains box xs) : tag xs ≤ 0 ↔ cost xs ≤ target := by
+    simpa [tag] using sound xs fits
+  have tag_mono : MonotoneOn tag box := by
+    intro x y fx fy order
+    by_cases accepted : within x = true
+    · have next := (sound y fy).mpr (Nat.le_trans (mono x y fx fy order) ((sound x fx).mp accepted))
+      simp [tag,accepted,next]
+    · simp [tag,accepted]
+      split <;> decide
+  have tag_stable : StableOn tag box := by
+    intro x y fx fy same
+    have equal : (within x = true) ↔ (within y = true) :=
+      (sound x fx).trans ((stable x y fx fy same) ▸ (sound y fy).symm)
+    simp [tag,equal]
+  have solved := solve_exact tag budget 0 box tag_mono tag_stable
+  change Correct cost budget target box (solve tag budget 0 box).point
+  cases h : (solve tag budget 0 box).point with
+  | none =>
+    rw [h] at solved
+    rintro ⟨xs,fits,sum,win⟩
+    exact solved ⟨xs,fits,sum,(tag_exact xs fits).mpr win⟩
+  | some xs =>
+    rw [h] at solved
+    exact ⟨solved.1,solved.2.1,(tag_exact xs solved.1).mp solved.2.2⟩
+
 end CVLab.QuotaBoxSearch

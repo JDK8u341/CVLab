@@ -479,4 +479,72 @@ theorem reweightChecked_reuses_of_increase {before : Fin n → Fin n → Bool} {
   rw [dif_pos ((confined_exact oldWeight weight previous.optimum.keep).mpr ⟨increases,unchanged⟩)]
   exact ⟨rfl,rfl,rfl⟩
 
+
+/-- A budget comparison can be settled by either certificate before searching for an optimum. -/
+structure TargetDecision where
+  within : Bool
+  augmentations : Option Nat
+  repaired : Bool
+
+def compareTarget {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (old : State before oldWeight) (weight : Fin n → Nat) (target : Nat) : TargetDecision :=
+  if target < value weight old.optimum.keep then
+    ⟨false,none,false⟩
+  else if confined oldWeight weight old.optimum.keep then
+    ⟨true,none,false⟩
+  else
+    let flow := WeightedMatchingRepair.repair old.flow weight
+    if total weight ≤ target + volume flow then
+      ⟨true,none,true⟩
+    else
+      let valid := WeightedMatchingRepair.repair_valid before weight old.valid
+      let net := WeightedMatchingResidual.seed before weight flow
+      let run := finish before weight order net (@WeightedMatchingResidual.seed_square n before weight flow)
+        (WeightedMatchingResidual.seed_conserved before weight flow valid)
+      ⟨decide (value weight run.state.optimum.keep ≤ target),some run.state.optimum.augmentations,true⟩
+
+theorem compareTarget_exact {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (old : State before oldWeight) (weight : Fin n → Nat) (target : Nat) (opt : Optimum before weight) :
+    (compareTarget order old weight target).within = true ↔ value weight opt.keep ≤ target := by
+  unfold compareTarget
+  split
+  · rename_i tooLarge
+    have lower := opt.greatest _ old.optimum.compatible
+    simp only [Bool.false_eq_true,false_iff]
+    omega
+  · rename_i fits
+    split
+    · rename_i hit
+      have enclosed := (confined_exact oldWeight weight old.optimum.keep).mp hit
+      have upper := matching_bound order (fitting_increase old enclosed.1) opt.compatible
+      have exactBound := confined_balance old weight enclosed.2
+      simp only [true_iff]
+      omega
+    · dsimp only
+      split
+      · rename_i bound
+        have upper := matching_bound order (WeightedMatchingRepair.repair_valid before weight old.valid) opt.compatible
+        simp only [true_iff]
+        omega
+      · simp only [decide_eq_true_eq]
+        rw [Optimum.value_eq _ opt]
+
+theorem compareTarget_rejects_before_repair {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat}
+    (order : Order before) (old : State before oldWeight) (weight : Fin n → Nat) (target : Nat)
+    (excess : target < value weight old.optimum.keep) :
+    compareTarget order old weight target = ⟨false,none,false⟩ := by
+  simp [compareTarget,excess]
+
+theorem compareTarget_accepts_without_search {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat}
+    (order : Order before) (old : State before oldWeight) (weight : Fin n → Nat) (target : Nat)
+    (enough : total weight ≤ target + volume (WeightedMatchingRepair.repair old.flow weight)) :
+    let decision := compareTarget order old weight target
+    decision.within = true ∧ decision.augmentations = none := by
+  have bound := matching_bound order (WeightedMatchingRepair.repair_valid before weight old.valid)
+    old.optimum.compatible
+  have fits : ¬ target < value weight old.optimum.keep := by omega
+  unfold compareTarget
+  rw [if_neg fits]
+  split <;> simp [enough]
+
 end CVLab.WeightedAntichain

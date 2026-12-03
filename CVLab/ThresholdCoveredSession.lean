@@ -263,6 +263,50 @@ theorem Trial.updateChecked_exact {p : Prepared seams items outer} (old : Trial 
   · rw [dif_neg fit]
     exact fit
 
+/-- Compare a new quota vector with a target using the cached optimum as a certificate. -/
+def Trial.compareTarget {p : Prepared seams items outer} (old : Trial p) (qs : List Nat) (target : Nat) :
+    Option WeightedAntichain.TargetDecision :=
+  letI := decideContains (SharedQuota.box items) qs
+  if fits : Contains (SharedQuota.box items) qs then
+    some (WeightedAntichain.compareTarget p.order old.state (weightsFor items qs fits).get target)
+  else none
+
+theorem Trial.compareTarget_exact {p : Prepared seams items outer} (old : Trial p) (layout : Layout widths)
+    (qs : List Nat) (target : Nat) :
+    match old.compareTarget qs target with
+    | none => ¬ Contains (SharedQuota.box items) qs
+    | some d => d.within = true ↔ SharedQuota.cost seams items outer qs ≤ target := by
+  unfold Trial.compareTarget
+  by_cases fits : Contains (SharedQuota.box items) qs
+  · rw [dif_pos fits]
+    let w := weightsFor items qs fits
+    let state := WeightedAntichain.start p.relation w.get p.order
+    let fresh : Trial p := ⟨qs,fits,w,weightsFor_exact items qs fits,state,some state.optimum.augmentations,0⟩
+    rw [← fresh.width_exact layout]
+    exact WeightedAntichain.compareTarget_exact p.order old.state w.get target state.optimum
+  · rw [dif_neg fits]
+    exact fits
+
+/-- Shared quota search with one persistent certificate for all queried corners. -/
+def Trial.searchTarget {p : Prepared seams items outer} (old : Trial p) (budget target : Nat) :
+    QuotaBoxSearch.Result :=
+  QuotaBoxSearch.solveByTarget (fun qs => ((old.compareTarget qs target).map (·.within)).getD false)
+    budget (SharedQuota.box items)
+
+theorem Trial.searchTarget_exact {p : Prepared seams items outer} (old : Trial p) (layout : Layout widths)
+    (budget target : Nat) : QuotaBoxSearch.Correct (SharedQuota.cost seams items outer) budget target
+      (SharedQuota.box items) (old.searchTarget budget target).point := by
+  apply QuotaBoxSearch.solveByTarget_exact
+  · intro qs fits
+    have correct := old.compareTarget_exact layout qs target
+    cases decision : old.compareTarget qs target with
+    | none =>
+      rw [decision] at correct
+      exact (correct fits).elim
+    | some d => simpa [decision] using correct
+  · exact SharedQuota.cost_monotone seams layout items outer p.admitted
+  · exact SharedQuota.cost_stable seams layout items outer p.admitted
+
 theorem Trial.width_physical {p : Prepared seams items outer} (trial : Trial p) (layout : Layout widths)
     (source : List (Fin layout.size)) (addresses : source.map layout.port =
       (SharedQuota.groups items trial.quotas).flatMap Group.markers ++ outer)

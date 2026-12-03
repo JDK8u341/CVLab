@@ -51,6 +51,8 @@ private def small : IO Unit := do
   let mut staleHits := 0
   let mut checkedRounds := 0
   let mut repairSkipped := 0
+  let mut targetRejected := 0
+  let mut targetAccepted := 0
   for a in [1,2,3,4] do
     for b in [1,2,3,4] do
       for c in [1,2,3,4] do
@@ -78,6 +80,16 @@ private def small : IO Unit := do
               (certified.trial.searched.isNone == (certified.remainingBound == 0)) &&
               limited.abandoned+limited.searched.getD 0 ≤ allowance+cold.searched.getD 0 do
             throw (IO.userError s!"wrong covered width at quotas {qs}")
+          for target in List.range 8 do
+            let some decision := current.compareTarget qs target
+              | throw (IO.userError "target search rejected a legal quota vector")
+            unless decision.within == (reference ≤ target) do
+              throw (IO.userError s!"wrong target decision at quotas {qs}, target {target}")
+            if certified.remainingBound > 0 && decision.augmentations.isNone then
+              if decision.within then targetAccepted := targetAccepted+1
+              else
+                unless !decision.repaired do throw (IO.userError "the antichain rejection repaired the flow")
+                targetRejected := targetRejected+1
           current := changed
           coldRounds := coldRounds+cold.searched.getD 0
           resumedRounds := resumedRounds+changed.searched.getD 0
@@ -91,6 +103,7 @@ private def small : IO Unit := do
   unless (start.update [1,0,1,1]).isNone && (start.update [1,1,1]).isNone &&
       (start.update [1,1,1,5]).isNone && (p.start [1,0,1,1]).isNone &&
       (start.updateChecked [1,0,1,1]).isNone && (start.updateChecked [1,1,1]).isNone &&
+      (start.compareTarget [1,0,1,1] 6).isNone &&
       (CoveredWidth.prepare constraints shape observed.tail).isNone do
     throw (IO.userError "an invalid update or uncovered context was admitted")
   let some branch := start.update [1,2,1,3] | throw (IO.userError "could not fork the saved state")
@@ -98,10 +111,23 @@ private def small : IO Unit := do
     throw (IO.userError "a branch changed the original state")
   unless cacheHits > 0 && resumedRounds < coldRounds && certifiedHits > 0 && staleHits > 0 do
     throw (IO.userError "expected work savings or the positive-gap counterexample were absent")
+  unless targetAccepted > 0 && targetRejected > 0 do
+    throw (IO.userError "neither strict side of a positive gap should have to search")
+  let score : List Nat → Nat
+    | [a,b,c,e] => expected d a b c e
+    | _ => 0
+  for budget in List.range 17 do
+    for target in List.range 8 do
+      let warm := start.searchTarget budget target
+      let reference := QuotaBoxSearch.solve score budget target (SharedQuota.box shape)
+      unless warm.point == reference.point && warm.calls == reference.calls && warm.visited == reference.visited &&
+          warm.budgetCuts == reference.budgetCuts && warm.optimisticCuts == reference.optimisticCuts do
+        throw (IO.userError s!"quota search diverged for {budget} gaps at target {target}")
   IO.println s!"256 dense comparisons. Fresh {coldRounds} augmentations, resumed {resumedRounds}, reused {cacheHits} equal-weight results."
   IO.println s!"Mixed allowances used {limitedRounds} total augmentations, including {abandonedRounds} discarded ones."
   IO.println s!"New weights skipped {certifiedHits} residual searches using the certificate. Positive gaps still took zero augmentations in {staleHits} cases. Total certified augmentations: {checkedRounds}."
   IO.println s!"Of the changed weights, {repairSkipped} also skipped matching repair."
+  IO.println s!"2048 target checks and 136 complete searches matched the references. With positive gaps, {targetAccepted} accepts and {targetRejected} rejects skipped residual search."
 
 private def wide : IO Unit := do
   let d := 2^128
@@ -131,6 +157,10 @@ private def wide : IO Unit := do
   unless stronger.trial.width == expected d 1 q 1 q && stronger.trial.searched.isNone &&
       stronger.remainingBound == 0 && stronger.repairSkipped do
     throw (IO.userError "increasing only old antichain weights rebuilt the matching")
+  let yes := first.searchTarget 4 first.width
+  let no := first.searchTarget 4 (first.width-1)
+  unless yes.point == some [1,1,1,1] && no.point.isNone && yes.calls == 1 && no.calls == 1 do
+    throw (IO.userError "wrong shared quota decisions at 128-bit spans")
   IO.println "On the same 128-bit spans, one changed quotient vector skipped residual search, and another skipped both repair and search."
 
 private abbrev oneWidth : Fin 1 → Nat := fun _ => 20
