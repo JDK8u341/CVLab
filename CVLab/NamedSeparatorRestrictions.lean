@@ -748,7 +748,8 @@ def PathChart.hide {P : Piece d (k+1) r m} (pins : Pins d (r+1))
     let ordinal := acceptedOrdinal (pins 0 selected.1) (child.chart.countAtBoundary (old i selected.1))
       (fun _ => (child.chart.atBoundary (old i selected.1)).code) selected.2
     match p with
-    | .inl loc => Fin.cases selected.1.val (fun j => child.read next ordinal (.inl j)) loc
+    | .inl ⟨0,_⟩ => selected.1.val
+    | .inl ⟨j+1,hj⟩ => child.read next ordinal (.inl ⟨j,Nat.lt_of_succ_lt_succ hj⟩)
     | .inr loc => child.read next ordinal (.inr loc),
     fun i key p => by
       cases p with

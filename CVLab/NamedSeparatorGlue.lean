@@ -320,7 +320,7 @@ theorem Expression.piece_weight (weight : Fin d → Fin d → Nat) (e : Expressi
   | reindex a names h => exact h i
   | hide a h => exact h i
 
-theorem Expression.piece_ports (a b : Fin d → Fin d → Nat) (e : Expression k r m)
+theorem Expression.piece_ports (a : Fin d → Fin d → Nat) (b : Fin d' → Fin d' → Nat) (e : Expression k r m)
     (i : Fin m) :
     ((e.piece a i).source,(e.piece a i).target) = ((e.piece b i).source,(e.piece b i).target) := by
   induction e with

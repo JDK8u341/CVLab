@@ -1,6 +1,11 @@
-"""Compare a candidate local history representation with exact small independent-set model sets."""
+"""Compare verified HighLife history catalogs with explicit small model sets and a path recurrence."""
 
 from itertools import combinations_with_replacement, product
+from pathlib import Path
+from subprocess import run
+
+REPO = Path(__file__).resolve().parents[1]
+RUNNER = ["lake", "env", "lean", "--run", "experiments/delayed_block_graph_histories.lean"]
 
 FREE, OFF, ON = range(3)
 
@@ -20,7 +25,7 @@ def allows_edge(word, u, v):
             and (word[v] != ON or word[u] == OFF))
 
 
-def compare(n):
+def compare(n, counts):
     pairs = list(combinations_with_replacement(range(n), 2))
     words = list(product((FREE, OFF, ON), repeat=n))
     graphs = 0
@@ -39,6 +44,8 @@ def compare(n):
             for residual in residuals
         }
         assert len(residuals) == len(signatures) and signatures == local, (n, graph)
+        mask = sum(1 << i for i, present in enumerate(enabled) if present)
+        assert len(residuals) == counts.pop((n, mask)), (n, graph)
         graphs += 1
     return graphs
 
@@ -54,8 +61,15 @@ def path_count(n):
 
 
 if __name__ == "__main__":
+    run(RUNNER, cwd=REPO, check=True)
+    lines = run([*RUNNER, "tables"], cwd=REPO, text=True, capture_output=True, check=True).stdout.splitlines()
+    counts = {(n, mask): total for n, mask, total in (map(int, line.split()) for line in lines)}
     for n in range(1, 5):
-        print(f"{n} vertices: model sets and local signatures agree on all {compare(n)} graphs")
+        print(f"{n} vertices: model sets, signatures and Lean counts agree on all {compare(n, counts)} graphs")
+    assert not counts
     assert [path_count(n) for n in range(5)] == [1, 3, 6, 14, 31]
-    labels = path_count(1024) + 1
-    print(f"1024-vertex path candidate: {(labels - 1).bit_length()} bits including the empty residual")
+    output = run([*RUNNER, "scale"], cwd=REPO, text=True, capture_output=True, check=True).stdout
+    tag, n, width, nodes, count, bits = output.split()
+    assert tag == "path" and (int(n), int(width)) == (1024, 3)
+    assert int(count) == path_count(int(n)) and int(bits) == int(count).bit_length()
+    print(f"{n}-vertex path: width {width}, {nodes} nodes, {bits} bits including the impossible history")

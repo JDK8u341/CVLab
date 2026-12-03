@@ -13,38 +13,41 @@ def fixed (s : Fin 3) : Option Bool :=
 
 def allows (s : Fin 3) (b : Bool) : Bool := (fixed s).all (· == b)
 
-def probe (i : Fin n) (b : Bool) : Observation :=
-  ⟨2,outputSite true (address [] i),b⟩
+def graphProbe (graph : List (Fin n × Fin n)) (i : Fin n) (b : Bool) : Observation :=
+  ⟨2,outputSite true (address graph i),b⟩
 
-def historyOf (p : Partial n) : List Observation :=
-  (List.finRange n).filterMap fun i => (fixed (p i)).map (probe i)
+def graphHistoryOf (graph : List (Fin n × Fin n)) (p : Partial n) : List Observation :=
+  (List.finRange n).filterMap fun i => (fixed (p i)).map (graphProbe graph i)
 
-private theorem probe_exact (program : Program (EmptyGraph n) true) (i : Fin n) (b : Bool) :
-    evolve (rule true) (probe i b).time program.decode (probe i b).site = (probe i b).value ↔ selectedOf program i = b := by
-  change evolve _ 2 _ (outputSite true (address [] i)) = b ↔ _
+theorem graphProbe_exact {graph : List (Fin n × Fin n)} (program : Program (embed graph) true) (i : Fin n) (b : Bool) :
+    evolve (rule true) (graphProbe graph i b).time program.decode (graphProbe graph i b).site = (graphProbe graph i b).value ↔ selectedOf program i = b := by
+  change evolve _ 2 _ (outputSite true (address graph i)) = b ↔ _
   rw [program_read]
 
-private theorem historyOf_exact (program : Program (EmptyGraph n) true) (p : Partial n) :
-    program.Matches (historyOf p) ↔ ∀ i, allows (p i) (selectedOf program i) = true := by
+theorem graphHistoryOf_exact {graph : List (Fin n × Fin n)} (program : Program (embed graph) true) (p : Partial n) :
+    program.Matches (graphHistoryOf graph p) ↔ ∀ i, allows (p i) (selectedOf program i) = true := by
   constructor
   · intro matchAll i
     cases h : fixed (p i) with
     | none => simp [allows,h]
     | some b =>
-      have listed : probe i b ∈ historyOf p :=
+      have listed : graphProbe graph i b ∈ graphHistoryOf graph p :=
         List.mem_filterMap.mpr ⟨i,mem_finRange i,by simp [h]⟩
-      have equal := (probe_exact program i b).mp (matchAll _ listed)
+      have equal := (graphProbe_exact program i b).mp (matchAll _ listed)
       simp [allows,h,equal]
   · intro all obs listed
     obtain ⟨i,_,hit⟩ := List.mem_filterMap.mp listed
     cases h : fixed (p i) with
     | none => simp [h] at hit
     | some b =>
-      have eq : probe i b = obs := by simpa [h] using hit
+      have eq : graphProbe graph i b = obs := by simpa [h] using hit
       subst obs
-      apply (probe_exact program i b).mpr
+      apply (graphProbe_exact program i b).mpr
       have := all i
       exact (show b = selectedOf program i by simpa [allows,h] using this).symm
+
+abbrev probe {n : Nat} := @graphProbe n []
+abbrev historyOf {n : Nat} := @graphHistoryOf n []
 
 def Feasible (n : Nat) (xs : List Observation) := ∃ w : Program (EmptyGraph n) true, w.Matches xs
 
@@ -53,15 +56,15 @@ theorem append_probe (p : Partial n) (i : Fin n) (b : Bool) :
   constructor
   · rintro ⟨w,h⟩
     have good : w.Matches (historyOf p) := fun x seen => h x (List.mem_append_left _ seen)
-    have pick := (probe_exact w i b).mp (h _ (List.mem_append_right _ (by simp)))
+    have pick := (graphProbe_exact w i b).mp (h _ (List.mem_append_right _ (by simp)))
     rw [← pick]
-    exact (historyOf_exact w p).mp good i
+    exact (graphHistoryOf_exact w p).mp good i
   · intro yes
     let bits (j : Fin n) := if j = i then b else (fixed (p j)).getD false
     have valid : Independent [] bits := by simp [Independent]
     let w := chosenProgram [] bits valid
     have pick : selectedOf w = bits := selected_chosen [] bits valid
-    have good : w.Matches (historyOf p) := (historyOf_exact w p).mpr (fun j => by
+    have good : w.Matches (historyOf p) := (graphHistoryOf_exact w p).mpr (fun j => by
       rw [pick]
       by_cases eq : j = i
       · subst j; simpa [bits] using yes
@@ -71,9 +74,9 @@ theorem append_probe (p : Partial n) (i : Fin n) (b : Bool) :
     · exact good x h
     · have eq : x = probe i b := List.mem_singleton.mp h
       subst x
-      exact (probe_exact w i b).mpr (by rw [pick]; simp [bits])
+      exact (graphProbe_exact w i b).mpr (by rw [pick]; simp [bits])
 
-private theorem fixed_distinct (a b : Fin 3) (h : ∀ v, allows a v = allows b v) : a = b := by
+theorem fixed_distinct (a b : Fin 3) (h : ∀ v, allows a v = allows b v) : a = b := by
   have u := h false
   have v := h true
   clear h
@@ -89,8 +92,8 @@ private def impossible (i : Fin n) := [probe i false,probe i true]
 private theorem impossible_suffix (i : Fin n) (xs : List Observation) :
     ¬ Feasible n (impossible i ++ xs) := by
   rintro ⟨w,h⟩
-  have lo := (probe_exact w i false).mp (h _ (by simp [impossible]))
-  have hi := (probe_exact w i true).mp (h _ (by simp [impossible]))
+  have lo := (graphProbe_exact w i false).mp (h _ (by simp [impossible]))
+  have hi := (graphProbe_exact w i true).mp (h _ (by simp [impossible]))
   simp [lo] at hi
 
 private def representative (n : Nat) (i : Fin n) : Fin (3^n + 1) → List Observation :=
@@ -144,8 +147,8 @@ private theorem accepted_live (m : Mask) (b : Bool) (ok : m.allows (glyphOf b) =
   rcases m with ⟨a,l,h,t⟩
   decide +revert
 
-def summarize (atlas : Atlas true) (n : Nat) (xs : List Observation) : Option (Partial n) := do
-  let masks ← (EmptyGraph n).observationMasks atlas xs
+def rawSummary (atlas : Atlas true) (graph : List (Fin n × Fin n)) (xs : List Observation) : Option (Partial n) := do
+  let masks ← (embed graph).observationMasks atlas xs
   if (List.finRange n).all (fun i => live (masks.get i)) then return fun i => tag (masks.get i)
   else none
 
@@ -153,14 +156,14 @@ def Holds (bits : Fin n → Bool) : Option (Partial n) → Prop
   | none => False
   | some p => ∀ i, allows (p i) (bits i) = true
 
-theorem summarize_exact (atlas : Atlas true) (w : Program (EmptyGraph n) true) (xs : List Observation) :
-    Holds (selectedOf w) (summarize atlas n xs) ↔ w.Matches xs := by
+theorem rawSummary_exact {graph : List (Fin n × Fin n)} (atlas : Atlas true) (w : Program (embed graph) true) (xs : List Observation) :
+    Holds (selectedOf w) (rawSummary atlas graph xs) ↔ w.Matches xs := by
   have glyph (i : Fin n) : glyphOf (selectedOf w i) = w.values.get i := by
-    have moved := congrArg (fun p : Program (EmptyGraph n) true => p.values.get i) (chosen_selected w)
+    have moved := congrArg (fun p : Program (embed graph) true => p.values.get i) (chosen_selected w)
     exact (Vector.getElem_ofFn i.isLt).symm.trans moved
-  rw [w.matches_iff,← (EmptyGraph n).observationMasks_exact atlas xs]
-  unfold summarize
-  cases result : (EmptyGraph n).observationMasks atlas xs with
+  rw [w.matches_iff,← (embed graph).observationMasks_exact atlas xs]
+  unfold rawSummary
+  cases result : (embed graph).observationMasks atlas xs with
   | none => rfl
   | some masks =>
     change Holds (selectedOf w) (if (List.finRange n).all (fun i => live (masks.get i)) then some (fun i => tag (masks.get i)) else none) ↔ _
@@ -179,6 +182,11 @@ theorem summarize_exact (atlas : Atlas true) (w : Program (EmptyGraph n) true) (
         apply accepted_live _ (selectedOf w i)
         rw [glyph]
         exact all i
+
+abbrev summarize (atlas : Atlas true) (n : Nat) := @rawSummary n atlas []
+
+theorem summarize_exact (atlas : Atlas true) (w : Program (EmptyGraph n) true) (xs : List Observation) :
+    Holds (selectedOf w) (summarize atlas n xs) ↔ w.Matches xs := rawSummary_exact atlas w xs
 
 def compatible (a b : Option (Partial n)) : Bool :=
   match a,b with

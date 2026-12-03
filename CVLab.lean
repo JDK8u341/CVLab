@@ -301,6 +301,7 @@ import CVLab.DelayedBlockPersistentObservations
 import CVLab.DelayedBlockInputGraph
 import CVLab.DelayedBlockBookPrograms
 import CVLab.DelayedBlockBagPrograms
+import CVLab.DelayedBlockGraphHistoryCatalog
 import CVLab.NamedBalancedFold
 import CVLab.NamedSeparatorReassociation
 import CVLab.MovingBandSpacedRequests
