@@ -135,6 +135,7 @@ private structure Circulation (net : SparseNetwork) (u v amount : Nat) where
   size : next.size = net.size
   slots : next.slotCount = net.slotCount
   symmetric : next.Symmetric
+  keysBounded : next.KeysBounded
   added : next.capacity u v = net.capacity u v+amount
   pairs : ∀ i j, next.dense.capacity i j+next.dense.capacity j i =
     net.dense.capacity i j+net.dense.capacity j i
@@ -143,7 +144,7 @@ private structure Circulation (net : SparseNetwork) (u v amount : Nat) where
 private def DetourPath.close (detour : DetourPath net u v threshold) (amount : Nat)
     (fits : ∀ p ∈ detour.path, amount ≤ net.dense.capacity p.1 p.2)
     (hu : u < net.size) (hv : v < net.size) (different : u ≠ v) (positive : 0 < amount)
-    (room : amount ≤ net.capacity v u) (symmetry : net.Symmetric) :
+    (room : amount ≤ net.capacity v u) (symmetry : net.Symmetric) (keys : net.KeysBounded) :
     { cycle : Circulation net u v amount // ∀ i j, ¬((u = i ∧ v = j) ∨ (v = i ∧ u = j)) →
       cycle.next.dense.capacity i j = (net.dense.augment amount detour.path).capacity i j } := by
   let away := net.augment amount detour.path
@@ -172,7 +173,8 @@ private def DetourPath.close (detour : DetourPath net u v threshold) (amount : N
     away.dense_augment amount awaySym single
   have inside : v < away.dense.size ∧ u < away.dense.size := by simpa [away] using And.intro hv hu
   have pairDiff : flipArc (v,u) ≠ (v,u) := fun eq => different (congrArg Prod.fst eq)
-  refine ⟨⟨back,by simp [back,away],by simp [back,away],away.augment_symmetric _ _ awaySym,?_,?_,?_⟩,?_⟩
+  refine ⟨⟨back,by simp [back,away],by simp [back,away],away.augment_symmetric _ _ awaySym,
+    away.augment_bounded _ _ (net.augment_bounded _ _ keys),?_,?_,?_⟩,?_⟩
   · rw [← back.dense_capacity (by simpa [back,away] using hu) (by simpa [back,away] using hv),backDense,
       Network.augmentArc_capacity away.dense_square amount inside pairDiff (u,v)]
     simp [flipArc,Ne.symm different,forwardSame,net.dense_capacity hu hv]
@@ -204,7 +206,7 @@ private def DetourPath.close (detour : DetourPath net u v threshold) (amount : N
     session.terminal.1 session.terminal.2
   rw [session.closed,cycle.rows source] at keep
   refine ⟨session.bounded,session.sourceBound,session.sinkBound,session.distinct,session.rows,
-    ⟨cycle.next,session.run.cut,0⟩,session.conserved.trans step,cycle.symmetric,session.terminal,
+    ⟨cycle.next,session.run.cut,0⟩,session.conserved.trans step,cycle.symmetric,cycle.keysBounded,session.terminal,
     by change cycle.next.dense.cutCost session.run.cut.reached = 0; omega,
     by simpa [cycle.slots] using session.slots_le,session.minimum,session.minimum_eq⟩
 
@@ -244,7 +246,7 @@ its reverse are excluded from the search. The reverse is used once to close the 
     have distinct := (detourRoom session edit under).1
     have room := (detourRoom session edit under).2
     exact (findDetour session (u := u) (v := v) (amount := amount) edit.bounded.1 edit.bounded.2 distinct).map fun path =>
-      let cycle := (path.close amount path.fits hu hv distinct positive room session.symmetric).val
+      let cycle := (path.close amount path.fits hu hv distinct positive room session.symmetric session.keysBounded).val
       let rerouted := session.rerouted cycle
       have sufficient : edit.removed.capacity ≤ rerouted.run.residual.capacity u v := by
         change edit.removed.capacity ≤ cycle.next.capacity u v
@@ -509,7 +511,7 @@ private def repairDetours (before after : Thunk (List WeightedArc))
           exact (net.dense.bottleneck_exact _ path.valid.nonempty sent).mp bound p used
         let cycle := path.close sent canSend (session.residualSize.symm ▸ edit.bounded.1)
           (session.residualSize.symm ▸ edit.bounded.2) distinct sentPos
-          (Nat.le_trans (Nat.min_le_left _ _) room) session.symmetric
+          (Nat.le_trans (Nat.min_le_left _ _) room) session.symmetric session.keysBounded
         let next := session.rerouted cycle.val
         if enough : deficit ≤ best then
           have covered : edit.removed.capacity ≤ next.run.residual.capacity u v := by

@@ -546,6 +546,41 @@ private def historyDeletions : IO Unit := do
     throw (IO.userError "editable seam deletion did not preserve identity, the sibling branch, or the joint optimum")
   IO.println "Deleting one copy kept width 1; deleting the last copy raised it to 2. Re-adding it restored width 1."
 
+private def refineHistory (k : Nat) (positive : 0 < k) : IO Unit := do
+  let widths : Fin 2 → Nat := fun _ => k+4
+  let prizes : List (Prize widths) :=
+    [⟨0,1,k+2,by dsimp [widths]; omega,by omega,4⟩,
+     ⟨1,1,3,by dsimp [widths]; omega,by decide,3⟩,
+     ⟨1,2,2,by dsimp [widths]; omega,by decide,0⟩]
+  let restrictRight : Seam widths :=
+    ⟨0,⟨k,by simp [widths]⟩,1,⟨0,by simp [widths]⟩⟩
+  let restrictLeft : Seam widths :=
+    ⟨1,⟨2,by dsimp [widths]; omega⟩,0,⟨k,by simp [widths]⟩⟩
+  let old := prepareHistory [] prizes
+  let some gap := old.checkCutGap 0 (k+1) 1 (k+2) | throw (IO.userError "the interior cut should be new")
+  let fresh := old.refine gap
+  let some right := fresh.append [restrictRight] | throw (IO.userError "the inserted source was not found")
+  let some left := fresh.append [restrictLeft] | throw (IO.userError "the inserted target was not found")
+  let some both := right.append [restrictLeft] | throw (IO.userError "the new address was lost after an append")
+  let decoded := right.threshold.val
+  let leftModel := left.threshold.val
+  let bothModel := both.threshold.val
+  let absent : Seam widths := ⟨0,⟨0,by simp [widths]⟩,1,⟨k+3,by simp [widths]⟩⟩
+  unless fresh.value == old.value && fresh.value == 7 && fresh.flow.run.augmentations == 0 &&
+      fresh.address (0,k+1) == old.graph.vertexCount && fresh.address (1,2) == old.vertices.idxOf (1,2) + 2 &&
+      fresh.address (0,1) == old.vertices.idxOf (0,1) + 2 && fresh.address (0,k+2) == old.vertices.idxOf (0,k+2) + 2 &&
+      right.address (0,k+1) == both.address (0,k+1) &&
+      right.value == 7 && left.value == 7 && both.value == 4 &&
+      (decoded 0).val == k+1 && (leftModel 0).val < k+1 &&
+      fits [restrictRight] decoded && fits [restrictLeft] leftModel && fits [restrictRight,restrictLeft] bothModel &&
+      reward prizes bothModel == both.value &&
+      right.value == (solve [restrictRight] prizes).value && left.value == (solve [restrictLeft] prizes).value &&
+      both.value == (solve [restrictRight,restrictLeft] prizes).value &&
+      (old.append [restrictRight]).isNone && (fresh.append [absent]).isNone &&
+      (old.checkCutGap 1 2 1 3).isNone && (old.checkCutGap 0 (k+1) 0 (k+2)).isNone do
+    throw (IO.userError "refinement must preserve names and agree with the rebuilt graph and one joint witness")
+  IO.println s!"Inserted {k+1} without augmenting. The two branches scored 7 each and their joint constraints scored 4."
+
 end CVLab.ThresholdCuts
 
 open CVLab.ThresholdCuts
@@ -575,3 +610,5 @@ def main : IO Unit := do
   seamChanges
   historyChanges
   historyDeletions
+  refineHistory 1 (by decide)
+  refineHistory span (by decide)

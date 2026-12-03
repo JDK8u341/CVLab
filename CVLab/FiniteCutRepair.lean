@@ -169,7 +169,8 @@ It also remains optimal, with the same separating cut and no search. -/
     contradiction
   refine ⟨edit.reducedBounded,session.sourceBound,session.sinkBound,session.distinct,
     decreaseNeighbors session edit net size conserved,⟨net,session.run.cut,0⟩,conserved,
-    old.reduce_symmetric edit.removed session.symmetric,session.terminal,closed,?_,session.minimum,?_⟩
+    old.reduce_symmetric edit.removed session.symmetric,old.reduce_bounded edit.removed session.keysBounded,
+    session.terminal,closed,?_,session.minimum,?_⟩
   · simpa [net,old,edit.sameLength] using session.slots_le
   · rw [session.minimum_exact,edit.cutCost,unchanged,Nat.add_zero,Network.cutCost_ofArcs _ _ edit.reducedBounded]
 

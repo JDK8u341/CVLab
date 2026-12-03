@@ -14,6 +14,7 @@ structure Session (n : Nat) (arcs : List WeightedArc) (source sink : Nat) where
   run : SparseResult
   conserved : Conserved (Network.ofArcs n arcs) run.residual.dense source sink
   symmetric : run.residual.Symmetric
+  keysBounded : run.residual.KeysBounded
   terminal : SourceSide source sink run.cut.reached
   closed : run.residual.dense.cutCost run.cut.reached = 0
   slots_le : run.residual.slotCount ≤ 2*arcs.length
@@ -49,10 +50,11 @@ def start (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bound
   have valid := net.saturate_conserved square (size.symm ▸ sourceBound) (size.symm ▸ sinkBound) distinct found
   have terminal := terminal_of_run square (size.symm ▸ sourceBound) found
   have symmetric := SparseNetwork.saturateArcs_symmetric n arcs bounded source sink exactRun
+  have keys := SparseNetwork.saturateArcs_bounded n arcs bounded source sink exactRun
   have count : run.residual.slotCount ≤ 2*arcs.length := by
     rw [SparseNetwork.saturateArcs_slots n arcs bounded source sink exactRun]
     exact SparseNetwork.slots_ofArcs_le n arcs
-  exact ⟨bounded,sourceBound,sinkBound,distinct,prepared.1,run,valid,symmetric,terminal.1,terminal.2,count,
+  exact ⟨bounded,sourceBound,sinkBound,distinct,prepared.1,run,valid,symmetric,keys,terminal.1,terminal.2,count,
     (arcs.map (fun a => a.crossing run.cut.reached)).sum,rfl⟩
 
 variable {n source sink : Nat} {base : List WeightedArc}
@@ -370,7 +372,8 @@ structure Addition (session : Session n base source sink) (added : List Weighted
   have exactCost : original.cutCost run.cut.reached = session.minimum+gain := by omega
   let next : Session n (base++added) source sink :=
     ⟨boundAppend session added bounded,session.sourceBound,session.sinkBound,session.distinct,rows,run,checked,
-      finished.symmetric,terminal.1,terminal.2,totalSlots,session.minimum+gain,
+      finished.symmetric,finished.keysBounded (session.run.residual.grow_bounded added session.keysBounded
+        (fun a used => session.residualSize.symm ▸ bounded a used)),terminal.1,terminal.2,totalSlots,session.minimum+gain,
       exactCost.symm.trans (Network.cutCost_ofArcs _ _ (boundAppend session added bounded) _)⟩
   refine ⟨next,gain,rfl,by change run.augmentations ≤ gain; omega,slots,?_⟩
   intro typedAgain

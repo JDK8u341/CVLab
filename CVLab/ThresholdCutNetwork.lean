@@ -1,6 +1,7 @@
 import CVLab.ThresholdCutProjection
 import CVLab.ThresholdPieceAntichain
 import CVLab.FiniteCutDetour
+import CVLab.FiniteCutExtend
 
 namespace CVLab.ThresholdCuts
 
@@ -643,7 +644,8 @@ private def editRead {seams : List (Seam widths)} {prizes : List (Prize widths)}
     (sourceSide : FiniteCapacityFlow.CutReuse.SourceSide 0 1 side) {cost : Nat}
     (known : (Network.ofArcs (compile seams prizes).vertexCount ((compile seams prizes).arcs++editArcs seams prizes added)).cutCost
       side = cost) (upper : cost ≤ totalPrize prizes) :
-    {t : Thresholds widths // Legal (seams++added) t ∧ cost+reward prizes t = totalPrize prizes} := by
+    {t : Thresholds widths // Legal (seams++added) t ∧ cost+reward prizes t = totalPrize prizes ∧
+      ∀ i p, (i,p) ∈ names seams prizes → (side ((Node.cut (i,p)).index (names seams prizes)) = true ↔ (t i).val < p)} := by
   let graph := compile seams prizes
   let vertices := names seams prizes
   let additions := editArcs seams prizes added
@@ -696,7 +698,7 @@ private def editRead {seams : List (Seam widths)} {prizes : List (Prize widths)}
     | cons a rest ih => simpa [List.sum_cons] using ih
   have balanced := capacity_model seams prizes side sourceSide.1 sourceSide.2 hard model
   change graph.capacity side+reward prizes model.t = totalPrize prizes at balanced
-  refine ⟨model.t,?_,by omega⟩
+  refine ⟨model.t,?_,by omega,model.agreement⟩
   intro e used fromOn
   rcases List.mem_append.mp used with previous | new
   · exact model.valid e previous fromOn
@@ -742,7 +744,7 @@ def SeamSession.checkAppend {seams : List (Seam widths)} {prizes : List (Prize w
       have upper : session.minimum ≤ totalPrize prizes := by omega
       let model := editRead supported search.reached replay.1 replay.2 upper
       have equality : reward prizes model.val = session.score := by
-        have h := model.property.2
+        have h := model.property.2.1
         unfold SeamSession.score
         omega
       refine SeamEdit.keeps model.val model.property.1 equality ?_
@@ -868,7 +870,7 @@ def SeamHistory.threshold (history : SeamHistory seams prizes previous) :
     simpa only [historyArcs_network _ history.graph_eq] using history.flow.minimum_exact.symm
   let model := editRead history.retained side history.flow.terminal cut history.top
   refine ⟨model.val,model.property.1,?_⟩
-  have balanced := model.property.2
+  have balanced := model.property.2.1
   unfold SeamHistory.value
   rw [history.prizeTotal_eq]
   omega
@@ -1095,6 +1097,484 @@ theorem SeamHistory.reservedValue_exact (initial : List (Seam widths))
   · exact (solve previous prizes).greatest _ ((reserveSeams_legal ..).mp (solve _ prizes).legal)
   · exact (solve (reserveSeams initial++previous) prizes).greatest _ ((reserveSeams_legal ..).mpr (solve _ prizes).legal)
 
+open FiniteCapacityFlow.CutReuse (bridgeArcs SourceSide)
+
+/-- An interior coordinate and its two consecutive distinct retained cutoffs on the same lane. -/
+structure CutGap (seams : List (Seam widths)) (prizes : List (Prize widths)) where
+  lane : Fin m
+  middle : Nat
+  lower : Nat
+  upper : Nat
+  lower_mem : (lane,lower) ∈ names seams prizes
+  upper_mem : (lane,upper) ∈ names seams prizes
+  lower_lt : lower < middle
+  upper_gt : middle < upper
+  noInterior : ∀ p, (lane,p) ∈ names seams prizes → p ≤ lower ∨ upper ≤ p
+
+theorem CutGap.fresh (gap : CutGap seams prizes) : (gap.lane,gap.middle) ∉ names seams prizes := by
+  intro used
+  have outside := gap.noInterior gap.middle used
+  have lo := gap.lower_lt
+  have hi := gap.upper_gt
+  omega
+
+/-- Check a proposed bracket by reading the cached names on its track. -/
+def SeamHistory.checkCutGap (history : SeamHistory seams prizes previous) (lane : Fin m) (middle lower upper : Nat) :
+    Option (CutGap seams prizes) := by
+  let distinct := history.vertices.all fun p => p.1 != lane || p.2 ≤ lower || upper ≤ p.2
+  if lo : lower < middle then
+    if hi : middle < upper then
+      if left : history.vertices.contains (lane,lower) = true then
+        if right : history.vertices.contains (lane,upper) = true then
+          if checked : distinct = true then
+            have contains := List.all_eq_true.mp checked
+            refine some ⟨lane,middle,lower,upper,?_,?_,lo,hi,?_⟩
+            · simpa [← history.vertices_eq] using left
+            · simpa [← history.vertices_eq] using right
+            · intro p present
+              have used := contains (lane,p) (history.vertices_eq.symm ▸ present)
+              simpa using used
+          else exact none
+        else exact none
+      else exact none
+    else exact none
+  else exact none
+
+private def CutGap.links (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) : List WeightedArc :=
+  bridgeArcs history.graph.vertexCount ((Node.cut (gap.lane,gap.lower)).index history.vertices)
+    ((Node.cut (gap.lane,gap.upper)).index history.vertices) (history.prizeTotal+1)
+
+private theorem SeamHistory.name_bound (history : SeamHistory seams prizes previous) {name : CutName m}
+    (used : name ∈ names seams prizes) : (Node.cut name).index history.vertices < history.graph.vertexCount := by
+  rw [history.graph_eq,history.vertices_eq]
+  exact Node.index_lt used
+
+private theorem CutGap.links_bounded (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
+    ∀ a ∈ gap.links history, a.bounded (history.graph.vertexCount+1) := by
+  intro a used
+  simp only [CutGap.links,bridgeArcs,List.mem_cons,List.not_mem_nil,or_false] at used
+  rcases used with rfl | rfl
+  · exact ⟨Nat.lt.step (history.name_bound gap.lower_mem),Nat.lt_succ_self _⟩
+  · exact ⟨Nat.lt_succ_self _,Nat.lt.step (history.name_bound gap.upper_mem)⟩
+
+private def CutGap.index (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) (name : CutName m) :
+    Nat :=
+  if name = (gap.lane,gap.middle) then history.graph.vertexCount else (Node.cut name).index history.vertices
+
+private theorem CutGap.index_old (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes)
+    {name : CutName m} (used : name ∈ names seams prizes) :
+    gap.index history name = (Node.cut name).index history.vertices := by
+  have different : name ≠ (gap.lane,gap.middle) := by
+    intro same
+    rw [same] at used
+    exact gap.fresh used
+  simp only [CutGap.index,if_neg different]
+
+/-- A seam can be added if both of its endpoints already have addresses, including the one new cutoff. -/
+def CutGap.Ready (gap : CutGap seams prizes) (more : List (Seam widths)) : Prop :=
+  ∀ e ∈ more,
+    ((e.src,e.trigger.val+1) = (gap.lane,gap.middle) ∨ (e.src,e.trigger.val+1) ∈ names seams prizes) ∧
+    ((e.dst,e.target.val+1) = (gap.lane,gap.middle) ∨ (e.dst,e.target.val+1) ∈ names seams prizes)
+
+private def CutGap.seamArc (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes)
+    (e : Seam widths) : WeightedArc :=
+  ⟨gap.index history (e.src,e.trigger.val+1),gap.index history (e.dst,e.target.val+1),history.prizeTotal+1⟩
+
+private theorem CutGap.seamArcs_bounded (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes)
+    {added : List (Seam widths)} (ready : gap.Ready added) :
+    ∀ a ∈ added.map (gap.seamArc history), a.bounded (history.graph.vertexCount+1) := by
+  have bound (p : CutName m) (fits : p = (gap.lane,gap.middle) ∨ p ∈ names seams prizes) :
+      gap.index history p < history.graph.vertexCount+1 := by
+    rcases fits with rfl | named
+    · simp [CutGap.index]
+    · rw [gap.index_old history named]
+      exact Nat.lt.step (history.name_bound named)
+  intro a used
+  obtain ⟨e,present,rfl⟩ := List.mem_map.mp used
+  have fits := ready e present
+  exact ⟨bound _ fits.1,bound _ fits.2⟩
+
+/-- A history with one freshly addressed cut. The old implication shortcut is kept as a redundant arc. -/
+structure RefinedHistory (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes)
+    (added : List (Seam widths)) where
+  ready : gap.Ready added
+  flow : Session (history.graph.vertexCount+1)
+    ((historyArcs history.graph seams prizes history.retired previous++gap.links history)++
+      added.map (gap.seamArc history)) 0 1
+
+private def castSession {n source sink : Nat} {a b : List WeightedArc} (eq : a = b)
+    (flow : Session n a source sink) : Session n b source sink := eq ▸ flow
+
+private theorem castSession_minimum {n source sink : Nat} {a b : List WeightedArc} (eq : a = b)
+    (flow : Session n a source sink) : (castSession eq flow).minimum = flow.minimum := by
+  cases eq
+  rfl
+
+private theorem castSession_rounds {n source sink : Nat} {a b : List WeightedArc} (eq : a = b)
+    (flow : Session n a source sink) : (castSession eq flow).run.augmentations = flow.run.augmentations := by
+  cases eq
+  rfl
+
+/-- Insert a fresh cut after the existing addresses without reallocating old capacity slots. -/
+def SeamHistory.refine (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
+    RefinedHistory history gap [] := by
+  let flow := history.flow.bridge ((Node.cut (gap.lane,gap.lower)).index history.vertices)
+    ((Node.cut (gap.lane,gap.upper)).index history.vertices) (history.prizeTotal+1)
+    (history.name_bound gap.lower_mem) (history.name_bound gap.upper_mem)
+  have lengthen : historyArcs history.graph seams prizes history.retired previous++gap.links history =
+      (historyArcs history.graph seams prizes history.retired previous++gap.links history)++
+        [].map (gap.seamArc history) := by simp
+  exact ⟨by simp [CutGap.Ready],castSession lengthen flow⟩
+
+def RefinedHistory.value {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) : Nat :=
+  history.prizeTotal - state.flow.minimum
+
+/-- The original indices remain available; an inserted coordinate has the old vertex count as its address. -/
+def RefinedHistory.address {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (_state : RefinedHistory history gap added) : CutName m → Nat :=
+  gap.index history
+
+theorem RefinedHistory.address_inserted {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) :
+    state.address (gap.lane,gap.middle) = history.graph.vertexCount := by simp [address,CutGap.index]
+
+theorem RefinedHistory.address_retained {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) {name : CutName m}
+    (present : name ∈ history.vertices) :
+    state.address name = history.vertices.idxOf name + 2 :=
+  gap.index_old history (history.vertices_eq ▸ present)
+
+private theorem SeamHistory.refine_keeps (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
+    (history.refine gap).flow.minimum = history.flow.minimum ∧ (history.refine gap).flow.run.augmentations = 0 := by
+  let side := history.flow.run.cut.reached
+  have cost : (Network.ofArcs (compile seams prizes).vertexCount
+      ((compile seams prizes).arcs++editArcs seams prizes previous)).cutCost side = history.flow.minimum := by
+    rw [← history.graph_eq]
+    simpa only [historyArcs_network _ history.graph_eq] using history.flow.minimum_exact.symm
+  let model := editRead history.retained side history.flow.terminal cost history.top
+  have obey : side ((Node.cut (gap.lane,gap.lower)).index history.vertices) = true →
+      side ((Node.cut (gap.lane,gap.upper)).index history.vertices) = true := by
+    rw [history.vertices_eq]
+    intro on
+    have lower := (model.property.2.2 _ _ gap.lower_mem).mp on
+    have l := gap.lower_lt
+    have h := gap.upper_gt
+    exact (model.property.2.2 _ _ gap.upper_mem).mpr (by omega)
+  have keeps := history.flow.bridge_keeps (weight := history.prizeTotal+1)
+    (history.name_bound gap.lower_mem) (history.name_bound gap.upper_mem) obey
+  rcases keeps with ⟨minimum,rounds⟩
+  simp only [SeamHistory.refine,castSession_minimum,castSession_rounds,minimum,rounds,and_self]
+
+theorem SeamHistory.refine_value (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
+    (history.refine gap).value = history.value :=
+  congrArg (history.prizeTotal - ·) (history.refine_keeps gap).1
+
+theorem SeamHistory.refine_rounds (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
+    (history.refine gap).flow.run.augmentations = 0 := (history.refine_keeps gap).2
+
+/-- Append seams that may use the new coordinate. The old graph and its names remain shared. -/
+def RefinedHistory.append {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) (more : List (Seam widths)) :
+    Option (RefinedHistory history gap (added++more)) := by
+  let has := fun name => name == (gap.lane,gap.middle) || history.vertices.contains name
+  let fits := more.all fun e => has (e.src,e.trigger.val+1) && has (e.dst,e.target.val+1)
+  if yes : fits = true then
+    have ready : gap.Ready more := by simpa [fits,has,CutGap.Ready,List.all_eq_true,history.vertices_eq] using yes
+    let run := (state.flow.appendSolve (more.map (gap.seamArc history)) (gap.seamArcs_bounded history ready)).next
+    have changeArcs : ((historyArcs history.graph seams prizes history.retired previous ++ gap.links history) ++
+      added.map (gap.seamArc history)) ++ more.map (gap.seamArc history) =
+      (historyArcs history.graph seams prizes history.retired previous ++ gap.links history) ++
+        (added++more).map (gap.seamArc history) := by rw [List.map_append,List.append_assoc]
+    exact some ⟨fun e used => (List.mem_append.mp used).elim (state.ready e) (ready e),changeArcs ▸ run⟩
+  else exact none
+
+theorem RefinedHistory.append_isSome {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) (more : List (Seam widths)) :
+    (state.append more).isSome = true ↔ gap.Ready more := by
+  unfold RefinedHistory.append
+  dsimp only
+  split
+  · rename_i yes
+    simpa [CutGap.Ready,List.all_eq_true,history.vertices_eq] using yes
+  · rename_i no
+    constructor
+    · intro impossible
+      cases impossible
+    · intro ready
+      exact False.elim (no (by simpa [CutGap.Ready,List.all_eq_true,history.vertices_eq] using ready))
+
+private def CutGap.fitBit (gap : CutGap seams prizes) (t : Thresholds widths) (high : Bool) : Thresholds widths :=
+  fun i => if atLane : i = gap.lane then
+    let v := if high then min (t i).val (gap.middle-1) else max (t i).val gap.middle
+    ⟨v,by
+      have original := (t i).isLt
+      have bound : gap.upper ≤ widths gap.lane+1 := names_bound seams prizes _ gap.upper_mem
+      have strictly := gap.upper_gt
+      subst i
+      dsimp only [v]
+      split
+      · exact Nat.lt_of_le_of_lt (Nat.min_le_left _ _) original
+      · exact Nat.max_lt.mpr ⟨original,by omega⟩⟩
+  else t i
+
+private theorem CutGap.fitBit_new (gap : CutGap seams prizes) (t : Thresholds widths) (high : Bool) :
+    high = true ↔ (gap.fitBit t high gap.lane).val < gap.middle := by
+  have pos := gap.lower_lt
+  cases high <;> simp [CutGap.fitBit] <;> omega
+
+private theorem CutGap.fitBit_old (gap : CutGap seams prizes) (t : Thresholds widths) (high : Bool)
+    (towardsUpper : high = true → (t gap.lane).val < gap.upper)
+    (fromLower : (t gap.lane).val < gap.lower → high = true)
+    (i : Fin m) (p : Nat) (used : (i,p) ∈ names seams prizes) :
+    (gap.fitBit t high i).val < p ↔ (t i).val < p := by
+  by_cases lane : i = gap.lane
+  · subst i
+    have outside := gap.noInterior p used
+    have left := gap.lower_lt
+    have right := gap.upper_gt
+    cases high <;> simp [CutGap.fitBit] at towardsUpper fromLower ⊢ <;> omega
+  · simp [CutGap.fitBit,lane]
+
+private theorem legal_of_name_agreement (t : Thresholds widths) (u : Thresholds widths)
+    (agrees : ∀ i p, (i,p) ∈ names seams prizes → ((u i).val < p ↔ (t i).val < p))
+    (retained : RetainsSeams seams prizes previous) (legal : Legal (seams++previous) t) :
+    Legal (seams++previous) u := by
+  intro e used fromOn
+  have both : (e.src,e.trigger.val+1) ∈ names seams prizes ∧ (e.dst,e.target.val+1) ∈ names seams prizes :=
+    (List.mem_append.mp used).elim (fun h => ⟨trigger_mem seams prizes e h,target_mem seams prizes e h⟩) (retained e)
+  exact Nat.le_of_lt_succ ((agrees _ _ both.2).mpr
+    (Nat.lt_succ_of_le (legal e used (Nat.le_of_lt_succ ((agrees _ _ both.1).mp (Nat.lt_succ_of_le fromOn))))))
+
+private theorem reward_of_name_agreement (t : Thresholds widths) (u : Thresholds widths)
+    (agrees : ∀ i p, (i,p) ∈ names seams prizes → ((u i).val < p ↔ (t i).val < p)) :
+    reward prizes u = reward prizes t := by
+  unfold reward
+  apply congrArg List.sum
+  apply List.map_congr_left
+  intro a used
+  unfold Prize.earned
+  have lo := agrees _ _ (lower_mem seams prizes a used)
+  have hi := agrees _ _ (upper_mem seams prizes a used)
+  by_cases outside : a.lo ≤ (t a.lane).val ∧ (t a.lane).val < a.hi
+  · rw [if_pos outside,if_pos ⟨by omega,hi.mpr outside.2⟩]
+  · rw [if_neg outside]
+    exact if_neg (fun h => outside ⟨by omega,hi.mp h.2⟩)
+
+private theorem RefinedHistory.cut_parts {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) (side : Nat → Bool) :
+    (Network.ofArcs (history.graph.vertexCount+1)
+      ((historyArcs history.graph seams prizes history.retired previous++gap.links history)++
+        added.map (gap.seamArc history))).cutCost side =
+      (Network.ofArcs history.graph.vertexCount (history.graph.arcs++editArcs seams prizes previous)).cutCost side +
+        ((gap.links history ++ added.map (gap.seamArc history)).map (·.crossing side)).sum := by
+  let old := historyArcs history.graph seams prizes history.retired previous
+  let links := gap.links history
+  let fresh := added.map (gap.seamArc history)
+  have oldBound : ∀ a ∈ old, a.bounded (history.graph.vertexCount+1) := fun a used =>
+    let inside := history.flow.bounded a used
+    ⟨Nat.lt.step inside.1,Nat.lt.step inside.2⟩
+  have moreBound : ∀ a ∈ links++fresh, a.bounded (history.graph.vertexCount+1) := fun a used =>
+    (List.mem_append.mp used).elim (gap.links_bounded history a) (gap.seamArcs_bounded history state.ready a)
+  change (Network.ofArcs _ ((old++links)++fresh)).cutCost side = _
+  rw [List.append_assoc,Network.cutCost_append _ _ _ oldBound moreBound,
+    Network.cutCost_ofArcs _ _ moreBound,Network.cutCost_ofArcs _ _ oldBound,
+    ← Network.cutCost_ofArcs _ _ history.flow.bounded,historyArcs_network _ history.graph_eq]
+
+private theorem RefinedHistory.paint_cost {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) (t : Thresholds widths)
+    (legal : Legal ((seams++previous)++added) t) :
+    let side := fun i => if i = history.graph.vertexCount then decide ((t gap.lane).val < gap.middle)
+      else unpack (names seams prizes) (paint t) i
+    (Network.ofArcs (history.graph.vertexCount+1)
+      ((historyArcs history.graph seams prizes history.retired previous++gap.links history)++
+        added.map (gap.seamArc history))).cutCost side + reward prizes t = history.prizeTotal := by
+  let prior := unpack (names seams prizes) (paint t)
+  let side := fun i => if i = history.graph.vertexCount then decide ((t gap.lane).val < gap.middle) else prior i
+  have unchanged (name : CutName m) (present : name ∈ names seams prizes) :
+      side ((Node.cut name).index history.vertices) = decide ((t name.1).val < name.2) := by
+    rw [show side ((Node.cut name).index history.vertices) = prior ((Node.cut name).index history.vertices)
+      from if_neg (Nat.ne_of_lt (history.name_bound present)),history.vertices_eq]
+    exact unpack_exact _ _ present
+  have exactIndex (name : CutName m) (present : name = (gap.lane,gap.middle) ∨ name ∈ names seams prizes) :
+      side (gap.index history name) = decide ((t name.1).val < name.2) := by
+    rcases present with rfl | old
+    · simp [CutGap.index,side]
+    · rw [gap.index_old history old]
+      exact unchanged _ old
+  have oldLegal : Legal (seams++previous) t := fun e used => legal e (List.mem_append.mpr (.inl used))
+  have oldFit : ∀ a ∈ history.graph.arcs++editArcs seams prizes previous, a.bounded history.graph.vertexCount := by
+    rw [history.graph_eq]
+    exact fun a used => (List.mem_append.mp used).elim (compile_bounded seams prizes a)
+      (editArcs_bounded seams prizes previous history.retained a)
+  have priorCost := edit_paint history.retained t oldLegal
+  dsimp only at priorCost
+  rw [← history.graph_eq] at priorCost
+  have unchangedCost :
+      (Network.ofArcs history.graph.vertexCount (history.graph.arcs++editArcs seams prizes previous)).cutCost side =
+        (Network.ofArcs history.graph.vertexCount (history.graph.arcs++editArcs seams prizes previous)).cutCost prior := by
+    rw [Network.cutCost_ofArcs _ _ oldFit,Network.cutCost_ofArcs _ _ oldFit]
+    apply congrArg List.sum
+    apply List.map_congr_left
+    intro a used
+    have fits := oldFit a used
+    simp [WeightedArc.crossing,side,Nat.ne_of_lt fits.1,Nat.ne_of_lt fits.2]
+  have linksZero : ∀ a ∈ gap.links history, a.crossing side = 0 := by
+    intro a used
+    simp only [CutGap.links,bridgeArcs,List.mem_cons,List.not_mem_nil,or_false] at used
+    have lower := unchanged (gap.lane,gap.lower) gap.lower_mem
+    have upper := unchanged (gap.lane,gap.upper) gap.upper_mem
+    have fresh : side history.graph.vertexCount = decide ((t gap.lane).val < gap.middle) := by simp [side]
+    rcases used with rfl | rfl
+    · have ordered := gap.lower_lt
+      simp [WeightedArc.crossing,lower,fresh]
+      omega
+    · have ordered := gap.upper_gt
+      simp [WeightedArc.crossing,upper,fresh]
+      omega
+  have seamsZero : ∀ a ∈ added.map (gap.seamArc history), a.crossing side = 0 := by
+    intro a used
+    obtain ⟨e,present,rfl⟩ := List.mem_map.mp used
+    have well := state.ready e present
+    have obey := legal e (List.mem_append.mpr (.inr present))
+    unfold WeightedArc.crossing
+    simp only [CutGap.seamArc,exactIndex _ well.1,exactIndex _ well.2]
+    by_cases on : (t e.src).val < e.trigger.val+1
+    · have next : (t e.dst).val ≤ e.target.val := obey (Nat.le_of_lt_succ on)
+      simp [on,Nat.lt_succ_of_le next]
+    · simp [on]
+  have vanish : ((gap.links history ++ added.map (gap.seamArc history)).map (·.crossing side)).sum = 0 := by
+    have all (a : WeightedArc) (used : a ∈ gap.links history ++ added.map (gap.seamArc history)) :
+        a.crossing side = 0 := (List.mem_append.mp used).elim (linksZero a) (seamsZero a)
+    rw [List.map_congr_left all]
+    induction gap.links history ++ added.map (gap.seamArc history) with
+    | nil => rfl
+    | cons _ _ ih => simpa using ih
+  change (Network.ofArcs _ _).cutCost side + reward prizes t = history.prizeTotal
+  rw [state.cut_parts,unchangedCost,vanish,Nat.add_zero,history.prizeTotal_eq]
+  exact priorCost
+
+private theorem RefinedHistory.top {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) :
+    state.flow.minimum ≤ history.prizeTotal := by
+  let zeros := EndpointSignatures.zeros widths
+  let side := fun i => if i = history.graph.vertexCount then decide ((zeros gap.lane).val < gap.middle)
+    else unpack (names seams prizes) (paint zeros) i
+  have h0 : 0 < history.graph.vertexCount := history.flow.sourceBound
+  have h1 : 1 < history.graph.vertexCount := history.flow.sinkBound
+  have valid : SourceSide 0 1 side := ⟨by simp [side,Nat.ne_of_lt h0,unpack,paint],
+    by simp [side,Nat.ne_of_lt h1,unpack,paint]⟩
+  have upper := state.flow.optimal side valid
+  have cost := state.paint_cost zeros (EndpointSignatures.zeros_legal _)
+  change (Network.ofArcs _ _).cutCost side + reward prizes zeros = history.prizeTotal at cost
+  omega
+
+/-- Decode one joint maximizing threshold vector after the refinement and all subsequent seams. -/
+def RefinedHistory.threshold {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) :
+    {t : Thresholds widths // Legal ((seams++previous)++added) t ∧ reward prizes t = state.value} := by
+  let side := state.flow.run.cut.reached
+  let rest := gap.links history ++ added.map (gap.seamArc history)
+  let oldCost := (Network.ofArcs history.graph.vertexCount (history.graph.arcs++editArcs seams prizes previous)).cutCost side
+  let newCost := (rest.map (·.crossing side)).sum
+  have pieces : state.flow.minimum = oldCost+newCost := state.flow.minimum_exact.trans (state.cut_parts side)
+  have upper := state.top
+  have clean (a : WeightedArc) (used : a ∈ rest) : a.capacity = history.prizeTotal+1 := by
+    rcases List.mem_append.mp used with inLink | inSeams
+    · simp only [CutGap.links,bridgeArcs,List.mem_cons,List.not_mem_nil,or_false] at inLink
+      rcases inLink with rfl | rfl <;> rfl
+    · obtain ⟨_,_,rfl⟩ := List.mem_map.mp inSeams
+      rfl
+  have respects (a : WeightedArc) (used : a ∈ rest) (on : side a.tail = true) : side a.head = true := by
+    cases atHead : side a.head
+    · have charge : a.crossing side = history.prizeTotal+1 := by
+        simp [WeightedArc.crossing,on,atHead,clean a used]
+      have share : a.crossing side ≤ newCost := by
+        have bound (costs : List Nat) (x : Nat) : x ∈ costs → x ≤ costs.sum := by
+          induction costs with
+          | nil => simp
+          | cons first later ih =>
+            intro here
+            rcases List.mem_cons.mp here with rfl | member
+            · exact Nat.le_add_right x later.sum
+            · exact Nat.le_trans (ih member) (Nat.le_add_left _ _)
+        exact bound _ _ (List.mem_map_of_mem used)
+      omega
+    · rfl
+  have noCost : newCost = 0 := by
+    have zeros (a : WeightedArc) (used : a ∈ rest) : a.crossing side = 0 := by
+      cases left : side a.tail
+      · simp [WeightedArc.crossing,left]
+      · simp [WeightedArc.crossing,left,respects a used left]
+    unfold newCost
+    rw [List.map_congr_left zeros]
+    induction rest with
+    | nil => rfl
+    | cons _ _ ih => simpa using ih
+  have originalCost : (Network.ofArcs (compile seams prizes).vertexCount
+      ((compile seams prizes).arcs++editArcs seams prizes previous)).cutCost side = state.flow.minimum := by
+    rw [← history.graph_eq]
+    change oldCost = state.flow.minimum
+    omega
+  have originalBound : state.flow.minimum ≤ totalPrize prizes := by simpa [history.prizeTotal_eq] using upper
+  let model := editRead history.retained side state.flow.terminal originalCost originalBound
+  let high := side history.graph.vertexCount
+  let u := gap.fitBit model.val high
+  have agrees (i p) (used : (i,p) ∈ names seams prizes) :
+      side ((Node.cut (i,p)).index history.vertices) = true ↔ (model.val i).val < p := by
+    rw [history.vertices_eq]
+    exact model.property.2.2 i p used
+  let left : WeightedArc := ⟨(Node.cut (gap.lane,gap.lower)).index history.vertices,history.graph.vertexCount,history.prizeTotal+1⟩
+  let right : WeightedArc := ⟨history.graph.vertexCount,(Node.cut (gap.lane,gap.upper)).index history.vertices,history.prizeTotal+1⟩
+  have leftUsed : left ∈ rest := List.mem_append.mpr (.inl List.mem_cons_self)
+  have rightUsed : right ∈ rest := List.mem_append.mpr (.inl (List.mem_cons_of_mem _ List.mem_cons_self))
+  have changeModel : ∀ i p, (i,p) ∈ names seams prizes → ((u i).val < p ↔ (model.val i).val < p) :=
+    gap.fitBit_old _ _ (fun on => (agrees _ _ gap.upper_mem).mp (respects right rightUsed on))
+      (fun hit => respects left leftUsed ((agrees _ _ gap.lower_mem).mpr hit))
+  have preserves := reward_of_name_agreement model.val u changeModel
+  have balance := model.property.2.1
+  have freshReads (i p) (used : (i,p) = (gap.lane,gap.middle) ∨ (i,p) ∈ names seams prizes) :
+      side (gap.index history (i,p)) = true ↔ (u i).val < p := by
+    rcases used with equal | old
+    · obtain ⟨rfl,rfl⟩ := Prod.mk.inj equal
+      rw [CutGap.index,if_pos rfl]
+      exact gap.fitBit_new model.val high
+    · rw [gap.index_old history old,changeModel i p old]
+      exact agrees i p old
+  refine ⟨u,?_,?_⟩
+  · intro e used fromOn
+    rcases List.mem_append.mp used with former | live
+    · exact legal_of_name_agreement model.val u changeModel history.retained model.property.1 e former fromOn
+    · have access := state.ready e live
+      have edge := respects (gap.seamArc history e)
+        (List.mem_append.mpr (.inr (List.mem_map_of_mem live)))
+      exact Nat.le_of_lt_succ ((freshReads _ _ access.2).mp
+        (edge ((freshReads _ _ access.1).mpr (Nat.lt_succ_of_le fromOn))))
+  · unfold RefinedHistory.value
+    rw [history.prizeTotal_eq,preserves]
+    omega
+
+theorem RefinedHistory.value_exact {history : SeamHistory seams prizes previous} {gap : CutGap seams prizes}
+    {added : List (Seam widths)} (state : RefinedHistory history gap added) :
+    state.value = (solve ((seams++previous)++added) prizes).value := by
+  let model := state.threshold
+  let fresh := solve ((seams++previous)++added) prizes
+  have upper := fresh.greatest model.val model.property.1
+  rw [model.property.2,← fresh.value_exact] at upper
+  let side := fun i => if i = history.graph.vertexCount then decide ((fresh.threshold gap.lane).val < gap.middle)
+    else unpack (names seams prizes) (paint fresh.threshold) i
+  have h0 : 0 < history.graph.vertexCount := history.flow.sourceBound
+  have h1 : 1 < history.graph.vertexCount := history.flow.sinkBound
+  have legal : SourceSide 0 1 side := ⟨by simp [side,Nat.ne_of_lt h0,unpack,paint],
+    by simp [side,Nat.ne_of_lt h1,unpack,paint]⟩
+  have minimum := state.flow.optimal side legal
+  have cost := state.paint_cost fresh.threshold fresh.legal
+  change (Network.ofArcs _ _).cutCost side + reward prizes fresh.threshold = history.prizeTotal at cost
+  rw [← fresh.value_exact] at cost
+  apply Nat.le_antisymm upper
+  change fresh.value ≤ history.prizeTotal-state.flow.minimum
+  omega
+
 open ThresholdSeamClosure.GroupBudget
 open IndependentChainConditionalBudget (Layout Port)
 open ThresholdSeamClosure.EndpointSignatures (PhysicalSecondBatchBudget)
@@ -1199,6 +1679,22 @@ theorem SeamHistory.quotaWidth_physical (seams previous : List (Seam widths)) (l
     PhysicalSecondBatchBudget (seams++previous) layout rule clock source budget ↔ history.value ≤ budget := by
   rw [history.value_exact]
   exact CVLab.ThresholdCuts.quotaWidth_physical (seams++previous) layout items outer qs fits good cover source addresses rule rules clock budget
+
+/-- Refinement also gives the physical budget when the updated seams satisfy the coverage assumptions. -/
+theorem RefinedHistory.quotaWidth_physical (seams previous added : List (Seam widths)) (layout : Layout widths)
+    (items : List (FixedEnds widths)) (outer : List (Port widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs)
+    (history : SeamHistory seams (quotaPrizes items qs fits) previous)
+    (gap : CutGap seams (quotaPrizes items qs fits)) (state : RefinedHistory history gap added)
+    (good : SharedQuota.valid ((seams++previous)++added) items outer = true)
+    (cover : JointGap.Covers (SharedQuota.groups items qs) outer)
+    (source : List (Fin layout.size)) (addresses : source.map layout.port =
+      (SharedQuota.groups items qs).flatMap Group.markers ++ outer)
+    (rule : Rule) (rules : rule = life ∨ rule = highLife) (clock budget : Nat) :
+    PhysicalSecondBatchBudget ((seams++previous)++added) layout rule clock source budget ↔ state.value ≤ budget := by
+  rw [state.value_exact]
+  exact CVLab.ThresholdCuts.quotaWidth_physical ((seams++previous)++added) layout items outer qs fits
+    good cover source addresses rule rules clock budget
 
 /-- Physical budgets depend only on the active seams. Reserved names do not impose a condition. -/
 theorem SeamHistory.reservedQuotaWidth_physical (initial previous : List (Seam widths)) (layout : Layout widths)

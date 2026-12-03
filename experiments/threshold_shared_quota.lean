@@ -260,9 +260,20 @@ private def coupled : IO Unit := do
   let some restored := relaxed.append seams | throw (IO.userError "the original competing seam should be re-addable")
   unless edited.value == 1 && relaxed.value == 2 && restored.value == 1 do
     throw (IO.userError "deleting the competing seam should admit joint occupancy of two")
+  let offset : List (Seam coupledWidths) := [⟨0,4,1,3⟩]
+  let anchor : List (Seam coupledWidths) := [⟨0,3,0,3⟩]
+  let base := ThresholdCuts.prepareHistory anchor prizes
+  let some gap := base.checkCutGap 0 5 4 8 | throw (IO.userError "the new physical trigger should lie between existing names")
+  let inserted := base.refine gap
+  let some shifted := inserted.append offset | throw (IO.userError "the new physical trigger should be addressable")
+  let cold := CoveredWidth.solve (anchor++offset) competing competingOuter quota
+  unless (base.append offset).isNone && inserted.value == 2 && shifted.value == 1 &&
+      cold == some shifted.value do
+    throw (IO.userError s!"the refined seam yielded {shifted.value} from {inserted.value}; covered solve returned {cold}")
   for rule in [life,highLife] do
     let mut rows : List (Vector Bool layout.size) := []
     let mut allRows : List (Vector Bool layout.size) := []
+    let mut offsetRows : List (Vector Bool layout.size) := []
     for x in List.finRange 8 do
       for y in List.finRange 8 do
         let t : IndependentGliderQueries.Thresholds coupledWidths := Fin.cases x (fun _ => y)
@@ -273,10 +284,14 @@ private def coupled : IO Unit := do
         allRows := row::allRows
         if x.val > 3 || y.val ≤ 3 then
           rows := row::rows
+        if x.val > 4 || y.val ≤ 3 then
+          offsetRows := row::offsetRows
     unless worstSecond ports rows yesReads == 2 && worstSecond ports rows noReads == 1 do
       throw (IO.userError "the coupled widths differed on directly simulated markers")
     unless worstSecond ports allRows noReads == relaxed.value && worstSecond ports rows noReads == restored.value do
       throw (IO.userError "the deleted and reinserted seam disagreed with direct physical evolution")
+    unless worstSecond ports offsetRows noReads == shifted.value do
+      throw (IO.userError "the refined physical seam disagreed with directly evolved markers")
   unless (JointQuota.complete seams compatible).isSome && (JointQuota.complete seams competing).isNone &&
       (JointQuota.complete seams [lowEnds 0]).isSome && (JointQuota.complete seams [highEnds 1]).isSome do
     throw (IO.userError "the common-witness test did not distinguish individual and joint feasibility")
@@ -298,6 +313,7 @@ private def coupled : IO Unit := do
     throw (IO.userError "antichain acceleration changed the competing instance's feasible target")
   IO.println "One seam gave different joint widths on compatible and competing pieces, checked after three generations in Life and HighLife."
   IO.println "Deleting an initial competing seam raised the physical width from 1 to 2 in Life and HighLife; re-adding it restored 1."
+  IO.println "A fresh cut admitted an offset seam and reduced the physical width from 2 to 1 in both rules."
 
 private abbrev graphWidths : Fin 3 → Nat := fun _ => 7
 

@@ -70,6 +70,9 @@ theorem SparseNetwork.slots_ofArcs_le (n : Nat) (arcs : List WeightedArc) :
 def SparseNetwork.Symmetric (net : SparseNetwork) : Prop :=
   ∀ a : Arc, a ∈ net.slots → flipArc a ∈ net.slots
 
+def SparseNetwork.KeysBounded (net : SparseNetwork) : Prop :=
+  ∀ p ∈ net.slots, p.1 < net.size ∧ p.2 < net.size
+
 private theorem SparseNetwork.ofArcs_symmetric (n : Nat) (arcs : List WeightedArc) :
     (ofArcs n arcs).Symmetric := by
   induction arcs with
@@ -83,6 +86,26 @@ private theorem SparseNetwork.ofArcs_symmetric (n : Nat) (arcs : List WeightedAr
     · exact .inr (.inl rfl)
     · exact .inl rfl
     · exact .inr (.inr (ih p existing))
+
+private theorem SparseNetwork.addArc_bounded (net : SparseNetwork) (a : WeightedArc) (old : net.KeysBounded)
+    (inside : a.bounded net.size) : (net.addArc a).KeysBounded := by
+  intro p used
+  rcases (net.addArc_mem a p).mp used with rfl | rfl | present
+  · exact ⟨inside.2,inside.1⟩
+  · exact inside
+  · exact old p present
+
+theorem SparseNetwork.ofArcs_bounded (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
+    (ofArcs n arcs).KeysBounded := by
+  induction arcs with
+  | nil => intro p used; simp [ofArcs] at used
+  | cons a rest ih =>
+    apply (ofArcs n rest).addArc_bounded a (ih (fun b used => bounded b (List.mem_cons_of_mem _ used)))
+    simpa using bounded a List.mem_cons_self
+
+theorem SparseNetwork.capacity_outside (net : SparseNetwork) (valid : net.KeysBounded) {i j : Nat}
+    (outside : ¬ (i < net.size ∧ j < net.size)) : net.capacity i j = 0 :=
+  TreeMap.getD_eq_fallback (fun hit => outside (valid (i,j) hit))
 
 /-- Dense materialization for comparison in proofs and diagnostics. -/
 def SparseNetwork.dense (net : SparseNetwork) : Network := Network.ofFn net.size net.capacity
@@ -184,6 +207,14 @@ theorem SparseNetwork.reduce_symmetric (net : SparseNetwork) (change : WeightedA
   · intro p used
     simpa only [replace_mem] using symmetry p (by simpa only [replace_mem] using used)
 
+theorem SparseNetwork.reduce_bounded (net : SparseNetwork) (change : WeightedArc) (old : net.KeysBounded) :
+    (net.reduce change).KeysBounded := by
+  unfold reduce
+  split
+  · exact old
+  · intro p used
+    simpa only [replace_size] using old p (by simpa only [replace_mem] using used)
+
 theorem SparseNetwork.reduce_capacity (net : SparseNetwork) (c : WeightedArc) (i j : Nat) :
     (net.reduce c).capacity i j = net.capacity i j-(if c.tail = i ∧ c.head = j then c.capacity else 0) := by
   unfold reduce
@@ -279,6 +310,11 @@ theorem SparseNetwork.augment_symmetric (net : SparseNetwork) (amount : Nat) (pa
     (initial : net.Symmetric) : (net.augment amount path).Symmetric := by
   intro p present
   simpa using initial p (by simpa using present)
+
+theorem SparseNetwork.augment_bounded (net : SparseNetwork) (amount : Nat) (path : List Arc)
+    (old : net.KeysBounded) : (net.augment amount path).KeysBounded := by
+  intro p present
+  simpa only [augment_size] using old p (by simpa only [augment_mem] using present)
 
 private theorem SparseNetwork.dense_augment_aux (net : SparseNetwork) (amount : Nat) (path : List Arc)
     (inside : ∀ p ∈ path, p.1 < net.size ∧ p.2 < net.size)
@@ -522,6 +558,14 @@ theorem SparseNetwork.grow_symmetric (net : SparseNetwork) (added : List Weighte
     · exact .inl rfl
     · exact .inr (.inr (ih p existing))
 
+theorem SparseNetwork.grow_bounded (net : SparseNetwork) (added : List WeightedArc) (old : net.KeysBounded)
+    (fits : ∀ a ∈ added, a.bounded net.size) : (net.grow added).KeysBounded := by
+  induction added with
+  | nil => exact old
+  | cons a rest ih =>
+    apply (net.grow rest).addArc_bounded a (ih (fun b used => fits b (List.mem_cons_of_mem _ used)))
+    simpa using fits a List.mem_cons_self
+
 private theorem SparseNetwork.grow_capacity (net : SparseNetwork) (added : List WeightedArc)
     (bounded : ∀ a ∈ added, a.bounded net.size) (i j : Nat) (hi : i < net.size) (hj : j < net.size) :
     (net.grow added).capacity i j = net.capacity i j + (Network.ofArcs net.size added).capacity i j := by
@@ -565,12 +609,35 @@ theorem SparseNetwork.saturateArcs_symmetric (n : Nat) (arcs : List WeightedArc)
     (ok : saturateArcs n arcs bounded source sink = some result) : result.residual.Symmetric :=
   sparseLoop_symmetric _ _ _ _ _ _ (ofArcs_symmetric n arcs) ok
 
+private theorem sparseLoop_bounded (vertices : Nat → List Nat) (source sink fuel round : Nat) (net : SparseNetwork)
+    (bounded : net.KeysBounded) {result : SparseResult} (ok : sparseLoop vertices source sink fuel round net = some result) :
+    result.residual.KeysBounded := by
+  induction fuel generalizing net round with
+  | zero => contradiction
+  | succ fuel ih =>
+    rw [sparseLoop] at ok
+    dsimp only at ok
+    split at ok
+    · obtain rfl := Option.some.inj ok
+      exact bounded
+    · split at ok
+      · contradiction
+      · split at ok
+        · contradiction
+        · exact ih _ _ (net.augment_bounded _ _ bounded) ok
+
+theorem SparseNetwork.saturateArcs_bounded (n : Nat) (arcs : List WeightedArc)
+    (bounded : ∀ a ∈ arcs, a.bounded n) (source sink : Nat) {result : SparseResult}
+    (ok : saturateArcs n arcs bounded source sink = some result) : result.residual.KeysBounded :=
+  sparseLoop_bounded _ _ _ _ _ _ (ofArcs_bounded n arcs bounded) ok
+
 /-- The continuation has a closed result, the same stored slots, and the reference execution. -/
 structure SparseNetwork.Continuation (seed : SparseNetwork) (source sink : Nat) where
   run : SparseResult
   exact : seed.dense.saturate source sink = some run.dense
   symmetric : run.residual.Symmetric
   sameSlots : run.residual.slotCount = seed.slotCount
+  keysBounded : seed.KeysBounded → run.residual.KeysBounded
 
 /-- Run shortest augmentations from a sparse feasible seed with a compatible adjacency. -/
 def SparseNetwork.resume {original : Network} {source sink : Nat} (net : SparseNetwork) (index : Neighbors original)
@@ -590,7 +657,8 @@ def SparseNetwork.resume {original : Network} {source sink : Nat} (net : SparseN
     | some r => rfl
   let run := out.get returned
   have found : out = some run := by simp [run]
-  refine ⟨run,?_,sparseLoop_symmetric _ _ _ _ _ _ symmetric found,sparseLoop_count _ _ _ _ _ _ found⟩
+  refine ⟨run,?_,sparseLoop_symmetric _ _ _ _ _ _ symmetric found,sparseLoop_count _ _ _ _ _ _ found,
+    fun bounded => sparseLoop_bounded _ _ _ _ _ _ bounded found⟩
   rw [← exactRun,found]
   rfl
 

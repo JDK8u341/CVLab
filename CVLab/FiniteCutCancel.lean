@@ -38,6 +38,7 @@ private structure CancellationState (plan : DecreaseCancellation session edit) (
   net : SparseNetwork
   size : net.size = n
   symmetric : net.Symmetric
+  keysBounded : net.KeysBounded
   slots : net.slotCount = session.run.residual.slotCount
   feasible : Conserved (Network.ofArcs n base) net.dense source sink
   paid_le : paid ≤ plan.loss.amount
@@ -51,7 +52,7 @@ private structure CancellationState (plan : DecreaseCancellation session edit) (
   have flow := session.conserved.cut_balance (by simpa [Network.size_ofArcs] using session.sourceBound)
     session.terminal.1 session.terminal.2
   rw [← session.minimum_exact,session.closed,Nat.zero_add,Nat.add_comm] at flow
-  exact ⟨session.run.residual,session.residualSize,session.symmetric,rfl,session.conserved,Nat.zero_le _,
+  exact ⟨session.run.residual,session.residualSize,session.symmetric,session.keysBounded,rfl,session.conserved,Nat.zero_le _,
     by simp,by simpa using flow.symm,plan.sole⟩
 
 /-- Keep the edited pair in both directions so residual updates commute with the restriction. -/
@@ -254,7 +255,8 @@ private def CancellationState.push (state : CancellationState plan paid) (route 
       rw [dense]
       simp [hs,ht] at delta
       omega
-  refine ⟨next,size,state.net.augment_symmetric _ _ state.symmetric,by simpa [next] using state.slots,
+  refine ⟨next,size,state.net.augment_symmetric _ _ state.symmetric,state.net.augment_bounded _ _ state.keysBounded,
+    by simpa [next] using state.slots,
     state.feasible.trans step,budget,?_,?_,?_⟩
   · let u := edit.removed.tail
     let v := edit.removed.head
@@ -298,7 +300,8 @@ private def CancellationState.push (state : CancellationState plan paid) (route 
     omega
   refine ⟨edit.reducedBounded,session.sourceBound,session.sinkBound,session.distinct,
     decreaseNeighbors session edit final size conserved,⟨final,plan.loss.cut,rounds⟩,conserved,
-    state.net.reduce_symmetric edit.removed state.symmetric,plan.loss.legal,closed,?_,
+    state.net.reduce_symmetric edit.removed state.symmetric,state.net.reduce_bounded edit.removed state.keysBounded,
+    plan.loss.legal,closed,?_,
     session.minimum-plan.loss.amount,?_⟩
   · simpa [final,state.slots,edit.sameLength] using session.slots_le
   · rw [← plan.loss.cost,Network.cutCost_ofArcs _ _ edit.reducedBounded]

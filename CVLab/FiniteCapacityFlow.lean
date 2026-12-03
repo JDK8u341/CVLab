@@ -1801,6 +1801,35 @@ theorem Network.capacity_singleArc (n : Nat) (a : WeightedArc) (bounded : a.boun
     (ofArcs n [a]).capacity i j = if a.tail = i ∧ a.head = j then a.capacity else 0 := by
   rw [Network.capacity_ofArcs_cons n a [] bounded,Network.capacity_emptyArcs,Nat.zero_add]
 
+theorem Network.capacity_ofArcs_extend {n k : Nat} (arcs : List WeightedArc)
+    (bounded : ∀ a ∈ arcs, a.bounded n) (i j : Nat) :
+    (ofArcs (n+k) arcs).capacity i j = (ofArcs n arcs).capacity i j := by
+  induction arcs with
+  | nil => simp
+  | cons a rest ih =>
+    have head := bounded a List.mem_cons_self
+    have wider : a.bounded (n+k) := ⟨Nat.lt_of_lt_of_le head.1 (Nat.le_add_right _ _),
+      Nat.lt_of_lt_of_le head.2 (Nat.le_add_right _ _)⟩
+    rw [capacity_ofArcs_cons _ _ _ wider,capacity_ofArcs_cons _ _ _ head,
+      ih (fun a used => bounded a (List.mem_cons_of_mem _ used))]
+
+theorem Network.rowTotal_extend {net expanded : Network} {k : Nat} (square : net.Square)
+    (size : expanded.size = net.size+k) (capacity : ∀ i j, expanded.capacity i j = net.capacity i j) (i : Nat) :
+    expanded.rowTotal i = net.rowTotal i := by
+  unfold rowTotal
+  rw [size,show expanded.capacity i = net.capacity i from funext (capacity i)]
+  clear size
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    have out : net.capacity i (net.size+k) = 0 := capacity_outside square (fun h => by omega)
+    have sumZero (xs : List Nat) : (xs++[0]).sum = xs.sum := by
+      induction xs with
+      | nil => rfl
+      | cons a rest ih => simp [ih]
+    rw [Nat.add_succ,List.range_succ,List.map_append,List.map_singleton,out,sumZero,ih]
+
+
 /-- Saturation reports zero rounds exactly if the initial residual search misses the sink. -/
 theorem Network.saturate_zero_iff {net : Network} {source sink : Nat}
     {result : Result} (found : net.saturate source sink = some result) :
