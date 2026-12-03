@@ -216,16 +216,16 @@ theorem internal_not_endpoint (seams : List (Seam widths)) (outer : List (Port w
     have coordinate : x = e.target.val := congrArg Prod.snd target
     omega
 
-private def setThreshold (t : Thresholds widths) (lane : Fin m) (next : Fin (widths lane+1)) :
+def setThreshold (t : Thresholds widths) (lane : Fin m) (next : Fin (widths lane+1)) :
     Thresholds widths := fun i => if same : lane = i then same ▸ next else t i
 
-private theorem set_at (t : Thresholds widths) (lane : Fin m) (next : Fin (widths lane+1)) :
+theorem set_at (t : Thresholds widths) (lane : Fin m) (next : Fin (widths lane+1)) :
     setThreshold t lane next lane = next := by simp [setThreshold]
 
-private theorem set_other (t : Thresholds widths) (lane i : Fin m) (next : Fin (widths lane+1)) (no : i ≠ lane) :
+theorem set_other (t : Thresholds widths) (lane i : Fin m) (next : Fin (widths lane+1)) (no : i ≠ lane) :
     setThreshold t lane next i = t i := by simp [setThreshold,Ne.symm no]
 
-private theorem moveWithin (seams : List (Seam widths)) (outer : List (Port widths)) (lane : Fin m)
+theorem moveWithin (seams : List (Seam widths)) (outer : List (Port widths)) (lane : Fin m)
     {r : Range} (inPiece : r ∈ pieces seams outer lane) (t : Thresholds widths) (next : Fin (widths lane+1))
     (current : r.Has (t lane).val) (moved : r.Has next.val) (legal : Legal seams t) :
     Legal seams (setThreshold t lane next) ∧ ∀ b ∈ outer,

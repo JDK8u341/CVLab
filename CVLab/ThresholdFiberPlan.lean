@@ -206,6 +206,41 @@ theorem Geometry.compile_exact {seams : List (Seam widths)} (g : Geometry seams)
     exact ⟨rfl,(restrict_expand ends _).trans (congrArg (fun names => names.filter (free ends)) g.exactNames),
       by simpa [restrict] using List.length_filter_le (l := g.runs.map (Run.clip ends)) (p := fun r => 0 < r.range.size)⟩
 
+/-- Equivalent legal fibers produce identical extrema and compressed read plans. -/
+theorem Geometry.compile_congr {seams : List (Seam widths)} (g : Geometry seams)
+    (a b : List (Observation widths)) (same : ∀ t, Legal seams t → (Matches a t ↔ Matches b t)) :
+    g.compile a = g.compile b := by
+  unfold Geometry.compile
+  suffices prepare seams a = prepare seams b by rw [this]
+  cases p : prepare seams a with
+  | none =>
+    cases q : prepare seams b with
+    | none => rfl
+    | some right =>
+      have fit := (prepare_exact seams b q).1
+      have someA := (prepare_some seams a).mpr ⟨_,fit.1,(same _ fit.1).mpr fit.2⟩
+      simp [p] at someA
+  | some left =>
+    have fit := (prepare_exact seams a p).1
+    obtain ⟨right,q⟩ := Option.isSome_iff_exists.mp
+      ((prepare_some seams b).mpr ⟨_,fit.1,(same _ fit.1).mp fit.2⟩)
+    obtain ⟨leftLo,leftHi,leftAll⟩ := prepare_exact seams a p
+    obtain ⟨rightLo,rightHi,rightAll⟩ := prepare_exact seams b q
+    have lo : left.least = right.least := by
+      funext i
+      apply Fin.ext
+      exact Nat.le_antisymm (leftAll _ rightLo.1 ((same _ rightLo.1).mpr rightLo.2) i).1
+        (rightAll _ leftLo.1 ((same _ leftLo.1).mp leftLo.2) i).1
+    have hi : left.greatest = right.greatest := by
+      funext i
+      apply Fin.ext
+      exact Nat.le_antisymm (rightAll _ leftHi.1 ((same _ leftHi.1).mp leftHi.2) i).2
+        (leftAll _ rightHi.1 ((same _ rightHi.1).mpr rightHi.2) i).2
+    rw [q]
+    cases left
+    cases right
+    simp_all
+
 theorem free_exact (seams : List (Seam widths)) (observations : List (Observation widths))
     {ends : Extrema widths} (found : prepare seams observations = some ends) (name : Name m) :
     free ends name = true ↔

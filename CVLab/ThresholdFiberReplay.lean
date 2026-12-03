@@ -321,4 +321,46 @@ theorem Geometry.count_le_width {seams : List (Seam widths)} (g : Geometry seams
     ((EndpointSignatures.denseRoot_exact ..).mpr ⟨b,legalB,rfl⟩)
     (atOuter a matchesA) (atOuter b matchesB) readSame)
 
+/-- The precomputed worst width is precisely the least uniform bound on compiled fiber counts. -/
+theorem Geometry.width_le_iff_counts {seams : List (Seam widths)} (g : Geometry seams)
+    (layout : Layout widths) (outer : List (Fin layout.size)) (budget : Nat) :
+    EndpointSignatures.width seams (outer.map layout.port) ≤ budget ↔
+      ∀ t : Thresholds widths, Legal seams t → ∀ plan,
+        g.compile (outer.map (fun i => (layout.port i,layout.values t i))) = some plan →
+        count plan.runs ≤ budget := by
+  constructor
+  · intro budgetBound t legal plan compiled
+    exact Nat.le_trans (g.count_le_width layout outer t legal compiled) budgetBound
+  · intro all
+    apply (EndpointSignatures.width_exact seams layout outer budget).mp
+    intro v accepted
+    obtain ⟨t,legal,rfl⟩ := (EndpointSignatures.denseRoot_exact ..).mp accepted
+    let first := outer.map (fun i => (layout.port i,layout.values t i))
+    have observed (u : Thresholds widths) (same : outer.map (layout.values u) = outer.map (layout.values t)) :
+        Matches first u := by
+      intro answer listed
+      obtain ⟨i,used,rfl⟩ := List.mem_map.mp listed
+      exact List.map_inj_left.mp same i used
+    obtain ⟨plan,compiled⟩ := Option.isSome_iff_exists.mp
+      ((g.compile_some first).mpr ⟨t,legal,observed t rfl⟩)
+    let names := expand plan.runs
+    have represented (a : {a // a ∈ names}) : ∃ i, layout.name i = a.val :=
+      EndpointSignatures.layout_covers_name layout (((g.compiled_classes first compiled).2.1 a.val a.property).1)
+    let index (a : {a // a ∈ names}) := Classical.choose (represented a)
+    let key := names.attach.map index
+    refine ⟨key,?_,?_⟩
+    · simpa [key,names,length_expand] using all t legal plan compiled
+    · intro vA vB acceptedA acceptedB firstA firstB second
+      obtain ⟨a,legalA,rfl⟩ := (EndpointSignatures.denseRoot_exact ..).mp acceptedA
+      obtain ⟨b,legalB,rfl⟩ := (EndpointSignatures.denseRoot_exact ..).mp acceptedB
+      have agree : names.map (MarkerInterface.bit a) = names.map (MarkerInterface.bit b) := by
+        apply List.map_congr_left
+        intro name listed
+        let entry : {a // a ∈ names} := ⟨name,listed⟩
+        have hit := List.map_inj_left.mp second (index entry) (List.mem_map_of_mem (List.mem_attach ..))
+        change MarkerInterface.bit a (layout.name (index entry)) =
+          MarkerInterface.bit b (layout.name (index entry)) at hit
+        rwa [Classical.choose_spec (represented entry)] at hit
+      exact congrArg layout.values (g.determines _ compiled legalA legalB (observed a firstA) (observed b firstB) agree)
+
 end CVLab.ThresholdSeamClosure.Fiber

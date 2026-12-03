@@ -298,15 +298,67 @@ theorem compile_range (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane
     exact ⟨lower,live,upper⟩
   · simp at mem
 
-theorem compile_length (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane : Fin m) :
-    (compile seams lo hi lane).length ≤ 2*seams.length+1 := by
+private theorem compile_length_cuts (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane : Fin m) :
+    (compile seams lo hi lane).length ≤ (cuts seams lane (lo lane) (hi lane+1)).length+1 := by
   unfold compile
   dsimp only
   split
   · apply Nat.le_trans (List.length_filter_le ..)
-    rw [segments,split_length]
-    exact Nat.add_le_add_right (cut_length ..) 1
+    simp only [segments,split_length,Nat.le_refl]
   · simp
+
+theorem compile_length (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane : Fin m) :
+    (compile seams lo hi lane).length ≤ 2*seams.length+1 :=
+  Nat.le_trans (compile_length_cuts seams lo hi lane) (Nat.add_le_add_right (cut_length ..) 1)
+
+private theorem all_incidents (seams : List (Seam widths)) :
+    ((List.finRange m).map (fun i => (seams.flatMap (fromSeam i)).length)).sum = 2*seams.length := by
+  have sumAdd (ls : List (Fin m)) (f g : Fin m → Nat) :
+      (ls.map (fun i => f i+g i)).sum = (ls.map f).sum+(ls.map g).sum := by
+    induction ls with
+    | nil => rfl
+    | cons a ls ih => simp [ih,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+  have once (k : Fin m) (ls : List (Fin m)) (distinct : ls.Nodup) :
+      (ls.map (fun i => if k = i then 1 else 0)).sum = if k ∈ ls then 1 else 0 := by
+    induction ls with
+    | nil => simp
+    | cons i rest ih =>
+      obtain ⟨fresh,tail⟩ := List.nodup_cons.mp distinct
+      by_cases eq : k = i
+      · subst i
+        simp [fresh,ih tail]
+      · simp [eq,ih tail]
+  have two (e : Seam widths) :
+      ((List.finRange m).map (fun i => (fromSeam i e).length)).sum = 2 := by
+    have ends (i : Fin m) : (fromSeam i e).length =
+        (if e.src = i then 1 else 0)+(if e.dst = i then 1 else 0) := by
+      by_cases left : e.src = i <;> by_cases right : e.dst = i <;> simp [fromSeam,left,right]
+    simp only [ends,sumAdd,once _ _ (finRange_distinct m),mem_finRange,if_true]
+  induction seams with
+  | nil =>
+    simp
+    induction List.finRange m <;> simp_all
+  | cons e tail ih =>
+    simp only [List.flatMap_cons,List.length_append,sumAdd,two,ih,List.length_cons]
+    omega
+
+/-- Summed over all lanes, each directed seam contributes at most two cuts. -/
+theorem compile_total_length (seams : List (Seam widths)) (lo hi : Fin m → Nat) :
+    ((List.finRange m).flatMap (compile seams lo hi)).length ≤ m+2*seams.length := by
+  have bound (lane : Fin m) : (compile seams lo hi lane).length ≤
+      1+(seams.flatMap (fromSeam lane)).length := by
+    apply Nat.le_trans (compile_length_cuts seams lo hi lane)
+    rw [Nat.add_comm 1,cuts,(List.mergeSort_perm ..).length_eq]
+    exact Nat.add_le_add_right (List.length_filter_le ..) 1
+  have parts (ls : List (Fin m)) : (ls.flatMap (compile seams lo hi)).length ≤
+      ls.length+(ls.map (fun i => (seams.flatMap (fromSeam i)).length)).sum := by
+    induction ls with
+    | nil => simp
+    | cons i tail ih =>
+      simp only [List.flatMap_cons,List.length_append,List.length_cons,List.map_cons,List.sum_cons]
+      have atHead := bound i
+      omega
+  simpa only [List.length_finRange,all_incidents] using parts (List.finRange m)
 
 def Range.size (r : Range) : Nat := r.hi-r.lo
 

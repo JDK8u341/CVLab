@@ -382,6 +382,10 @@ import CVLab.ThresholdWeightedProbeCertificate
 import CVLab.ThresholdWeightedProbeSearch
 import CVLab.ThresholdFiberPlan
 import CVLab.ThresholdFiberReplay
+import CVLab.ThresholdSingleProbeProfile
+import CVLab.ThresholdSingleProbe
+import CVLab.ThresholdTwoProbeProfile
+import CVLab.ThresholdTwoProbe
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp
