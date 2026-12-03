@@ -152,12 +152,12 @@ private theorem witness_bits (names : List (Name m)) (model : Name m → Bool)
   · intro live
     exact Or.inr ⟨x,(mem_positions ..).mpr used,live,Nat.le_refl _⟩
 
-theorem compile_exact (seams : List (Seam widths)) (pins : List (Name m × Bool)) (expose : Fin k → Name m)
-    (values : Fin k → Bool) : (compile seams pins expose).Accepts values ↔
+theorem clauses_exact (seams : List (Seam widths)) (pins : List (Name m × Bool)) (expose : Fin k → Name m)
+    (values : Fin k → Bool) :
+    (∃ model : Name m → Bool, (clauses seams pins expose).all (eval model) = true ∧ ∀ i, model (expose i) = values i) ↔
       ∃ thresholds : Thresholds widths,
         (∀ e ∈ seams, e.fits (fun j => (thresholds j).val)) ∧
         (∀ p ∈ pins, bit thresholds p.1 = p.2) ∧ ∀ i, bit thresholds (expose i) = values i := by
-  rw [compile,summarizeLocal_exact]
   let names := markerNames seams pins expose
   have onEnds (e : Seam widths) (used : e ∈ seams) : source e ∈ names ∧ target e ∈ names := by
     simp only [names,markerNames,List.mem_append]
@@ -234,6 +234,13 @@ theorem compile_exact (seams : List (Seam widths)) (pins : List (Name m × Bool)
       apply adjacent_sound _ _ _ (positions_sorted ..)
       intro a _ b _ order on
       exact decide_eq_true (Nat.le_trans (of_decide_eq_true on) order)
+
+theorem compile_exact (seams : List (Seam widths)) (pins : List (Name m × Bool)) (expose : Fin k → Name m)
+    (values : Fin k → Bool) : (compile seams pins expose).Accepts values ↔
+      ∃ thresholds : Thresholds widths,
+        (∀ e ∈ seams, e.fits (fun j => (thresholds j).val)) ∧
+        (∀ p ∈ pins, bit thresholds p.1 = p.2) ∧ ∀ i, bit thresholds (expose i) = values i := by
+  rw [compile,summarizeLocal_exact,clauses_exact]
 
 open DelayedBlocks.Dense.Named.LifeHistory.RectangleCover
 
