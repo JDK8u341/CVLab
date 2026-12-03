@@ -1,4 +1,5 @@
-import CVLab.ThresholdWeightedProbeCertificate
+import CVLab.ThresholdWeightedProbeSearch
+import CVLab.HighLifeCertifiedProbeWidth
 import CVLab.SingleSeamConditionalBudget
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause CVLab.ThresholdSeamClosure
@@ -29,8 +30,11 @@ private def small : IO Unit := do
       unless all.all (fun sig => pieceWeight compressed sig == ProbeSignature.weightOf baseline sig) &&
           ports.all (fun i => dense.probeSignature outer i == signature selected named (layout.name i)) do
         throw (IO.userError s!"endpoint weights diverged for seam mask {mask} and first-batch mask {probeBits}")
+      let expected := (dense.widthCertificate (denseRoot_closed selected layout) outer).val.chains.length
+      unless findWidth selected named == some expected do
+        throw (IO.userError s!"automatic weighted width diverged for seam mask {mask} and first-batch mask {probeBits}")
       compared := compared+1
-  IO.println s!"Compared {compared} compressed histograms with the dense port reference, including cyclic seams and holes."
+  IO.println s!"Compared {compared} compressed histograms and automatic widths with the dense port reference, including cyclic seams and holes."
 
 private def repeated : IO Unit := do
   let widths : Fin 1 → Nat := fun _ => 8
@@ -49,17 +53,33 @@ private def physical : IO Unit := do
   let layout := Layout.build smallWidths
   let selected : List (Seam smallWidths) := [⟨0,1,1,0⟩,⟨1,0,0,0⟩]
   let root := denseRoot selected layout
-  for x in List.finRange 3 do
-    for y in List.finRange 3 do
-      let t : IndependentGliderQueries.Thresholds smallWidths := Fin.cases x fun _ => y
-      let expected := selected.all fun e => (t e.src).val > e.trigger.val || (t e.dst).val ≤ e.target.val
-      for rule in [life,highLife] do
+  let ports := List.finRange layout.size
+  let keys := (List.range (2^layout.size)).map fun bits => ports.filter fun i => bits.testBit i.val
+  for rule in [life,highLife] do
+    let mut legalRows : List (Vector Bool layout.size) := []
+    for x in List.finRange 3 do
+      for y in List.finRange 3 do
+        let t : IndependentGliderQueries.Thresholds smallWidths := Fin.cases x fun _ => y
+        let expected := selected.all fun e => (t e.src).val > e.trigger.val || (t e.dst).val ≤ e.target.val
         let grid := evolve rule 3 ((IndependentGliderQueries.grid smallWidths t).decode 0)
-        let sample := fun i =>
+        let sample := Vector.ofFn fun i =>
           let port := layout.port i
           grid (Glider.marker 3 port.1.val port.2.val)
-        unless root.check sample == expected do throw (IO.userError "physical markers did not preserve seam admission")
-  IO.println "Compared all nine threshold pairs with the actual Life and HighLife markers at step three."
+        unless root.check sample.get == expected do throw (IO.userError "physical markers did not preserve seam admission")
+        if expected then legalRows := sample::legalRows
+    unless (legalRows.map (fun row => ports.map row.get)).eraseDups.length == legalRows.length do
+      throw (IO.userError "distinct legal thresholds shared a full physical marker row")
+    for outer in keys do
+      let mut worst := 0
+      for observed in legalRows do
+        let fiber := legalRows.filter fun row => outer.map row.get == outer.map observed.get
+        let best := keys.foldl (fun bound key =>
+          let values := fiber.map fun row => key.map row.get
+          if values.eraseDups.length == fiber.length then min bound key.length else bound) layout.size
+        worst := max worst best
+      unless findWidth selected (outer.map layout.port) == some worst do
+        throw (IO.userError "automatic width differed from the optimal keys on actual marker reads")
+  IO.println "Compared all nine threshold pairs and optimal keys for all first batches with actual Life and HighLife markers at step three."
 
 private abbrev big : Nat := 2^128-1
 private abbrev wideWidths : Fin 2 → Nat := fun _ => big
@@ -93,13 +113,69 @@ private theorem wide_threshold_budget (b : Nat) :
 
 private def wide : IO Unit := do
   unless verifyWidth wideSeams wideProbes wideCertificate == some ((2^128 : Nat)-2) &&
+      findWidth wideSeams wideProbes == some ((2^128 : Nat)-2) &&
       widePieces == expectedPieces &&
       (verifyWidth wideSeams wideProbes {wideCertificate with cover := wideCertificate.cover.tail}).isNone do
     throw (IO.userError "the compressed certificate failed its size, budget or rejection check")
   IO.println s!"Four weighted pieces certified worst second-batch budget {wideCertificate.bound} on two 128-bit threshold domains."
+  let some found := findWeightedCertificate widePieces
+    | throw (IO.userError "the automatic search rejected the wide interface")
+  let result := found.val
+  unless result.certificate.bound == 2^128-2 && result.signatureCount == 4 &&
+      result.certificate.cover.length == 3 do
+    throw (IO.userError s!"unexpected wide search result {repr result.certificate}")
+  IO.println s!"Automatic search used {result.augmentations} augmentations and {result.certificate.cover.length} weighted chains for the same width."
+
+private def rerouting : IO Unit := do
+  let big := (2 : Nat)^256
+  -- First match 0 → 2. The next path must go through the reverse arc 2 → 0.
+  let network := CVLab.FiniteCapacityFlow.Network.ofFn 6 fun i j =>
+    if (i,j) ∈ [(4,0),(4,1),(2,5),(3,5)] then big
+    else if (i,j) ∈ [(0,2),(0,3),(1,2)] then 2*big+1 else 0
+  let some result := network.saturate 4 5 | throw (IO.userError "the rerouting search failed")
+  unless result.augmentations == 2 && result.residual.capacity 2 0 == 0 &&
+      result.residual.capacity 3 0 == big && result.residual.capacity 2 1 == big do
+    throw (IO.userError "the rerouting search retained the wrong flow")
+  let signature : ProbeSignature := []
+  let some repeated := findWeightedCertificate [(signature,big),(signature,0),(signature,big)]
+    | throw (IO.userError "the search rejected duplicate pieces")
+  let some empty := findWeightedCertificate [(signature,0)]
+    | throw (IO.userError "the search rejected an empty positive support")
+  unless repeated.val.signatureCount == 1 && repeated.val.certificate.cover.length == 1 &&
+      repeated.val.certificate.bound == 2*big && empty.val.certificate.bound == 0 do
+    throw (IO.userError "weight aggregation or empty support failed")
+  IO.println "The rerouting case with weight 2^256 canceled the first match in two augmentations. Duplicate and zero-weight pieces checked."
+
+private def weightedOrders : IO Unit := do
+  let names := List.range 4
+  let candidates := names.flatMap fun i => (names.filter (i < ·)).map fun j => (i,j)
+  let mut checked := 0
+  for mask in [:2^candidates.length] do
+    let arcs := candidates.zipIdx.filterMap fun (arc,k) => if mask.testBit k then some arc else none
+    let before := fun i j => arcs.contains (i,j)
+    if names.all (fun i => names.all (fun j => names.all (fun k =>
+        !(before i j && before j k) || before i k))) then
+      -- A separate bit pair for each comparison, plus bits distinguishing isolated vertices.
+      let signature (i : Nat) : ProbeSignature :=
+        (arcs.map fun (u,v) => (i == u,i == v)) ++ names.map (fun j => (i == j,false))
+      for bits in [:2^names.length] do
+        let weight := fun i => if bits.testBit i then (2 : Nat)^128+i else 1+i
+        let pieces := names.map fun i => (signature i,weight i)
+        let mut expected := 0
+        for subset in [:2^names.length] do
+          let pick := names.filter subset.testBit
+          if pick.all (fun i => pick.all fun j => !before i j) then
+            expected := max expected (pick.map weight).sum
+        let some result := findWeightedCertificate pieces | throw (IO.userError "weighted order search failed")
+        unless result.val.certificate.bound == expected do
+          throw (IO.userError s!"weighted order {mask} with weights {bits} differed from explicit antichains")
+        checked := checked+1
+  IO.println s!"Compared {checked} weighted orders with explicit antichains on four signatures."
 
 def main : IO Unit := do
   small
   repeated
   physical
   wide
+  rerouting
+  weightedOrders

@@ -330,6 +330,54 @@ private theorem weightedPieces_count (seams : List (Seam widths)) (outer : List 
     rw [List.map_congr_left exactRange,filtered]
 
 
+/-- Every positive signature is realized by a class that remains after the first batch. -/
+theorem positiveWeight_realized (seams : List (Seam widths)) (outer : List (Port widths)) {sig : ProbeSignature}
+    (positive : 0 < pieceWeight (weightedPieces seams outer) sig) :
+    ∃ a : Name m, a.2 < widths a.1 ∧ signature seams outer a = sig ∧ sig.before sig = false := by
+  rw [weightedPieces_count] at positive
+  obtain ⟨a,member⟩ := List.exists_mem_of_length_pos positive
+  obtain ⟨inPool,matchSig⟩ := List.mem_filter.mp member
+  obtain ⟨within,residual⟩ := classPool_info seams outer inPool
+  have same := beq_iff_eq.mp matchSig
+  exact ⟨a,within,same,same ▸ residual⟩
+
+theorem signature_before_exact (seams : List (Seam widths)) (outer : List (Port widths)) (a b : Name m) :
+    (signature seams outer a).before (signature seams outer b) = true ↔
+      ∃ p ∈ outer, reaches seams a (portName p) = true ∧ reaches seams (portName p) b = true := by
+  induction outer with
+  | nil => simp [signature_eq_map,ProbeSignature.before]
+  | cons p rest ih =>
+    rw [signature_eq_map seams (p::rest) a,signature_eq_map seams (p::rest) b]
+    rw [signature_eq_map seams rest a,signature_eq_map seams rest b] at ih
+    simp only [ProbeSignature.before,List.map_cons,List.zip_cons_cons,List.any_cons,Bool.or_eq_true,
+      Bool.and_eq_true] at ih ⊢
+    rw [ih]
+    constructor
+    · rintro (⟨ap,pb⟩ | ⟨q,used,aq,qb⟩)
+      · exact ⟨p,List.mem_cons_self,ap,pb⟩
+      · exact ⟨q,List.mem_cons_of_mem _ used,aq,qb⟩
+    · rintro ⟨q,used,aq,qb⟩
+      rcases List.mem_cons.mp used with rfl | inner
+      · exact .inl ⟨aq,qb⟩
+      · exact .inr ⟨q,inner,aq,qb⟩
+
+/-- The positive signature support is a strict order, proved using endpoint semantics. -/
+theorem weightedOrder (seams : List (Seam widths)) (outer : List (Port widths)) :
+    (∀ a, 0 < pieceWeight (weightedPieces seams outer) a → a.before a = false) ∧
+    ∀ a b c, 0 < pieceWeight (weightedPieces seams outer) a →
+      0 < pieceWeight (weightedPieces seams outer) b → 0 < pieceWeight (weightedPieces seams outer) c →
+      a.before b = true → b.before c = true → a.before c = true := by
+  refine ⟨fun _ pos => (positiveWeight_realized seams outer pos).choose_spec.2.2,?_⟩
+  intro a b c posA posB posC ab bc
+  obtain ⟨i,_,rfl,_⟩ := positiveWeight_realized seams outer posA
+  obtain ⟨j,_,rfl,_⟩ := positiveWeight_realized seams outer posB
+  obtain ⟨k,_,rfl,_⟩ := positiveWeight_realized seams outer posC
+  obtain ⟨p,listed,ip,pj⟩ := (signature_before_exact ..).mp ab
+  obtain ⟨q,_,jq,qk⟩ := (signature_before_exact ..).mp bc
+  refine (signature_before_exact ..).mpr ⟨p,listed,ip,(reaches_exact ..).mpr ?_⟩
+  intro t legal hit
+  exact (reaches_exact ..).mp qk t legal ((reaches_exact ..).mp jq t legal ((reaches_exact ..).mp pj t legal hit))
+
 /-- The full port layout is used as a specification for the endpoint algorithm. -/
 def denseRoot (seams : List (Seam widths)) (layout : Layout widths) : Summary layout.size :=
   MarkerInterface.compile seams [] layout.name
@@ -344,22 +392,27 @@ theorem denseRoot_exact (seams : List (Seam widths)) (layout : Layout widths) (v
   exact ⟨fun ⟨t,legal,_,atPorts⟩ => ⟨t,legal,funext atPorts⟩,
     fun ⟨t,legal,atPorts⟩ => ⟨t,legal,by simp,congrFun atPorts⟩⟩
 
+def evolvedMarkers (layout : Layout widths) (rule : Rule) (time : Nat) (t : Thresholds widths)
+    (i : Fin layout.size) : Bool :=
+  let port := layout.port i
+  evolve rule time ((IndependentGliderQueries.grid widths t).decode 0)
+    (Glider.marker time port.1.val port.2.val)
+
+theorem evolvedMarkers_exact (layout : Layout widths) (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (time : Nat) (t : Thresholds widths) : evolvedMarkers layout rule time t = layout.values t := by
+  funext i
+  unfold evolvedMarkers
+  rw [← IndependentGliderQueries.read_exact rule supported]
+  exact IndependentGliderQueries.marker_read widths t time (layout.port i).1 (layout.port i).2
+
 theorem denseRoot_evolution (seams : List (Seam widths)) (layout : Layout widths) (rule : Rule)
     (supported : rule = life ∨ rule = highLife) (t : Thresholds widths) (time : Nat) :
     (denseRoot seams layout).Accepts (fun i =>
       let p := layout.port i
       evolve rule time ((IndependentGliderQueries.grid widths t).decode 0) (Glider.marker time p.1.val p.2.val)) ↔
         Legal seams t := by
-  have state : IndependentGliderQueries.read widths t time =
-      evolve rule time ((IndependentGliderQueries.grid widths t).decode 0) :=
-    IndependentGliderQueries.read_exact rule supported widths t time
-  rw [← state]
-  have same : (fun i =>
-      let p := layout.port i
-      IndependentGliderQueries.read widths t time (Glider.marker time p.1.val p.2.val)) = layout.values t := by
-    funext i
-    exact IndependentGliderQueries.marker_read widths t time _ _
-  rw [same,denseRoot_exact]
+  change (denseRoot seams layout).Accepts (evolvedMarkers layout rule time t) ↔ _
+  rw [evolvedMarkers_exact layout rule supported,denseRoot_exact]
   exact ⟨fun ⟨u,fits,equal⟩ => layout.values_injective equal ▸ fits, fun fits => ⟨t,fits,rfl⟩⟩
 
 private theorem denseRoot_seed (seams : List (Seam widths)) (layout : Layout widths) :
