@@ -1241,12 +1241,30 @@ private theorem castSession_rounds {n source sink : Nat} {a b : List WeightedArc
   cases eq
   rfl
 
+private theorem SeamHistory.refine_obeys (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
+    history.flow.run.cut.reached ((Node.cut (gap.lane,gap.lower)).index history.vertices) = true →
+      history.flow.run.cut.reached ((Node.cut (gap.lane,gap.upper)).index history.vertices) = true := by
+  let side := history.flow.run.cut.reached
+  have cost : (Network.ofArcs (compile seams prizes).vertexCount
+      ((compile seams prizes).arcs++editArcs seams prizes previous)).cutCost side = history.flow.minimum := by
+    rw [← history.graph_eq]
+    simpa only [historyArcs_network _ history.graph_eq] using history.flow.minimum_exact.symm
+  let model := editRead history.retained side history.flow.terminal cost history.top
+  change side ((Node.cut (gap.lane,gap.lower)).index history.vertices) = true →
+    side ((Node.cut (gap.lane,gap.upper)).index history.vertices) = true
+  rw [history.vertices_eq]
+  intro on
+  have lower := (model.property.2.2 _ _ gap.lower_mem).mp on
+  have l := gap.lower_lt
+  have h := gap.upper_gt
+  exact (model.property.2.2 _ _ gap.upper_mem).mpr (by omega)
+
 /-- Insert a fresh cut after the existing addresses without reallocating old capacity slots. -/
 def SeamHistory.refine (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
     RefinedHistory history gap [] := by
-  let flow := history.flow.bridge ((Node.cut (gap.lane,gap.lower)).index history.vertices)
+  let flow := history.flow.bridgeClosed ((Node.cut (gap.lane,gap.lower)).index history.vertices)
     ((Node.cut (gap.lane,gap.upper)).index history.vertices) (history.prizeTotal+1)
-    (history.name_bound gap.lower_mem) (history.name_bound gap.upper_mem)
+    (history.name_bound gap.lower_mem) (history.name_bound gap.upper_mem) (history.refine_obeys gap)
   have lengthen : historyArcs history.graph seams prizes history.retired previous++gap.links history =
       (historyArcs history.graph seams prizes history.retired previous++gap.links history)++
         [].map (gap.seamArc history) := by simp
@@ -1273,24 +1291,7 @@ theorem RefinedHistory.address_retained {history : SeamHistory seams prizes prev
 
 private theorem SeamHistory.refine_keeps (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
     (history.refine gap).flow.minimum = history.flow.minimum ∧ (history.refine gap).flow.run.augmentations = 0 := by
-  let side := history.flow.run.cut.reached
-  have cost : (Network.ofArcs (compile seams prizes).vertexCount
-      ((compile seams prizes).arcs++editArcs seams prizes previous)).cutCost side = history.flow.minimum := by
-    rw [← history.graph_eq]
-    simpa only [historyArcs_network _ history.graph_eq] using history.flow.minimum_exact.symm
-  let model := editRead history.retained side history.flow.terminal cost history.top
-  have obey : side ((Node.cut (gap.lane,gap.lower)).index history.vertices) = true →
-      side ((Node.cut (gap.lane,gap.upper)).index history.vertices) = true := by
-    rw [history.vertices_eq]
-    intro on
-    have lower := (model.property.2.2 _ _ gap.lower_mem).mp on
-    have l := gap.lower_lt
-    have h := gap.upper_gt
-    exact (model.property.2.2 _ _ gap.upper_mem).mpr (by omega)
-  have keeps := history.flow.bridge_keeps (weight := history.prizeTotal+1)
-    (history.name_bound gap.lower_mem) (history.name_bound gap.upper_mem) obey
-  rcases keeps with ⟨minimum,rounds⟩
-  simp only [SeamHistory.refine,castSession_minimum,castSession_rounds,minimum,rounds,and_self]
+  exact ⟨castSession_minimum ..,castSession_rounds ..⟩
 
 theorem SeamHistory.refine_value (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) :
     (history.refine gap).value = history.value :=
@@ -1856,6 +1857,17 @@ private theorem NamedSession.refine_identity (state : NamedSession seams prizes 
     · rw [gap.extendAddress_old _ _ _ oldQ] at same
       exact state.addressIdentity p oldP q oldQ same
 
+private theorem NamedSession.refine_obeys (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    state.flow.run.cut.reached (state.address (gap.lane,gap.lower)) = true →
+      state.flow.run.cut.reached (state.address (gap.lane,gap.upper)) = true := by
+  let side := state.flow.run.cut.reached
+  have top := state.flow.minimum_eq ▸ state.top
+  let model := state.deserialize side state.flow.terminal top
+  intro on
+  have low := (model.property.2.1 _ gap.lower_mem).mp on
+  have ordered := Nat.lt_trans gap.lower_lt gap.upper_gt
+  exact (model.property.2.1 _ gap.upper_mem).mpr (Nat.lt_trans low ordered)
+
 -- Refine with the old shortcut kept. Every cut below the hard weight still represents a single vector.
 def NamedSession.refine (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
     NamedSession seams prizes active := by
@@ -1877,7 +1889,7 @@ def NamedSession.refine (state : NamedSession seams prizes active) (gap : NameGa
   have splitCost (side : Nat → Bool) : arcCost (arcs ()) side = arcCost (state.arcs ()) side+arcCost links side :=
     arcCost_append _ _ _
   refine ⟨state.size+1,name::state.keys,addr,?_,?_,?_,?_,?_,state.total,state.total_eq,arcs,
-    state.flow.bridge lo hi weight hlo hhi,?_,?_⟩
+    state.flow.bridgeClosed lo hi weight hlo hhi (state.refine_obeys gap),?_,?_⟩
   · intro p used
     exact List.mem_cons_of_mem _ (state.originalKeys p used)
   · intro p used
@@ -1967,26 +1979,19 @@ theorem NamedSession.refine_fresh (state : NamedSession seams prizes active) (ga
 
 theorem NamedSession.refine_slots (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
     (state.refine gap).flow.run.residual.slotCount ≤ state.flow.run.residual.slotCount+4 :=
-  state.flow.bridge_slots (state.total+1) (state.addressBound _ gap.lower_mem) (state.addressBound _ gap.upper_mem)
-
-private theorem NamedSession.refine_keeps (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
-    (state.refine gap).flow.minimum = state.flow.minimum ∧ (state.refine gap).augmentations = 0 := by
-  let side := state.flow.run.cut.reached
-  have top := state.flow.minimum_eq ▸ state.top
-  let model := state.deserialize side state.flow.terminal top
-  have obey (on : side (state.address (gap.lane,gap.lower)) = true) :
-      side (state.address (gap.lane,gap.upper)) = true := by
-    have low := (model.property.2.1 _ gap.lower_mem).mp on
-    have ordered := Nat.lt_trans gap.lower_lt gap.upper_gt
-    exact (model.property.2.1 _ gap.upper_mem).mpr (Nat.lt_trans low ordered)
-  exact state.flow.bridge_keeps (weight := state.total+1)
-    (state.addressBound _ gap.lower_mem) (state.addressBound _ gap.upper_mem) obey
+  state.flow.bridgeClosed_slots (state.total+1) (state.addressBound _ gap.lower_mem) (state.addressBound _ gap.upper_mem)
+    (state.refine_obeys gap)
 
 /-- Pure refinement preserves the optimum and needs no further flow augmentation. -/
 theorem NamedSession.refine_value (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
-    (state.refine gap).value = state.value ∧ (state.refine gap).augmentations = 0 :=
-  let keep := state.refine_keeps gap
-  ⟨congrArg (state.total-·) keep.1,keep.2⟩
+    (state.refine gap).value = state.value ∧ (state.refine gap).augmentations = 0 := ⟨rfl,rfl⟩
+
+/-- The old membership bits are shared, and the new bit is copied from the lower endpoint. -/
+theorem NamedSession.refine_reached (state : NamedSession seams prizes active) (gap : NameGap state.keys) (i : Nat) :
+    (state.refine gap).flow.run.cut.reached i = if state.size = i then
+      state.flow.run.cut.reached (state.address (gap.lane,gap.lower)) else state.flow.run.cut.reached i :=
+  state.flow.bridgeClosed_reached (state.addressBound _ gap.lower_mem) (state.addressBound _ gap.upper_mem)
+    (state.refine_obeys gap) i
 
 private def NamedSession.seamEdge (state : NamedSession seams prizes active) (e : Seam widths) : WeightedArc :=
   ⟨state.address (e.src,e.trigger.val+1),state.address (e.dst,e.target.val+1),state.total+1⟩
@@ -2007,7 +2012,7 @@ def NamedSession.appendChecked (state : NamedSession seams prizes active) (more 
     arcCost_append _ _ _
   refine ⟨state.size,state.keys,retainAddress state.address,state.originalKeys,state.cutBound,state.addressBound,state.addressIdentity,
     (fun e used => (List.mem_append.mp used).elim (state.named e) (named e)),state.total,state.total_eq,
-    arcs,(state.flow.appendSolve added fit).next,?_,?_⟩
+    arcs,state.flow.append added fit,?_,?_⟩
   · intro t legal
     obtain ⟨side,terminals,reads,cost⟩ := state.serialize t (fun e used => legal e (List.mem_append_left _ used))
     have extraZero : arcCost added side = 0 := by

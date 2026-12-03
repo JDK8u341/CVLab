@@ -299,12 +299,13 @@ private def CancellationState.push (state : CancellationState plan paid) (route 
     rw [state.net.reduce_capacity,uv,if_pos ⟨rfl,rfl⟩,Nat.sub_self] at live
     omega
   refine ⟨edit.reducedBounded,session.sourceBound,session.sinkBound,session.distinct,
-    decreaseNeighbors session edit final size conserved,⟨final,plan.loss.cut,rounds⟩,conserved,
+    decreaseNeighbors session edit final size conserved,⟨final,.ofSearch plan.loss.cut,rounds⟩,conserved,
     state.net.reduce_symmetric edit.removed state.symmetric,state.net.reduce_bounded edit.removed state.keysBounded,
     plan.loss.legal,closed,?_,
     session.minimum-plan.loss.amount,?_⟩
   · simpa [final,state.slots,edit.sameLength] using session.slots_le
   · rw [← plan.loss.cost,Network.cutCost_ofArcs _ _ edit.reducedBounded]
+    rfl
 
 private theorem CancellationState.notClosedWithinSameSide (state : CancellationState plan paid)
     (short : paid < plan.loss.amount) {side : Nat → Bool}

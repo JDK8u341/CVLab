@@ -627,17 +627,60 @@ private def longRefinement : IO Unit := do
   for i in List.range 64 do
     let some gap := state.checkGap 0 (i+2) (i+1) (span+1)
       | throw (IO.userError s!"the preceding insertion did not register its name at step {i}")
-    state := state.refine gap
-    unless state.size == base.size+i+1 && state.augmentations == 0 && state.value == 1 do
-      throw (IO.userError "an isolated cut insertion changed the optimal weight")
+    let next := state.refine gap
+    let oldBit := state.flow.run.cut.reached
+    let nextBit := next.flow.run.cut.reached
+    unless next.size == base.size+i+1 && next.augmentations == 0 && next.value == 1 &&
+        next.flow.run.cut.search.size == base.size && next.flow.run.cut.adjusted.size == i+1 &&
+        nextBit state.size == oldBit (state.address (0,i+1)) &&
+        (List.range state.size).all (fun j => nextBit j == oldBit j) do
+      throw (IO.userError "an insertion changed an old cut bit, replaced its search, or lost value")
+    state := next
   let seam : Seam widths := ⟨0,⟨64,by decide⟩,0,⟨0,by decide⟩⟩
   let some next := state.append [seam] | throw (IO.userError "the last cut cannot serve as a trigger")
+  let shiftBack : Seam widths := ⟨0,⟨span,by decide⟩,0,⟨64,by decide⟩⟩
+  let some searched := state.append [shiftBack] | throw (IO.userError "the upper cutoff or the last inserted cutoff was lost")
   unless (next.threshold.val 0).val == 65 && next.value == (solve [seam] prizes).value &&
       state.address (0,2) == base.size && next.address (0,65) == base.size+63 &&
       state.keys.length == base.keys.length+64 &&
-      state.flow.run.residual.slotCount ≤ base.flow.run.residual.slotCount+4*64 do
+      state.flow.run.residual.slotCount ≤ base.flow.run.residual.slotCount+4*64 &&
+      next.flow.run.cut.search.size == base.size && next.flow.run.cut.adjusted.size == 64 &&
+      !fits [shiftBack] state.threshold.val && fits [shiftBack] searched.threshold.val &&
+      searched.value == (solve [shiftBack] prizes).value && searched.value == state.value &&
+      searched.augmentations == 0 && searched.flow.run.cut.search.size == state.size &&
+      searched.flow.run.cut.adjusted.isEmpty do
     throw (IO.userError "the long refinement chain lost a stored address or disagreed with a rebuilt solve")
-  IO.println s!"64 refinements used {state.size-base.size} new vertices and {state.flow.run.residual.slotCount-base.flow.run.residual.slotCount} more residual slots. The final seam decoded threshold 65."
+  IO.println s!"64 refinements stored {state.flow.run.cut.adjusted.size} cut bits over the original search. One append reused them at threshold 65; a crossing append searched for a replacement cut without augmenting."
+
+private def refineAndRemoveShortcut (scale : Nat) : IO Unit := do
+  let weight := 5*scale
+  let shortcut : WeightedArc := ⟨2,3,weight⟩
+  let traffic : List WeightedArc := [⟨0,2,2*scale⟩,⟨3,1,3*scale⟩]
+  have bounded (a : WeightedArc) (used : a ∈ shortcut::traffic) : a.bounded 4 := by
+    simp only [traffic,List.mem_cons,List.not_mem_nil,or_false] at used
+    rcases used with rfl | rfl | rfl <;> simp [shortcut,WeightedArc.bounded]
+  let old := FiniteCapacityFlow.CutReuse.start 4 (shortcut::traffic) bounded (source := 0) (sink := 1)
+    (by decide) (by decide) (by decide)
+  if obey : old.run.cut.reached 2 = true → old.run.cut.reached 3 = true then
+    let full := old.bridgeClosed 2 3 weight (by decide) (by decide) obey
+    let links := FiniteCapacityFlow.CutReuse.bridgeArcs 4 2 3 weight
+    let edit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] (traffic++links) shortcut weight (Nat.le_refl _) full.bounded
+    let some repaired := full.tryDecreaseDetour edit
+      | throw (IO.userError "the fresh two-edge bridge should carry the old shortcut flow")
+    for mask in List.range 8 do
+      let side := fun i => i == 0 || (i == 2 && mask.testBit 0) || (i == 3 && mask.testBit 1) ||
+        (i == 4 && mask.testBit 2)
+      let cost := fun arcs : List WeightedArc => (arcs.map (·.crossing side)).sum
+      unless min weight (cost (shortcut::(traffic++links))) == min weight (cost (traffic++links)) do
+        throw (IO.userError "removing a bridged shortcut changed a cut below the hard weight")
+    unless 0 < scale && old.minimum == 2*scale && full.minimum == old.minimum &&
+        full.run.residual.capacity 2 3 == 3*scale && repaired.minimum == full.minimum &&
+        repaired.run.residual.capacity 2 3 == 0 && repaired.run.residual.capacity 2 4 == 3*scale &&
+        repaired.run.residual.capacity 4 3 == 3*scale && !repaired.rows.contains 2 3 do
+      throw (IO.userError "the shortcut removal did not reuse the bridge or preserve the cut value")
+    IO.println s!"At scale {scale}, removing a bridged shortcut preserved all eight truncated cuts and rerouted {2*scale} units."
+  else
+    throw (IO.userError "the original minimum cut crossed a shortcut heavier than its total value")
 
 end CVLab.ThresholdCuts
 
@@ -673,3 +716,5 @@ def main : IO Unit := do
   repeatedRefinement 1 (by decide)
   repeatedRefinement span (by decide)
   longRefinement
+  refineAndRemoveShortcut 1
+  refineAndRemoveShortcut span

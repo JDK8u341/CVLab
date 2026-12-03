@@ -2,7 +2,39 @@ import CVLab.FiniteSparseFlow
 
 namespace CVLab.FiniteCapacityFlow.CutReuse
 
+open Std
+
 def SourceSide (source sink : Nat) (side : Nat → Bool) : Prop := side source = true ∧ side sink = false
+
+/-- Read a previous search through a persistent index of edited cut bits. -/
+structure StoredCut where
+  search : Search
+  adjusted : TreeMap Nat Bool
+
+def StoredCut.ofSearch (search : Search) : StoredCut := ⟨search,∅⟩
+
+def StoredCut.reached (cut : StoredCut) (vertex : Nat) : Bool :=
+  cut.adjusted.getD vertex (cut.search.reached vertex)
+
+@[simp] theorem StoredCut.ofSearch_reached (search : Search) : (ofSearch search).reached = search.reached := rfl
+
+def StoredCut.set (cut : StoredCut) (vertex : Nat) (value : Bool) : StoredCut :=
+  ⟨cut.search,cut.adjusted.insert vertex value⟩
+
+theorem StoredCut.set_reached (cut : StoredCut) (vertex i : Nat) (value : Bool) :
+    (cut.set vertex value).reached i = if vertex = i then value else cut.reached i := by
+  simp only [set,reached,TreeMap.getD_insert,compare_eq_iff_eq]
+
+theorem StoredCut.set_size_le (cut : StoredCut) (vertex : Nat) (value : Bool) :
+    (cut.set vertex value).adjusted.size ≤ cut.adjusted.size+1 := TreeMap.size_insert_le
+
+structure CheckpointRun where
+  residual : SparseNetwork
+  cut : StoredCut
+  augmentations : Nat
+
+@[inline] def CheckpointRun.ofSparse (result : SparseResult) : CheckpointRun :=
+  ⟨result.residual,StoredCut.ofSearch result.cut,result.augmentations⟩
 
 /-- A terminal sparse residual, tied to its input arcs and distinguished endpoints. -/
 structure Session (n : Nat) (arcs : List WeightedArc) (source sink : Nat) where
@@ -11,7 +43,7 @@ structure Session (n : Nat) (arcs : List WeightedArc) (source sink : Nat) where
   sinkBound : sink < n
   distinct : source ≠ sink
   rows : PersistentNeighbors arcs
-  run : SparseResult
+  run : CheckpointRun
   conserved : Conserved (Network.ofArcs n arcs) run.residual.dense source sink
   symmetric : run.residual.Symmetric
   keysBounded : run.residual.KeysBounded
@@ -54,7 +86,7 @@ def start (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bound
   have count : run.residual.slotCount ≤ 2*arcs.length := by
     rw [SparseNetwork.saturateArcs_slots n arcs bounded source sink exactRun]
     exact SparseNetwork.slots_ofArcs_le n arcs
-  exact ⟨bounded,sourceBound,sinkBound,distinct,prepared.1,run,valid,symmetric,keys,terminal.1,terminal.2,count,
+  exact ⟨bounded,sourceBound,sinkBound,distinct,prepared.1,.ofSparse run,valid,symmetric,keys,terminal.1,terminal.2,count,
     (arcs.map (fun a => a.crossing run.cut.reached)).sum,rfl⟩
 
 variable {n source sink : Nat} {base : List WeightedArc}
@@ -292,6 +324,60 @@ private theorem Session.seed_reference (session : Session n base source sink) (a
   have size : (session.seed added).dense.size = n := by simp [seed,session.residualSize]
   rw [session.seed_capacity added bounded,session.reference_capacity added (size ▸ hi) (size ▸ hj)]
 
+/-- Reuse a terminal cut on the same residual. Any closed source-side cut has the same minimum. -/
+@[inline] def Session.withCut (session : Session n base source sink) (cut : StoredCut)
+    (valid : SourceSide source sink cut.reached) (closed : session.run.residual.dense.cutCost cut.reached = 0) :
+    Session n base source sink := by
+  have equal := session.conserved.cut_excess (by simpa [Network.size_ofArcs] using session.sourceBound)
+    session.terminal.1 session.terminal.2 session.closed valid.1 valid.2
+  rw [closed,Nat.add_zero,← session.minimum_exact,Network.cutCost_ofArcs _ _ session.bounded] at equal
+  exact ⟨session.bounded,session.sourceBound,session.sinkBound,session.distinct,session.rows,
+    ⟨session.run.residual,cut,0⟩,session.conserved,session.symmetric,session.keysBounded,valid,closed,
+    session.slots_le,session.minimum,equal.symm⟩
+
+private theorem cutCost_of_uncut (n : Nat) (arcs : List WeightedArc) (side : Nat → Bool)
+    (bounded : ∀ a ∈ arcs, a.bounded n) (uncut : ∀ a ∈ arcs, a.crossing side = 0) :
+    (Network.ofArcs n arcs).cutCost side = 0 := by
+  rw [Network.cutCost_ofArcs _ _ bounded,List.map_congr_left uncut]
+  have zero (xs : List WeightedArc) : (xs.map (fun _ => (0 : Nat))).sum = 0 := by
+    induction xs with
+    | nil => rfl
+    | cons a xs ih => simpa using ih
+  exact zero arcs
+
+/-- Add capacities that do not cross the stored optimal cut. Only the added arcs are applied to the residual and rows. -/
+@[inline] def Session.appendClosed (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) (uncut : ∀ a ∈ added, a.crossing session.run.cut.reached = 0) :
+    Session n (base++added) source sink := by
+  let net := session.seed added
+  let side := session.run.cut.reached
+  have cost := session.new_cost added bounded session.terminal
+  simp only [cutCost_of_uncut n added session.run.cut.reached bounded uncut,session.closed,Nat.add_zero] at cost
+  have closed : net.dense.cutCost side = 0 := by
+    change (session.seed added).dense.cutCost side = 0
+    rw [session.seed_reference added bounded]
+    have obey := (session.closed_cost added bounded session.terminal).mp cost
+    apply Network.cutCost_zero
+    intro i j left right
+    change session.run.cut.reached j = false at right
+    exact Nat.eq_zero_of_not_pos (fun live => by simpa [right] using obey i j left live)
+  have count : net.slotCount ≤ 2*(base++added).length := by
+    have old := session.slots_le
+    have grow := session.run.residual.grow_slots added
+    change net.slotCount ≤ _ at grow
+    simp only [List.length_append]
+    omega
+  exact ⟨boundAppend session added bounded,session.sourceBound,session.sinkBound,session.distinct,session.rows.grow added,
+    ⟨net,session.run.cut,0⟩,session.seed_conserved added bounded,session.run.residual.grow_symmetric added session.symmetric,
+    session.run.residual.grow_bounded added session.keysBounded (fun a used => session.residualSize.symm ▸ bounded a used),
+    session.terminal,closed,count,session.minimum,
+    cost.symm.trans (Network.cutCost_ofArcs _ _ (boundAppend session added bounded) side)⟩
+
+theorem Session.appendClosed_slots (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) (uncut : ∀ a ∈ added, a.crossing session.run.cut.reached = 0) :
+    (session.appendClosed added bounded uncut).run.residual.slotCount ≤ session.run.residual.slotCount+2*added.length :=
+  session.run.residual.grow_slots added
+
 private def rowAt {original : Network} (net : SparseNetwork) (index : Neighbors original) (i : Nat) : Nat :=
   ((index.vertices i).map (net.capacity i)).sum
 
@@ -371,7 +457,7 @@ structure Addition (session : Session n base source sink) (added : List Weighted
   change original.cutCost run.cut.reached+run.residual.dense.rowTotal source = original.rowTotal source at last
   have exactCost : original.cutCost run.cut.reached = session.minimum+gain := by omega
   let next : Session n (base++added) source sink :=
-    ⟨boundAppend session added bounded,session.sourceBound,session.sinkBound,session.distinct,rows,run,checked,
+    ⟨boundAppend session added bounded,session.sourceBound,session.sinkBound,session.distinct,rows,.ofSparse run,checked,
       finished.symmetric,finished.keysBounded (session.run.residual.grow_bounded added session.keysBounded
         (fun a used => session.residualSize.symm ▸ bounded a used)),terminal.1,terminal.2,totalSlots,session.minimum+gain,
       exactCost.symm.trans (Network.cutCost_ofArcs _ _ (boundAppend session added bounded) _)⟩
@@ -380,6 +466,28 @@ structure Addition (session : Session n base source sink) (added : List Weighted
   change run.augmentations = 0 ↔ _
   rw [session.afterAdding_search added typedAgain,← session.seed_reference added bounded]
   exact Network.saturate_zero_iff finished.exact
+
+/-- Test only the added arcs against the stored cut. -/
+def Session.extendKeepsCut (session : Session n base source sink) (added : List WeightedArc) : Bool :=
+  added.all (fun a => a.crossing session.run.cut.reached == 0)
+
+theorem Session.extendKeepsCut_exact (session : Session n base source sink) (added : List WeightedArc) :
+    session.extendKeepsCut added = true ↔ ∀ a ∈ added, a.crossing session.run.cut.reached = 0 := by
+  simp [Session.extendKeepsCut,List.all_eq_true]
+
+/-- Use the stored cut when it survives the new arcs, and resume the solver otherwise. -/
+@[inline] def Session.append (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) : Session n (base++added) source sink :=
+  if keep : session.extendKeepsCut added = true then
+    session.appendClosed added bounded ((session.extendKeepsCut_exact added).mp keep)
+  else (session.appendSolve added bounded).next
+
+theorem Session.append_keeps (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) (keep : session.extendKeepsCut added = true) :
+    (session.append added bounded).run.cut = session.run.cut ∧
+      (session.append added bounded).minimum = session.minimum ∧ (session.append added bounded).run.augmentations = 0 := by
+  rw [Session.append,dif_pos keep]
+  exact ⟨rfl,rfl,rfl⟩
 
 /-- A reusable branch agrees with a fresh solve, whichever optimal cut each search selected. -/
 theorem Addition.minimum_exact {session : Session n base source sink} {added : List WeightedArc}
