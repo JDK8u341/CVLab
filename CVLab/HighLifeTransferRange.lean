@@ -9,13 +9,12 @@ def TransferIndex.disjoint (start stop lo hi : Nat) : Prop := stop ≤ lo ∨ hi
 instance : Decidable (TransferIndex.disjoint start stop lo hi) := inferInstanceAs (Decidable (_ ∨ _ ∨ _))
 
 /-- Replace a contiguous span in one pass, retaining the actual untouched subtrees. -/
-def TransferIndex.replaceRange (lo hi : Nat) (next : (j : Nat) → WitnessTransfer (width j) (width (j+1))) :
-    TransferIndex width start stop depth → TransferIndex width start stop depth × Nat
-  | .leaf j old =>
-    if disjoint j (j+1) lo hi then (.leaf j old,0) else (.leaf j (next j),0)
-  | .node (start := start) (stop := stop) middle left right cached =>
-    if disjoint start stop lo hi then (.node middle left right cached,0)
-    else
+def TransferIndex.replaceRange (lo hi : Nat) (next : (j : Nat) → WitnessTransfer (width j) (width (j+1)))
+    (tree : TransferIndex width start stop depth) : TransferIndex width start stop depth × Nat :=
+  if disjoint start stop lo hi then (tree,0) else
+    match tree with
+    | .leaf j _ => (.leaf j (next j),0)
+    | .node middle left right _ =>
       let a := left.replaceRange lo hi next
       let b := right.replaceRange lo hi next
       (join middle a.1 b.1,a.2+b.2+1)

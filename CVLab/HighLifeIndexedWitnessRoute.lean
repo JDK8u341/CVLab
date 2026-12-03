@@ -65,6 +65,19 @@ private theorem WitnessTransfer.replay_cons (v : Fin k → Bool) (step : Witness
   have snapshot (f : Fin k → Bool) : (Vector.ofFn f).get = f := funext (fun i => Vector.getElem_ofFn i.isLt)
   simp only [replay,List.foldl_cons,snapshot]
 
+theorem WitnessTransfer.replay_append (v : Fin k → Bool) (first next : List (WitnessTransfer k k)) :
+    replay v (first ++ next) = replay (replay v first) next := by
+  have snapshot (bits : Vector Bool k) : Vector.ofFn bits.get = bits := by
+    ext i h
+    simp [Vector.get]
+  simp only [replay, List.foldl_append, snapshot]
+
+@[simp] theorem WitnessTransfer.replay_singleton (v : Fin k → Bool) (step : WitnessTransfer k k) :
+    replay v [step] = step.run v := by
+  rw [replay_cons, replay, List.foldl_nil]
+  funext i
+  exact Vector.getElem_ofFn i.isLt
+
 theorem RouteFrame.compile_run (frames : List (RouteFrame n k)) (leaf : Summary k) (v : Fin k → Bool) :
     WitnessTransfer.replay v (compile leaf frames).2 = ((path frames).prepareRoute leaf).descend.run v := by
   induction frames generalizing v with
@@ -107,7 +120,7 @@ theorem RouteFrame.index_capacity (frames : List (RouteFrame n k)) (leaf : Summa
     rw [Nat.pow_succ]
     omega
 
-private theorem serial_take (factors : List (WitnessTransfer k k)) (a count : Nat) (v : Fin k → Bool)
+theorem WitnessTransfer.replay_take_run (factors : List (WitnessTransfer k k)) (a count : Nat) (v : Fin k → Bool)
     (inside : a+count ≤ factors.length) :
     TransferRun (width := fun _ => k) (WitnessTransfer.edgeOf factors.toArray) a v (a+count)
       (WitnessTransfer.replay v ((factors.drop a).take count)) := by
@@ -139,16 +152,14 @@ theorem RouteFrame.index_exact (frames : List (RouteFrame n k)) (leaf : Summary 
   let packed := makeIndex frames leaf height |>.2
   have valid : packed.2.Valid := TransferIndex.build_valid edge 0 height
   have runExact := packed.2.replay_order edge (fun j a b => TransferIndex.build_edge edge 0 height j a b (edge j)) cut lo hi v
-  have reference := serial_take factors 0 cut v (by simpa [factors,compile_length] using real)
+  have reference := WitnessTransfer.replay_take_run factors 0 cut v (by simpa [factors,compile_length] using real)
   have agree := TransferRun.unique runExact (by simpa using reference)
   rw [TransferIndex.readCut_exact,TransferIndex.prefix_exact _ valid,agree]
 
-theorem RouteFrame.index_cut_query (frames : List (RouteFrame n k)) {program : NamedNetwork n k}
-    (leaf : Prepared program) (height cut : Nat) (hi : cut ≤ (makeIndex frames leaf.view.summary height).2.1)
-    (inside : cut ≤ frames.length) (v : Fin k → Bool) (tail : Address n) :
-    let indexed := makeIndex frames leaf.view.summary height |>.2.2
+theorem RouteFrame.compile_cut_query (frames : List (RouteFrame n k)) {program : NamedNetwork n k}
+    (leaf : Prepared program) (cut : Nat) (inside : cut ≤ frames.length) (v : Fin k → Bool) (tail : Address n) :
     let target := (path (frames.drop cut)).apply leaf
-    target.view.query (indexed.readCut cut (Nat.zero_le _) hi v).get tail =
+    target.view.query (WitnessTransfer.replay v ((compile leaf.view.summary frames).2.take cut)) tail =
       ((path frames).apply leaf).view.query v ((path (frames.take cut)).address tail) := by
   dsimp only
   let front := frames.take cut
@@ -163,9 +174,20 @@ theorem RouteFrame.index_cut_query (frames : List (RouteFrame n k)) {program : N
     rw [compile_summary,WitnessPath.prepareRoute_summary,← WitnessPath.apply_summary]
   have viewEq : ((path frames).apply leaf).view = ((path front).apply target).view := by
     rw [← splitFrames,path_append,WitnessPath.apply_compose]
-  rw [index_exact frames leaf.view.summary height cut _ hi inside v,transfer,suffixSummary,compile_run,viewEq]
+  rw [transfer,suffixSummary,compile_run,viewEq]
   rw [WitnessPath.prepareRoute_read,WitnessRoute.query]
   have snapshot (f : Fin k → Bool) : (Vector.ofFn f).get = f := funext (fun i => Vector.getElem_ofFn i.isLt)
   rw [snapshot]
+
+theorem RouteFrame.index_cut_query (frames : List (RouteFrame n k)) {program : NamedNetwork n k}
+    (leaf : Prepared program) (height cut : Nat) (hi : cut ≤ (makeIndex frames leaf.view.summary height).2.1)
+    (inside : cut ≤ frames.length) (v : Fin k → Bool) (tail : Address n) :
+    let indexed := makeIndex frames leaf.view.summary height |>.2.2
+    let target := (path (frames.drop cut)).apply leaf
+    target.view.query (indexed.readCut cut (Nat.zero_le _) hi v).get tail =
+      ((path frames).apply leaf).view.query v ((path (frames.take cut)).address tail) := by
+  dsimp only
+  rw [index_exact frames leaf.view.summary height cut _ hi inside v]
+  exact compile_cut_query frames leaf cut inside v tail
 
 end CVLab.HighLifeRowBlocks.Clause

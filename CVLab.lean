@@ -352,6 +352,7 @@ import CVLab.HighLifeSummaryEquivalence
 import CVLab.HighLifeWitnessTransfer
 import CVLab.HighLifeIndexedWitnessRoute
 import CVLab.HighLifeTransferRange
+import CVLab.HighLifeRoutePatch
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
