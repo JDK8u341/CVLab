@@ -6,13 +6,21 @@ variable {k start stop depth : Nat} {α : Type}
 
 private abbrev CutAnswer (k : Nat) (α : Type) := (Nat × α) × Vector Bool k
 
+structure CutGroup (k : Nat) (α : Type) where
+  cut : Nat
+  requests : List (Nat × α)
+  input : Vector Bool k
+
+def CutGroup.answers (group : CutGroup k α) : List (CutAnswer k α) :=
+  group.requests.map fun request => (request, group.input)
+
 /-- The half-open interval gives its midpoint to the right child. All requests entering
     that child share the one materialized assignment at its entrance. -/
 private def TransferIndex.readWithin {start stop depth : Nat} (pending : List (Nat × α)) (input : Vector Bool k)
-    (tree : TransferIndex (fun _ => k) start stop depth) : List (CutAnswer k α) × Nat :=
+    (tree : TransferIndex (fun _ => k) start stop depth) : List (CutGroup k α) × Nat :=
   if pending.isEmpty then ([], 0) else
     match tree with
-    | .leaf _ _ => (pending.map fun request => (request, input), 0)
+    | .leaf cut _ => ([⟨cut, pending, input⟩], 0)
     | .node middle left right _ =>
       let before := fun request : Nat × α => decide (request.1 < middle)
       let leftRead := left.readWithin (pending.filter before) input
@@ -22,16 +30,115 @@ private def TransferIndex.readWithin {start stop depth : Nat} (pending : List (N
         let rightRead := right.readWithin after atMiddle
         (leftRead.1 ++ rightRead.1, leftRead.2 + rightRead.2 + 1)
 
-/-- Read a closed interval. Each request carries its caller's payload even at a shared cut. -/
-def TransferIndex.readBatch (tree : TransferIndex (fun _ => k) start stop depth)
+/-- Read a closed interval and return one group for each occupied cut. -/
+def TransferIndex.readGroupedBatch (tree : TransferIndex (fun _ => k) start stop depth)
     (pending : List (Nat × α)) (input : Vector Bool k) (_inside : ∀ q ∈ pending, start ≤ q.1 ∧ q.1 ≤ stop) :
-    List (CutAnswer k α) × Nat :=
+    List (CutGroup k α) × Nat :=
   let before := fun request : Nat × α => decide (request.1 < stop)
   let interior := tree.readWithin (pending.filter before) input
   let atEnd := pending.filter fun request => !before request
   if atEnd.isEmpty then interior else
     let value := Vector.ofFn (tree.total.run input.get)
-    (interior.1 ++ atEnd.map (fun request => (request, value)), interior.2 + 1)
+    (interior.1 ++ [⟨stop, atEnd, value⟩], interior.2 + 1)
+
+/-- Each request retains its caller's payload even at a shared cut. -/
+def TransferIndex.readBatch (tree : TransferIndex (fun _ => k) start stop depth)
+    (pending : List (Nat × α)) (input : Vector Bool k) (inside : ∀ q ∈ pending, start ≤ q.1 ∧ q.1 ≤ stop) :
+    List (CutAnswer k α) × Nat :=
+  let grouped := tree.readGroupedBatch pending input inside
+  (grouped.1.flatMap CutGroup.answers, grouped.2)
+
+private theorem TransferIndex.readWithin_groups (tree : TransferIndex (fun _ => k) start stop depth)
+    (pending : List (Nat × α)) (input : Vector Bool k) (inside : ∀ q ∈ pending, start ≤ q.1 ∧ q.1 < stop) :
+    let groups := (tree.readWithin pending input).1
+    groups.Pairwise (fun a b => a.cut < b.cut) ∧
+      ∀ group ∈ groups, (start ≤ group.cut ∧ group.cut < stop) ∧ group.requests ≠ [] ∧
+        ∀ q ∈ group.requests, q.1 = group.cut := by
+  induction tree generalizing pending input with
+  | leaf p transfer =>
+    rw [readWithin]
+    split
+    · simp
+    · rename_i nonempty
+      simp only [List.pairwise_singleton, true_and, List.mem_singleton, forall_eq]
+      refine ⟨⟨Nat.le_refl _, Nat.lt_succ_self _⟩, fun empty => nonempty (List.isEmpty_iff.mpr empty), ?_⟩
+      intro q member
+      exact Nat.le_antisymm (Nat.le_of_lt_succ (inside q member).2) (inside q member).1
+  | @node a d b m left right _ ihLeft ihRight =>
+    rw [readWithin]
+    split
+    · simp
+    · let before := fun q : Nat × α => decide (q.1 < m)
+      let low := pending.filter before
+      let high := pending.filter fun q => !before q
+      have loFit : ∀ q ∈ low, a ≤ q.1 ∧ q.1 < m := by
+        intro q member
+        simp only [low, List.mem_filter, before, decide_eq_true_eq] at member
+        exact ⟨(inside q member.1).1, member.2⟩
+      have hiFit : ∀ q ∈ high, m ≤ q.1 ∧ q.1 < b := by
+        intro q member
+        simp only [high, List.mem_filter, before, Bool.not_eq_true', decide_eq_false_iff_not] at member
+        exact ⟨Nat.le_of_not_gt member.2, (inside q member.1).2⟩
+      have openLeft := ihLeft low input loFit
+      have reachesLeft (g : CutGroup k α) (h : g ∈ (left.readWithin low input).1) :
+          (a ≤ g.cut ∧ g.cut < b) ∧ g.requests ≠ [] ∧ ∀ q ∈ g.requests, q.1 = g.cut := by
+        have fact := openLeft.2 g h
+        exact ⟨⟨fact.1.1, Nat.lt_of_lt_of_le fact.1.2 right.ordered⟩, fact.2⟩
+      dsimp only
+      split
+      · exact ⟨openLeft.1, reachesLeft⟩
+      · let middle := Vector.ofFn (left.total.run input.get)
+        have openRight := ihRight high middle hiFit
+        change ((left.readWithin low input).1 ++ (right.readWithin high middle).1).Pairwise _ ∧ _
+        refine ⟨List.pairwise_append.mpr ⟨openLeft.1, openRight.1, ?_⟩, ?_⟩
+        · intro one hOne two hTwo
+          exact Nat.lt_of_lt_of_le (openLeft.2 one hOne).1.2 (openRight.2 two hTwo).1.1
+        · intro group member
+          rcases List.mem_append.mp member with onLeft | onRight
+          · exact reachesLeft group onLeft
+          · have fact := openRight.2 group onRight
+            exact ⟨⟨Nat.le_trans left.ordered fact.1.1, fact.1.2⟩, fact.2⟩
+
+/-- The batch has one nonempty group at each occupied cut, in increasing cut order. -/
+theorem TransferIndex.readGroupedBatch_groups (tree : TransferIndex (fun _ => k) start stop depth)
+    (pending : List (Nat × α)) (input : Vector Bool k) (inside : ∀ q ∈ pending, start ≤ q.1 ∧ q.1 ≤ stop) :
+    let groups := (tree.readGroupedBatch pending input inside).1
+    groups.Pairwise (fun a b => a.cut < b.cut) ∧
+      ∀ group ∈ groups, (start ≤ group.cut ∧ group.cut ≤ stop) ∧ group.requests ≠ [] ∧
+        ∀ q ∈ group.requests, q.1 = group.cut := by
+  let before := fun q : Nat × α => decide (q.1 < stop)
+  let low := pending.filter before
+  let high := pending.filter fun q => !before q
+  have loFit : ∀ q ∈ low, start ≤ q.1 ∧ q.1 < stop := by
+    intro q member
+    simp only [low, List.mem_filter, before, decide_eq_true_eq] at member
+    exact ⟨(inside q member.1).1, member.2⟩
+  have atEnd : ∀ q ∈ high, q.1 = stop := by
+    intro q member
+    simp only [high, List.mem_filter, before, Bool.not_eq_true', decide_eq_false_iff_not] at member
+    exact Nat.le_antisymm (inside q member.1).2 (Nat.le_of_not_gt member.2)
+  have interior := tree.readWithin_groups low input loFit
+  have retained (g : CutGroup k α) (h : g ∈ (tree.readWithin low input).1) :
+      (start ≤ g.cut ∧ g.cut ≤ stop) ∧ g.requests ≠ [] ∧ ∀ q ∈ g.requests, q.1 = g.cut := by
+    have fact := interior.2 g h
+    exact ⟨⟨fact.1.1, Nat.le_of_lt fact.1.2⟩, fact.2⟩
+  rw [readGroupedBatch]
+  split
+  · exact ⟨interior.1, retained⟩
+  · rename_i nonempty
+    let last : CutGroup k α := ⟨stop, high, Vector.ofFn (tree.total.run input.get)⟩
+    change ((tree.readWithin low input).1 ++ [last]).Pairwise _ ∧ _
+    refine ⟨List.pairwise_append.mpr ⟨interior.1, List.pairwise_singleton _ _, ?_⟩, ?_⟩
+    · intro one hOne two hTwo
+      have := List.mem_singleton.mp hTwo
+      subst two
+      exact (interior.2 one hOne).1.2
+    · intro group member
+      rcases List.mem_append.mp member with earlier | terminal
+      · exact retained group earlier
+      · have := List.mem_singleton.mp terminal
+        subst group
+        exact ⟨⟨tree.ordered, Nat.le_refl _⟩, fun empty => nonempty (List.isEmpty_iff.mpr empty), atEnd⟩
 
 /-- The proof-assigned fallback only concerns out-of-range cuts. -/
 private def TransferIndex.referenceValue (tree : TransferIndex (fun _ => k) start stop depth) (cut : Nat)
@@ -69,7 +176,7 @@ private theorem TransferIndex.reference_end (tree : TransferIndex (fun _ => k) s
 private theorem TransferIndex.readWithin_exact (tree : TransferIndex (fun _ => k) start stop depth)
     (valid : tree.Valid) (pending : List (Nat × α)) (v : Vector Bool k)
     (inside : ∀ q ∈ pending, start ≤ q.1 ∧ q.1 < stop) :
-    (tree.readWithin pending v).1.Perm (pending.map fun q => (q, tree.referenceValue q.1 v)) := by
+    ((tree.readWithin pending v).1.flatMap CutGroup.answers).Perm (pending.map fun q => (q, tree.referenceValue q.1 v)) := by
   induction tree generalizing pending v with
   | leaf a transfer =>
     rw [readWithin]
@@ -77,6 +184,7 @@ private theorem TransferIndex.readWithin_exact (tree : TransferIndex (fun _ => k
     · rename_i empty
       simp [List.isEmpty_iff.mp empty]
     · apply List.Perm.of_eq
+      simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, CutGroup.answers]
       apply List.map_congr_left
       intro ⟨cut, payload⟩ member
       obtain ⟨lo, hi⟩ := inside (cut, payload) member
@@ -102,22 +210,23 @@ private theorem TransferIndex.readWithin_exact (tree : TransferIndex (fun _ => k
         intro q member
         simp only [high, List.mem_filter, before, Bool.not_eq_true', decide_eq_false_iff_not] at member
         exact ⟨Nat.le_of_not_gt member.2, (inside q member.1).2⟩
-      have lower : (left.readWithin low v).1.Perm (low.map read) := by
+      have lower : ((left.readWithin low v).1.flatMap CutGroup.answers).Perm (low.map read) := by
         refine (ihLeft valid.1 low v inLow).trans (.of_eq (List.map_congr_left ?_))
         intro q member
         have ⟨lo, hi⟩ := inLow q member
         rw [reference_left _ right cached v _ lo (Nat.le_of_lt hi)]
-      change (if high.isEmpty then left.readWithin low v else _).1.Perm _
+      change ((if high.isEmpty then left.readWithin low v else _).1.flatMap CutGroup.answers).Perm _
       split
       · rename_i empty
         have rest : low.Perm pending := by simpa [List.isEmpty_iff.mp empty] using splitPending
         exact lower.trans (rest.map read)
       · let atMiddle := Vector.ofFn (left.total.run v.get)
-        have higher : (right.readWithin high atMiddle).1.Perm (high.map read) := by
+        have higher : ((right.readWithin high atMiddle).1.flatMap CutGroup.answers).Perm (high.map read) := by
           refine (ihRight valid.2.1 high atMiddle inHigh).trans (.of_eq (List.map_congr_left ?_))
           intro q member
           have ⟨lo, hi⟩ := inHigh q member
           rw [reference_right left right cached valid.1 v _ lo (Nat.le_of_lt hi)]
+        simp only [List.flatMap_append]
         exact (lower.append higher).trans (by simpa only [List.map_append] using splitPending.map read)
 
 private theorem TransferIndex.reference_readCut (tree : TransferIndex (fun _ => k) start stop depth)
@@ -152,8 +261,8 @@ theorem TransferIndex.readBatch_exact (tree : TransferIndex (fun _ => k) start s
     apply congrArg (Prod.mk q)
     rw [← snapshot_vector (tree.referenceValue q.1 input), ← snapshot_vector (tree.readCut q.1 _ _ input.get),
       reference_readCut tree valid q.1 (inside q member).1 (inside q member).2]
-  rw [← specEq, readBatch]
-  change (if high.isEmpty then tree.readWithin low input else _).1.Perm _
+  rw [← specEq, readBatch, readGroupedBatch]
+  change ((if high.isEmpty then tree.readWithin low input else _).1.flatMap CutGroup.answers).Perm _
   have lower := tree.readWithin_exact valid low input lowFit
   have partition : (low ++ high).Perm pending := List.filter_append_perm before pending
   split
@@ -164,7 +273,8 @@ theorem TransferIndex.readBatch_exact (tree : TransferIndex (fun _ => k) start s
       apply List.map_congr_left
       intro q member
       simp [spec, highFit q member, tree.reference_end valid]
-    change ((tree.readWithin low input).1 ++ high.map (fun q => (q, Vector.ofFn (tree.total.run input.get)))).Perm _
+    simp only [List.flatMap_append, List.flatMap_cons, List.flatMap_nil, List.append_nil, CutGroup.answers]
+    change ((tree.readWithin low input).1.flatMap CutGroup.answers ++ high.map (fun q => (q, Vector.ofFn (tree.total.run input.get)))).Perm _
     rw [upper]
     exact (lower.append_right _).trans (by simpa only [List.map_append] using partition.map spec)
 
@@ -244,7 +354,7 @@ theorem TransferIndex.readBatch_count (tree : TransferIndex (fun _ => k) start s
     let terminal := pending.filter (fun q => !(decide (q.1 < stop)))
     (tree.readBatch pending input inside).2 ≤
       cutApplicationBudget interior.length depth 1 + (if terminal.isEmpty then 0 else 1) := by
-  simp only [readBatch]
+  simp only [readBatch, readGroupedBatch]
   split
   · simpa only [Nat.add_zero] using tree.readWithin_count _ input
   · exact Nat.add_le_add_right (tree.readWithin_count _ input) 1
@@ -370,7 +480,7 @@ theorem TransferIndex.readBatch_separate (tree : TransferIndex (fun _ => k) star
     apply List.map_congr_left
     intro ⟨q, member⟩ _
     simp only [individualCount, dif_pos (inside q member), readCut_count]
-  rw [← counted, readBatch]
+  rw [← counted, readBatch, readGroupedBatch]
   have lower := tree.readWithin_separate low input loFit
   change (if high.isEmpty then tree.readWithin low input else _).2 ≤ _
   split

@@ -19,12 +19,22 @@ def RouteFrame.exitAddress (frame : RouteFrame n k) : RouteExit n → Address n
 private def boundaryView (s : Summary k) : WitnessView n k :=
   ⟨s, fun _ _ => none, fun _ q => q.addresses.map (fun _ => none)⟩
 
-/-- The selected child contributes its summary. Only the sibling can be entered. -/
+/-- Prepare the current bag once. The selected child contributes only its summary. -/
+@[noinline] private def RouteFrame.exitView (frame : RouteFrame n k) (child : Summary k) : WitnessView n k :=
+  match frame with
+  | .left a sibling => WitnessView.join a (boundaryView child) sibling.view
+  | .right a sibling => WitnessView.join a sibling.view (boundaryView child)
+
 def RouteFrame.readExit (frame : RouteFrame n k) (child : Summary k) (v : Fin k → Bool) (exit : RouteExit n) : Option Bool :=
-  let view := match frame with
-    | .left a sibling => WitnessView.join a (boundaryView child) sibling.view
-    | .right a sibling => WitnessView.join a sibling.view (boundaryView child)
-  view.query v (frame.exitAddress exit)
+  (frame.exitView child).query v (frame.exitAddress exit)
+
+def RouteFrame.readExits (frame : RouteFrame n k) (child : Summary k) (v : Fin k → Bool) (pending : List α)
+    (exit : α → RouteExit n) : List (α × Option Bool) :=
+  let view := frame.exitView child
+  pending.map fun q => (q, view.query v (frame.exitAddress (exit q)))
+
+theorem RouteFrame.readExits_exact (frame : RouteFrame n k) (child : Summary k) (v : Fin k → Bool) (pending : List α)
+    (exit : α → RouteExit n) : frame.readExits child v pending exit = pending.map (fun q => (q, frame.readExit child v (exit q))) := rfl
 
 private theorem RouteFrame.readExit_exact (frame : RouteFrame n k) {program : NamedNetwork n k}
     (child : Prepared program) (s : Summary k) (same : s.Same child.view.summary) (v : Fin k → Bool)
@@ -82,11 +92,11 @@ private theorem RouteFrame.compile_take_accepts (frames : List (RouteFrame n k))
   exact compile_accepts _ rest.1 v legal
 
 /-- Tail-recursive conversion of the certified trace to a directory in root order. -/
-private def RouteTrace.collect (acc : List (RouteFrame n k × Summary k)) : RouteTrace n k → List (RouteFrame n k × Summary k)
+def RouteTrace.collect (acc : List (RouteFrame n k × Summary k)) : RouteTrace n k → List (RouteFrame n k × Summary k)
   | .root _ => acc
   | .step s frame _ outer => outer.collect ((frame,s) :: acc)
 
-private theorem RouteTrace.collect_append (trace : RouteTrace n k) (xs : List (RouteFrame n k × Summary k)) :
+theorem RouteTrace.collect_append (trace : RouteTrace n k) (xs : List (RouteFrame n k × Summary k)) :
     trace.collect xs = trace.collect [] ++ xs := by
   induction trace generalizing xs with
   | root => rfl
@@ -94,7 +104,7 @@ private theorem RouteTrace.collect_append (trace : RouteTrace n k) (xs : List (R
     rw [collect, collect, ih ((frame,s)::xs), ih [(frame,s)], List.append_assoc]
     rfl
 
-private theorem RouteTrace.collect_length (trace : RouteTrace n k) : (trace.collect []).length = trace.frames.length := by
+theorem RouteTrace.collect_length (trace : RouteTrace n k) : (trace.collect []).length = trace.frames.length := by
   induction trace with
   | root => rfl
   | step s frame _ outer ih => simp [collect, outer.collect_append [(frame,s)], ih, frames]
@@ -145,15 +155,14 @@ theorem IndexedRoute.Directory.size (dir : cache.Directory) : dir.rows.size = ca
 def IndexedRoute.Directory.query (dir : cache.Directory) (cut : Nat) (v : Vector Bool k) (exit : RouteExit n) : Option Bool :=
   dir.rows[cut]?.bind fun entry => entry.1.readExit entry.2 v.get exit
 
-theorem IndexedRoute.Directory.query_exact (dir : cache.Directory) {program : NamedNetwork n k}
+theorem IndexedRoute.queryAt_exact (cache : IndexedRoute n k) {program : NamedNetwork n k}
     (leaf : Prepared program) (same : cache.trace.start.Same leaf.view.summary) (v : Vector Bool k)
     (legal : cache.root.Accepts v.get) (cut : Nat) (bound : cut ≤ cache.length) (exit : RouteExit n)
-    (entry : RouteFrame n k × Summary k) (found : dir.rows[cut]? = some entry) :
+    (entry : RouteFrame n k × Summary k) (occurs : (cache.trace.collect [])[cut]? = some entry) :
     let frames := cache.trace.frames.reverse
     let whole := (RouteFrame.path frames).apply leaf
-    dir.query cut (cache.readCut cut bound v.get) exit =
+    entry.1.readExit entry.2 (cache.readCut cut bound v.get).get exit =
       whole.view.query v.get ((RouteFrame.path (frames.take cut)).address (entry.1.exitAddress exit)) := by
-  have occurs : (cache.trace.collect [])[cut]? = some entry := by simpa only [dir.layout, List.getElem?_toArray] using found
   obtain ⟨tail, split, correct⟩ := cache.trace.collect_exact cache.validTrace leaf.view.summary same cut entry occurs
   have inside : cut ≤ cache.trace.frames.reverse.length := by simpa only [List.length_reverse, cache.lengthEq] using bound
   have leafView : (RouteFrame.path tail |>.apply leaf).view.summary = (RouteFrame.compile leaf.view.summary tail).1 := by
@@ -164,7 +173,6 @@ theorem IndexedRoute.Directory.query_exact (dir : cache.Directory) {program : Na
   dsimp only
   have original := cache.readCut_query leaf same cut bound v.get legal (entry.1.exitAddress exit)
   rw [← original]
-  rw [query, found]
   have splitQuery (frames : List (RouteFrame n k)) (shape : frames = entry.1 :: tail) :
       entry.1.readExit entry.2 (cache.readCut cut bound v.get).get exit =
         ((RouteFrame.path frames).apply leaf).view.query (cache.readCut cut bound v.get).get (entry.1.exitAddress exit) := by
@@ -173,6 +181,17 @@ theorem IndexedRoute.Directory.query_exact (dir : cache.Directory) {program : Na
     exact entry.1.readExit_exact ((RouteFrame.path tail).apply leaf) entry.2
       (by simpa only [leafView] using correct) (cache.readCut cut bound v.get).get legalAt exit
   exact splitQuery _ split
+
+theorem IndexedRoute.Directory.query_exact (dir : cache.Directory) {program : NamedNetwork n k}
+    (leaf : Prepared program) (same : cache.trace.start.Same leaf.view.summary) (v : Vector Bool k)
+    (legal : cache.root.Accepts v.get) (cut : Nat) (bound : cut ≤ cache.length) (exit : RouteExit n)
+    (entry : RouteFrame n k × Summary k) (found : dir.rows[cut]? = some entry) :
+    let frames := cache.trace.frames.reverse
+    let whole := (RouteFrame.path frames).apply leaf
+    dir.query cut (cache.readCut cut bound v.get) exit =
+      whole.view.query v.get ((RouteFrame.path (frames.take cut)).address (entry.1.exitAddress exit)) := by
+  have occurs : (cache.trace.collect [])[cut]? = some entry := by simpa only [dir.layout, List.getElem?_toArray] using found
+  simpa only [query, found, Option.some_bind] using cache.queryAt_exact leaf same v legal cut bound exit entry occurs
 
 /-- The payload identities and exits survive sharing a cut assignment. -/
 def IndexedRoute.Directory.queryBatch (dir : cache.Directory) (pending : List (Nat × (α × RouteExit n)))

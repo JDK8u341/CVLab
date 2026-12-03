@@ -1,4 +1,4 @@
-import CVLab.HighLifeRouteReadout
+import CVLab.HighLifePersistentDirectory
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 
@@ -59,9 +59,9 @@ private def carrier : Prepared (source [.arrow 1 2]) := Prepared.build _
 private def before : Prepared (source [.arrow 0 1]) := Prepared.build _
 private def after : Prepared (source [.arrow 1 0]) := Prepared.build _
 
-private def route (depth : Nat) : List (RouteFrame 3 3) :=
+private def route (depth : Nat) (stop : Nat := 0) : List (RouteFrame 3 3) :=
   (List.range depth).map fun j =>
-    let a : Assembly 3 3 3 := ⟨3,id,id,fun i => if j+1 == depth && i.val == 0 then 1 else i,[]⟩
+    let a : Assembly 3 3 3 := ⟨3,id,id,fun i => if j+1+stop == depth && i.val == 0 then 1 else i,[]⟩
     if j%2 == 0 then .left a carrier else .right a carrier
 
 private def batch (cache : IndexedRoute 3 3) (directory : cache.Directory)
@@ -115,7 +115,89 @@ private def deep : IO Unit := do
     throw (IO.userError "the deep edit did not produce the expected local and sibling bits")
   IO.println s!"Read the changed bag and sibling bits at cut {depth-1} of a {depth}-frame route with {work} shared boundary applications across all six requests."
 
+private def shared (cache : IndexedRoute 3 3) (dir : cache.PersistentDirectory)
+    (pending : List (Nat × (Nat × RouteExit 3))) (v : Vector Bool 3) : IO (ExitReads 3 Nat) := do
+  if good : pending.all (fun q => decide (q.1 < cache.length)) = true then
+    pure (dir.queryBatch pending v (fun q member => of_decide_eq_true (List.all_eq_true.mp good q member)))
+  else throw (IO.userError "a grouped query names a missing frame")
+
+private def packedResults (res : ExitReads 3 Nat) : List ((Nat × Nat) × Option Bool) :=
+  (res.results.map (fun (q, bit) => ((q.1, q.2.1), bit))).mergeSort (fun one two => ordered one.1 two.1)
+
+private def checkEdit (frames : List (RouteFrame 3 3)) {program : NamedNetwork 3 3} (leaf : Prepared program)
+    (cache : IndexedRoute 3 3) (dir : cache.PersistentDirectory) (expected : Nat) :
+    IO (Σ updated : IndexedRoute 3 3, updated.PersistentDirectory) := do
+  let patch := dir.replace leaf.view.summary leaf.summary_closed
+  let updated := patch.routeEdit.cache
+  let updatedDir := patch.directory
+  unless patch.routeEdit.closures == expected && patch.work.leaves == expected &&
+      patch.work.branches <= expected-1+2*cache.height && (expected != 0 || patch.work.branches == 0) do
+    throw (IO.userError "unexpected persistent row reconstruction count")
+  let pending := (List.range frames.length).reverse.flatMap fun cut =>
+    [(cut,(cut,.bag 0)),(cut,(cut+frames.length,.sibling (.leaf 0))),(cut,(cut+2*frames.length,.bag 9))]
+  let witness := (RouteFrame.path frames).apply leaf
+  for mask in [:8] do
+    let values := Vector.ofFn fun i : Fin 3 => mask.testBit i.val
+    if updated.root.check values.get then
+      let result ← shared updated updatedDir pending values
+      unless result.results.length == pending.length && result.closures == frames.length do
+        throw (IO.userError "three exit requests per cut must use one closure")
+      let mut reference := []
+      for request in pending do
+        let (cut, (tag, exit)) := request
+        let some frame := frames[cut]? | throw (IO.userError "invalid reference address")
+        let address := (RouteFrame.path (frames.take cut)).address (frame.exitAddress exit)
+        reference := ((cut, tag), witness.view.query values.get address) :: reference
+      unless packedResults result == reference.mergeSort (fun one two => ordered one.1 two.1) do
+        throw (IO.userError "persistent grouped reads disagree with nested witnesses")
+  unless (updatedDir.get frames.length).isNone && (updatedDir.get (frames.length+1)).isNone do
+    throw (IO.userError "padded directory slots should read as absent")
+  pure ⟨updated, updatedDir⟩
+
+private def persistent : IO Unit := do
+  let depth := 131
+  for stop in [0,1,7,63,129,130,131] do
+    let frames := route depth stop
+    let saved := IndexedRoute.prepare frames before.view.summary before.summary_closed
+    let dir := saved.persistentDirectory
+    let expected := min (stop+1) depth
+    let first ← checkEdit frames after saved dir expected
+    let second ← checkEdit frames before first.1 first.2 expected
+    let _ ← checkEdit frames before second.1 second.2 0
+    let _ ← checkEdit frames before saved dir 0
+  IO.println "Compared all 131 cuts after 28 edits, including retained snapshots, equivalent interfaces, and full-route replacement."
+
+private def deepPersistent : IO Unit := do
+  let depth := 4093
+  let frames := route depth
+  let beforeCache := IndexedRoute.prepare frames before.view.summary before.summary_closed
+  let dir := beforeCache.persistentDirectory
+  let patch := dir.replace after.view.summary after.summary_closed
+  let afterCache := patch.routeEdit.cache
+  let pending : List (Nat × (Nat × RouteExit 3)) :=
+    (List.range 4096).map fun j =>
+      if j%4 == 0 then (0,(j,.bag 0))
+      else if j%4 == 1 then (2048,(j,.sibling (.leaf 0)))
+      else if j%4 == 2 then (depth-1,(j,.sibling (.leaf 0)))
+      else (depth-1,(j,.bag 0))
+  let v := Vector.ofFn fun _ : Fin 3 => true
+  let old ← shared beforeCache dir pending v
+  let new ← shared afterCache patch.directory pending v
+  let empty ← shared afterCache patch.directory [] v
+  unless patch.routeEdit.closures == 1 && patch.work.leaves == 1 && patch.work.branches == 12 &&
+      old.closures == 3 && new.closures == 3 && new.applications == 10 &&
+      empty.results.isEmpty && empty.closures == 0 && empty.applications == 0 do
+    throw (IO.userError "the deep example must reuse all but one directory row and open only three bags")
+  let expected := fun edited => pending.map (fun q => ((q.1,q.2.1), some (edited || q.1 != depth-1)))
+  unless packedResults old == (expected false).mergeSort (fun one two => ordered one.1 two.1) &&
+      packedResults new == (expected true).mergeSort (fun one two => ordered one.1 two.1) do
+    throw (IO.userError "a deep persistent read returned wrong bits or lost request identities")
+  IO.println s!"In a {depth}-frame route the edit rebuilt {patch.work.leaves} directory leaf and {patch.work.branches} branches."
+  IO.println s!"The batch of {pending.length} exits used {new.closures} bag closures and {new.applications} transfer applications."
+
 def main : IO Unit := do
   generic
   actual
   deep
+  persistent
+  deepPersistent

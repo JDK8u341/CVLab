@@ -51,32 +51,32 @@ theorem TransferIndex.replaceRange_edge (tree : TransferIndex width start stop d
       · simpa [replaceRange,silent,join,edgeAt,below] using l low below
       · simpa [replaceRange,silent,join,edgeAt,below] using r (Nat.le_of_not_gt below) high
 
-private def workBound (a b lo hi height : Nat) : Nat :=
+def TransferIndex.rangeWorkBudget (a b lo hi height : Nat) : Nat :=
   (min b hi-max a lo)-1 + (if a < lo then height else 0) + (if hi < b then height else 0)
 
-private theorem joined_budget (a m b lo hi height x y : Nat)
+theorem TransferIndex.rangeWorkBudget_join (a m b lo hi height x y : Nat)
     (ordered : a < m ∧ m < b) (crosses : ¬TransferIndex.disjoint a b lo hi)
-    (leftBound : x ≤ workBound a m lo hi height) (rightBound : y ≤ workBound m b lo hi height)
+    (leftBound : x ≤ TransferIndex.rangeWorkBudget a m lo hi height) (rightBound : y ≤ TransferIndex.rangeWorkBudget m b lo hi height)
     (leftEmpty : TransferIndex.disjoint a m lo hi → x = 0)
     (rightEmpty : TransferIndex.disjoint m b lo hi → y = 0) :
-    x+y+1 ≤ workBound a b lo hi (height+1) := by
+    x+y+1 ≤ TransferIndex.rangeWorkBudget a b lo hi (height+1) := by
   have overlaps : a < hi ∧ lo < b ∧ lo < hi := by unfold TransferIndex.disjoint at crosses; omega
   by_cases left : lo < m <;> by_cases right : m < hi
   · have leftSize : 0 < min m hi-max a lo := by omega
     have rightSize : 0 < min b hi-max m lo := by omega
-    simp only [workBound,Nat.not_lt_of_ge (Nat.le_of_lt right),Nat.not_lt_of_ge (Nat.le_of_lt left),ite_false] at leftBound rightBound
+    simp only [TransferIndex.rangeWorkBudget,Nat.not_lt_of_ge (Nat.le_of_lt right),Nat.not_lt_of_ge (Nat.le_of_lt left),ite_false] at leftBound rightBound
     by_cases outsideLeft : a < lo <;> by_cases outsideRight : hi < b <;>
-      simp only [workBound,outsideLeft,outsideRight,ite_true,ite_false] at leftBound rightBound ⊢ <;> omega
+      simp only [TransferIndex.rangeWorkBudget,outsideLeft,outsideRight,ite_true,ite_false] at leftBound rightBound ⊢ <;> omega
   · have empty := rightEmpty (Or.inr (Or.inl (Nat.le_of_not_gt right)))
     have outsideRight : hi < b := by omega
     by_cases outsideLeft : a < lo <;>
-      simp only [workBound,outsideLeft,outsideRight,ite_true,ite_false] at leftBound ⊢ <;>
+      simp only [TransferIndex.rangeWorkBudget,outsideLeft,outsideRight,ite_true,ite_false] at leftBound ⊢ <;>
       split at leftBound <;> omega
   · have empty := leftEmpty (Or.inl (Nat.le_of_not_gt left))
     have outsideLeft : a < lo := by omega
     have after : m ≤ lo := by omega
     by_cases outsideRight : hi < b <;>
-      simp only [workBound,outsideLeft,outsideRight,ite_true,ite_false] at rightBound ⊢ <;>
+      simp only [TransferIndex.rangeWorkBudget,outsideLeft,outsideRight,ite_true,ite_false] at rightBound ⊢ <;>
       split at rightBound <;> omega
   · omega
 
@@ -86,7 +86,7 @@ theorem TransferIndex.replaceRange_empty (tree : TransferIndex width start stop 
 
 private theorem replaceRange_bound (tree : TransferIndex width start stop depth) (lo hi : Nat)
     (next : (j : Nat) → WitnessTransfer (width j) (width (j+1))) :
-    (tree.replaceRange lo hi next).2 ≤ workBound start stop lo hi depth := by
+    (tree.replaceRange lo hi next).2 ≤ TransferIndex.rangeWorkBudget start stop lo hi depth := by
   induction tree with
   | leaf => unfold TransferIndex.replaceRange; split <;> exact Nat.zero_le _
   | @node a d b m left right cached l r =>
@@ -95,7 +95,7 @@ private theorem replaceRange_bound (tree : TransferIndex width start stop depth)
     · exact Nat.zero_le _
     · have loM : a < m := by rw [left.span]; exact Nat.lt_add_of_pos_right (Nat.two_pow_pos _)
       have hiM : m < b := by rw [right.span]; exact Nat.lt_add_of_pos_right (Nat.two_pow_pos _)
-      exact joined_budget a m b lo hi d _ _ ⟨loM,hiM⟩ ‹_› l r
+      exact TransferIndex.rangeWorkBudget_join a m b lo hi d _ _ ⟨loM,hiM⟩ ‹_› l r
         (fun absent => congrArg Prod.snd (left.replaceRange_empty lo hi next absent))
         (fun absent => congrArg Prod.snd (right.replaceRange_empty lo hi next absent))
 
@@ -105,7 +105,7 @@ theorem TransferIndex.replaceRange_count (tree : TransferIndex width start stop 
     (next : (j : Nat) → WitnessTransfer (width j) (width (j+1))) :
     (tree.replaceRange lo hi next).2 ≤ (min stop hi-max start lo)-1+2*depth := by
   apply Nat.le_trans (replaceRange_bound tree lo hi next)
-  unfold workBound
+  unfold TransferIndex.rangeWorkBudget
   split <;> split <;> omega
 
 theorem TransferIndex.replaceRange_full (tree : TransferIndex width start stop depth) (lo hi : Nat)
