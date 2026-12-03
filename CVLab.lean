@@ -392,6 +392,7 @@ import CVLab.ThresholdTwoAxis
 import CVLab.ThresholdPairProfile
 import CVLab.ThresholdPairOptimizer
 import CVLab.ThresholdGlobalPair
+import CVLab.ThresholdManyProbe
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp
