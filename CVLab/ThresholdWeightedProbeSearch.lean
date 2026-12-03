@@ -82,7 +82,7 @@ private theorem assemble_valid (pieces : List (ProbeSignature × Nat))
   let names := activeSignatures pieces
   let weight (i : Fin names.size) := pieceWeight pieces (nameAt names i)
   let keep := WeightedMatchingResidual.picked (n := names.size) result.cut.reached
-  let orderCut := coherent.toCut order (active_positive pieces) closed
+  let orderCut := coherent.toCut order closed
   let chosen := (List.finRange names.size).filter keep
   let flow := Flow.ofMatching weight (WeightedMatchingResidual.matching result.residual names.size)
   let decomposition := decompose order flow coherent.valid.flow_valid

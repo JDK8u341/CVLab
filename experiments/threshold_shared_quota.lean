@@ -1,4 +1,4 @@
-import CVLab.ThresholdPieceCompatibility
+import CVLab.ThresholdCoveredWidth
 
 open CVLab CVLab.ThresholdSeamClosure
 open CVLab.ThresholdSeamClosure.GroupBudget
@@ -41,6 +41,12 @@ private def small : IO Unit := do
       let ids := reads.filterMap fun p => ports.find? fun i => layout.name i == portName p
       unless ids.length == reads.length do throw (IO.userError "the dense reference lost a read")
       let reference := (root.widthCertificate (denseRoot_closed seams layout) ids).val.chains.length
+      let complete := ports.all fun i =>
+        let p := layout.port i
+        outer.any (fun q => portName p == portName q) ||
+          items.any (fun a => p.1 == a.lane && a.first ≤ p.2.val && p.2.val ≤ a.last)
+      unless CoveredWidth.solve seams items outer qs == (if complete then some reference else none) do
+        throw (IO.userError "coverage detection disagreed with the explicit port list")
       dense := (qs,reference)::dense
       denseCases := denseCases+1
     for budget in [:(items.map FixedEnds.capacity).sum+2] do
@@ -206,6 +212,13 @@ private def lowEnds (lane : Fin 2) : FixedEnds coupledWidths :=
 private def highEnds (lane : Fin 2) : FixedEnds coupledWidths :=
   ⟨lane,⟨4,8⟩,Nat.le_refl _,4,6,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
 
+private def atLeastQuotaWidth {m : Nat} {widths : Fin m → Nat} (seams : List (Seam widths))
+    (items : List (FixedEnds widths)) (outer : List (Port widths)) : Option Nat :=
+  let domain := SharedQuota.box items
+  if checked : SharedQuota.valid seams items outer then
+    some (PieceAntichain.interiorWidth seams items outer (QuotaBoxSearch.lows domain) (QuotaBoxSearch.lows_in domain) checked)
+  else none
+
 private def coupled : IO Unit := do
   let seams : List (Seam coupledWidths) := [⟨0,3,1,3⟩]
   let firstOuter : List (Port coupledWidths) := [⟨0,3⟩,⟨0,4⟩,⟨0,5⟩,⟨0,6⟩]
@@ -223,6 +236,18 @@ private def coupled : IO Unit := do
     return ids
   let yesReads ← addresses compatible compatibleOuter
   let noReads ← addresses competing competingOuter
+  unless atLeastQuotaWidth seams compatible compatibleOuter == some 2 &&
+      atLeastQuotaWidth seams competing competingOuter == some 1 do
+    throw (IO.userError "interior antichain did not compute the covered widths")
+  for q in [[1,1],[2,1],[1,2],[2,2]] do
+    unless CoveredWidth.solve seams compatible compatibleOuter q == some (SharedQuota.cost seams compatible compatibleOuter q) &&
+        CoveredWidth.solve seams competing competingOuter q == some (SharedQuota.cost seams competing competingOuter q) do
+      throw (IO.userError "the covered-width solver disagreed at an admissible quota")
+  unless CoveredWidth.solve seams compatible (compatibleOuter++compatibleOuter) [1,1] == some 2 &&
+      (CoveredWidth.solve seams compatible compatibleOuter [0,1]).isNone &&
+      (CoveredWidth.solve seams compatible compatibleOuter [1]).isNone &&
+      (CoveredWidth.solve seams compatible compatibleOuter.tail [1,1]).isNone do
+    throw (IO.userError "coverage, duplicate-read, or quota validation failed")
   let reference := fun ids => (root.widthCertificate (denseRoot_closed seams layout) ids).val.chains.length
   unless reference yesReads == 2 && reference noReads == 1 do
     throw (IO.userError "wrong dense cost for the shared and competing cases")
@@ -253,26 +278,31 @@ private def coupled : IO Unit := do
     | throw (IO.userError "invalid accelerators did not fall back to the exact search")
   unless kept.point == some [1,1] && invalidAnchors.point == some [1,1] do
     throw (IO.userError "fallback failed to recover a feasible quota")
+  let some cached := PieceAntichain.prepare seams competing competingOuter (fun _ => 1)
+    | throw (IO.userError "rejected the individually supported competing pieces")
+  unless cached.floor == 2 && (cached.search 2 1).point == some [1,1] do
+    throw (IO.userError "antichain acceleration changed the competing instance's feasible target")
   IO.println "One seam gave different joint widths on compatible and competing pieces, checked after three generations in Life and HighLife."
 
-private abbrev graphWidths : Fin 3 → Nat := fun _ => 5
+private abbrev graphWidths : Fin 3 → Nat := fun _ => 7
 
 private def smallBlock (lane : Fin 3) (upper : Bool) : FixedEnds graphWidths :=
   if upper then
-    ⟨lane,⟨3,6⟩,Nat.le_refl _,3,4,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
+    ⟨lane,⟨4,8⟩,Nat.le_refl _,4,6,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
   else
-    ⟨lane,⟨0,3⟩,by change 3 ≤ 6; decide,0,1,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
+    ⟨lane,⟨0,4⟩,by change 4 ≤ 8; decide,0,2,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
 
 private def assignments : List (IndependentGliderQueries.Thresholds graphWidths) :=
-  (List.finRange 6).flatMap fun x => (List.finRange 6).flatMap fun y =>
-    (List.finRange 6).map fun z lane => if lane.val == 0 then x else if lane.val == 1 then y else z
+  (List.finRange 8).flatMap fun x => (List.finRange 8).flatMap fun y =>
+    (List.finRange 8).map fun z lane => if lane.val == 0 then x else if lane.val == 1 then y else z
 
 private def conflicts : IO Unit := do
   let edges : List (Seam graphWidths) :=
-    [⟨0,2,1,2⟩,⟨1,2,0,2⟩,⟨1,2,2,2⟩,⟨2,2,1,2⟩,⟨2,2,0,2⟩,⟨0,2,2,2⟩]
+    [⟨0,3,1,3⟩,⟨1,3,0,3⟩,⟨1,3,2,3⟩,⟨2,3,1,3⟩,⟨2,3,0,3⟩,⟨0,3,2,3⟩]
+  let cuts : List (Seam graphWidths) := (List.finRange 3).map fun i => ⟨i,3,i,3⟩
   let mut rejected := 0
   for mask in [:2^edges.length] do
-    let seams := edges.zipIdx.filterMap fun (e,i) => if mask.testBit i then some e else none
+    let seams := cuts ++ (edges.zipIdx.filterMap fun (e,i) => if mask.testBit i then some e else none)
     let legal := assignments.filter fun t =>
       seams.all fun e => (t e.src).val > e.trigger.val || (t e.dst).val ≤ e.target.val
     let common := fun (items : List (FixedEnds graphWidths)) => legal.any fun t =>
@@ -288,7 +318,18 @@ private def conflicts : IO Unit := do
         unless !common [a,b] && !common items do
           throw (IO.userError "returned a feasible pair as a conflict")
         rejected := rejected+1
-  IO.println s!"Compared 512 three-lane joint tests with explicit assignments; {rejected} returned a conflicting pair."
+      for weights in [:8] do
+        let choose := fun (i : Fin items.length) => if weights.testBit i.val then 1 else 0
+        let some plan := PieceAntichain.prepare seams items [] choose
+          | throw (IO.userError "the three-lane pieces were not admitted")
+        let optimum := (List.range 8).foldl (fun best subset =>
+          let keep := fun (i : Fin items.length) => subset.testBit i.val
+          if common (PieceAntichain.select items keep)
+          then max best (WeightedAntichain.value (PieceAntichain.weight items choose) keep)
+          else best) 0
+        unless plan.floor == optimum && common (PieceAntichain.select items plan.optimum.keep) do
+          throw (IO.userError "the maximum weighted antichain disagreed with exhaustive subsets")
+  IO.println s!"Compared 512 joint tests and 4096 weighted selections with explicit assignments; {rejected} returned a conflicting pair."
 
 private def largeBlock (n : Nat) (lane : Fin 3) : FixedEnds (fun _ : Fin 3 => n*n+2) :=
   ⟨lane,⟨0,n*n+3⟩,by simp [Nat.add_assoc],0,n*n+1,
@@ -301,7 +342,76 @@ private def largeCut : IO Unit := do
   let items := (List.finRange 3).map (largeBlock n)
   let some .jointCut := JointQuota.search [] items [] [n,n,n] (3*n+r) (3*n-r-1)
     | throw (IO.userError "the bit-length test did not use the certified cut")
+  unless CoveredWidth.solve [] items [] [1,1,1] == some (3*n*n) do
+    throw (IO.userError "the covered exact width failed on 240-bit spans")
   IO.println "Three spans of 2^240+1 with a tight 120-bit quota scale were rejected without a width call."
+  IO.println "The interior antichain computed their exact width at one gap per group without expanding the marker spans."
+
+private def unevenWidth (n : Nat) : Fin 3 → Nat := fun _ => n*n+6
+
+private def unevenItems (n : Nat) : List (FixedEnds (unevenWidth n)) :=
+  [⟨0,⟨0,n*n+3⟩,by change n*n+3 ≤ n*n+6+1; omega,0,n*n+1,
+     ⟨Nat.zero_le _,by change 1 < n*n+3; omega⟩,
+     ⟨Nat.zero_le _,by change n*n+1+1 < n*n+3; omega⟩,by omega⟩,
+   ⟨1,⟨0,n*n+7⟩,Nat.le_refl _,0,n*n+1,
+     ⟨Nat.zero_le _,by change 1 < n*n+7; omega⟩,
+     ⟨Nat.zero_le _,by change n*n+1+1 < n*n+7; omega⟩,by omega⟩,
+   ⟨2,⟨n*n+3,n*n+7⟩,Nat.le_refl _,n*n+3,n*n+5,
+     ⟨Nat.le_refl _,by change n*n+3+1 < n*n+7; omega⟩,
+     ⟨by change n*n+3 ≤ n*n+5; omega,by change n*n+5+1 < n*n+7; omega⟩,by omega⟩]
+
+private def partialCut : IO Unit := do
+  let n := 2^120
+  let r := 2^60-1
+  let seams : List (Seam (unevenWidth n)) :=
+    [⟨0,⟨n*n+2,by change n*n+2 < n*n+6; omega⟩,2,⟨n*n+2,by change n*n+2 < n*n+6; omega⟩⟩]
+  let items := unevenItems n
+  unless JointQuota.floor seams items [n,n,1] == 0 do
+    throw (IO.userError "the full family unexpectedly had a common witness")
+  let some plan := PieceAntichain.prepare seams items [] (fun i => if i.val == 2 then 1 else n)
+    | throw (IO.userError "the partial-cut family was not admitted")
+  let lanes := (PieceAntichain.select items plan.optimum.keep).map (fun a => a.lane.val)
+  unless plan.floor == 4*n && lanes == [0,1] do
+    throw (IO.userError "missed the dominating compatible subfamily")
+  let some zero := PieceAntichain.prepare seams items [] (fun _ => 4*n)
+    | throw (IO.userError "inadmissible anchors should contribute zero")
+  unless zero.floor == 0 do throw (IO.userError "accepted an inadmissible anchor weight")
+  let .jointCut := plan.search (2*n+r+1) (2*n-r-2)
+    | throw (IO.userError "did not use the prepared subfamily cut")
+  let .jointCut := plan.search (2*n+1) (2*n-2)
+    | throw (IO.userError "did not reuse the prepared subfamily cut")
+  IO.println "A cached two-of-three subfamily rejected two 120-bit quota targets despite a conflict in the full family."
+
+private def uncovered : IO Unit := do
+  let widths : Fin 1 → Nat := fun _ => 101
+  let a : FixedEnds widths := ⟨0,⟨0,102⟩,by decide,40,42,
+    ⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
+  let some plan := PieceAntichain.prepare [] [a] [] (fun _ => 1)
+    | throw (IO.userError "uncovered endpoint example was not admitted")
+  unless plan.floor == 2 && atLeastQuotaWidth [] [a] [] == some 1 &&
+      (CoveredWidth.solve [] [a] [] [1]).isNone && SharedQuota.cost [] [a] [] [1] == 58 do
+    throw (IO.userError "widest interior gap was mistaken for the entire cost")
+  IO.println "Uncovered tails make an interior gap of 1 coexist with true second-batch width 58."
+
+private def largePoset : IO Unit := do
+  let before (i j : Fin 24) := decide (i.val % 3 = j.val % 3 ∧ i.val < j.val)
+  have order : WeightedChainDecomposition.Order before := by
+    refine ⟨fun i => decide_eq_false (fun h => (Nat.lt_irrefl _ h.2)),?_⟩
+    intro i j k left right
+    have ij := of_decide_eq_true left
+    have jk := of_decide_eq_true right
+    exact decide_eq_true ⟨ij.1.trans jk.1,Nat.lt_trans ij.2 jk.2⟩
+  let weight (i : Fin 24) := if i.val < 3 then 0 else (i.val+1)*2^240
+  let best := WeightedAntichain.maximize before weight order
+  let found := (List.finRange 24).filter best.keep
+  unless found.map Fin.val == [21,22,23] &&
+      WeightedAntichain.value weight best.keep == (22+23+24)*2^240 do
+    throw (IO.userError "the large weighted comparison graph selected the wrong chain representatives")
+  let emptyBefore (_ _ : Fin 0) := false
+  let empty := WeightedAntichain.maximize emptyBefore (fun _ => 0) ⟨fun _ => rfl,by simp [emptyBefore]⟩
+  unless WeightedAntichain.value (fun _ => 0) empty.keep == 0 do
+    throw (IO.userError "the empty poset did not give value zero")
+  IO.println s!"On 24 ordered elements with 240-bit weight scale the exact flow used {best.augmentations} augmentations."
 
 def main : IO Unit := do
   small
@@ -312,3 +422,6 @@ def main : IO Unit := do
   coupled
   conflicts
   largeCut
+  partialCut
+  uncovered
+  largePoset

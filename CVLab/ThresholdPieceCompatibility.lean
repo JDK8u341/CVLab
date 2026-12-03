@@ -130,6 +130,20 @@ theorem common_iff_pairs (seams : List (Seam widths)) (items : List (FixedEnds w
 def Before (seams : List (Seam widths)) (a b : FixedEnds widths) : Prop :=
   (ceiling seams a b.lane).val < b.piece.lo
 
+/-- Cache each one-piece closure, then compare lower endpoints by index. -/
+def comparisons (seams : List (Seam widths)) (items : List (FixedEnds widths)) :
+    Fin items.length → Fin items.length → Bool :=
+  let pieces : Vector (FixedEnds widths) items.length := ⟨items.toArray,List.size_toArray⟩
+  let ceilings := pieces.map (ceiling seams)
+  fun i j =>
+    let b := pieces.get j
+    decide (((ceilings.get i) b.lane).val < b.piece.lo)
+
+theorem comparisons_exact (seams : List (Seam widths)) (items : List (FixedEnds widths))
+    (i j : Fin items.length) :
+    comparisons seams items i j = true ↔ Before seams (items.get i) (items.get j) := by
+  simp [comparisons,Before,Vector.get,List.get_eq_getElem]
+
 theorem before_trans (seams : List (Seam widths)) {a b c : FixedEnds widths}
     (ab : Before seams a b) (bc : Before seams b c) : Before seams a c := by
   have upperB : (ceiling seams a b.lane).val < b.piece.hi := by

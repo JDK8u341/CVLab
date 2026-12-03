@@ -34,7 +34,6 @@ def selected (left right : α → Bool) (i : α) : Bool := left i && !right i
 Here each comparison arc has enough spare capacity for forward closure. -/
 structure Valid (order : Fin n → Fin n → Bool) (weight : Fin n → Nat) (flow : Matrix n)
     (left right : Fin n → Bool) : Prop where
-  positive : ∀ i, 0 < weight i
   trans : ∀ {i j k}, order i j = true → order j k = true → order i k = true
   supported : ∀ {i j}, 0 < flow i j → order i j = true
   leftSaturated : ∀ i, left i = false → outgoing flow i = weight i
@@ -58,13 +57,13 @@ variable {order : Fin n → Fin n → Bool} {weight : Fin n → Nat} {flow : Mat
   {left right : Fin n → Bool}
 
 theorem Valid.right_subset_left (cut : Valid order weight flow left right)
-    {j : Fin n} (reach : right j = true) : left j = true := by
-  have input : 0 < incoming flow j := cut.rightSaturated j reach ▸ cut.positive j
+    {j : Fin n} (reach : right j = true) (positive : 0 < weight j) : left j = true := by
+  have input : 0 < incoming flow j := cut.rightSaturated j reach ▸ positive
   obtain ⟨i,ij⟩ := positiveSummand (fun i => flow i j) input
   cases seen : left j with
   | true => rfl
   | false =>
-    have output : 0 < outgoing flow j := cut.leftSaturated j seen ▸ cut.positive j
+    have output : 0 < outgoing flow j := cut.leftSaturated j seen ▸ positive
     obtain ⟨k,jk⟩ := positiveSummand (flow j) output
     have ik := cut.trans (cut.supported ij) (cut.supported jk)
     have rightK := cut.forward (cut.backward reach ij) ik
@@ -159,7 +158,11 @@ theorem Valid.weight_balance (cut : Valid order weight flow left right) :
   apply congrArg total
   funext i
   cases hit : right i with
-  | true => simp [mask,selected,hit,cut.right_subset_left hit]
+  | true =>
+    by_cases positive : 0 < weight i
+    · simp [mask,selected,hit,cut.right_subset_left hit positive]
+    · have zero : weight i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_not_lt positive)
+      simp [mask,selected,hit,zero]
   | false => cases seen : left i <;> simp [mask,selected,hit,seen]
 
 end CVLab.WeightedPosetCut

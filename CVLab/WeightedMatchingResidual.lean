@@ -330,10 +330,10 @@ def picked (reached : Nat → Bool) (i : Fin n) : Bool :=
   selected (fun j : Fin n => reached j.val) (fun j : Fin n => reached (right j)) i
 
 theorem Consistent.toCut {net : Network} {before : Fin n → Fin n → Bool} {weight : Fin n → Nat}
-    (coherent : Consistent net before weight) (trans : Order before) (positive : ∀ i, 0 < weight i)
+    (coherent : Consistent net before weight) (trans : Order before)
     {reached : Nat → Bool} (closed : ClosedCut n net reached) :
     WeightedPosetCut.Valid before weight (matching net n) (fun i => reached i.val) (fun j => reached (right j)) := by
-  refine ⟨positive,trans.trans,fun {i j} => coherent.valid.2 i j,?_,?_,?_,?_⟩
+  refine ⟨trans.trans,fun {i j} => coherent.valid.2 i j,?_,?_,?_,?_⟩
   · intro i missed
     have exhausted : net.capacity (source n) i.val = 0 := by
       apply Nat.eq_zero_of_le_zero
@@ -349,7 +349,7 @@ theorem Consistent.toCut {net : Network} {before : Fin n → Fin n → Bool} {we
 
 /-- A coherent terminal residual matrix yields both sides of an exact weighted width witness. -/
 theorem Consistent.cutWitness {net : Network} {before : Fin n → Fin n → Bool} {weight : Fin n → Nat}
-    (coherent : Consistent net before weight) (order : Order before) (positive : ∀ i, 0 < weight i)
+    (coherent : Consistent net before weight) (order : Order before)
     {reached : Nat → Bool} (closed : ClosedCut n net reached) :
     let decomposition := WeightedChainDecomposition.decompose order
       (WeightedChainDecomposition.Flow.ofMatching weight (matching net n)) coherent.valid.flow_valid
@@ -357,7 +357,7 @@ theorem Consistent.cutWitness {net : Network} {before : Fin n → Fin n → Bool
       (∀ i, (decomposition.chains.map (fun chain => chain.coverage i)).sum = weight i) ∧
       (decomposition.chains.map WeightedChainDecomposition.WeightedPath.copies).sum =
         total (fun i => WeightedPosetCut.mask (picked reached i) (weight i)) := by
-  let cut := coherent.toCut order positive closed
+  let cut := coherent.toCut order closed
   exact ⟨fun _ _ => cut.antichain,coherent.valid.cover_exact order,coherent.valid.cover_matches_cut order cut⟩
 
 end CVLab.WeightedMatchingResidual
