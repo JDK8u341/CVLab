@@ -345,6 +345,8 @@ import CVLab.HighLifeChainQueries
 import CVLab.ThresholdGliderQueries
 import CVLab.CoupledGliderQueries
 import CVLab.ThresholdSeamClosure
+import CVLab.ThresholdProjectedQueries
+import CVLab.ThresholdMarkerInterface
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
