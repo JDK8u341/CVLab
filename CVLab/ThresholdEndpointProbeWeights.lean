@@ -90,12 +90,12 @@ private theorem cachedRepresentative_exact (seams : List (Seam widths)) (names :
   rw [Option.map_id]
   rfl
 
-private def cachedEndpointClasses (seams : List (Seam widths)) (outer : List (Port widths)) : List (Name m) :=
+def cachedEndpointClasses (seams : List (Seam widths)) (outer : List (Port widths)) : List (Name m) :=
   let records := (endpoints seams outer).map (cacheClosure seams)
   let read := signatureReader seams outer
   (records.filter fun a => cachedRepresentative records a == a.1 && !(read a.1).before (read a.1)).map Prod.fst
 
-private theorem cachedEndpointClasses_exact (seams : List (Seam widths)) (outer : List (Port widths)) :
+theorem cachedEndpointClasses_exact (seams : List (Seam widths)) (outer : List (Port widths)) :
     cachedEndpointClasses seams outer = endpointClasses seams outer := by
   unfold cachedEndpointClasses endpointClasses
   simp only [List.filter_map,List.map_map,signatureReader_exact,Function.comp_def]
@@ -121,7 +121,7 @@ private theorem endpointClasses_cover (seams : List (Seam widths)) (outer : List
   · exact (firstTwin_congr _ named same).symm
   · rwa [← same.signature_eq outer]
 
-private def internalNames (lane : Fin m) (r : Range) : List (Name m) :=
+def internalNames (lane : Fin m) (r : Range) : List (Name m) :=
   (List.range (r.hi-r.lo-1)).map (fun shift => (lane,r.lo+shift))
 
 private theorem internalNames_exact (lane : Fin m) (r : Range) (a : Name m) :
@@ -137,7 +137,7 @@ private theorem internalNames_exact (lane : Fin m) (r : Range) (a : Name m) :
     rintro ⟨rfl,low,high⟩
     exact List.mem_map.mpr ⟨x-r.lo,List.mem_range.mpr (by omega),Prod.ext rfl (by dsimp; omega)⟩
 
-private def internalPool (seams : List (Seam widths)) (outer : List (Port widths)) : List (Name m) :=
+def internalPool (seams : List (Seam widths)) (outer : List (Port widths)) : List (Name m) :=
   (List.finRange m).flatMap (fun lane => (supported seams outer lane).flatMap (internalNames lane))
 
 private theorem internalPool_exact (seams : List (Seam widths)) (outer : List (Port widths)) (a : Name m) :
@@ -174,7 +174,8 @@ private theorem internalPool_distinct (seams : List (Seam widths)) (outer : List
     obtain ⟨_,_,whereB⟩ := List.mem_flatMap.mp hasB
     exact different (((internalNames_exact ..).mp whereA).1.symm.trans ((internalNames_exact ..).mp whereB).1)
 
-private def classPool (seams : List (Seam widths)) (outer : List (Port widths)) : List (Name m) :=
+/-- Explicit representative expansion used by specifications. Executable searches use endpoint runs. -/
+def classPool (seams : List (Seam widths)) (outer : List (Port widths)) : List (Name m) :=
   endpointClasses seams outer ++ internalPool seams outer
 
 private theorem internal_not_named (seams : List (Seam widths)) (outer : List (Port widths)) {a : Name m}
@@ -182,14 +183,14 @@ private theorem internal_not_named (seams : List (Seam widths)) (outer : List (P
   obtain ⟨r,found,inner⟩ := (internalPool_exact ..).mp inside
   exact internal_not_endpoint seams outer a.1 (supported_piece seams outer found) inner
 
-private theorem classPool_distinct (seams : List (Seam widths)) (outer : List (Port widths)) :
+theorem classPool_distinct (seams : List (Seam widths)) (outer : List (Port widths)) :
     (classPool seams outer).Nodup := by
   apply List.pairwise_append.mpr
   exact ⟨(endpoints_distinct seams outer).filter _,internalPool_distinct seams outer,fun a first b second same => by
     subst b
     exact internal_not_named seams outer second ((endpointClasses_exact ..).mp first).1⟩
 
-private theorem classPool_info (seams : List (Seam widths)) (outer : List (Port widths)) {a : Name m}
+theorem classPool_info (seams : List (Seam widths)) (outer : List (Port widths)) {a : Name m}
     (included : a ∈ classPool seams outer) : a.2 < widths a.1 ∧
       (signature seams outer a).before (signature seams outer a) = false := by
   rcases List.mem_append.mp included with e | i
@@ -199,7 +200,7 @@ private theorem classPool_info (seams : List (Seam widths)) (outer : List (Port 
     have cap := (supported_range seams outer found).2
     exact ⟨by have := inner.2; omega,internal_residual seams outer a.1 found inner⟩
 
-private theorem classPool_unique (seams : List (Seam widths)) (outer : List (Port widths)) {a b : Name m}
+theorem classPool_unique (seams : List (Seam widths)) (outer : List (Port widths)) {a b : Name m}
     (first : a ∈ classPool seams outer) (second : b ∈ classPool seams outer) (twin : Twins seams a b) : a = b := by
   rcases List.mem_append.mp first with aEnd | aInner <;> rcases List.mem_append.mp second with bEnd | bInner
   · obtain ⟨namedA,isRepA,_⟩ := (endpointClasses_exact ..).mp aEnd
@@ -212,7 +213,7 @@ private theorem classPool_unique (seams : List (Seam widths)) (outer : List (Por
   · obtain ⟨r,member,inside⟩ := (internalPool_exact ..).mp aInner
     exact (internal_singleton seams outer a.1 member inside b twin).symm
 
-private theorem classPool_cover (seams : List (Seam widths)) (outer : List (Port widths)) (a : Name m)
+theorem classPool_cover (seams : List (Seam widths)) (outer : List (Port widths)) (a : Name m)
     (within : a.2 < widths a.1) (residual : (signature seams outer a).before (signature seams outer a) = false) :
     ∃ b ∈ classPool seams outer, Twins seams a b := by
   rcases endpoint_or_internal seams outer a.1 within with boundary | ⟨r,member,inside⟩
@@ -481,11 +482,11 @@ theorem denseRoot_signature (seams : List (Seam widths)) (layout : Layout widths
   intro j _
   simp [denseRoot_reaches,portName,Layout.name]
 
-private theorem denseRoot_twin (seams : List (Seam widths)) (layout : Layout widths) (i j : Fin layout.size) :
+theorem denseRoot_twin (seams : List (Seam widths)) (layout : Layout widths) (i j : Fin layout.size) :
     (denseRoot seams layout).Twin i j ↔ Twins seams (layout.name i) (layout.name j) := by
   simp [Twins,Summary.Twin,denseRoot_reaches]
 
-private theorem layout_covers_name (layout : Layout widths) {a : Name m} (valid : a.2 < widths a.1) :
+theorem layout_covers_name (layout : Layout widths) {a : Name m} (valid : a.2 < widths a.1) :
     ∃ i, layout.name i = a := by
   obtain ⟨i,x⟩ := a
   obtain ⟨j,equal⟩ := layout.covers ⟨i,⟨x,valid⟩⟩

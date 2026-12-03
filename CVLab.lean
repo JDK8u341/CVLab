@@ -380,6 +380,8 @@ import CVLab.HighLifeProbeSignatureWidth
 import CVLab.ThresholdEndpointProbeWeights
 import CVLab.ThresholdWeightedProbeCertificate
 import CVLab.ThresholdWeightedProbeSearch
+import CVLab.ThresholdFiberPlan
+import CVLab.ThresholdFiberReplay
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp
