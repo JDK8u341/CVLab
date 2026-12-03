@@ -181,32 +181,38 @@ theorem summarizeLocal_exact [DecidableEq Name] (clauses : List (Clause Name))
     · intro key used
       exact denseValue_at keys key full ((actualNames_cover clauses expose key).mpr (Or.inr used))
 
-/-- A scoped tree with its global denotation carried in indices. The
-    compiled summary uses only its child interfaces at each join. -/
-inductive NamedNetwork (n : Nat) : {k : Nat} →
-    (Fin k → Fin n) → List (Clause (Fin n)) → Type where
-  | leaf (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) : NamedNetwork n expose clauses
+/-- Each node stores only its local operations and children. A global
+    name map at a join lives in the accompanying semantic certificate. -/
+inductive NamedNetwork (n : Nat) : Nat → Type where
+  | leaf (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) : NamedNetwork n k
+  | join (a : Assembly l r k) (left : NamedNetwork n l) (right : NamedNetwork n r) : NamedNetwork n k
+
+/-- The flattened clauses and the global name maps are used in proofs.
+    They are erased when evaluating the tree's compiled summary. -/
+inductive NamedNetwork.Represents (n : Nat) : {k : Nat} → NamedNetwork n k →
+    (Fin k → Fin n) → List (Clause (Fin n)) → Prop where
+  | leaf (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) :
+      Represents n (.leaf clauses expose) expose clauses
   | join (a : Assembly l r k) (name : Fin a.size → Fin n)
-      (left : NamedNetwork n (name ∘ a.leftSlot) first)
-      (right : NamedNetwork n (name ∘ a.rightSlot) second)
+      (one : Represents n left (name ∘ a.leftSlot) first)
+      (two : Represents n right (name ∘ a.rightSlot) second)
       (ok : NamedAssembly a name first second) :
-      NamedNetwork n (name ∘ a.keep) (a.localClauses.map (rename name) ++ first ++ second)
+      Represents n (.join a left right) (name ∘ a.keep) (a.localClauses.map (rename name) ++ first ++ second)
 
-def NamedNetwork.compile : {k : Nat} → {expose : Fin k → Fin n} →
-    {clauses : List (Clause (Fin n))} → NamedNetwork n expose clauses → Summary k
-  | _,_,_,.leaf clauses expose => summarizeLocal clauses expose
-  | _,_,_,.join a _ left right _ => a.join left.compile right.compile
+def NamedNetwork.compile : NamedNetwork n k → Summary k
+  | .leaf clauses expose => summarizeLocal clauses expose
+  | .join a left right => a.join left.compile right.compile
 
-theorem NamedNetwork.compile_exact {expose : Fin k → Fin n} {clauses : List (Clause (Fin n))}
-    (program : NamedNetwork n expose clauses) (v : Fin k → Bool) :
+theorem NamedNetwork.compile_exact {program : NamedNetwork n k} {expose : Fin k → Fin n}
+    {clauses : List (Clause (Fin n))} (certificate : Represents n program expose clauses) (v : Fin k → Bool) :
     program.compile.Accepts v ↔
       ∃ full : Fin n → Bool, clauses.all (eval full) = true ∧ ∀ i, full (expose i) = v i := by
-  induction program with
+  induction certificate with
   | leaf clauses showAt => exact summarizeLocal_exact clauses showAt v
-  | @join l r k first second a name left right valid leftExact rightExact =>
+  | join a name one two valid leftExact rightExact =>
     rw [NamedNetwork.compile,a.join_exact]
     simp only [leftExact,rightExact,Function.comp_apply]
-    rw [← valid.join_models a name first second v,a.join_exact]
+    rw [← valid.join_models a name _ _ v,a.join_exact]
     simp only [summarize_models,Function.comp_apply]
 
 end CVLab.HighLifeRowBlocks.Clause

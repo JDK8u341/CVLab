@@ -91,7 +91,10 @@ private def distant : Fin 3 → Fin globalSize := fun i =>
 private def firstPart : List (Clause (Fin globalSize)) := [.arrow (distant 0) (distant 1)]
 private def lastPart : List (Clause (Fin globalSize)) := [.arrow (distant 1) (distant 2)]
 
-private def flatSerial : NamedNetwork globalSize (distant ∘ serial.keep)
+private def flatSerial : NamedNetwork globalSize 2 :=
+  .join serial (.leaf firstPart (distant ∘ serial.leftSlot)) (.leaf lastPart (distant ∘ serial.rightSlot))
+
+example : NamedNetwork.Represents globalSize flatSerial (distant ∘ serial.keep)
     (serial.localClauses.map (rename distant) ++ firstPart ++ lastPart) :=
   .join serial distant (.leaf firstPart (distant ∘ serial.leftSlot)) (.leaf lastPart (distant ∘ serial.rightSlot))
     ((checkNamedAssembly_exact serial distant firstPart lastPart).mp (by decide))
@@ -100,7 +103,8 @@ private def checkNamed : IO Unit := do
   let wrong : Fin 3 → Fin globalSize := fun i => if i.val = 1 then ⟨17,by decide⟩ else distant i
   let repeated : Fin 3 → Fin globalSize := fun i => if i.val = 1 then distant 0 else distant i
   let badExposure : Assembly 2 2 2 := {serial with leftSlot := fun _ => ⟨0,by decide⟩}
-  unless !(checkNamedAssembly serial wrong firstPart lastPart) &&
+  unless checkNamedAssembly serial distant firstPart lastPart &&
+    !(checkNamedAssembly serial wrong firstPart lastPart) &&
     !(checkNamedAssembly serial repeated firstPart lastPart) &&
     !(checkNamedAssembly badExposure distant firstPart lastPart) do
     throw (IO.userError "a lost shared name, repeated bag index, or hidden bag incidence was accepted")
