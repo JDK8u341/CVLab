@@ -363,6 +363,10 @@ import CVLab.HighLifeConditionalFiberKey
 import CVLab.HighLifeSparseWitnessSpecialize
 import CVLab.HighLifeConditionalWitnessMemo
 import CVLab.HighLifeChainConditionalBudget
+import CVLab.IndependentChainConditionalBudget
+import CVLab.IndependentChainBudgetAllocation
+import CVLab.IndependentChainBatchRead
+import CVLab.CoupledChainConditionalBudget
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold

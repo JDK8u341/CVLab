@@ -6,38 +6,62 @@ namespace CVLab.HighLifeRowBlocks.Clause.Chain
 variable {n : Nat}
 
 /-- Intersect the current threshold interval with one observed marker. -/
-private def boundsStep (t : Fin (n+1)) (span : Nat × Nat) (i : Fin n) : Nat × Nat :=
-  if bits t i then (span.1, min span.2 i.val) else (max span.1 (i.val+1), span.2)
+private def boundsStep (sample : Fin n → Bool) (span : Nat × Nat) (i : Fin n) : Nat × Nat :=
+  if sample i then (span.1, min span.2 i.val) else (max span.1 (i.val+1), span.2)
+
+def markerBoundsIn (key : List (Fin n)) (sample : Fin n → Bool) (initial : Nat × Nat) : Nat × Nat :=
+  key.foldl (boundsStep sample) initial
 
 def markerBounds (outer : List (Fin n)) (t : Fin (n+1)) : Nat × Nat :=
-  outer.foldl (boundsStep t) (0,n)
+  markerBoundsIn outer (bits t) (0,n)
 
 private theorem boundsStep_exact (t w : Fin (n+1)) (span : Nat × Nat) (i : Fin n) :
-    (boundsStep t span i).1 ≤ w.val ∧ w.val ≤ (boundsStep t span i).2 ↔
+    (boundsStep (bits t) span i).1 ≤ w.val ∧ w.val ≤ (boundsStep (bits t) span i).2 ↔
       (span.1 ≤ w.val ∧ w.val ≤ span.2) ∧ bits w i = bits t i := by
   cases h : bits t i <;> simp only [boundsStep, h, Bool.false_eq_true, if_false, if_true, Nat.max_le, Nat.le_min] <;>
     simp [bits] <;> omega
 
-private theorem boundsFold_exact (outer : List (Fin n)) (t w : Fin (n+1)) (span : Nat × Nat) :
-    let result := outer.foldl (boundsStep t) span
+theorem markerBoundsIn_exact (outer : List (Fin n)) (t w : Fin (n+1)) (span : Nat × Nat) :
+    let result := markerBoundsIn outer (bits t) span
     result.1 ≤ w.val ∧ w.val ≤ result.2 ↔
       (span.1 ≤ w.val ∧ w.val ≤ span.2) ∧ ∀ i ∈ outer, bits w i = bits t i := by
   induction outer generalizing span with
-  | nil => simp
+  | nil => simp [markerBoundsIn]
   | cons i tail ih =>
-    dsimp only [List.foldl_cons]
-    have tailExact := ih (boundsStep t span i)
+    have tailExact := ih (boundsStep (bits t) span i)
     dsimp only at tailExact
+    unfold markerBoundsIn at tailExact ⊢
+    dsimp only [List.foldl_cons]
     rw [tailExact, boundsStep_exact]
     simp [and_assoc]
 
 theorem markerBounds_exact (outer : List (Fin n)) (t w : Fin (n+1)) :
     (markerBounds outer t).1 ≤ w.val ∧ w.val ≤ (markerBounds outer t).2 ↔
       outer.map (bits w) = outer.map (bits t) := by
-  have exactBounds := boundsFold_exact outer t w (0,n)
+  have exactBounds := markerBoundsIn_exact outer t w (0,n)
   dsimp only at exactBounds
   rw [markerBounds, exactBounds, List.map_inj_left]
   simp [Nat.le_of_lt_succ w.isLt]
+
+theorem markerBoundsIn_congr (key : List (Fin n)) (a b : Fin n → Bool) (initial : Nat × Nat)
+    (same : ∀ i ∈ key, a i = b i) :
+    markerBoundsIn key a initial = markerBoundsIn key b initial := by
+  induction key generalizing initial with
+  | nil => rfl
+  | cons head tail ih =>
+    have answer := same head (by simp)
+    have start : boundsStep a initial head = boundsStep b initial head := by simp [boundsStep,answer]
+    change markerBoundsIn tail a (boundsStep a initial head) = markerBoundsIn tail b (boundsStep b initial head)
+    rw [start]
+    exact ih _ (fun i listed => same i (List.mem_cons_of_mem _ listed))
+
+theorem markerBoundsIn_upper (key : List (Fin n)) (sample : Fin n → Bool) (initial : Nat × Nat) :
+    (markerBoundsIn key sample initial).2 ≤ initial.2 := by
+  induction key generalizing initial with
+  | nil => exact Nat.le_refl _
+  | cons i tail ih =>
+    apply Nat.le_trans (ih (boundsStep sample initial i))
+    cases observed : sample i <;> simp [boundsStep,observed,Nat.min_le_left]
 
 /-- Consecutive thresholds make every nonconstant coordinate indispensable in its fiber. -/
 theorem interval_markers (lo hi : Nat) (key : List (Fin n)) :
@@ -127,7 +151,7 @@ def balancedMarkers (n p b : Nat) : List (Fin n) :=
     let i := (j+1)*(b+1)-1
     if inside : i < n then some ⟨i,inside⟩ else none
 
-private theorem upper_batches {p b : Nat} (fits : n+1 ≤ (p+1)*(b+1)) :
+theorem balancedMarkers_cost {p b : Nat} (fits : n+1 ≤ (p+1)*(b+1)) :
     (balancedMarkers n p b).length ≤ p ∧ FiberWidthAtMost (balancedMarkers n p b) b := by
   let size := b+1
   have positive : 0 < size := Nat.succ_pos b
@@ -165,23 +189,15 @@ theorem two_stage_budget (n p b : Nat) :
   · rintro ⟨outer, cap, widths⟩
     exact lower_batches outer cap widths
   · intro fits
-    exact ⟨balancedMarkers n p b, upper_batches fits⟩
+    exact ⟨balancedMarkers n p b, balancedMarkers_cost fits⟩
 
-private theorem markerBounds_upper (outer : List (Fin n)) (t : Fin (n+1)) :
-    (markerBounds outer t).2 ≤ n := by
-  have upper (keys : List (Fin n)) (span : Nat × Nat) :
-      (keys.foldl (boundsStep t) span).2 ≤ span.2 := by
-    induction keys generalizing span with
-    | nil => exact Nat.le_refl _
-    | cons i tail ih =>
-      apply Nat.le_trans (ih (boundsStep t span i))
-      cases observed : bits t i <;> simp [boundsStep, observed, Nat.min_le_left]
-  exact upper outer (0,n)
+theorem markerBounds_upper (outer : List (Fin n)) (t : Fin (n+1)) :
+    (markerBounds outer t).2 ≤ n := markerBoundsIn_upper outer (bits t) (0,n)
 
-private def intervalKey {n : Nat} (lo hi : Nat) (inside : hi ≤ n) : List (Fin n) :=
+def intervalKey {n : Nat} (lo hi : Nat) (inside : hi ≤ n) : List (Fin n) :=
   (List.finRange (hi-lo)).map fun i => ⟨lo+i.val,by have := i.isLt; omega⟩
 
-private theorem mem_intervalKey (lo hi : Nat) (inside : hi ≤ n) (i : Fin n) :
+theorem mem_intervalKey (lo hi : Nat) (inside : hi ≤ n) (i : Fin n) :
     i ∈ intervalKey lo hi inside ↔ lo ≤ i.val ∧ i.val < hi := by
   constructor
   · intro found
@@ -192,7 +208,7 @@ private theorem mem_intervalKey (lo hi : Nat) (inside : hi ≤ n) (i : Fin n) :
   · rintro ⟨low,high⟩
     exact List.mem_map.mpr ⟨⟨i.val-lo,by omega⟩, mem_finRange _, Fin.ext (by dsimp; omega)⟩
 
-private theorem intervalKey_distinct (lo hi : Nat) (inside : hi ≤ n) :
+theorem intervalKey_distinct (lo hi : Nat) (inside : hi ≤ n) :
     (intervalKey lo hi inside).Nodup := by
   apply List.pairwise_map.mpr
   apply (finRange_distinct (hi-lo)).imp
@@ -257,14 +273,9 @@ theorem conditional_key_width (outer : List (Fin n)) (t : Fin (n+1)) :
   have atMost := optimal.2 needed sufficient
   simpa [needed, intervalKey, short, span] using Nat.le_antisymm atMost atLeast
 
-/-- The budget is for two batches of fixed-coordinate requests, with the second batch selected by the first answer. -/
-theorem conditional_plan_budget (n p b : Nat) :
-    (∃ outer : List (Fin n), outer.length ≤ p ∧ ∀ t : Fin (n+1),
-      ((allMarkersPlan n).specialize (summarizeLocal (clauses n) id) outer (bits t)).key.length ≤ b) ↔
-      n+1 ≤ (p+1)*(b+1) := by
-  rw [← two_stage_budget]
-  apply exists_congr fun outer => and_congr_right fun _ => ?_
-  simp only [conditional_key_width]
+theorem fiberWidth_iff_bounds (outer : List (Fin n)) (b : Nat) :
+    (∀ t : Fin (n+1), (markerBounds outer t).2-(markerBounds outer t).1 ≤ b) ↔
+      FiberWidthAtMost outer b := by
   constructor
   · intro small a c order same
     obtain ⟨lo,hi⟩ := (markerBounds_exact outer a a).mpr rfl
@@ -280,6 +291,14 @@ theorem conditional_plan_budget (n p b : Nat) :
     have low := (markerBounds_exact outer t a).mp ⟨Nat.le_refl _,Nat.le_trans lo hi⟩
     have high := (markerBounds_exact outer t c).mp ⟨Nat.le_trans lo hi,Nat.le_refl _⟩
     exact small a c (Nat.le_trans lo hi) (low.trans high.symm)
+
+/-- The budget is for two batches of fixed-coordinate requests, with the second batch selected by the first answer. -/
+theorem conditional_plan_budget (n p b : Nat) :
+    (∃ outer : List (Fin n), outer.length ≤ p ∧ ∀ t : Fin (n+1),
+      ((allMarkersPlan n).specialize (summarizeLocal (clauses n) id) outer (bits t)).key.length ≤ b) ↔
+      n+1 ≤ (p+1)*(b+1) := by
+  rw [← two_stage_budget]
+  simp only [conditional_key_width, fiberWidth_iff_bounds]
 
 private theorem square_budget_lower (q x y : Nat) (fits : q*q ≤ x*y) : 2*q ≤ x+y := by
   have impossible (x y : Nat) (below : x < q) (sum : x+y < 2*q) (enough : q*q ≤ x*y) : False := by
