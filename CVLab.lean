@@ -310,6 +310,12 @@ import CVLab.DelayedBlockLifeBooleanMatrix
 import CVLab.DelayedBlockRectangleStreamCost
 import CVLab.DelayedBlockPromisedQueries
 import CVLab.RectangleGliderEquality
+import CVLab.RectangleGliderClockCatalog
+import CVLab.RectangleGliderLatest
+import CVLab.RectangleGliderCatalogInverse
+import CVLab.GliderCycleClockBudget
+import CVLab.TravelingReturnQueries
+import CVLab.HickersonFrameFaithful
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
