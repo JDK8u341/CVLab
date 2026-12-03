@@ -41,6 +41,11 @@ def phase (high : Bool) (time : Nat) : Fin (settles high+1) :=
 
 def leftAt (high : Bool) (time : Nat) : Int := (starts high).get (phase high time)
 
+theorem leftAt_bounds (high : Bool) (time : Nat) :
+    -6 ≤ leftAt high time ∧ leftAt high time ≤ 1 :=
+  (by decide +kernel : ∀ h : Bool, ∀ t : Fin (settles h+1),
+    -6 ≤ (starts h).get t ∧ (starts h).get t ≤ 1) high (phase high time)
+
 private def box : PlanarRaster := ⟨(-8,-6),19,16⟩
 
 private def joint : Glyph := ⟨true,true⟩
@@ -283,6 +288,27 @@ theorem Atlas.atTime_read {high : Bool} (atlas : Atlas high) (time : Nat) (glyph
   · exact (lower_exact high time).symm
   · change box.read (atlas.words.get (phase high time)) = evolve (rule high) time joint.seed
     rw [atlas.valid,jointWord_exact,joint_phase]
+
+/-- All live cells of the verified local orbit lie in the same bounded
+    vertical band, including when the horizontal strip boundary changes. -/
+theorem Atlas.atTime_rows {high : Bool} (atlas : Atlas high) (time : Nat) (glyph : Glyph)
+    (p : Point) (live : (atlas.atTime time).read glyph p = true) :
+    -6 ≤ p.2 ∧ p.2 < 10 := by
+  have rows (cells : List Point) (checked : cells.all (fun q => decide (-6 ≤ q.2 ∧ q.2 < 10)) = true)
+      (on : finitePattern cells p = true) : -6 ≤ p.2 ∧ p.2 < 10 :=
+    of_decide_eq_true (List.all_eq_true.mp checked p (List.contains_iff_mem.mp on))
+  obtain ⟨lo,hi⟩ := glyph
+  cases lo <;> cases hi
+  · contradiction
+  · apply rows (upperCells time) _ live
+    match time with
+    | 0 | 1 | _+2 => simp only [upperCells]; decide
+  · apply rows (lowerCells time) _ live
+    unfold lowerCells
+    split <;> decide
+  · have inside := (Bool.and_eq_true_iff.mp live).1
+    have bounds : box.contains p := of_decide_eq_true inside
+    exact bounds.2.2
 
 end Orbits
 

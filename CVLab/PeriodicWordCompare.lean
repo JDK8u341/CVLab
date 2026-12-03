@@ -75,6 +75,38 @@ theorem periodic_agree (f g : Nat → β) (p q : Nat) (hp : 0 < p) (hq : 0 < q)
       _ = g (i-q) := pastQ
       _ = g i := by conv => rhs; rw [← show i-q+q=i by omega]; rw [passG]
 
+/-- The finite period test applies to bilateral sequences as well.
+    The common positive translation in the proof is never computed by the test. -/
+theorem periodic_agree_int (f g : Int → β) (p q : Nat) (hp : 0 < p) (hq : 0 < q)
+    (fShift : ∀ i, f (i+p) = f i) (gShift : ∀ i, g (i+q) = g i)
+    (initial : ∀ i : Nat, i < p+q → f i = g i) (i : Int) : f i = g i := by
+  have nonnegative := periodic_agree (fun n => f n) (fun n => g n) p q hp hq
+    (fun n => by simpa using fShift n) (fun n => by simpa using gShift n) initial
+  have times (h : Int → β) (d : Int) (one : ∀ x, h (x+d) = h x) (k : Nat) :
+      h (i+(k : Int)*d) = h i := by
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      rw [Int.natCast_succ,Int.add_mul,Int.one_mul,← Int.add_assoc,one,ih]
+  let n := (-i).toNat
+  let j := i+(n : Int)*((p : Int)*q)
+  have pos : 1 ≤ (p : Int)*q := by
+    have pn : 0 < (p : Int) := by omega
+    have qn : 0 < (q : Int) := by omega
+    have := Int.mul_pos pn qn
+    omega
+  have grow : (n : Int) ≤ (n : Int)*((p : Int)*q) := by
+    simpa using Int.mul_le_mul_of_nonneg_left pos (show 0 ≤ (n : Int) by omega)
+  have forward : 0 ≤ j := by dsimp [j,n] at *; omega
+  have agree : f (j.toNat : Int) = g (j.toNat : Int) := nonnegative j.toNat
+  rw [Int.toNat_of_nonneg forward] at agree
+  have moveF : j = i+((n*q : Nat) : Int)*p := by simp [j,Int.mul_assoc,Int.mul_comm (p : Int)]
+  have moveG : j = i+((n*p : Nat) : Int)*q := by simp [j,Int.mul_assoc]
+  calc
+    f i = f j := by rw [moveF,times f p fShift (n*q)]
+    _ = g j := agree
+    _ = g i := by rw [moveG,times g q gShift (n*p)]
+
 structure Span (α : Type) where
   lo : Nat
   run : Run α

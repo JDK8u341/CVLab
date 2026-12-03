@@ -140,29 +140,10 @@ private theorem Period.sameAfter_exact (a b : Period) (high : Bool) (s t : Nat)
   simp only [Period.sameAfter,List.all_eq_true,List.mem_range,beq_iff_eq]
   constructor
   · intro initial i
-    have onNat := PeriodicWordCompare.periodic_agree
+    exact PeriodicWordCompare.periodic_agree_int
       (fun n => image high s (a.get n)) (fun n => image high t (b.get n)) a.word.size b.word.size
       a.nonempty b.nonempty (fun j => by simpa using congrArg (image high s) (get_add a j 1))
-      (fun j => by simpa using congrArg (image high t) (get_add b j 1)) initial
-    let k : Int := (-i).toNat
-    let p : Int := a.word.size
-    let q : Int := b.word.size
-    have pa : 0 < p := Int.ofNat_lt.mpr a.nonempty
-    have qb : 0 < q := Int.ofNat_lt.mpr b.nonempty
-    have kpos : 0 ≤ k := by dsimp [k]; omega
-    have pq : 1 ≤ p*q := by have := Int.mul_pos pa qb; omega
-    have large : k ≤ k*(p*q) := by
-      simpa using Int.mul_le_mul_of_nonneg_left pq kpos
-    let j := i+k*(p*q)
-    have nn : 0 ≤ j := by dsimp [j,k] at *; omega
-    have agree := onNat j.toNat
-    change image high s (a.get (j.toNat : Int)) = image high t (b.get (j.toNat : Int)) at agree
-    rw [Int.toNat_of_nonneg nn] at agree
-    have ea : j = i+(k*q)*p := by simp [j,Int.mul_assoc,Int.mul_comm p q]
-    have eb : j = i+(k*p)*q := by simp [j,Int.mul_assoc]
-    have aShift : a.get j = a.get i := by rw [ea]; exact get_add a i (k*q)
-    have bShift : b.get j = b.get i := by rw [eb]; exact get_add b i (k*p)
-    simpa only [aShift,bShift] using agree
+      (fun j => by simpa using congrArg (image high t) (get_add b j 1)) initial i
   · exact fun same i _ => same i
 
 /-- Admit only observations in the verified late-time range. A successful

@@ -325,6 +325,8 @@ import CVLab.HickersonRectangularCapacity
 import CVLab.HickersonOpenView
 import CVLab.HickersonPeriodicGrammar
 import CVLab.DelayedPeriodicEquality
+import CVLab.DelayedPeriodicTiles
+import CVLab.DelayedPeriodicPlacement
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
