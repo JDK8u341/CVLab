@@ -91,8 +91,28 @@ theorem mixed_extrema (g : Geometry seams) (lane : Fin m) {r : Range}
       (high.2.2 ends.greatest maxGood.1 ((matches_pair ..).mp maxGood.2).2 i).2
       (between hi high.2.1.1 ((matches_pair ..).mpr ⟨hiRead,high.2.1.2⟩) i).2
 
-private def outside (lane : Fin m) (ends : Fiber.Extrema widths) (a : Name m) : Bool :=
+def outside (lane : Fin m) (ends : Fiber.Extrema widths) (a : Name m) : Bool :=
   decide (a.1 ≠ lane) && Fiber.free ends a
+
+theorem count_within_split (g : Geometry seams) (lane : Fin m) {r : Range}
+    (valid : r ∈ supported seams [] lane) {x y : Nat} (left : EndpointSignatures.Range.Internal r x)
+    (right : EndpointSignatures.Range.Internal r y) (observations : List (Fiber.Observation widths))
+    {plan : Plan seams} (compiled : g.compile observations = some plan)
+    (lo : (plan.ends.least lane).val = x+1) (hi : (plan.ends.greatest lane).val = y) :
+    Fiber.count plan.runs =
+      ((classPool seams []).filter (outside lane plan.ends)).length + (y-(x+1)) := by
+  have same (name : Name m) : Fiber.free plan.ends name =
+      (outside lane plan.ends name || SingleProbe.inRun lane (x+1) y name) := by
+    by_cases atLane : name.1 = lane
+    · unfold outside SingleProbe.inRun Fiber.free
+      rw [atLane,lo,hi]
+      simp
+    · simp [outside,SingleProbe.inRun,atLane]
+  have apart (name : Name m) : (outside lane plan.ends name && SingleProbe.inRun lane (x+1) y name) = false := by
+    by_cases atLane : name.1 = lane <;> simp [outside,SingleProbe.inRun,atLane]
+  rw [← Fiber.length_expand,(g.compile_exact observations compiled).2.1,
+    SingleProbe.split_filter _ _ _ _ same apart,
+    SingleProbe.span_count seams lane valid (x+1) y (Nat.le_trans left.1 (Nat.le_succ _)) (Nat.lt_of_succ_lt right.2)]
 
 private theorem mixed_count_split (g : Geometry seams) (lane : Fin m) {r : Range}
     (valid : r ∈ supported seams [] lane) {x y : Nat} (left : EndpointSignatures.Range.Internal r x)
@@ -104,20 +124,10 @@ private theorem mixed_count_split (g : Geometry seams) (lane : Fin m) {r : Range
   let q := interiorPort lane r valid y right
   let plan := mixedPlan g lane valid left right order
   have ⟨low,high⟩ := mixed_extrema g lane valid left right order
-  have same (name : Name m) : Fiber.free plan.ends name =
-      (outside lane plan.ends name || SingleProbe.inRun lane (x+1) y name) := by
-    by_cases atLane : name.1 = lane
-    · unfold outside SingleProbe.inRun Fiber.free
-      rw [atLane,show plan.ends.least = _ from low,show plan.ends.greatest = _ from high,
-        smallest_above,largest_below]
-      simp
-    · simp [outside,SingleProbe.inRun,atLane]
-  have apart (name : Name m) : (outside lane plan.ends name && SingleProbe.inRun lane (x+1) y name) = false := by
-    by_cases atLane : name.1 = lane <;> simp [outside,SingleProbe.inRun,atLane]
   change Fiber.count plan.runs = _
-  rw [← Fiber.length_expand,(g.compile_exact [(p,false),(q,true)] (mixedPlan_eq g lane valid left right order)).2.1]
-  rw [SingleProbe.split_filter _ _ _ _ same apart,
-    SingleProbe.span_count seams lane valid (x+1) y (Nat.le_trans left.1 (Nat.le_succ _)) (Nat.lt_of_succ_lt right.2)]
+  exact count_within_split g lane valid left right [(p,false),(q,true)] (mixedPlan_eq g lane valid left right order)
+    (by rw [show plan.ends.least = _ from low,smallest_above])
+    (by rw [show plan.ends.greatest = _ from high,largest_below])
 
 /-- The mixed branch pays one read for each marker strictly between the probes, plus a fixed cost. -/
 theorem mixed_count (g : Geometry seams) (lane : Fin m) {r : Range}

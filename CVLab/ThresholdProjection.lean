@@ -200,6 +200,48 @@ theorem mem_cut_endpoint (seams : List (Seam widths)) (lane : Fin m) {lo hi x : 
   refine ⟨e,inSeams,?_⟩
   by_cases src : e.src = lane <;> by_cases dst : e.dst = lane <;> simp [fromSeam,src,dst] at hit ⊢ <;> exact hit
 
+theorem cuts_append (a b : List (Seam widths)) (lane : Fin m) (lo hi x : Nat) :
+    x ∈ cuts (a++b) lane lo hi ↔ x ∈ cuts a lane lo hi ∨ x ∈ cuts b lane lo hi := by
+  simp only [cuts,List.mem_mergeSort,List.flatMap_append,List.filter_append,List.mem_append]
+
+private theorem segments_cuts (seams : List (Seam widths)) (lane : Fin m) {lo hi : Nat}
+    (order : lo ≤ hi) {r : Range} (member : r ∈ segments seams lane lo hi) :
+    ∀ x ∈ cuts seams lane lo hi, x ≤ r.lo ∨ r.hi ≤ x :=
+  (split_local _ _ _ (cut_sorted ..) (fun _ h => cut_inside h) order _ member).2.2.2
+
+/-- Adding cuts outside a nonempty segment leaves that segment intact. -/
+theorem segments_append (a b : List (Seam widths)) (lane : Fin m) {lo hi : Nat} {r : Range}
+    (order : lo ≤ hi) (member : r ∈ segments a lane lo hi) (nonempty : r.lo < r.hi)
+    (apart : ∀ x ∈ cuts b lane lo hi, x ≤ r.lo ∨ r.hi ≤ x) :
+    r ∈ segments (a++b) lane lo hi := by
+  have rBounds := segments_range a lane order member
+  obtain ⟨s,sListed,sContains⟩ := segments_cover (a++b) lane (lo := lo) (hi := hi) (x := r.lo)
+    ⟨rBounds.1,Nat.lt_of_lt_of_le nonempty rBounds.2.2⟩
+  have sBounds := segments_range (a++b) lane order sListed
+  obtain ⟨sLo,sHi⟩ := sContains
+  have sClear := segments_cuts (a++b) lane order sListed
+  have rClear (x : Nat) (found : x ∈ cuts (a++b) lane lo hi) : x ≤ r.lo ∨ r.hi ≤ x :=
+    ((cuts_append ..).mp found).elim (segments_cuts a lane order member x) (apart x)
+  obtain ⟨rLeft,rRight⟩ := segments_ends a lane member
+  obtain ⟨_,sRight⟩ := segments_ends (a++b) lane sListed
+  have left : s.lo = r.lo := by
+    rcases rLeft with edge | named
+    · omega
+    · have h := sClear r.lo ((cuts_append ..).mpr (.inl named))
+      omega
+  have right : s.hi = r.hi := by
+    have le : s.hi ≤ r.hi := by
+      rcases rRight with edge | named
+      · omega
+      · have h := sClear r.hi ((cuts_append ..).mpr (.inl named))
+        omega
+    rcases sRight with edge | named
+    · omega
+    · have h := rClear s.hi named
+      omega
+  have same : s = r := by cases s; cases r; simp_all
+  simpa only [same] using sListed
+
 private theorem move_witness (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane : Fin m) (r : Range)
     (inside : lo lane ≤ r.lo ∧ r.hi ≤ hi lane+1)
     (gap : ∀ k ∈ cuts seams lane (lo lane) (hi lane+1), k ≤ r.lo ∨ r.hi ≤ k)

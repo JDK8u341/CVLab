@@ -393,6 +393,13 @@ import CVLab.ThresholdPairProfile
 import CVLab.ThresholdPairOptimizer
 import CVLab.ThresholdGlobalPair
 import CVLab.ThresholdManyProbe
+import CVLab.ThresholdConditionalBracket
+import CVLab.ThresholdGroupBudget
+import CVLab.ThresholdGroupBalance
+import CVLab.ThresholdGroupCompression
+import CVLab.ThresholdGroupFamily
+import CVLab.ThresholdGroupQuota
+import CVLab.ThresholdGroupCheck
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp

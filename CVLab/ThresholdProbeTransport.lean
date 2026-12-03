@@ -10,7 +10,7 @@ open IndependentGliderQueries (Thresholds)
 variable {m : Nat} {widths : Fin m → Nat} {seams : List (Seam widths)}
 
 /-- Moving a threshold within one piece preserves every fixed read outside that piece. -/
-private theorem keeps_outer (lane : Fin m) {r : Range} (observations : List (Fiber.Observation widths))
+theorem keeps_outer (lane : Fin m) {r : Range} (observations : List (Fiber.Observation widths))
     (outside : ∀ o ∈ observations, o.1.1 = lane → ¬ EndpointSignatures.Range.Internal r o.1.2.val)
     (t : Thresholds widths) (next : Fin (widths lane+1))
     (before : r.Has (t lane).val) (after : r.Has next.val) (matched : Matches observations t) :

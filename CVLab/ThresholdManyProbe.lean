@@ -225,30 +225,44 @@ theorem match_bracket (p : Fin (n+1) → Port widths) (monotone : bitsMono p) (t
 def Budget (g : Geometry seams) (b : Nat) (observed : List (Fiber.Observation widths)) : Prop :=
   ∀ plan : Fiber.Plan seams, g.compile observed = some plan → Fiber.count plan.runs ≤ b
 
-theorem transcript_budget (g : Geometry seams) (p : Fin (n+1) → Port widths)
-    (mono : bitsMono p) (b : Nat) :
-    (∀ t, Legal seams t → Budget g b (transcript p t)) ↔
-      Budget g b [(p 0,true)] ∧ Budget g b [(p (Fin.last n),false)] ∧
-        ∀ i : Fin n, Budget g b [(p i.castSucc,false),(p i.succ,true)] := by
+/-- Reducing one group's answers preserves any fixed outside transcript and its joint fiber. -/
+theorem transcript_budget_append (g : Geometry seams) (p : Fin (n+1) → Port widths)
+    (mono : bitsMono p) (b : Nat) (rest : List (Fiber.Observation widths)) :
+    (∀ t, Legal seams t → Matches rest t → Budget g b (transcript p t ++ rest)) ↔
+      Budget g b ([(p 0,true)] ++ rest) ∧ Budget g b ([(p (Fin.last n),false)] ++ rest) ∧
+        ∀ i : Fin n, Budget g b ([(p i.castSucc,false),(p i.succ,true)] ++ rest) := by
+  have rewriteFiber (t : Thresholds widths) (obs : List (Fiber.Observation widths))
+      (same : ∀ u, Matches (transcript p t) u ↔ Matches obs u) :
+      g.compile (transcript p t ++ rest) = g.compile (obs ++ rest) := by
+    apply g.compile_congr
+    intro u _
+    rw [Fiber.matches_append,Fiber.matches_append,same]
   constructor
   · intro all
     have check (obs : List (Fiber.Observation widths))
         (fiber : ∀ t, Matches obs t → ∀ a, Matches (transcript p t) a ↔ Matches obs a) :
-        Budget g b obs := by
+        Budget g b (obs ++ rest) := by
       intro plan compiled
       obtain ⟨legal,matched⟩ := (Fiber.prepare_exact _ _ (g.compile_exact _ compiled).1).1
-      have eq := g.compile_congr (transcript p plan.ends.least) obs (fun a _ => fiber _ matched a)
-      exact all plan.ends.least legal plan (eq.trans compiled)
+      obtain ⟨branch,outside⟩ := (Fiber.matches_append ..).mp matched
+      exact all plan.ends.least legal outside plan ((rewriteFiber _ _ (fiber _ branch)).trans compiled)
     refine ⟨check _ (fun t h => first_fiber p mono t ((SingleProbe.matches_one ..).mp h)),
       check _ (fun t h => last_fiber p mono t ((SingleProbe.matches_one ..).mp h)),fun i => ?_⟩
     exact check _ (fun t h =>
       let bits := (TwoProbe.matches_pair ..).mp h
       middle_fiber p mono t i bits.1 bits.2)
-  · rintro ⟨first,last,middle⟩ t _ plan compiled
+  · rintro ⟨first,last,middle⟩ t _ _ plan compiled
     rcases match_bracket p mono t with allTrue | allFalse | ⟨i,between⟩
-    · exact first plan ((g.compile_congr _ _ (fun a _ => allTrue a)).symm.trans compiled)
-    · exact last plan ((g.compile_congr _ _ (fun a _ => allFalse a)).symm.trans compiled)
-    · exact middle i plan ((g.compile_congr _ _ (fun a _ => between a)).symm.trans compiled)
+    · exact first plan ((rewriteFiber _ _ allTrue).symm.trans compiled)
+    · exact last plan ((rewriteFiber _ _ allFalse).symm.trans compiled)
+    · exact middle i plan ((rewriteFiber _ _ between).symm.trans compiled)
+
+theorem transcript_budget (g : Geometry seams) (p : Fin (n+1) → Port widths)
+    (mono : bitsMono p) (b : Nat) :
+    (∀ t, Legal seams t → Budget g b (transcript p t)) ↔
+      Budget g b [(p 0,true)] ∧ Budget g b [(p (Fin.last n),false)] ∧
+        ∀ i : Fin n, Budget g b [(p i.castSucc,false),(p i.succ,true)] := by
+  simpa [Matches] using transcript_budget_append g p mono b []
 
 /-- A batch budget is equivalent to checking its individual feasible brackets. -/
 theorem width_brackets (g : Geometry seams) (layout : Layout widths)
@@ -270,7 +284,7 @@ theorem width_brackets (g : Geometry seams) (layout : Layout widths)
   simp only [same] at bounded
   exact bounded.trans (transcript_budget g p mono b)
 
-private theorem adjacent_mono (x : Nat → Nat) (n : Nat)
+theorem adjacent_mono (x : Nat → Nat) (n : Nat)
     (adjacent : ∀ i < n, x i+1 ≤ x (i+1)) (i j : Nat) (earlier : i ≤ j) (jIn : j ≤ n) : x i ≤ x j := by
   induction j with
   | zero =>
