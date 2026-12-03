@@ -187,7 +187,7 @@ structure ProjectedWitness (k : Nat) where
 def ProjectedWitness.input (plan : ProjectedWitness k) (v : Fin k → Bool) : Vector Bool plan.key.length :=
   ⟨(plan.key.map v).toArray, by simp⟩
 
-private theorem ProjectedWitness.input_get (plan : ProjectedWitness k) (v : Fin k → Bool) (i : Fin plan.key.length) :
+theorem ProjectedWitness.input_get (plan : ProjectedWitness k) (v : Fin k → Bool) (i : Fin plan.key.length) :
     (plan.input v).get i = v (plan.key.get i) := by
   simp [input, Vector.get, List.get_eq_getElem]
 
