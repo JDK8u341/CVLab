@@ -307,6 +307,7 @@ import CVLab.DelayedBlockLifeHistoryUpdate
 import CVLab.DelayedBlockLifeHistoryLayers
 import CVLab.DelayedBlockLifeHistoryIndex
 import CVLab.DelayedBlockLifeBooleanMatrix
+import CVLab.DelayedBlockRectangleRuns
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
 import CVLab.NamedSeparatorReassociation

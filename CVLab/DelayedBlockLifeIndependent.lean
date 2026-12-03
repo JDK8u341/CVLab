@@ -291,9 +291,9 @@ def readInitial (high : Bool) (plane : Config) (b : Block) : Glyph :=
   let d := IndexedStrips.Tight2.translation (dx high) (dy high) b
   ⟨plane (add (0,-2) d),plane (add (0,2) d)⟩
 
-theorem readInitial_exact {pr : Problem m} {high : Bool} (p : Program pr high) (b : Block) :
-    readInitial high p.decode b = p.glyphs b := by
-  unfold readInitial Program.decode forecast
+theorem readInitial_forecast (high : Bool) (glyphs : Block → Glyph) (b : Block) :
+    readInitial high (forecast high glyphs 0) b = glyphs b := by
+  unfold readInitial forecast
   dsimp only
   rw [IndexedStrips.Tight2.view_local _ _ (bandWidth high) (bandHeight high)
     (by cases high <;> decide) (by cases high <;> decide) (by cases high <;> decide) (by cases high <;> decide)
@@ -301,9 +301,13 @@ theorem readInitial_exact {pr : Problem m} {high : Bool} (p : Program pr high) (
     IndexedStrips.Tight2.view_local _ _ (bandWidth high) (bandHeight high)
     (by cases high <;> decide) (by cases high <;> decide) (by cases high <;> decide) (by cases high <;> decide)
     _ _ _ _ (0,2) (by cases high <;> decide) (by cases high <;> decide)]
-  change Glyph.mk ((p.glyphs b).seed (0,-2)) ((p.glyphs b).seed (0,2)) = p.glyphs b
-  rcases p.glyphs b with ⟨a,c⟩
+  change Glyph.mk ((glyphs b).seed (0,-2)) ((glyphs b).seed (0,2)) = glyphs b
+  rcases glyphs b with ⟨a,c⟩
   cases a <;> cases c <;> decide
+
+theorem readInitial_exact {pr : Problem m} {high : Bool} (p : Program pr high) (b : Block) :
+    readInitial high p.decode b = p.glyphs b :=
+  readInitial_forecast high p.glyphs b
 
 /-- Every vertex and auxiliary is present in a slot, so the full initial
     plane distinguishes even the free completion bits. -/
