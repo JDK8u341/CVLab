@@ -331,6 +331,7 @@ import CVLab.HighLifeRowBlocks
 import CVLab.HighLifeRowSeams
 import CVLab.HighLifeRowObservations
 import CVLab.HighLifeRowWiring
+import CVLab.HighLifeSeparatorProjection
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold

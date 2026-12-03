@@ -1,3 +1,4 @@
+import CVLab.HighLifeSeparatorProjection
 import CVLab.HighLifeRowWiring
 
 open CVLab CVLab.HighLifeRowBlocks
@@ -72,6 +73,18 @@ private def graphs : IO Unit := do
       count := count+1
   IO.println s!"{count} wired graph/source/sink cases; {impossible} forced contradictions."
 
+private def boundary : IO Unit := do
+  let chain : List (Clause (Fin 3)) := [.arrow 0 1,.arrow 1 2]
+  let expose : Fin 2 → Fin 3 := fun slot => if slot.val = 0 then 0 else 2
+  for a in [false,true] do
+    for b in [false,true] do
+      let onBoundary : Fin 2 → Bool := fun slot => if slot.val = 0 then a else b
+      let aliases : Fin 2 → Fin 3 := fun _ => 1
+      unless (Clause.extend chain expose onBoundary).isSome == (!a || b) &&
+          (Clause.extend chain aliases onBoundary).isSome == (a == b) do
+        throw (IO.userError "eliminating a hidden name or joining two aliases changed the interface")
+  IO.println "Boundary extension preserves hidden paths and detects conflicting aliases."
+
 def main : IO Unit := do
   let mut solved := 0
   let mut checked := 0
@@ -84,3 +97,4 @@ def main : IO Unit := do
   IO.println s!"{checked} joint histories checked against all eight assignments; {solved} satisfiable."
   large
   graphs
+  boundary
