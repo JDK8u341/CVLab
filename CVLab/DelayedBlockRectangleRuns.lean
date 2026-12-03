@@ -125,6 +125,26 @@ theorem normalize_correct (a : Slice n) :
     obtain ⟨b,eq,lo,hi⟩ := (clip_exact p i).mpr ⟨lo,hi⟩
     exact ⟨b,⟨p,hp,eq⟩,lo,hi⟩
 
+/-- Both endpoints of each retained run belong to the finite axis. -/
+theorem normalize_bounds (a : Slice n) (p : Piece) (hp : p ∈ (normalize a).runs) :
+    0 ≤ p.lo ∧ p.hi < (n : Int) := by
+  let xs := (a.runs.filterMap (clip n)).mergeSort byLeft
+  have sorted : xs.Pairwise (fun u v => byLeft u v = true) :=
+    List.sorted_mergeSort (le := byLeft) (fun _ _ _ => by simp [byLeft]; omega)
+      (fun _ _ => by simp [byLeft]; omega) _
+  have inside (z : Int) (lo : p.lo ≤ z) (hi : z ≤ p.hi) : 0 ≤ z ∧ z < (n : Int) := by
+    have lit : listSeed (xs.foldr insertFirst []) z = true := (listSeed_read ..).mpr ⟨p,hp,lo,hi⟩
+    rw [(sorted_fold xs sorted).2.1] at lit
+    obtain ⟨q,hq,left,right⟩ := (listSeed_read ..).mp lit
+    obtain ⟨r,_,eq⟩ := List.mem_filterMap.mp (List.mem_mergeSort.mp hq)
+    simp only [clip] at eq
+    split at eq
+    · cases eq
+      simp only at left right
+      omega
+    · cases eq
+  exact ⟨(inside p.lo (Int.le_refl _) p.nonempty).1,(inside p.hi p.nonempty (Int.le_refl _)).2⟩
+
 theorem normalize_projection (a : Slice l) (c : Cover l r) (v : Fin r) :
     member (normalize (project (normalize a) c)) v = member (project a c) v := by
   rw [(normalize_correct ..).2]
