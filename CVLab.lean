@@ -349,6 +349,7 @@ import CVLab.ThresholdProjectedQueries
 import CVLab.ThresholdMarkerInterface
 import CVLab.ThresholdMarkerPatch
 import CVLab.HighLifeSummaryEquivalence
+import CVLab.HighLifeWitnessTransfer
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold

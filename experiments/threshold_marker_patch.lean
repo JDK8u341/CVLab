@@ -1,5 +1,5 @@
 import CVLab.ThresholdMarkerPatch
-import CVLab.HighLifeSummaryEquivalence
+import CVLab.HighLifeBoundaryCache
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 open CVLab.ThresholdSeamClosure
@@ -67,13 +67,17 @@ private def small : IO Unit := do
   let (patched,joins) := path.applyCounted (Prepared.build editedTree)
   let previous := path.apply (Prepared.build oldTree)
   let complete := (path.plug editedTree).withWitness
+  let before := Prepared.build oldTree
+  let after := Prepared.build editedTree
+  let cache := path.summaryPath.prepare before.view.summary before.summary_closed
+  let (updated,rejoined) := cache.replace after.view.summary after.summary_closed
   let reference := MarkerInterface.compilePhysical [] pins expose
   let priorReference := MarkerInterface.compilePhysical [seam] pins expose
-  unless joins == 2 do throw (IO.userError "the named update did not recompile exactly two joins")
+  unless joins == 2 && rejoined == joins do throw (IO.userError "the named update did not recompile exactly two joins")
   for mask in [:16] do
     let values : Fin 4 → Bool := fun i => mask.testBit i.val
     unless patched.view.summary.check values == reference.check values &&
-        previous.view.summary.check values == priorReference.check values do
+        previous.view.summary.check values == priorReference.check values && updated.root.check values == reference.check values do
       throw (IO.userError s!"named and flat marker interfaces disagree on {mask}")
     let route : Batch 3 := .node [.bag 0] (.node [.bag 2] .empty (.node [.leaf 1] .empty .empty)) .empty
     unless patched.view.batch values route == complete.batch values route do
