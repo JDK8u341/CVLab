@@ -66,7 +66,7 @@ structure WitnessMemo.Read (k : Nat) where
   nodes : Nat
   hit : Bool
 
-private theorem WitnessMemo.extend_sound (cache : WitnessMemo k) (v : Fin k → Bool) :
+theorem WitnessMemo.extend_sound (cache : WitnessMemo k) (v : Fin k → Bool) :
     ∀ u : Fin k → Bool, ∀ answer,
       (cache.trie.insert (cache.plan.read (cache.plan.input v)) (cache.key.map v)).1.lookup (cache.key.map u) = some answer →
       answer = cache.plan.read (cache.plan.input u) := by

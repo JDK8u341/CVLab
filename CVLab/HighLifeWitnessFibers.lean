@@ -95,13 +95,30 @@ theorem WitnessTransfer.checkFiber_congr (table : WitnessTransfer k h) (s : Summ
   · exact fun h u good eq => h u good (eq.trans same)
   · exact fun h u good eq => h u good (eq.trans same.symm)
 
-private theorem ProjectedWitness.row_monotone (plan : ProjectedWitness k) {a b : Fin k → Bool}
+theorem ProjectedWitness.row_monotone (plan : ProjectedWitness k) {a b : Fin k → Bool}
     (moves : ∀ i, a i = true → b i = true) (row : Bool × List (Fin plan.key.length)) :
     (row.1 || row.2.any (plan.input a).get) = true → (row.1 || row.2.any (plan.input b).get) = true := by
   simp only [Bool.or_eq_true_iff, List.any_eq_true, ProjectedWitness.input_get]
   rintro (fixed | ⟨i,member,hit⟩)
   · exact .inl fixed
   · exact .inr ⟨i,member,moves _ hit⟩
+
+theorem Summary.keyBounds_exact {s : Summary k} (closed : s.Closed) (key : List (Fin k)) (v : Fin k → Bool)
+    (legal : s.Accepts v) :
+    let lo := (s.keyBounds key v).1
+    let hi := (s.keyBounds key v).2
+    (s.Accepts lo ∧ key.map lo = key.map v) ∧ (s.Accepts hi ∧ key.map hi = key.map v) ∧
+    ∀ w, s.Accepts w → key.map w = key.map v →
+      (∀ i, lo i = true → w i = true) ∧ (∀ i, w i = true → hi i = true) := by
+  let lo := (s.keyBounds key v).1
+  let hi := (s.keyBounds key v).2
+  have complete := s.keyExtrema_exact closed key v legal
+  change (s.Accepts (Vector.ofFn lo).get ∧ key.map (Vector.ofFn lo).get = key.map v) ∧
+    (s.Accepts (Vector.ofFn hi).get ∧ key.map (Vector.ofFn hi).get = key.map v) ∧
+    (∀ w, s.Accepts w → key.map w = key.map v →
+      (∀ i, (Vector.ofFn lo).get i = true → w i = true) ∧
+      (∀ i, w i = true → (Vector.ofFn hi).get i = true)) at complete
+  simpa only [snapshot_get] using complete
 
 /-- Read only the coordinates in the new sparse plan at the two extremal completions. -/
 @[nospecialize] def ProjectedWitness.checkFiber (plan : ProjectedWitness k) (s : Summary k)
@@ -115,14 +132,7 @@ theorem ProjectedWitness.checkFiber_exact (plan : ProjectedWitness k) (s : Summa
       ∀ w, s.Accepts w → key.map w = key.map v → plan.read (plan.input w) = answer := by
   let lo := (s.keyBounds key v).1
   let hi := (s.keyBounds key v).2
-  have complete := s.keyExtrema_exact closed key v legal
-  change (s.Accepts (Vector.ofFn lo).get ∧ key.map (Vector.ofFn lo).get = key.map v) ∧
-    (s.Accepts (Vector.ofFn hi).get ∧ key.map (Vector.ofFn hi).get = key.map v) ∧
-    (∀ w, s.Accepts w → key.map w = key.map v →
-      (∀ i, (Vector.ofFn lo).get i = true → w i = true) ∧
-      (∀ i, w i = true → (Vector.ofFn hi).get i = true)) at complete
-  simp only [snapshot_get] at complete
-  obtain ⟨low, high, between⟩ := complete
+  obtain ⟨low, high, between⟩ := s.keyBounds_exact closed key v legal
   change ((plan.read (plan.input lo) == answer) && (plan.read (plan.input hi) == answer)) = true ↔ _
   simp only [Bool.and_eq_true_iff, beq_iff_eq]
   constructor

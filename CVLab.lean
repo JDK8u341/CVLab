@@ -358,6 +358,8 @@ import CVLab.HighLifePersistentDirectory
 import CVLab.HighLifeWitnessKeys
 import CVLab.HighLifeIndexedWitnessMemo
 import CVLab.HighLifeIndexedFiberMemo
+import CVLab.HighLifeIndexedRowMemo
+import CVLab.HighLifeConditionalFiberKey
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
