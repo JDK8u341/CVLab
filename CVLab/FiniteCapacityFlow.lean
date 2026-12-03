@@ -945,6 +945,45 @@ theorem Conserved.cut_balance {net residual : Network} {source sink : Nat}
   rw [original,terminal]
   omega
 
+/-- With the same pair sums, preserving the source row and the internal rows also preserves the sink row. -/
+theorem Conserved.rows_of_source {before after : Network} {source sink : Nat}
+    (step : Conserved before after source sink) (sinkBound : sink < before.size)
+    (sourceRow : after.rowTotal source = before.rowTotal source) (i : Nat) :
+    after.rowTotal i = before.rowTotal i := by
+  by_cases atSink : i = sink
+  · subst i
+    let xs := List.range before.size
+    have sums : sumOn xs after.rowTotal = sumOn xs before.rowTotal := by
+      have pairs := congrArg (fun f : Nat → Nat → Nat => sumOn xs (fun i => sumOn xs (f i)))
+        (funext fun i => funext fun j => step.pairs i j)
+      dsimp only at pairs
+      rw [sumOn_grid_add,sumOn_grid_add,sumOn_swap xs xs (fun i j => after.capacity j i),
+        sumOn_swap xs xs (fun i j => before.capacity j i)] at pairs
+      change sumOn xs (fun i => sumOn xs (after.capacity i)) + sumOn xs (fun i => sumOn xs (after.capacity i)) =
+        sumOn xs before.rowTotal+sumOn xs before.rowTotal at pairs
+      have row : after.rowTotal = fun i => sumOn xs (after.capacity i) := by
+        funext i
+        simp [Network.rowTotal,step.size,sumOn,xs]
+      rw [← row] at pairs
+      omega
+    have difference := sum_change xs before.rowTotal after.rowTotal List.nodup_range (List.mem_range.mpr sinkBound)
+      (fun j _ ne => by
+        by_cases same : j = source
+        · exact same.symm ▸ sourceRow
+        · exact step.rows j same ne)
+    change sumOn xs after.rowTotal + before.rowTotal sink = sumOn xs before.rowTotal + after.rowTotal sink at difference
+    omega
+  · by_cases atSource : i = source
+    · exact atSource.symm ▸ sourceRow
+    · exact step.rows i atSource atSink
+
+theorem Network.cutCost_add_capacity {base delta joined : Network} (left : joined.size = base.size)
+    (right : delta.size = base.size) (capacity : ∀ i j, joined.capacity i j = base.capacity i j + delta.capacity i j)
+    (side : Nat → Bool) : joined.cutCost side = base.cutCost side+delta.cutCost side := by
+  unfold Network.cutCost
+  rw [left,right,show joined.capacity = (fun i j => base.capacity i j+delta.capacity i j) from funext fun i => funext (capacity i)]
+  exact sumOn_grid_add ..
+
 /-- The source side returned by saturation is a minimum cut of the starting network. -/
 theorem Network.saturate_minCut {net : Network} (square : net.Square) {source sink : Nat}
     (sourceBound : source < net.size) (sinkBound : sink < net.size) (distinct : source ≠ sink)

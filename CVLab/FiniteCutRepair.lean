@@ -71,7 +71,7 @@ private theorem reduced_capacity (net : SparseNetwork) (removed : WeightedArc)
     rw [Network.capacity_outside (net.reduce removed).dense_square newOutside,
       Network.capacity_outside net.dense_square oldOutside,Nat.zero_sub]
 
-private theorem cancel_slot (net : SparseNetwork) (removed : WeightedArc)
+theorem cancel_slot (net : SparseNetwork) (removed : WeightedArc)
     (bounded : removed.bounded net.size) (fits : removed.capacity ≤ net.capacity removed.tail removed.head)
     (i j : Nat) :
     net.dense.capacity i j = (net.reduce removed).dense.capacity i j+(Network.ofArcs net.size [removed]).capacity i j := by

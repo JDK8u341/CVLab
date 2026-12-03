@@ -323,11 +323,11 @@ theorem SparseNetwork.dense_augment (net : SparseNetwork) (amount : Nat) {path :
     exact ⟨forward,symmetric p forward⟩
 
 
-private def SparseNetwork.bottleneck (net : SparseNetwork) : List Arc → Nat
+def SparseNetwork.bottleneck (net : SparseNetwork) : List Arc → Nat
   | [] => 0
   | a::rest => minimumFrom (fun p => net.capacity p.1 p.2) (net.capacity a.1 a.2) rest
 
-private theorem SparseNetwork.bottleneck_dense (net : SparseNetwork) (path : List Arc)
+theorem SparseNetwork.bottleneck_dense (net : SparseNetwork) (path : List Arc)
     (inside : ∀ p ∈ path, p.1 < net.size ∧ p.2 < net.size) :
     net.bottleneck path = net.dense.bottleneck path := by
   have tail (xs : List Arc) (bounded : ∀ p ∈ xs, p.1 < net.size ∧ p.2 < net.size) (start : Nat) :

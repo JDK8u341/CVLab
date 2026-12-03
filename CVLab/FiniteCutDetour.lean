@@ -17,49 +17,66 @@ private theorem detourCapacity_positive (net : SparseNetwork) (u v amount i j : 
   · rename_i consistent
     exact ⟨fun h => consistent (.inl h),Nat.le_of_not_gt (fun h => consistent (.inr h)),live⟩
 
+private def detourReference (net : SparseNetwork) (u v threshold : Nat) : Network :=
+  Network.ofFn net.size (detourCapacity net u v threshold)
+
+@[simp] private theorem detourReference_size (net : SparseNetwork) (u v threshold : Nat) :
+    (detourReference net u v threshold).size = net.size := Network.size_ofFn ..
+
+private theorem detourReference_capacity (net : SparseNetwork) (u v threshold i j : Nat)
+    (hi : i < net.size) (hj : j < net.size) :
+    (detourReference net u v threshold).capacity i j = detourCapacity net u v threshold i j :=
+  Network.capacity_ofFn _ _ hi hj
+
 private structure DetourPath (net : SparseNetwork) (u v amount : Nat) where
   path : List Arc
   valid : AugmentingPath net.dense path
   fits : ∀ p ∈ path, amount ≤ net.dense.capacity p.1 p.2
   noForward : (u,v) ∉ path
   noBack : (v,u) ∉ path
-  rows : ∀ i, ((net.dense.augment amount path).rowTotal i : Int) =
-    (net.dense.rowTotal i : Int) + (if i = v then (amount : Int) else 0) -
-      (if i = u then (amount : Int) else 0)
+  hit : ((detourReference net u v amount).search u v).reached v = true
+  found : ((detourReference net u v amount).search u v).path u v = some path
+  filtered : AugmentingPath (detourReference net u v amount) path
+  rows : ∀ sent, (∀ p ∈ path, sent ≤ net.dense.capacity p.1 p.2) → ∀ i,
+    ((net.dense.augment sent path).rowTotal i : Int) =
+      (net.dense.rowTotal i : Int) + (if i = v then (sent : Int) else 0) -
+        (if i = u then (sent : Int) else 0)
 
 private def searchDetour (session : Session n base source sink) (u v amount : Nat) : Search :=
   searchWithCapacity session.run.residual.size (detourCapacity session.run.residual u v amount)
     u v session.neighbors.vertices
 
+private theorem searchDetour_exact (session : Session n base source sink) (u v amount : Nat) :
+    searchDetour session u v amount = (detourReference session.run.residual u v amount).search u v := by
+  let net := session.run.residual
+  let ref := detourReference net u v amount
+  let reader := detourCapacity net u v amount
+  have size : ref.size = net.size := detourReference_size ..
+  change searchWithCapacity net.size reader u v session.neighbors.vertices = ref.search u v
+  rw [← size]
+  calc
+    searchWithCapacity ref.size reader u v session.neighbors.vertices =
+      searchWithCapacity ref.size ref.capacity u v session.neighbors.vertices :=
+        searchWithCapacity_congr _ _ _ _ fun i j hi hj =>
+          (detourReference_capacity net u v amount i j (size ▸ hi) (size ▸ hj)).symm
+    _ = ref.search u v := by
+      apply Network.searchWith_supported session.neighbors
+        (size.trans (session.residualSize.trans (Network.size_ofArcs ..).symm))
+      intro i j hi hj live
+      rw [detourReference_capacity net u v amount i j (size ▸ hi) (size ▸ hj)] at live
+      have old := (detourCapacity_positive net u v amount i j live).2.2
+      rw [← net.dense_capacity (size ▸ hi) (size ▸ hj)] at old
+      have pairs := session.conserved.pairs i j
+      change net.dense.capacity i j + net.dense.capacity j i = _ at pairs
+      omega
+
 private def findDetour (session : Session n base source sink) {u v amount : Nat}
     (hu : u < n) (hv : v < n) (distinct : u ≠ v) : Option (DetourPath session.run.residual u v amount) := by
   let net := session.run.residual
-  let reader := detourCapacity net u v amount
-  let ref := Network.ofFn net.size reader
+  let ref := detourReference net u v amount
   let query := searchDetour session u v amount
-  have size : ref.size = net.size := Network.size_ofFn ..
-  have cap (i j : Nat) (hi : i < ref.size) (hj : j < ref.size) :
-      ref.capacity i j = reader i j := Network.capacity_ofFn _ _ (size ▸ hi) (size ▸ hj)
-  have support (i j : Nat) (hi : i < ref.size) (hj : j < ref.size) (on : 0 < ref.capacity i j) :
-      ¬((u = i ∧ v = j) ∨ (v = i ∧ u = j)) ∧ amount ≤ net.dense.capacity i j ∧ 0 < net.dense.capacity i j := by
-    rw [cap i j hi hj] at on
-    rw [net.dense_capacity (size ▸ hi) (size ▸ hj)]
-    exact detourCapacity_positive net u v amount i j on
-  have exactSearch : query = ref.search u v := by
-    change searchWithCapacity net.size reader u v session.neighbors.vertices = _
-    rw [← size]
-    calc
-      searchWithCapacity ref.size reader u v session.neighbors.vertices =
-        searchWithCapacity ref.size ref.capacity u v session.neighbors.vertices :=
-          searchWithCapacity_congr _ _ _ _ fun i j hi hj => (cap i j hi hj).symm
-      _ = ref.search u v := by
-        apply Network.searchWith_supported session.neighbors
-          (size.trans (session.residualSize.trans (Network.size_ofArcs ..).symm))
-        intro i j hi hj live
-        have old := (support i j hi hj live).2.2
-        have pairs := session.conserved.pairs i j
-        change net.dense.capacity i j + net.dense.capacity j i = _ at pairs
-        omega
+  have size : ref.size = net.size := detourReference_size ..
+  have exactSearch : query = ref.search u v := searchDetour_exact session u v amount
   if hit : query.reached v = true then
     have reaches : (ref.search u v).reached v = true := exactSearch ▸ hit
     have fromBound : u < ref.size := (size.trans session.residualSize).symm ▸ hu
@@ -79,18 +96,20 @@ private def findDetour (session : Session n base source sink) {u v amount : Nat}
         ¬((u = p.1 ∧ v = p.2) ∨ (v = p.1 ∧ u = p.2)) ∧
           amount ≤ net.dense.capacity p.1 p.2 ∧ 0 < net.dense.capacity p.1 p.2 := by
       have live := valid.positive p used
-      obtain ⟨hi,hj⟩ := Network.capacity_bounds (Network.square_ofFn _ _) live
-      exact support p.1 p.2 hi hj live
+      obtain ⟨hi,hj⟩ := Network.capacity_bounds (net := ref) (@Network.square_ofFn net.size _) live
+      rw [detourReference_capacity net u v amount p.1 p.2 (size ▸ hi) (size ▸ hj)] at live
+      rw [net.dense_capacity (size ▸ hi) (size ▸ hj)]
+      exact detourCapacity_positive net u v amount p.1 p.2 live
     refine some ⟨path,⟨valid.nonempty,fun p h => (usable p h).2.2,valid.distinct,valid.noReverse⟩,
       fun p h => (usable p h).2.1,fun h => (usable (u,v) h).1 (.inl ⟨rfl,rfl⟩),
-      fun h => (usable (v,u) h).1 (.inr ⟨rfl,rfl⟩),?_⟩
-    intro i
+      fun h => (usable (v,u) h).1 (.inr ⟨rfl,rfl⟩),reaches,read,valid,?_⟩
+    intro sent fits i
     obtain ⟨xs,found,walk⟩ := ref.search_path_witness fromBound toBound reaches
     rw [read] at found
     have maps : path = xs.map rawArc := Option.some.inj found
     rw [maps]
-    exact Network.augment_row walk (by simp [size]) net.dense_square amount
-      (fun p used => (usable (rawArc p) (maps.symm ▸ List.mem_map.mpr ⟨p,used,rfl⟩)).2.1) i
+    exact Network.augment_row walk (by simp [size]) net.dense_square sent
+      (fun p used => fits (rawArc p) (maps.symm ▸ List.mem_map.mpr ⟨p,used,rfl⟩)) i
   else
     exact none
 
@@ -111,9 +130,12 @@ private structure Circulation (net : SparseNetwork) (u v amount : Nat) where
     net.dense.capacity i j+net.dense.capacity j i
   rows : ∀ i, next.dense.rowTotal i = net.dense.rowTotal i
 
-private def DetourPath.close (detour : DetourPath net u v amount)
+private def DetourPath.close (detour : DetourPath net u v threshold) (amount : Nat)
+    (fits : ∀ p ∈ detour.path, amount ≤ net.dense.capacity p.1 p.2)
     (hu : u < net.size) (hv : v < net.size) (different : u ≠ v) (positive : 0 < amount)
-    (room : amount ≤ net.capacity v u) (symmetry : net.Symmetric) : Circulation net u v amount := by
+    (room : amount ≤ net.capacity v u) (symmetry : net.Symmetric) :
+    { cycle : Circulation net u v amount // ∀ i j, ¬((u = i ∧ v = j) ∨ (v = i ∧ u = j)) →
+      cycle.next.dense.capacity i j = (net.dense.augment amount detour.path).capacity i j } := by
   let away := net.augment amount detour.path
   let back := away.augment amount [(v,u)]
   have awayDense : away.dense = net.dense.augment amount detour.path := net.dense_augment amount symmetry detour.valid
@@ -140,7 +162,7 @@ private def DetourPath.close (detour : DetourPath net u v amount)
     away.dense_augment amount awaySym single
   have inside : v < away.dense.size ∧ u < away.dense.size := by simpa [away] using And.intro hv hu
   have pairDiff : flipArc (v,u) ≠ (v,u) := fun eq => different (congrArg Prod.fst eq)
-  refine ⟨back,by simp [back,away],by simp [back,away],away.augment_symmetric _ _ awaySym,?_,?_,?_⟩
+  refine ⟨⟨back,by simp [back,away],by simp [back,away],away.augment_symmetric _ _ awaySym,?_,?_,?_⟩,?_⟩
   · rw [← back.dense_capacity (by simpa [back,away] using hu) (by simpa [back,away] using hv),backDense,
       Network.augmentArc_capacity away.dense_square amount inside pairDiff (u,v)]
     simp [flipArc,Ne.symm different,forwardSame,net.dense_capacity hu hv]
@@ -149,16 +171,22 @@ private def DetourPath.close (detour : DetourPath net u v amount)
     rw [Network.augment_pair away.dense_square amount single
       (fun a used => by obtain rfl := List.mem_singleton.mp used; exact roomAfter)]
     rw [awayDense]
-    exact Network.augment_pair net.dense_square amount detour.valid detour.fits i j
+    exact Network.augment_pair net.dense_square amount detour.valid fits i j
   · intro i
-    have there := detour.rows i
+    have there := detour.rows amount fits i
     have returning := Network.row_augmentArc (arc := (v,u)) away.dense_square amount inside (Ne.symm different) roomAfter i
     rw [← awayDense] at there
     rw [← backDense] at returning
     simp only [Prod.fst,Prod.snd] at returning
     omega
+  · intro i j separate
+    change back.dense.capacity i j = _
+    rw [backDense,Network.augmentArc_capacity away.dense_square amount inside pairDiff (i,j)]
+    have first : (v,u) ≠ (i,j) := fun eq => separate (.inr (Prod.mk.inj eq))
+    have second : flipArc (v,u) ≠ (i,j) := fun eq => separate (.inl (Prod.mk.inj eq))
+    rw [if_neg first,if_neg second,awayDense]
 
-private def Session.rerouted (session : Session n base source sink)
+@[inline] private def Session.rerouted (session : Session n base source sink)
     (cycle : Circulation session.run.residual u v amount) : Session n base source sink := by
   have step : Conserved session.run.residual.dense cycle.next.dense source sink :=
     ⟨by simpa using cycle.size,cycle.pairs,fun i _ _ => cycle.rows i⟩
@@ -169,6 +197,27 @@ private def Session.rerouted (session : Session n base source sink)
     ⟨cycle.next,session.run.cut,0⟩,session.conserved.trans step,cycle.symmetric,session.terminal,
     by change cycle.next.dense.cutCost session.run.cut.reached = 0; omega,
     by simpa [cycle.slots] using session.slots_le,session.minimum,session.minimum_eq⟩
+
+private theorem detourRoom (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
+    (positive : session.run.residual.capacity edit.removed.tail edit.removed.head < edit.removed.capacity) :
+    edit.removed.tail ≠ edit.removed.head ∧ edit.removed.capacity-
+      session.run.residual.capacity edit.removed.tail edit.removed.head ≤
+      session.run.residual.capacity edit.removed.head edit.removed.tail := by
+  let net := session.run.residual
+  let u := edit.removed.tail
+  let v := edit.removed.head
+  have hu : u < net.size := session.residualSize.symm ▸ edit.bounded.1
+  have hv : v < net.size := session.residualSize.symm ▸ edit.bounded.2
+  have pair := session.conserved.pairs u v
+  rw [net.dense_capacity hu hv,net.dense_capacity hv hu] at pair
+  have old := edit.capacity u v
+  rw [Network.capacity_singleArc _ _ edit.bounded,if_pos ⟨rfl,rfl⟩] at old
+  change net.capacity u v < edit.removed.capacity at positive
+  refine ⟨?_,by change edit.removed.capacity-net.capacity u v ≤ net.capacity v u; omega⟩
+  intro equal
+  change u = v at equal
+  rw [equal] at pair old positive
+  omega
 
 /-- Try a single detour able to carry the entire capacity shortfall. The original edge and
 its reverse are excluded from the search. The reverse is used once to close the circulation. -/
@@ -181,23 +230,11 @@ its reverse are excluded from the search. The reverse is used once to close the 
   if positive : 0 < amount then
     have hu : u < net.size := session.residualSize.symm ▸ edit.bounded.1
     have hv : v < net.size := session.residualSize.symm ▸ edit.bounded.2
-    have pair := session.conserved.pairs u v
-    rw [net.dense_capacity hu hv,net.dense_capacity hv hu] at pair
-    have old := edit.capacity u v
-    have addition : (Network.ofArcs n [edit.removed]).capacity u v = edit.removed.capacity := by
-      rw [Network.capacity_singleArc _ _ edit.bounded]
-      exact if_pos ⟨rfl,rfl⟩
-    rw [addition] at old
-    have room : amount ≤ net.capacity v u := by dsimp only [amount]; omega
-    have distinct : u ≠ v := by
-      intro equal
-      have under : net.capacity u v < edit.removed.capacity := by
-        change 0 < edit.removed.capacity-net.capacity u v at positive
-        omega
-      rw [equal] at pair old under
-      omega
+    have under : net.capacity u v < edit.removed.capacity := Nat.sub_pos_iff_lt.mp positive
+    have distinct := (detourRoom session edit under).1
+    have room := (detourRoom session edit under).2
     exact (findDetour session (u := u) (v := v) (amount := amount) edit.bounded.1 edit.bounded.2 distinct).map fun path =>
-      let cycle := path.close hu hv distinct positive room session.symmetric
+      let cycle := (path.close amount path.fits hu hv distinct positive room session.symmetric).val
       let rerouted := session.rerouted cycle
       have sufficient : edit.removed.capacity ≤ rerouted.run.residual.capacity u v := by
         change edit.removed.capacity ≤ cycle.next.capacity u v
@@ -214,7 +251,8 @@ theorem Session.tryDecreaseDetour_minimum (session : Session n base source sink)
   unfold tryDecreaseDetour at result
   dsimp only at result
   split at result
-  · generalize findDetour session edit.bounded.1 edit.bounded.2 _ = path at result
+  · generalize findDetour session (amount := edit.removed.capacity - session.run.residual.capacity
+      edit.removed.tail edit.removed.head) edit.bounded.1 edit.bounded.2 _ = path at result
     cases path with
     | none => simp at result
     | some _ => obtain rfl := Option.some.inj result; rfl
@@ -230,15 +268,288 @@ theorem Session.tryDecreaseDetour_isSome (session : Session n base source sink) 
   dsimp only
   split <;> simp_all [findDetour_isSome]
 
-/-- Try the direct update, then one detour. Rebuild only if both local methods fail. -/
+private theorem detourReference_one (net : SparseNetwork) (u v i j : Nat) :
+    (detourReference net u v 1).capacity i j =
+      if (u = i ∧ v = j) ∨ (v = i ∧ u = j) then 0 else net.dense.capacity i j := by
+  by_cases inside : i < net.size ∧ j < net.size
+  · rw [detourReference_capacity _ _ _ _ _ _ inside.1 inside.2,net.dense_capacity inside.1 inside.2]
+    unfold detourCapacity
+    split
+    · rename_i masked
+      rcases masked with masked | small
+      · rw [if_pos masked]
+      · have zero : net.capacity i j = 0 := by omega
+        split <;> simp [zero]
+    · rename_i h
+      rw [if_neg (fun m => h (.inl m))]
+  · have former : ¬ (i < (detourReference net u v 1).size ∧ j < (detourReference net u v 1).size) := by
+      simpa using inside
+    have latter : ¬ (i < net.dense.size ∧ j < net.dense.size) := by simpa using inside
+    rw [Network.capacity_outside (net := detourReference net u v 1) (@Network.square_ofFn net.size _) former,
+      Network.capacity_outside net.dense_square latter]
+    split <;> rfl
+
+private theorem DetourPath.shadowStep (detour : DetourPath net u v 1) (sent : Nat)
+    (cycle : Circulation net u v sent)
+    (offPair : ∀ i j, ¬((u = i ∧ v = j) ∨ (v = i ∧ u = j)) →
+      cycle.next.dense.capacity i j = (net.dense.augment sent detour.path).capacity i j) :
+    detourReference cycle.next u v 1 = (detourReference net u v 1).augment sent detour.path := by
+  let ref := detourReference net u v 1
+  have square : ref.Square := @Network.square_ofFn net.size _
+  apply SparseNetwork.dense_ext (x := detourReference cycle.next u v 1) (y := ref.augment sent detour.path)
+    (by simp [ref,cycle.size]) (@Network.square_ofFn cycle.next.size _)
+    (Network.square_augment square sent detour.path)
+  intro i j _ _
+  rw [detourReference_one,Network.augment_capacity square sent
+    (fun a used => Network.capacity_bounds square (detour.filtered.positive a used))
+    detour.filtered.distinct detour.filtered.noReverse (i,j)]
+  change (if _ then _ else _) =
+    (if (i,j) ∈ detour.path then ref.capacity i j-sent else
+      if (j,i) ∈ detour.path then ref.capacity i j+sent else ref.capacity i j)
+  have value : ref.capacity i j = if (u = i ∧ v = j) ∨ (v = i ∧ u = j)
+      then 0 else net.dense.capacity i j := detourReference_one ..
+  rw [value]
+  by_cases hit : (u = i ∧ v = j) ∨ (v = i ∧ u = j)
+  · rcases hit with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩ <;> simp [detour.noForward,detour.noBack]
+  · rw [if_neg hit,offPair i j hit,Network.augment_capacity net.dense_square sent
+      (fun a used => Network.capacity_bounds net.dense_square (detour.valid.positive a used))
+      detour.valid.distinct detour.valid.noReverse (i,j)]
+    simp only [if_neg hit,flipArc,Prod.fst,Prod.snd]
+
+private theorem DetourPath.bottleneck_ref (detour : DetourPath net u v 1) :
+    net.bottleneck detour.path = (detourReference net u v 1).bottleneck detour.path := by
+  let ref := detourReference net u v 1
+  have ensure : ∀ p ∈ detour.path, p.1 < net.size ∧ p.2 < net.size := by
+    intro p used
+    simpa using Network.capacity_bounds net.dense_square (detour.valid.positive p used)
+  have eq (p : Arc) (used : p ∈ detour.path) : ref.capacity p.1 p.2 = net.dense.capacity p.1 p.2 := by
+    change (detourReference net u v 1).capacity p.1 p.2 = _
+    rw [detourReference_one]
+    have separate : ¬((u = p.1 ∧ v = p.2) ∨ (v = p.1 ∧ u = p.2)) := by
+      intro h
+      exact h.elim (fun ports => detour.noForward ((Prod.ext (x := (u,v)) (y := p) ports.1 ports.2).symm ▸ used))
+        (fun ports => detour.noBack ((Prod.ext (x := (v,u)) (y := p) ports.1 ports.2).symm ▸ used))
+    rw [if_neg separate]
+  rw [net.bottleneck_dense detour.path ensure]
+  apply Nat.le_antisymm
+  · apply (ref.bottleneck_exact detour.path detour.valid.nonempty _).mpr
+    intro p used
+    rw [eq p used]
+    exact (net.dense.bottleneck_exact detour.path detour.valid.nonempty _).mp (Nat.le_refl _) p used
+  · apply (net.dense.bottleneck_exact detour.path detour.valid.nonempty _).mpr
+    intro p used
+    rw [← eq p used]
+    exact (ref.bottleneck_exact detour.path detour.valid.nonempty _).mp (Nat.le_refl _) p used
+
+private theorem Session.detourBlocked (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
+    (missing : (searchDetour session edit.removed.tail edit.removed.head 1).reached edit.removed.head = false)
+    (under : session.run.residual.capacity edit.removed.tail edit.removed.head < edit.removed.capacity)
+    (rival : Session n reduced source sink) : rival.minimum < session.minimum := by
+  let u := edit.removed.tail
+  let v := edit.removed.head
+  let original := Network.ofArcs n base
+  let reducedNet := Network.ofArcs n reduced
+  let net := session.run.residual
+  let ref := detourReference net u v 1
+  let side := (ref.search u v).reached
+  have netSize : net.size = n := session.residualSize
+  have stops : side v = false := by
+    rw [searchDetour_exact] at missing
+    exact missing
+  have liveU : u < net.size := session.residualSize.symm ▸ edit.bounded.1
+  have liveV : v < net.size := session.residualSize.symm ▸ edit.bounded.2
+  have starts : side u = true := ref.search_source (by simpa [ref] using liveU)
+  let drop : WeightedArc := ⟨u,v,net.capacity u v⟩
+  let clipped := net.reduce drop
+  have dropBound : drop.bounded n := edit.bounded
+  have dropFit : drop.bounded net.size := ⟨liveU,liveV⟩
+  have singular (a : WeightedArc) (fit : a.bounded n) (e : WeightedArc) (used : e ∈ [a]) : e.bounded n :=
+    (List.mem_singleton.mp used).symm ▸ fit
+  have clippedClosed : clipped.dense.cutCost side = 0 := by
+    apply (Network.cutCost_zero_iff clipped.dense_square side).mpr
+    intro i j fromOn positive
+    by_cases pair : (u = i ∧ v = j) ∨ (v = i ∧ u = j)
+    · rcases pair with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩
+      · rw [clipped.dense_capacity (by simpa [clipped] using liveU) (by simpa [clipped] using liveV),
+          net.reduce_capacity] at positive
+        simp [drop] at positive
+      · simp [stops] at fromOn
+    · obtain ⟨hi,hj⟩ := Network.capacity_bounds clipped.dense_square positive
+      have up : 0 < net.dense.capacity i j := by
+        have point := cancel_slot net drop dropFit (Nat.le_refl _) i j
+        change net.dense.capacity i j = clipped.dense.capacity i j + _ at point
+        omega
+      have enabled : 0 < ref.capacity i j := by
+        rw [detourReference_one,if_neg pair]
+        exact up
+      exact ref.search_closed (by simpa [ref] using liveU) stops fromOn
+        (by simpa [ref,clipped] using hi) (by simpa [ref,clipped] using hj) enabled
+  have residualCost : net.dense.cutCost side = net.capacity u v := by
+    rw [Network.cutCost_add_capacity (base := clipped.dense) (delta := Network.ofArcs n [drop])
+      (by simp [clipped]) (by simp [clipped,Network.size_ofArcs,netSize])
+      (fun i j => by simpa only [netSize] using cancel_slot net drop dropFit (Nat.le_refl _) i j),
+      clippedClosed,Nat.zero_add,Network.cutCost_ofArcs _ _ (singular drop dropBound)]
+    simp [drop,WeightedArc.crossing,starts,stops]
+
+  have upper := rival.optimal session.run.cut.reached session.terminal
+  have cost := edit.cutCost session.run.cut.reached
+  rw [← session.minimum_exact] at cost
+  suffices different : rival.minimum ≠ session.minimum by omega
+  intro equal
+  let extra := Network.ofArcs n [edit.removed]
+  let lifted := rival.run.residual.grow [edit.removed]
+  have liftedSize : lifted.size = n := by simp [lifted,rival.residualSize]
+  have bump (i j : Nat) : lifted.dense.capacity i j = rival.run.residual.dense.capacity i j+extra.capacity i j := by
+    simpa only [rival.residualSize] using rival.run.residual.grow_dense [edit.removed]
+      (fun a used => rival.residualSize.symm ▸ singular edit.removed edit.bounded a used) i j
+  have keep : Conserved original lifted.dense source sink := by
+    apply rival.conserved.add_capacity (delta := extra)
+    · simp [original,Network.size_ofArcs]
+    · simp [lifted]
+    · simp [extra,Network.size_ofArcs]
+    · exact edit.capacity
+    · exact bump
+  have oldBalance := session.conserved.cut_balance (by simpa [Network.size_ofArcs] using session.sourceBound)
+    session.terminal.1 session.terminal.2
+  rw [← session.minimum_exact,session.closed,Nat.zero_add] at oldBalance
+  have newBalance := rival.conserved.cut_balance (by simpa [Network.size_ofArcs] using rival.sourceBound)
+    rival.terminal.1 rival.terminal.2
+  rw [← rival.minimum_exact,rival.closed,Nat.zero_add,equal] at newBalance
+  have sameAtSource : lifted.dense.rowTotal source = net.dense.rowTotal source := by
+    have rowBig := Network.rowTotal_add_capacity (base := reducedNet) (joined := original) (extra := extra)
+      (by simp [reducedNet,original,Network.size_ofArcs]) (by simp [extra,reducedNet,Network.size_ofArcs])
+      edit.capacity source
+    have rowSmall := Network.rowTotal_add_capacity (joined := lifted.dense) (extra := extra)
+      (by simp [lifted]) (by simp [extra,Network.size_ofArcs,rival.residualSize]) bump source
+    change session.minimum+net.dense.rowTotal source = original.rowTotal source at oldBalance
+    change session.minimum+rival.run.residual.dense.rowTotal source = reducedNet.rowTotal source at newBalance
+    omega
+  have relative : Conserved net.dense lifted.dense source sink :=
+    ⟨keep.size.trans session.conserved.size.symm,
+      fun i j => (keep.pairs i j).trans (session.conserved.pairs i j).symm,
+      fun i first last => (keep.rows i first last).trans (session.conserved.rows i first last).symm⟩
+  have rows := relative.rows_of_source (by simp [net,session.residualSize,session.sinkBound]) sameAtSource
+  have relativeToEditedPair : Conserved net.dense lifted.dense u v :=
+    ⟨relative.size,relative.pairs,fun i _ _ => rows i⟩
+  have balance := relativeToEditedPair.cut_balance (by simpa using liveU) starts stops
+  rw [rows u,residualCost] at balance
+  have boundary := lifted.dense.capacity_le_cutCost (by simpa [liftedSize] using edit.bounded.1 : u < lifted.dense.size)
+    (by simpa [liftedSize] using edit.bounded.2 : v < lifted.dense.size) starts stops
+  rw [bump,show extra.capacity u v = edit.removed.capacity by
+    rw [Network.capacity_singleArc _ _ edit.bounded]
+    exact if_pos ⟨rfl,rfl⟩] at boundary
+  change net.capacity u v < edit.removed.capacity at under
+  omega
+
+/-- Result of trying to retain the old optimum after one capacity decrease. -/
+inductive DecreaseOutcome {n source sink : Nat} {reduced : List WeightedArc} (oldValue : Nat) where
+  | kept (next : Session n reduced source sink) (same : next.minimum = oldValue) (rounds : Nat)
+  | loses (strict : ∀ next : Session n reduced source sink, next.minimum < oldValue) (rounds : Nat)
+
+def DecreaseOutcome.rounds : DecreaseOutcome (n := n) (source := source) (sink := sink) (reduced := reduced) oldValue → Nat
+  | .kept _ _ rounds => rounds
+  | .loses _ rounds => rounds
+
+def DecreaseOutcome.keeps : DecreaseOutcome (n := n) (source := source) (sink := sink) (reduced := reduced) oldValue → Bool
+  | .kept _ _ _ => true
+  | .loses _ _ => false
+
+private def repairDetours (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
+    (fuel spent : Nat) (sufficient : ¬ Exhausted edit.removed.tail edit.removed.head fuel
+      (detourReference session.run.residual edit.removed.tail edit.removed.head 1)) :
+    { outcome : DecreaseOutcome (n := n) (source := source) (sink := sink) (reduced := reduced) session.minimum //
+      outcome.rounds ≤ fuel+spent } := by
+  let u := edit.removed.tail
+  let v := edit.removed.head
+  let net := session.run.residual
+  if fits : edit.removed.capacity ≤ net.capacity u v then
+    exact ⟨.kept (session.decreaseCovered edit fits) rfl spent,Nat.le_add_left _ _⟩
+  else
+    cases fuel with
+    | zero => exact (sufficient (.zero _)).elim
+    | succ fuel =>
+      have under : net.capacity u v < edit.removed.capacity := Nat.lt_of_not_ge fits
+      let deficit := edit.removed.capacity-net.capacity u v
+      have positive : 0 < deficit := Nat.sub_pos_iff_lt.mpr under
+      have distinct := (detourRoom session edit under).1
+      have room := (detourRoom session edit under).2
+      let route := findDetour session (amount := 1) edit.bounded.1 edit.bounded.2 distinct
+      match found : route with
+      | none =>
+        have missing := findDetour_isSome session (amount := 1) edit.bounded.1 edit.bounded.2 distinct
+        change route.isSome = _ at missing
+        rw [found] at missing
+        exact ⟨.loses (session.detourBlocked edit missing.symm under) spent,Nat.le_add_left _ _⟩
+      | some path =>
+        let best := net.bottleneck path.path
+        let sent := min deficit best
+        have bestPos : 0 < best := by
+          rw [show best = (detourReference net u v 1).bottleneck path.path from path.bottleneck_ref]
+          exact path.filtered.bottleneck_pos
+        have sentPos : 0 < sent := Nat.lt_min.mpr ⟨positive,bestPos⟩
+        have canSend (p : Arc) (used : p ∈ path.path) : sent ≤ net.dense.capacity p.1 p.2 := by
+          have bottleneck : best = net.dense.bottleneck path.path := net.bottleneck_dense _ (fun a h => by
+            simpa using Network.capacity_bounds net.dense_square (path.valid.positive a h))
+          have bound : sent ≤ net.dense.bottleneck path.path := bottleneck ▸ Nat.min_le_right deficit best
+          exact (net.dense.bottleneck_exact _ path.valid.nonempty sent).mp bound p used
+        let cycle := path.close sent canSend (session.residualSize.symm ▸ edit.bounded.1)
+          (session.residualSize.symm ▸ edit.bounded.2) distinct sentPos
+          (Nat.le_trans (Nat.min_le_left _ _) room) session.symmetric
+        let next := session.rerouted cycle.val
+        if enough : deficit ≤ best then
+          have covered : edit.removed.capacity ≤ next.run.residual.capacity u v := by
+            change edit.removed.capacity ≤ cycle.val.next.capacity u v
+            rw [cycle.val.added,show sent = deficit from Nat.min_eq_left enough]
+            change edit.removed.capacity ≤ net.capacity u v + (edit.removed.capacity-net.capacity u v)
+            omega
+          exact ⟨.kept (next.decreaseCovered edit covered) rfl (spent+1),by simp [DecreaseOutcome.rounds]; omega⟩
+        else
+          have enoughFuel (longer : Exhausted u v fuel (detourReference cycle.val.next u v 1)) : False := by
+            have shadow := path.shadowStep sent cycle.val cycle.property
+            have full : sent = (detourReference net u v 1).bottleneck path.path :=
+              (Nat.min_eq_right (Nat.le_of_lt (Nat.lt_of_not_ge enough))).trans path.bottleneck_ref
+            have step := shadow.trans (congrArg (fun pushed => (detourReference net u v 1).augment pushed path.path) full)
+            exact sufficient (.step path.hit path.found path.filtered
+              (Eq.mp (congrArg (Exhausted u v fuel) step) longer))
+          have count : fuel+(spent+1) = fuel+1+spent := by omega
+          exact count ▸ repairDetours next edit fuel (spent+1) enoughFuel
+termination_by fuel
+
+/-- Try retaining the optimum with direct subtraction and successive shortest detours.
+If a route falls short, later routes can undo its choices along reverse residual arcs. -/
+def Session.repairDecrease (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
+    { outcome : DecreaseOutcome (n := n) (source := source) (sink := sink) (reduced := reduced) session.minimum //
+      outcome.rounds ≤ n^3+1 } := by
+  have enough (trace : Exhausted edit.removed.tail edit.removed.head (n^3+1)
+      (detourReference session.run.residual edit.removed.tail edit.removed.head 1)) : False := by
+    let ref := detourReference session.run.residual edit.removed.tail edit.removed.head 1
+    have size : ref.size = n := by simp [ref,session.residualSize]
+    have count := trace.rounds_le (@Network.square_ofFn session.run.residual.size _)
+      (size.symm ▸ edit.bounded.1) (size.symm ▸ edit.bounded.2)
+    rw [size] at count
+    omega
+  exact repairDetours session edit (n^3+1) 0 enough
+
+theorem Session.repairDecrease_keeps (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
+    (reference : Session n reduced source sink) :
+    (session.repairDecrease edit).val.keeps = true ↔ reference.minimum = session.minimum := by
+  generalize (session.repairDecrease edit).val = result
+  cases result with
+  | kept next same _ =>
+    have lower := reference.optimal next.run.cut.reached next.terminal
+    have upper := next.optimal reference.run.cut.reached reference.terminal
+    rw [← next.minimum_exact] at lower
+    rw [← reference.minimum_exact] at upper
+    simp [DecreaseOutcome.keeps,(Nat.le_antisymm lower upper).trans same]
+  | loses strict _ =>
+    simp [DecreaseOutcome.keeps,Nat.ne_of_lt (strict reference)]
+
+/-- Keep the repaired flow when the optimum is unchanged. Rebuild on certified strict loss. -/
 @[inline] def Session.decrease (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
     Session n reduced source sink :=
-  match session.tryDecreaseCovered edit with
-  | some next => next
-  | none =>
-    match session.tryDecreaseDetour edit with
-    | some next => next
-    | none => start n reduced edit.reducedBounded session.sourceBound session.sinkBound session.distinct
+  match (session.repairDecrease edit).val with
+  | .kept next _ _ => next
+  | .loses _ _ => start n reduced edit.reducedBounded session.sourceBound session.sinkBound session.distinct
 
 theorem Session.decrease_value (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
     (session.decrease edit).minimum = session.minimumAfterDecrease edit.removed edit.bounded :=
