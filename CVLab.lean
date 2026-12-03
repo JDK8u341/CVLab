@@ -356,6 +356,7 @@ import CVLab.HighLifeRoutePatch
 import CVLab.HighLifeRouteReadout
 import CVLab.HighLifePersistentDirectory
 import CVLab.HighLifeWitnessKeys
+import CVLab.HighLifeIndexedWitnessMemo
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold

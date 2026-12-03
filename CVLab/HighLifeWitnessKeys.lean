@@ -13,10 +13,10 @@ private theorem Summary.accepts_meet (s : Summary k) {a b : Fin k → Bool} (lef
     obtain ⟨one,two⟩ := Bool.and_eq_true_iff.mp on
     simp [left.follow arc one, right.follow arc two]
 
-private def WitnessTransfer.sources (table : WitnessTransfer k h) (out : Fin h) : List (Fin k) :=
+def WitnessTransfer.sources (table : WitnessTransfer k h) (out : Fin h) : List (Fin k) :=
   (List.finRange k).filter (table.routes.get out).get
 
-private theorem WitnessTransfer.mem_sources (table : WitnessTransfer k h) (out : Fin h) (i : Fin k) :
+theorem WitnessTransfer.mem_sources (table : WitnessTransfer k h) (out : Fin h) (i : Fin k) :
     i ∈ table.sources out ↔ (table.routes.get out).get i = true := by simp [sources, mem_finRange]
 
 /-- When zero is possible, a proposed key is sufficient precisely when it separates
