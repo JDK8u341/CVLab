@@ -308,7 +308,7 @@ import CVLab.DelayedBlockLifeHistoryLayers
 import CVLab.DelayedBlockLifeHistoryIndex
 import CVLab.DelayedBlockLifeBooleanMatrix
 import CVLab.DelayedBlockRectangleStreamCost
-import CVLab.DelayedBlockRectangleRuleCapacity
+import CVLab.DelayedBlockRectangleAdaptive
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
