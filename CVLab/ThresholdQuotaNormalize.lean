@@ -55,13 +55,13 @@ theorem normalize_listed (rows : List (Row widths)) (fits : Fits rows) :
 def Safe (seams : List (Seam widths)) (gs : List (Group widths)) (outer : List (Port widths)) : Prop :=
   admitted seams gs ∧ gs.Pairwise Group.Separate ∧ separatedFrom gs outer
 
-private theorem Safe.perm {seams : List (Seam widths)} {a b : List (Group widths)} {outer : List (Port widths)}
+theorem Safe.perm {seams : List (Seam widths)} {a b : List (Group widths)} {outer : List (Port widths)}
     (good : Safe seams a outer) (same : List.Perm a b) : Safe seams b outer :=
   ⟨fun g used => good.1 g ((same.mem_iff).mpr used),
     same.pairwise good.2.1 (fun h => h.symm),
     fun g used => good.2.2 g ((same.mem_iff).mpr used)⟩
 
-private theorem score_perm (seams : List (Seam widths)) (layout : Layout widths)
+theorem score_perm (seams : List (Seam widths)) (layout : Layout widths)
     {a b : List (Group widths)} (outer : List (Port widths)) (good : Safe seams a outer) (same : List.Perm a b) :
     compressedWidth seams a outer = compressedWidth seams b outer := by
   have new := good.perm same
@@ -78,7 +78,7 @@ private theorem score_perm (seams : List (Seam widths)) (layout : Layout widths)
     · exact .inl ⟨g,same.mem_iff.mpr used,found⟩
     · exact .inr externalRead
 
-private theorem compatible_of_safe (s : FixedEnds widths) (seams : List (Seam widths))
+theorem compatible_of_safe (s : FixedEnds widths) (seams : List (Seam widths))
     (i : Nat) (gs : List (Group widths)) (outer : List (Port widths)) (good : Safe seams (s.group i::gs) outer) :
     s.Compatible seams gs outer := by
   obtain ⟨apart,tail⟩ := List.pairwise_cons.mp good.2.1
