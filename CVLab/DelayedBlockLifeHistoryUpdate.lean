@@ -52,10 +52,10 @@ theorem legal_iff (g : Edges n) (w : Name n g.size → Bool) :
     | side j d => exact ((local_arrows ..).mp (h j)).1 d ((atEnd j d).symm.trans hit)
     | block j d => exact (atEnd j (!d)).trans (((local_arrows ..).mp (h j)).2 d hit)
 
-private theorem models_iff (g : Edges n) (p : Word n g.size) (w : Name n g.size → Bool) :
+theorem models_iff (g : Edges n) (p : Word n g.size) (w : Name n g.size → Bool) :
     Models (clauses g) p w ↔ Accepts (system g) (room p) w := and_congr Iff.rfl (legal_iff ..)
 
-private theorem complete_iff (g : Edges n) (p : Word n g.size) : Complete (clauses g) p ↔ Tight (system g) p := by
+theorem complete_iff (g : Edges n) (p : Word n g.size) : Complete (clauses g) p ↔ Tight (system g) p := by
   rw [tight_exact]
   exact forall_congr' fun i => forall_congr' fun b => imp_congr_right fun _ =>
     exists_congr fun w => and_congr (models_iff g p w) Iff.rfl
@@ -282,19 +282,25 @@ private theorem fold_set (s : Store g) (ps : List (Pin g)) (w : Name n g.size �
 def patch (idx : Incidence g) (s : Store g) (req : Pin g) :=
   (writes idx req).foldl Store.put s
 
-private theorem patch_writes (idx : Incidence g) (s : Store g) (req : Pin g)
-    (normal : Tight (system g) s.read) (allowed : allows (s.read req.1) req.2 = true) :
+/-- The raw storage need not be normalized when a jointly admissible
+    request supplies consistent bits for all entries in its write list. -/
+theorem patch_with_witness (idx : Incidence g) (s : Store g) (req : Pin g) (w : Name n g.size → Bool)
+    (legal : NamedLiteralClosure.Legal (clauses g) w) (hit : Holds w req) :
     Writes (Forces g req) s.read (patch idx s req).read := by
-  have prior := (complete_iff g _).mpr normal
-  obtain ⟨w,ok,hit⟩ := prior _ _ allowed
   have facts := consequences g req
   constructor
   · intro i b h
-    exact fold_set _ _ w (fun l seen => facts.sound w ok.2 hit l ((writes_exact ..).mp seen)) (i,b) ((writes_exact ..).mpr h)
+    exact fold_set _ _ w (fun l seen => facts.sound w legal hit l ((writes_exact ..).mp seen)) (i,b) ((writes_exact ..).mpr h)
   · intro i absent
     apply fold_keep
     rintro ⟨j,b⟩ h rfl
     exact absent ⟨_,(writes_exact ..).mp h⟩
+
+private theorem patch_writes (idx : Incidence g) (s : Store g) (req : Pin g)
+    (normal : Tight (system g) s.read) (allowed : allows (s.read req.1) req.2 = true) :
+    Writes (Forces g req) s.read (patch idx s req).read := by
+  obtain ⟨w,ok,hit⟩ := (complete_iff ..).mpr normal _ _ allowed
+  exact patch_with_witness idx s req w ok.2 hit
 
 theorem patch_correct (idx : Incidence g) (s : Store g) (req : Pin g)
     (normal : Tight (system g) s.read) (allowed : allows (s.read req.1) req.2 = true) :
@@ -405,42 +411,43 @@ private theorem flat_split (i : Fin (n+m)) : flat (splitName i) = i := by
 def ExactPush (push : State g → Pin g → State g) : Prop :=
   ∀ state req w, Fits _ w (decode (push state req)) ↔ Fits _ w (decode state) ∧ Holds w req
 
-private def restrictName (push : State g → Pin g → State g) (state : State g) (i : Name n g.size)
-    (lo hi : Bool) : State g :=
+private def restrictName (dead : σ) (push : σ → Pin g → σ) (state : σ) (i : Name n g.size)
+    (lo hi : Bool) : σ :=
   match lo,hi with
   | true,true => state
-  | false,false => none
+  | false,false => dead
   | true,false => push state (i,false)
   | false,true => push state (i,true)
 
-private theorem restrict_exact (push : State g → Pin g → State g) (exactPush : ExactPush push) (state : State g) (i : Name n g.size)
+private theorem restrict_exact (view : σ → Residual (system g)) (dead : σ)
+    (failed : view dead = none) (push : σ → Pin g → σ) (correct : ∀ s a w, Fits _ w (view (push s a)) ↔ Fits _ w (view s) ∧ Holds w a) (state : σ) (i : Name n g.size)
     (lo hi : Bool) (w : Name n g.size → Bool) :
-    Fits _ w (decode (restrictName push state i lo hi)) ↔ Fits _ w (decode state) ∧ (if w i then hi else lo) = true := by
-  unfold ExactPush at exactPush
-  cases lo <;> cases hi <;> cases h : w i <;> simp [restrictName,exactPush,Holds,h] <;> simp [decode,Fits]
+    Fits _ w (view (restrictName dead push state i lo hi)) ↔ Fits _ w (view state) ∧ (if w i then hi else lo) = true := by
+  cases lo <;> cases hi <;> cases h : w i <;> simp [restrictName,correct,Holds,h,failed] <;> simp [Fits]
 
-def observeUsing (push : State g → Pin g → State g) (r : Prepared g) (atlas : Atlas false) (state : State g) (o : Observation) : State g :=
+def routeObservation (dead : σ) (push : σ → Pin g → σ) (r : Prepared g) (atlas : Atlas false) (state : σ) (o : Observation) : σ :=
   match o.effect atlas r.layout with
-  | .inl accepted => if accepted then state else none
+  | .inl accepted => if accepted then state else dead
   | .inr (j,mask) =>
     let i := splitName j
-    restrictName push state i (mask.allows (glyph i false)) (mask.allows (glyph i true))
+    restrictName dead push state i (mask.allows (glyph i false)) (mask.allows (glyph i true))
 
-theorem observeUsing_exact (push : State g → Pin g → State g) (exactPush : ExactPush push) (r : Prepared g) (atlas : Atlas false) (state : State g)
+theorem routeObservation_exact (view : σ → Residual (system g)) (dead : σ)
+    (failed : view dead = none) (push : σ → Pin g → σ) (correct : ∀ s a w, Fits _ w (view (push s a)) ↔ Fits _ w (view s) ∧ Holds w a) (r : Prepared g) (atlas : Atlas false) (state : σ)
     (o : Observation) (p : LifeProgram g) :
-    Fits _ (reading p) (decode (observeUsing push r atlas state o)) ↔
-      Fits _ (reading p) (decode state) ∧ evolve (rule false) o.time p.decode o.site = o.value := by
-  have correct : (o.effect atlas r.layout).Holds p.values.get ↔
+    Fits _ (reading p) (view (routeObservation dead push r atlas state o)) ↔
+      Fits _ (reading p) (view state) ∧ evolve (rule false) o.time p.decode o.site = o.value := by
+  have physical : (o.effect atlas r.layout).Holds p.values.get ↔
       evolve (rule false) o.time p.decode o.site = o.value := by
     rw [r.layout_eq,Program.decode,evolve_forecast false p.glyphs p.legal]
     exact o.effect_exact atlas _ _
-  rw [← correct]
-  unfold observeUsing
+  rw [← physical]
+  unfold routeObservation
   cases e : o.effect atlas r.layout with
-  | inl accepted => cases accepted <;> simp [Effect.Holds,Fits,decode]
+  | inl accepted => cases accepted <;> simp [Effect.Holds,failed,Fits]
   | inr pair =>
     obtain ⟨j,mask⟩ := pair
-    rw [restrict_exact push exactPush]
+    rw [restrict_exact view dead failed push correct]
     apply and_congr_right
     intro _
     have same := glyph_reading p (splitName j)
@@ -448,6 +455,14 @@ theorem observeUsing_exact (push : State g → Pin g → State g) (exactPush : E
     change _ ↔ mask.allows (p.values.get j) = true
     rw [← same]
     cases reading p (splitName j) <;> rfl
+
+abbrev observeUsing (push : State g → Pin g → State g) := routeObservation none push
+
+theorem observeUsing_exact (push : State g → Pin g → State g) (exactPush : ExactPush push) (r : Prepared g)
+    (atlas : Atlas false) (state : State g) (o : Observation) (p : LifeProgram g) :
+    Fits _ (reading p) (decode (observeUsing push r atlas state o)) ↔
+      Fits _ (reading p) (decode state) ∧ evolve (rule false) o.time p.decode o.site = o.value :=
+  routeObservation_exact decode none rfl push exactPush r atlas state o p
 
 /-- A suffix can start at any cached version. -/
 def replayUsing (push : State g → Pin g → State g) (r : Prepared g) (atlas : Atlas false) (state : State g) (xs : List Observation) : State g :=

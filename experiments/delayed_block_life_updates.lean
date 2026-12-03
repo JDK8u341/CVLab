@@ -1,15 +1,17 @@
 import CVLab.DelayedBlockLifeHistoryCatalog
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.DelayedBlockLifeHistoryLayers
+import CVLab.DelayedBlockLifeHistoryIndex
 
 open CVLab CVLab.DelayedBlocks CVLab.DelayedBlocks.Dense CVLab.DelayedBlocks.Dense.Named
 open LifeHistory LifeHistory.Incremental NamedDownwardFactors
 open SeparatorEncoding (BagTree compileBags)
 
-private def same (g : LifeIndependent.Edges n) (actual : State g) (expected : Residual (system g)) : Bool :=
-  let got := decode actual
+private def sameDigits (g : LifeIndependent.Edges n) (got expected : Residual (system g)) : Bool :=
   let names : List (Name n g.size) := (List.finRange n).map Sum.inl ++ (List.finRange g.size).map Sum.inr
   got.isSome == expected.isSome && names.all fun i => [false,true].all fun b => response got i b == response expected i b
+
+private def same (g : LifeIndependent.Edges n) (actual : State g) := sameDigits g (decode actual)
 
 -- Every canonical history is reachable. Test every outgoing named observation
 -- and both outcomes for independent space-time samples, from the same root.
@@ -20,6 +22,8 @@ private def exhaustive (g : LifeIndependent.Edges (n+1)) (atlas : Atlas false) :
   let codec := (inputCatalog plan).code.withNone
   let r := build g
   let layered := planLayers r.index 0
+  let ix := ReverseIndex.buildIndex r.index 0
+  let base := ReverseIndex.start ix (summary g atlas [])
   let empty := start (summary g atlas [])
   let named := names.flatMap fun i => [probe g i false,probe g i true]
   let places : List (Nat × Point) := [(1,(0,2)),(2,(1,1)),(1000000000000001,(0,2)),(4,(-98,90))]
@@ -29,12 +33,15 @@ private def exhaustive (g : LifeIndependent.Edges (n+1)) (atlas : Atlas false) :
     let xs := witnessHistory (.inl 0) prior
     let s := replay r atlas empty xs
     let shared := replayUsing layered.push r atlas empty xs
-    unless same g s prior && same g shared prior do throw (IO.userError "history construction disagrees with catalog")
+    let indexed := ReverseIndex.replay r ix atlas base xs
+    unless same g s prior && same g shared prior && sameDigits g (ReverseIndex.decode indexed) prior do throw (IO.userError "history construction disagrees with catalog")
     for o in queries do
       let got := observe r atlas s o
       let next := summary g atlas (xs ++ [o])
       let fork := observeUsing layered.push r atlas shared o
-      unless same g got next && same g (observe r atlas got o) next &&
+      let update := ReverseIndex.observe r ix atlas indexed o
+      unless sameDigits g (ReverseIndex.decode update) next &&
+          sameDigits g (ReverseIndex.decode (ReverseIndex.observe r ix atlas update o)) next && same g got next && same g (observe r atlas got o) next &&
           same g fork next && same g (observeUsing layered.push r atlas fork o) next do
         throw (IO.userError s!"branch or repeated observation disagrees at ordinal {k.val}")
     unless same g s prior do throw (IO.userError "updating a branch changed its parent")
@@ -99,6 +106,13 @@ private def hubBranches (k : Nat) (atlas : Atlas false) : IO Unit := do
   unless same g branch expected && same g other expected &&
       same g (replayUsing plan.push r atlas empty xs) expected do
     throw (IO.userError "layer order, branch lookup or physical replay")
+  let ix := ReverseIndex.buildIndex r.index 2
+  let base := ReverseIndex.start ix (summary g atlas [])
+  let indexed := requests.foldl (ReverseIndex.push ix r.index) base
+  let reversed := ([v,privatePin,u] : List (Pin g)).foldl (ReverseIndex.push ix r.index) base
+  unless sameDigits g (ReverseIndex.decode indexed) expected && sameDigits g (ReverseIndex.decode reversed) expected &&
+      (ReverseIndex.push ix r.index indexed (.inr j,false)).isNone do
+    throw (IO.userError "indexed versions or auxiliary conflict")
   let some parent := plan.push empty privatePin | throw (IO.userError "loop auxiliary rejected")
   let parentReads := parent.data.read mid == 1 && parent.data.read (.inl 0) == 0
   unless parentReads do throw (IO.userError "private pin altered unrelated endpoints")
@@ -130,7 +144,39 @@ private def disjointLayers (k : Nat) (atlas : Atlas false) : IO Unit := do
   unless events.length == k && c.data.read outside == 0 && same g (some c)
       (summary g atlas (pins.map fun (i,b) => probe g i b)) do
     throw (IO.userError "fall-through digit or layer count")
+  let ix := ReverseIndex.buildIndex r.index (k-1)
+  let indexed := (pins ++ pins).foldl (ReverseIndex.push ix r.index) (ReverseIndex.start ix (summary g atlas []))
+  let some branch := indexed | throw (IO.userError "reverse index lost disjoint centers")
+  let cost := ReverseIndex.probes ix branch.data outside
+  unless branch.data.active.size == k && cost == 0 && ReverseIndex.read ix branch.data outside == 0 &&
+      sameDigits g (ReverseIndex.decode indexed) (decode (some c)) do throw (IO.userError "isolated query visited a source")
+  IO.println s!"isolated name: {cost} entries inspected with {branch.data.active.size} active centers"
   IO.println s!"{k} disjoint stars, {g.size} edges: {events.length} layers; an isolated name remains free"
+
+private def indexBenchmark (k : Nat) (atlas : Atlas false) : IO Unit := do
+  let g := separateStars k
+  let r := build g
+  let root := summary g atlas []
+  let pins : List (Pin g) := (List.finRange k).map fun i => (.inl ⟨i.val,by omega⟩,true)
+  let names : List (Name (k+k*k+1) g.size) :=
+    (List.finRange (k+k*k+1)).map Sum.inl ++ (List.finRange g.size).map Sum.inr
+  let t₀ ← IO.monoNanosNow
+  let layers := planLayers r.index (k-1)
+  let t₁ ← IO.monoNanosNow
+  let ix := ReverseIndex.buildIndex r.index (k-1)
+  let t₂ ← IO.monoNanosNow
+  let some layered := pins.foldl layers.push (start root) | throw (IO.userError "layer construction failed")
+  let t₃ ← IO.monoNanosNow
+  let some branch := pins.foldl (ReverseIndex.push ix r.index) (ReverseIndex.start ix root)
+    | throw (IO.userError "index construction failed")
+  let t₄ ← IO.monoNanosNow
+  let firstSum := names.foldl (fun acc i => acc + (layered.data.read i).val) 0
+  let t₅ ← IO.monoNanosNow
+  let secondSum := names.foldl (fun acc i => acc + (ReverseIndex.read ix branch.data i).val) 0
+  let t₆ ← IO.monoNanosNow
+  unless firstSum == secondSum && firstSum == 2*k+2*k*k do throw (IO.userError "benchmark answer")
+  IO.println s!"{k} disjoint centers, {names.length} distinct queries, microseconds"
+  IO.println s!"prepare layer/index {(t₁-t₀)/1000} / {(t₂-t₁)/1000}, install {(t₃-t₂)/1000} / {(t₄-t₃)/1000}, read {(t₅-t₄)/1000} / {(t₆-t₅)/1000}"
 
 private def emptyLayout (atlas : Atlas false) : IO Unit := do
   let g : LifeIndependent.Edges 0 := #[]
@@ -160,6 +206,7 @@ private def benchmark (k : Nat) (atlas : Atlas false) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   let atlas := Atlas.build false
+  if args == ["index-bench"] then return ← indexBenchmark 80 atlas
   if args == ["bench"] then return ← benchmark 1024 atlas
   emptyLayout atlas
   exhaustive (n := 0) #[] atlas

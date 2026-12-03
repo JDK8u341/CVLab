@@ -305,6 +305,8 @@ import CVLab.DelayedBlockGraphHistoryCatalog
 import CVLab.DelayedBlockLifeHistoryCatalog
 import CVLab.DelayedBlockLifeHistoryUpdate
 import CVLab.DelayedBlockLifeHistoryLayers
+import CVLab.DelayedBlockLifeHistoryIndex
+import CVLab.DelayedBlockLifeBooleanMatrix
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
 import CVLab.NamedSeparatorReassociation
