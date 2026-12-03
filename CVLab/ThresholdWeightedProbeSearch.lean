@@ -1,6 +1,6 @@
 import CVLab.FiniteCapacityFlow
 import CVLab.ThresholdWeightedProbeCertificate
-import CVLab.WeightedPosetCut
+import CVLab.WeightedMatchingResidual
 
 namespace CVLab.ThresholdSeamClosure.EndpointSignatures
 
@@ -12,78 +12,243 @@ open IndependentGliderQueries (Thresholds)
 private def activeSignatures (pieces : List (ProbeSignature × Nat)) : Array ProbeSignature :=
   ((pieces.filter fun row => 0 < row.2).map Prod.fst).eraseDups.toArray
 
-private def matchingNetwork (names : Array ProbeSignature) (weights : Array Nat) : Network :=
-  let h := names.size
-  let source := 2*h
-  let sink := source+1
-  let large := weights.foldl (· + ·) 1
-  Network.ofFn (sink+1) fun i j =>
-    if i == source && j < h then weights[j]!
-    else if h ≤ i && i < source && j == sink then weights[i-h]!
-    else if i < h && h ≤ j && j < source && names[i]!.before names[j-h]! then large
-    else 0
+private theorem active_exact (pieces : List (ProbeSignature × Nat)) (sig : ProbeSignature) :
+    sig ∈ activeSignatures pieces ↔ 0 < pieceWeight pieces sig := by
+  rw [← Array.mem_toList]
+  change sig ∈ ((pieces.filter fun row => 0 < row.2).map Prod.fst).eraseDups ↔ _
+  simp [List.eraseDups,eraseDupsLoop_member,pieceWeight_positive, and_assoc, and_left_comm, eq_comm]
 
-private def chainNetwork (weights : Array Nat) (result : Result) : Network :=
-  let h := weights.size
-  let source := h
-  let sink := h+1
-  Network.ofFn (h+2) fun i j =>
-    if i == source && j < h then result.residual.capacity (h+j) (2*h+1)
-    else if i < h && j == sink then result.residual.capacity (2*h) i
-    else if i < h && j < h then result.residual.capacity (h+j) i
-    else 0
+private theorem active_positive (pieces : List (ProbeSignature × Nat)) (i : Fin (activeSignatures pieces).size) :
+    0 < pieceWeight pieces (activeSignatures pieces)[i.val] := by
+  exact (active_exact pieces _).mp (Array.mem_iff_getElem.mpr ⟨i.val,i.isLt,rfl⟩)
 
-private def chainCover (names : Array ProbeSignature) (initial : Network) : Option (List WeightedChain) := Id.run do
-  let h := names.size
-  let source := h
-  let sink := h+1
-  let mut net := initial
-  let mut cover := []
-  for _ in [:h*h+2*h+1] do
-    let search := net.search source sink
-    if !search.reached sink then return some cover.reverse
-    let some path := search.path source sink | return none
-    let copies := net.bottleneck path
-    if copies == 0 then return none
-    let chain := path.dropLast.map (fun arc => names[arc.2]!)
-    cover := ⟨chain,copies⟩::cover
-    net := net.subtractPath copies path
-  return none
+private def nameAt (names : Array ProbeSignature) (i : Fin names.size) : ProbeSignature := names[i.val]
+
+private theorem active_injective (pieces : List (ProbeSignature × Nat)) (i j : Fin (activeSignatures pieces).size)
+    (same : nameAt (activeSignatures pieces) i = nameAt (activeSignatures pieces) j) : i = j := by
+  let names := activeSignatures pieces
+  have distinct : names.toList.Nodup := eraseDupsLoop_distinct _ [] List.Pairwise.nil
+  have noCollision := List.pairwise_iff_getElem.mp distinct
+  have hi : i.val < names.toList.length := by simp [names]
+  have hj : j.val < names.toList.length := by simp [names]
+  apply Fin.ext
+  rcases Nat.lt_trichotomy i.val j.val with lt | eq | gt
+  · exact False.elim ((noCollision _ _ hi hj lt) same)
+  · exact eq
+  · exact False.elim ((noCollision _ _ hj hi gt) same.symm)
+
+private def signatureBefore (names : Array ProbeSignature) (i j : Fin names.size) : Bool :=
+  (nameAt names i).before (nameAt names j)
+
+private def decideOrder (names : Array ProbeSignature) : Decidable (WeightedChainDecomposition.Order (signatureBefore names)) :=
+  let comparison : Vector (Vector Bool names.size) names.size :=
+    Vector.ofFn fun i => Vector.ofFn fun j => signatureBefore names i j
+  let cached := fun i j => (comparison.get i).get j
+  decidable_of_iff (WeightedChainDecomposition.Order cached) (by
+    have same : cached = signatureBefore names := by
+      funext i j
+      simp [cached,comparison,Vector.get,Vector.getElem_ofFn]
+    rw [same])
+
+open WeightedChainDecomposition (Order MatchingValid WeightedPath Flow decompose)
+
+private def describe (names : Array ProbeSignature) (chain : WeightedPath names.size) : WeightedChain :=
+  ⟨chain.members.map (nameAt names),chain.copies⟩
+
+private def assemble (names : Array ProbeSignature) (weight : Fin names.size → Nat)
+    (order : Order (signatureBefore names)) (result : Result)
+    (valid : MatchingValid (signatureBefore names) weight
+      (WeightedMatchingResidual.matching result.residual names.size)) : WeightedProbeCertificate :=
+  let flow := Flow.ofMatching weight (WeightedMatchingResidual.matching result.residual names.size)
+  let decomposition := decompose order flow valid.flow_valid
+  let picked := (List.finRange names.size).filter (WeightedMatchingResidual.picked result.cut.reached)
+  ⟨picked.map (nameAt names),decomposition.chains.map (describe names)⟩
+
+private theorem masked_sum (xs : List α) (weight : α → Nat) (keep : α → Bool) :
+    ((xs.filter keep).map weight).sum = (xs.map (fun i => WeightedPosetCut.mask (keep i) (weight i))).sum := by
+  induction xs with
+  | nil => rfl
+  | cons i tail ih =>
+    cases hit : keep i <;> simp [hit,WeightedPosetCut.mask,ih]
+
+private theorem assemble_valid (pieces : List (ProbeSignature × Nat))
+    (order : Order (signatureBefore (activeSignatures pieces))) (result : Result)
+    (coherent : WeightedMatchingResidual.Consistent result.residual (signatureBefore (activeSignatures pieces))
+      (fun i => pieceWeight pieces (nameAt (activeSignatures pieces) i)))
+    (closed : WeightedMatchingResidual.ClosedCut (activeSignatures pieces).size result.residual result.cut.reached) :
+    (assemble (activeSignatures pieces) (fun i => pieceWeight pieces (nameAt (activeSignatures pieces) i))
+      order result coherent.valid).Valid pieces := by
+  let names := activeSignatures pieces
+  let weight (i : Fin names.size) := pieceWeight pieces (nameAt names i)
+  let keep := WeightedMatchingResidual.picked (n := names.size) result.cut.reached
+  let orderCut := coherent.toCut order (active_positive pieces) closed
+  let chosen := (List.finRange names.size).filter keep
+  let flow := Flow.ofMatching weight (WeightedMatchingResidual.matching result.residual names.size)
+  let decomposition := decompose order flow coherent.valid.flow_valid
+  have member (sig : ProbeSignature) (used : sig ∈ chosen.map (nameAt names)) :
+      ∃ i : Fin names.size, keep i = true ∧ nameAt names i = sig := by
+    obtain ⟨i,used,same⟩ := List.mem_map.mp used
+    exact ⟨i,(List.mem_filter.mp used).2,same⟩
+  change (WeightedProbeCertificate.mk (chosen.map (nameAt names)) (decomposition.chains.map (describe names))).Valid pieces
+  unfold WeightedProbeCertificate.Valid
+  simp only
+  refine ⟨?_,?_,?_,?_,?_,?_⟩
+  · simp only [WeightedProbeCertificate.bound,List.map_map]
+    change (chosen.map weight).sum = (decomposition.chains.map WeightedPath.copies).sum
+    rw [masked_sum]
+    exact (coherent.valid.cover_matches_cut order orderCut).symm
+  · exact ((finRange_distinct _).filter _).map _ (fun i j diff same => diff (active_injective pieces i j same))
+  · intro sig used
+    obtain ⟨i,_,rfl⟩ := member sig used
+    exact active_positive pieces i
+  · intro a usedA b usedB
+    obtain ⟨i,chosenI,rfl⟩ := member a usedA
+    obtain ⟨j,chosenJ,rfl⟩ := member b usedB
+    exact orderCut.antichain chosenI chosenJ
+  · intro chain used
+    obtain ⟨path,listed,rfl⟩ := List.mem_map.mp used
+    exact (decomposition.ordered path listed).map (nameAt names) (fun _ _ same => same)
+  · intro sig
+    by_cases positive : 0 < pieceWeight pieces sig
+    · obtain ⟨idx,bound,same⟩ := Array.mem_iff_getElem.mp ((active_exact pieces _).mpr positive)
+      let i : Fin names.size := ⟨idx,bound⟩
+      change nameAt names i = sig at same
+      subst sig
+      have charge (chain : WeightedPath names.size) :
+          ((describe names chain).members.contains (nameAt names i)) = true ↔ i ∈ chain.members := by
+        rw [List.contains_iff_mem]
+        change nameAt names i ∈ chain.members.map (nameAt names) ↔ _
+        constructor
+        · intro used
+          obtain ⟨j,inner,eq⟩ := List.mem_map.mp used
+          exact active_injective pieces j i eq ▸ inner
+        · exact List.mem_map_of_mem
+      unfold coverWeight
+      rw [List.map_map]
+      have counts : (fun chain : WeightedPath names.size =>
+          if (describe names chain).members.contains (nameAt names i) then (describe names chain).copies else 0) =
+          fun chain => chain.coverage i := by
+        funext chain
+        by_cases used : i ∈ chain.members
+        · rw [if_pos ((charge chain).mpr used),WeightedPath.coverage,if_pos used]
+          rfl
+        · rw [if_neg (fun hit => used ((charge chain).mp hit)),WeightedPath.coverage,if_neg used]
+      simp only [Function.comp_def,counts]
+      exact Nat.le_of_eq (coherent.valid.cover_exact order i).symm
+    · have zero := Nat.eq_zero_of_le_zero (Nat.le_of_not_lt positive)
+      rw [zero]
+      exact Nat.zero_le _
 
 structure WeightedSearchResult where
   certificate : WeightedProbeCertificate
   signatureCount : Nat
   augmentations : Nat
 
-private def proposeCertificate (pieces : List (ProbeSignature × Nat)) : Option WeightedSearchResult := do
-  let names := activeSignatures pieces
+private def indexedWeights (pieces : List (ProbeSignature × Nat)) (names : Array ProbeSignature) : Fin names.size → Nat :=
   let weights := names.map (pieceWeight pieces)
-  let h := names.size
-  let result ← (matchingNetwork names weights).saturate (2*h) (2*h+1)
-  let cover ← chainCover names (chainNetwork weights result)
-  let picked := (List.range h).filterMap fun i =>
-    if WeightedPosetCut.selected result.cut.reached (fun j => result.cut.reached (h+j)) i then
-      some names[i]!
-    else none
-  return ⟨⟨picked,cover⟩,h,result.augmentations⟩
+  fun i => weights[i.val]'(by simp [weights,i.isLt])
 
-/-- Search using natural-number capacities, and expose only independently checked certificates. -/
-def findWeightedCertificate (pieces : List (ProbeSignature × Nat)) :
+private theorem indexedWeights_exact (pieces : List (ProbeSignature × Nat)) (names : Array ProbeSignature) :
+    indexedWeights pieces names = fun i => pieceWeight pieces (nameAt names i) := by
+  funext i
+  simp [indexedWeights,nameAt]
+
+private def capacitySearch (names : Array ProbeSignature) (weight : Fin names.size → Nat) : Option Result :=
+  let h := names.size
+  let initial := WeightedMatchingResidual.initial (signatureBefore names) weight
+  initial.saturate (WeightedMatchingResidual.source h) (WeightedMatchingResidual.sink h)
+
+/-- The bounded capacity search returned a coherent residual network and a closed source side. -/
+def HasTerminalCut (pieces : List (ProbeSignature × Nat)) : Prop :=
+  let names := activeSignatures pieces
+  let weight := indexedWeights pieces names
+  ∃ result, capacitySearch names weight = some result ∧
+    WeightedMatchingResidual.Consistent result.residual (signatureBefore names) weight ∧
+    WeightedMatchingResidual.ClosedCut names.size result.residual result.cut.reached
+
+private def proposeCertificate (pieces : List (ProbeSignature × Nat))
+    (order : WeightedChainDecomposition.Order (signatureBefore (activeSignatures pieces))) :
+    Option WeightedSearchResult := do
+  let names := activeSignatures pieces
+  let h := names.size
+  let weight := indexedWeights pieces names
+  let result ← capacitySearch names weight
+  if valid : MatchingValid (signatureBefore names) weight (WeightedMatchingResidual.matching result.residual h) then
+    return ⟨assemble names weight order result valid,h,result.augmentations⟩
+  else none
+
+private def findWithOrder (pieces : List (ProbeSignature × Nat))
+    (order : WeightedChainDecomposition.Order (signatureBefore (activeSignatures pieces))) :
     Option { result : WeightedSearchResult // result.certificate.check pieces = true } := do
-  let proposal ← proposeCertificate pieces
+  let proposal ← proposeCertificate pieces order
   if checked : proposal.certificate.check pieces = true then some ⟨proposal,checked⟩ else none
+
+private theorem findWithOrder_of_terminal (pieces : List (ProbeSignature × Nat))
+    (order : Order (signatureBefore (activeSignatures pieces))) (terminal : HasTerminalCut pieces) :
+    ∃ accepted, findWithOrder pieces order = some accepted := by
+  obtain ⟨result,found,coherent,closed⟩ := terminal
+  let names := activeSignatures pieces
+  let weight := indexedWeights pieces names
+  have proposed : proposeCertificate pieces order =
+      some ⟨assemble names weight order result coherent.valid,names.size,result.augmentations⟩ := by
+    have hit : capacitySearch names weight = some result := found
+    have valid : MatchingValid (signatureBefore names) weight (WeightedMatchingResidual.matching result.residual names.size) :=
+      coherent.valid
+    unfold proposeCertificate
+    dsimp only
+    rw [hit]
+    change (if v : MatchingValid (signatureBefore names) weight (WeightedMatchingResidual.matching result.residual names.size)
+      then some (WeightedSearchResult.mk (assemble names weight order result v) names.size result.augmentations)
+      else none) = _
+    rw [dif_pos valid]
+  have assembleValid : (assemble names weight order result coherent.valid).Valid pieces := by
+    have bridge (w : Fin names.size → Nat) (same : w = fun i => pieceWeight pieces (nameAt names i))
+        (coherence : WeightedMatchingResidual.Consistent result.residual (signatureBefore names) w) :
+        (assemble names w order result coherence.valid).Valid pieces := by
+      subst w
+      exact assemble_valid pieces order result coherence closed
+    exact bridge weight (indexedWeights_exact pieces names) coherent
+  have checked := (WeightedProbeCertificate.check_exact _ _).mpr assembleValid
+  unfold findWithOrder
+  rw [proposed]
+  simp [checked]
+
+/-- Search a finite weighted strict order, and expose only independently checked certificates. -/
+def findWeightedCertificate (pieces : List (ProbeSignature × Nat)) :
+    Option { result : WeightedSearchResult // result.certificate.check pieces = true } :=
+  letI := decideOrder (activeSignatures pieces)
+  if order : WeightedChainDecomposition.Order (signatureBefore (activeSignatures pieces)) then
+    findWithOrder pieces order
+  else none
 
 variable {m : Nat} {widths : Fin m → Nat}
 
+private theorem endpointOrder (seams : List (Seam widths)) (outer : List (Port widths)) :
+    WeightedChainDecomposition.Order (signatureBefore (activeSignatures (weightedPieces seams outer))) := by
+  let weight := weightedPieces seams outer
+  have properties := weightedOrder seams outer
+  refine ⟨fun i => properties.1 _ (active_positive weight i),fun {i j k} => ?_⟩
+  exact properties.2 _ _ _ (active_positive weight i) (active_positive weight j) (active_positive weight k)
+
+/-- The endpoint support has a proven strict order and needs no runtime order test. -/
+def findEndpointCertificate (seams : List (Seam widths)) (outer : List (Port widths)) :
+    Option { result : WeightedSearchResult // result.certificate.check (weightedPieces seams outer) = true } :=
+  findWithOrder (weightedPieces seams outer) (endpointOrder seams outer)
+
+theorem findEndpointCertificate_of_terminal (seams : List (Seam widths)) (outer : List (Port widths))
+    (terminal : HasTerminalCut (weightedPieces seams outer)) :
+    ∃ accepted, findEndpointCertificate seams outer = some accepted :=
+  findWithOrder_of_terminal _ (endpointOrder seams outer) terminal
+
 /-- Automatic width search on the compressed threshold interface. -/
 def findWidth (seams : List (Seam widths)) (outer : List (Port widths)) : Option Nat :=
-  (findWeightedCertificate (weightedPieces seams outer)).map fun result => result.val.certificate.bound
+  (findEndpointCertificate seams outer).map fun result => result.val.certificate.bound
 
 theorem findWidth_exact (seams : List (Seam widths)) (layout : Layout widths) (outer : List (Fin layout.size))
     {width : Nat} (found : findWidth seams (outer.map layout.port) = some width) (budget : Nat) :
     (denseRoot seams layout).HasSecondBatchBudget outer budget ↔ width ≤ budget := by
   unfold findWidth at found
-  cases search : findWeightedCertificate (weightedPieces seams (outer.map layout.port)) with
+  cases search : findEndpointCertificate seams (outer.map layout.port) with
   | none => simp [search] at found
   | some result =>
     rw [search] at found

@@ -250,6 +250,35 @@ theorem weightedPieces_length (seams : List (Seam widths)) (outer : List (Port w
 def pieceWeight (pieces : List (ProbeSignature × Nat)) (sig : ProbeSignature) : Nat :=
   (pieces.map (fun row => if row.1 == sig then row.2 else 0)).sum
 
+theorem pieceWeight_ge {pieces : List (ProbeSignature × Nat)} {row : ProbeSignature × Nat}
+    (present : row ∈ pieces) : row.2 ≤ pieceWeight pieces row.1 := by
+  induction pieces with
+  | nil => contradiction
+  | cons head tail ih =>
+    rcases List.mem_cons.mp present with rfl | earlier
+    · simp [pieceWeight]
+    · exact Nat.le_trans (ih earlier) (Nat.le_add_left _ _)
+
+theorem pieceWeight_positive (pieces : List (ProbeSignature × Nat)) (sig : ProbeSignature) :
+    0 < pieceWeight pieces sig ↔ ∃ row ∈ pieces, 0 < row.2 ∧ row.1 = sig := by
+  constructor
+  · intro positive
+    induction pieces with
+    | nil => contradiction
+    | cons row rest ih =>
+      by_cases hit : 0 < row.2 ∧ row.1 = sig
+      · exact ⟨row,List.mem_cons_self,hit⟩
+      · have zero : (if row.1 == sig then row.2 else 0) = 0 := by
+          by_cases same : row.1 = sig
+          · simp [same,Nat.eq_zero_of_le_zero (Nat.le_of_not_lt fun weight => hit ⟨weight,same⟩)]
+          · simp [beq_iff_eq,same]
+        have tail : 0 < pieceWeight rest sig := by
+          simpa only [pieceWeight,List.map_cons,List.sum_cons,zero,Nat.zero_add] using positive
+        obtain ⟨previous,member,positive,eq⟩ := ih tail
+        exact ⟨previous,List.mem_cons_of_mem _ member,positive,eq⟩
+  · rintro ⟨row,member,positive,rfl⟩
+    exact Nat.lt_of_lt_of_le positive (pieceWeight_ge member)
+
 private theorem length_filter_flatMap (xs : List α) (f : α → List β) (p : β → Bool) :
     ((xs.flatMap f).filter p).length = (xs.map (fun a => ((f a).filter p).length)).sum := by
   induction xs with

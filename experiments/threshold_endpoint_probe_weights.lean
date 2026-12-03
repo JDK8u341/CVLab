@@ -118,7 +118,7 @@ private def wide : IO Unit := do
       (verifyWidth wideSeams wideProbes {wideCertificate with cover := wideCertificate.cover.tail}).isNone do
     throw (IO.userError "the compressed certificate failed its size, budget or rejection check")
   IO.println s!"Four weighted pieces certified worst second-batch budget {wideCertificate.bound} on two 128-bit threshold domains."
-  let some found := findWeightedCertificate widePieces
+  let some found := findEndpointCertificate wideSeams wideProbes
     | throw (IO.userError "the automatic search rejected the wide interface")
   let result := found.val
   unless result.certificate.bound == 2^128-2 && result.signatureCount == 4 &&
@@ -172,6 +172,31 @@ private def weightedOrders : IO Unit := do
         checked := checked+1
   IO.println s!"Compared {checked} weighted orders with explicit antichains on four signatures."
 
+open WeightedChainDecomposition in
+private def splitAndMerge : IO Unit := do
+  let mass := (2 : Nat)^256
+  let before (i j : Fin 4) := decide (i < j)
+  let weight (i : Fin 4) := (#[2*mass+2,mass,mass+1,2*mass] : Array Nat)[i.val]!
+  let matching (i j : Fin 4) :=
+    if (i,j) = (0,2) then mass+1
+    else if (i,j) ∈ ([(0,1),(1,3),(2,3)] : List (Fin 4 × Fin 4)) then mass
+    else 0
+  if order : Order before then
+    if valid : MatchingValid before weight matching then
+      let flow := Flow.ofMatching weight matching
+      let cover := (decompose order flow valid.flow_valid).chains
+      let actual := cover.map fun chain => (chain.members.map Fin.val,chain.copies)
+      let expected := [([0],1),([0,1,3],mass),([0,2],1),([0,2,3],mass)]
+      unless actual == expected do throw (IO.userError s!"unexpected split and merge cover {repr actual}")
+      let vertices := List.finRange 4
+      let slots := vertices.map Slot.enter ++ vertices.map Slot.exit ++
+        vertices.flatMap (fun i => vertices.map (Slot.edge i))
+      unless slots.all (fun slot => (cover.map (fun chain => chain.slotWeight slot)).sum == flow.read slot) do
+        throw (IO.userError "the split and merge decomposition lost a capacity")
+      IO.println "A split and merge with weights at 2^256 used four weighted chains and reconstructed all 24 capacity slots."
+    else throw (IO.userError "the split and merge matching did not pass its capacity check")
+  else throw (IO.userError "the split and merge order did not pass its order check")
+
 def main : IO Unit := do
   small
   repeated
@@ -179,3 +204,4 @@ def main : IO Unit := do
   wide
   rerouting
   weightedOrders
+  splitAndMerge

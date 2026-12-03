@@ -28,7 +28,7 @@ private theorem ordered_exact (items : List ProbeSignature) :
   | nil => simp [ordered]
   | cons a tail ih => simp [ordered,List.all_eq_true,ih,List.pairwise_cons]
 
-private def coverWeight (cover : List WeightedChain) (sig : ProbeSignature) : Nat :=
+def coverWeight (cover : List WeightedChain) (sig : ProbeSignature) : Nat :=
   (cover.map fun row => if row.members.contains sig then row.copies else 0).sum
 
 def WeightedProbeCertificate.bound (certificate : WeightedProbeCertificate) : Nat :=

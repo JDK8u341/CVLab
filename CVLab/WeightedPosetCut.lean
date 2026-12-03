@@ -25,7 +25,7 @@ structure Valid (order : Fin n → Fin n → Bool) (weight : Fin n → Nat) (flo
   forward : ∀ {i j}, left i = true → order i j = true → right j = true
   backward : ∀ {i j}, right j = true → 0 < flow i j → left i = true
 
-private theorem positiveSummand (f : Fin n → Nat) (positive : 0 < total f) : ∃ i, 0 < f i := by
+theorem positiveSummand (f : Fin n → Nat) (positive : 0 < total f) : ∃ i, 0 < f i := by
   by_cases somePositive : ∃ i, 0 < f i
   · exact somePositive
   · have vanish (xs : List (Fin n)) : (xs.map f).sum = 0 := by
@@ -68,7 +68,7 @@ private theorem sumAdd (xs : List α) (a b : α → Nat) :
   | nil => rfl
   | cons i rest ih => simp [ih,Nat.add_assoc,Nat.add_left_comm,Nat.add_comm]
 
-private theorem totalAdd (a b : Fin n → Nat) :
+theorem totalAdd (a b : Fin n → Nat) :
     total (fun i => a i + b i) = total a + total b := sumAdd _ _ _
 
 private theorem sumSwap (xs : List α) (ys : List β) (f : α → β → Nat) :
@@ -82,6 +82,9 @@ private theorem sumSwap (xs : List α) (ys : List β) (f : α → β → Nat) :
   | cons a rest ih =>
     simp only [List.map_cons,List.sum_cons]
     rw [ih,sumAdd]
+
+theorem total_outgoing_eq_incoming (flow : Matrix n) : total (outgoing flow) = total (incoming flow) :=
+  sumSwap _ _ flow
 
 def mask (keep : Bool) (value : Nat) : Nat := if keep then value else 0
 

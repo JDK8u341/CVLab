@@ -15,6 +15,10 @@ def Network.size (net : Network) : Nat := net.rows.size
 
 def Network.capacity (net : Network) (i j : Nat) : Nat := (net.rows[i]?.getD #[])[j]?.getD 0
 
+theorem Network.capacity_ofFn (size : Nat) (capacity : Nat → Nat → Nat) {i j : Nat}
+    (source : i < size) (target : j < size) : (Network.ofFn size capacity).capacity i j = capacity i j := by
+  simp [Network.ofFn,Network.capacity,getElem?_def,source,target]
+
 private def Network.write (net : Network) (i j value : Nat) : Network :=
   ⟨net.rows.modify i (fun row => row.setIfInBounds j value)⟩
 
@@ -49,11 +53,11 @@ private def pathBack (parents : Array (Option Nat)) (source : Nat) :
 def Search.path (search : Search) (source sink : Nat) : Option (List Arc) :=
   pathBack search.parents source search.parents.size sink []
 
-def minimumFrom (capacity : Arc → Nat) : Nat → List Arc → Nat
+def minimumFrom (capacity : α → Nat) : Nat → List α → Nat
   | bound, [] => bound
   | bound, arc::rest => minimumFrom capacity (min bound (capacity arc)) rest
 
-theorem minimumFrom_exact (capacity : Arc → Nat) (bound amount : Nat) (arcs : List Arc) :
+theorem minimumFrom_exact (capacity : α → Nat) (bound amount : Nat) (arcs : List α) :
     amount ≤ minimumFrom capacity bound arcs ↔ amount ≤ bound ∧ ∀ arc ∈ arcs, amount ≤ capacity arc := by
   induction arcs generalizing bound with
   | nil => simp [minimumFrom]
@@ -72,7 +76,7 @@ theorem Network.bottleneck_exact (net : Network) (path : List Arc) (nonempty : p
   | nil => contradiction
   | cons arc rest => simp [Network.bottleneck,minimumFrom_exact,List.mem_cons,forall_eq_or_imp]
 
-private theorem minimumFrom_attained (capacity : Arc → Nat) (arcs : List Arc) (bound : Nat) :
+theorem minimumFrom_attained (capacity : α → Nat) (arcs : List α) (bound : Nat) :
     minimumFrom capacity bound arcs = bound ∨ ∃ arc ∈ arcs, minimumFrom capacity bound arcs = capacity arc := by
   induction arcs generalizing bound with
   | nil => exact .inl rfl
