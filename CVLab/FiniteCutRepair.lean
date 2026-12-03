@@ -84,7 +84,7 @@ theorem cancel_slot (net : SparseNetwork) (removed : WeightedArc)
   rw [reduced_capacity net removed bounded]
   omega
 
-private def decreaseNeighbors (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
+@[inline] def decreaseNeighbors (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
     (net : SparseNetwork) (size : net.size = n) (flow : Conserved (Network.ofArcs n reduced) net.dense source sink) :
     PersistentNeighbors reduced := by
   let u := edit.removed.tail
@@ -125,6 +125,18 @@ private def decreaseNeighbors (session : Session n base source sink) (edit : Dec
     rw [Network.capacity_singleArc _ _ edit.bounded,if_neg back,Nat.add_zero] at reverse
     simp [pairMatches,forward,reverse]
 
+theorem DecreaseEdit.conserved_reduce (edit : DecreaseEdit n base reduced) (net : SparseNetwork)
+    (size : net.size = n) (fits : edit.removed.capacity ≤ net.capacity edit.removed.tail edit.removed.head)
+    (conserved : Conserved (Network.ofArcs n base) net.dense source sink) :
+    Conserved (Network.ofArcs n reduced) (net.reduce edit.removed).dense source sink := by
+  apply conserved.cancel_capacity (delta := Network.ofArcs n [edit.removed])
+  · simp [Network.size_ofArcs]
+  · simp
+  · simp [Network.size_ofArcs]
+  · exact edit.capacity
+  · intro i j
+    simpa only [size] using cancel_slot net edit.removed (size.symm ▸ edit.bounded) fits i j
+
 /-- The old net flow remains feasible when the decrease fits within the old directed residual.
 It also remains optimal, with the same separating cut and no search. -/
 @[inline] def Session.decreaseCovered (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
@@ -135,14 +147,7 @@ It also remains optimal, with the same separating cut and no search. -/
   have size : net.size = n := by simp [net,old,session.residualSize]
   have same : old.size = n := session.residualSize
   have arcBounds : edit.removed.bounded old.size := same.symm ▸ edit.bounded
-  have conserved : Conserved (Network.ofArcs n reduced) net.dense source sink := by
-    apply session.conserved.cancel_capacity (delta := Network.ofArcs n [edit.removed])
-    · simp [Network.size_ofArcs]
-    · simp [net,old]
-    · simp [Network.size_ofArcs]
-    · exact edit.capacity
-    · intro i j
-      simpa only [same] using cancel_slot old edit.removed arcBounds fits i j
+  have conserved := edit.conserved_reduce old same fits session.conserved
   have shut := (Network.cutCost_zero_iff old.dense_square session.run.cut.reached).mp session.closed
   have closed : net.dense.cutCost session.run.cut.reached = 0 := by
     apply (Network.cutCost_zero_iff net.dense_square _).mpr

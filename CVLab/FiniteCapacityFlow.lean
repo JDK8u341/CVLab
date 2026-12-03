@@ -897,12 +897,11 @@ theorem Network.cutCost_zero {net : Network} {keep : Nat → Bool}
   rw [List.map_congr_left rows]
   apply sumOn_zero
 
-/-- Across any source-side cut the decrease in forward residual capacity equals the decrease at
-    the source. Internal arcs cancel in pairs, including arcs in both directions. -/
-theorem Conserved.cut_balance {net residual : Network} {source sink : Nat}
-    (step : Conserved net residual source sink) (sourceBound : source < net.size) {keep : Nat → Bool}
-    (atSource : keep source = true) (atSink : keep sink = false) :
-    net.cutCost keep + residual.rowTotal source = residual.cutCost keep + net.rowTotal source := by
+private theorem Conserved.cut_row_balance {net residual : Network} {source sink : Nat}
+    (step : Conserved net residual source sink) (keep : Nat → Bool) :
+    let left := (List.range net.size).filter keep
+    net.cutCost keep + sumOn left residual.rowTotal =
+      residual.cutCost keep + sumOn left net.rowTotal := by
   let vertices := List.range net.size
   let left := vertices.filter keep
   let right := vertices.filter (fun i => !keep i)
@@ -928,6 +927,18 @@ theorem Conserved.cut_balance {net residual : Network} {source sink : Nat}
     unfold Network.rowTotal
     rw [size]
     exact sumOn_split vertices keep (c.capacity i)
+  have terminal : residual.cutCost keep = across residual := by simp [Network.cutCost,across,left,right,vertices,step.size]
+  change across net + sumOn left residual.rowTotal = residual.cutCost keep + sumOn left net.rowTotal
+  rw [rowPartition residual step.size,rowPartition net rfl,sameInside,terminal]
+  omega
+
+/-- Across any source-side cut the decrease in forward residual capacity equals the decrease at
+    the source. Internal arcs cancel in pairs, including arcs in both directions. -/
+theorem Conserved.cut_balance {net residual : Network} {source sink : Nat}
+    (step : Conserved net residual source sink) (sourceBound : source < net.size) {keep : Nat → Bool}
+    (atSource : keep source = true) (atSink : keep sink = false) :
+    net.cutCost keep + residual.rowTotal source = residual.cutCost keep + net.rowTotal source := by
+  let left := (List.range net.size).filter keep
   have present : source ∈ left := List.mem_filter.mpr ⟨List.mem_range.mpr sourceBound,atSource⟩
   have excluded : sink ∉ left := by
     intro used
@@ -939,10 +950,47 @@ theorem Conserved.cut_balance {net residual : Network} {source sink : Nat}
       (List.nodup_range.filter keep) present
     intro i used other
     exact step.rows i other (fun hit => excluded (hit ▸ used))
-  rw [rowPartition residual step.size,rowPartition net rfl,sameInside] at changes
-  have original : net.cutCost keep = across net := rfl
-  have terminal : residual.cutCost keep = across residual := by simp [Network.cutCost,across,left,right,vertices,step.size]
-  rw [original,terminal]
+  have balance := step.cut_row_balance keep
+  change net.cutCost keep + sumOn left residual.rowTotal = residual.cutCost keep + sumOn left net.rowTotal at balance
+  omega
+
+private theorem Conserved.total_rows {before after : Network} {source sink : Nat}
+    (step : Conserved before after source sink) :
+    sumOn (List.range before.size) after.rowTotal = sumOn (List.range before.size) before.rowTotal := by
+  let xs := List.range before.size
+  have pairs := congrArg (fun f : Nat → Nat → Nat => sumOn xs (fun i => sumOn xs (f i)))
+    (funext fun i => funext fun j => step.pairs i j)
+  dsimp only at pairs
+  rw [sumOn_grid_add,sumOn_grid_add,sumOn_swap xs xs (fun i j => after.capacity j i),
+    sumOn_swap xs xs (fun i j => before.capacity j i)] at pairs
+  change sumOn xs (fun i => sumOn xs (after.capacity i)) + sumOn xs (fun i => sumOn xs (after.capacity i)) =
+    sumOn xs before.rowTotal+sumOn xs before.rowTotal at pairs
+  have row : after.rowTotal = fun i => sumOn xs (after.capacity i) := by
+    funext i
+    simp [Network.rowTotal,step.size,sumOn,xs]
+  rw [← row] at pairs
+  change sumOn xs after.rowTotal = sumOn xs before.rowTotal
+  omega
+
+private theorem Conserved.sink_balance {before after : Network} {source sink : Nat}
+    (step : Conserved before after source sink) (hs : source < before.size) (ht : sink < before.size)
+    (distinct : source ≠ sink) :
+    after.rowTotal source + after.rowTotal sink = before.rowTotal source + before.rowTotal sink := by
+  let xs := List.range before.size
+  let mixed := fun i => if i = source then before.rowTotal i else after.rowTotal i
+  have onlySource := sum_change xs after.rowTotal mixed List.nodup_range (List.mem_range.mpr hs)
+    (fun i _ other => if_neg other)
+  have onlySink := sum_change xs before.rowTotal mixed List.nodup_range (List.mem_range.mpr ht)
+    (fun i _ other => by
+      by_cases src : i = source
+      · simp [mixed,src]
+      · simp [mixed,src,step.rows i src other])
+  simp only [mixed,if_pos rfl] at onlySource
+  simp only [mixed,if_neg (Ne.symm distinct)] at onlySink
+  have totals := step.total_rows
+  change sumOn xs after.rowTotal = sumOn xs before.rowTotal at totals
+  change sumOn xs mixed + after.rowTotal source = sumOn xs after.rowTotal + before.rowTotal source at onlySource
+  change sumOn xs mixed + before.rowTotal sink = sumOn xs before.rowTotal + after.rowTotal sink at onlySink
   omega
 
 /-- With the same pair sums, preserving the source row and the internal rows also preserves the sink row. -/
@@ -953,29 +1001,53 @@ theorem Conserved.rows_of_source {before after : Network} {source sink : Nat}
   by_cases atSink : i = sink
   · subst i
     let xs := List.range before.size
-    have sums : sumOn xs after.rowTotal = sumOn xs before.rowTotal := by
-      have pairs := congrArg (fun f : Nat → Nat → Nat => sumOn xs (fun i => sumOn xs (f i)))
-        (funext fun i => funext fun j => step.pairs i j)
-      dsimp only at pairs
-      rw [sumOn_grid_add,sumOn_grid_add,sumOn_swap xs xs (fun i j => after.capacity j i),
-        sumOn_swap xs xs (fun i j => before.capacity j i)] at pairs
-      change sumOn xs (fun i => sumOn xs (after.capacity i)) + sumOn xs (fun i => sumOn xs (after.capacity i)) =
-        sumOn xs before.rowTotal+sumOn xs before.rowTotal at pairs
-      have row : after.rowTotal = fun i => sumOn xs (after.capacity i) := by
-        funext i
-        simp [Network.rowTotal,step.size,sumOn,xs]
-      rw [← row] at pairs
-      omega
     have difference := sum_change xs before.rowTotal after.rowTotal List.nodup_range (List.mem_range.mpr sinkBound)
       (fun j _ ne => by
         by_cases same : j = source
         · exact same.symm ▸ sourceRow
         · exact step.rows j same ne)
     change sumOn xs after.rowTotal + before.rowTotal sink = sumOn xs before.rowTotal + after.rowTotal sink at difference
+    have same : sumOn xs after.rowTotal = sumOn xs before.rowTotal := step.total_rows
     omega
   · by_cases atSource : i = source
     · exact atSource.symm ▸ sourceRow
     · exact step.rows i atSource atSink
+
+/-- For an arbitrary cut, the forward difference is the net flow across that cut. -/
+theorem Conserved.cut_shift {before after : Network} {source sink value : Nat}
+    (step : Conserved before after source sink) (hs : source < before.size) (ht : sink < before.size)
+    (distinct : source ≠ sink) (sourceRow : before.rowTotal source = after.rowTotal source+value)
+    (side : Nat → Bool) :
+    before.cutCost side + (if side sink then value else 0) =
+      after.cutCost side + (if side source then value else 0) := by
+  have sumTerminal := step.sink_balance hs ht distinct
+  have sinkRow : after.rowTotal sink = before.rowTotal sink+value := by omega
+  have sumShift (xs : List Nat) (once : xs.Nodup) :
+      sumOn xs before.rowTotal + (if sink ∈ xs then value else 0) =
+        sumOn xs after.rowTotal + (if source ∈ xs then value else 0) := by
+    induction xs with
+    | nil => simp [sumOn]
+    | cons i rest ih =>
+      obtain ⟨fresh,unique⟩ := List.nodup_cons.mp once
+      have restShift := ih unique
+      by_cases src : i = source
+      · subst i
+        simp [sumOn,Ne.symm distinct,sourceRow,fresh] at restShift ⊢
+        omega
+      · by_cases dst : i = sink
+        · subst i
+          simp [sumOn,Ne.symm src,sinkRow,fresh] at restShift ⊢
+          omega
+        · simpa [sumOn,Ne.symm src,Ne.symm dst,step.rows i src dst,Nat.add_assoc] using
+            congrArg (before.rowTotal i + ·) restShift
+  let left := (List.range before.size).filter side
+  have rows := sumShift left (List.nodup_range.filter side)
+  have member (i : Nat) (hi : i < before.size) : i ∈ left ↔ side i = true := by
+    simp [left,hi]
+  simp only [member sink ht,member source hs] at rows
+  have cross := step.cut_row_balance side
+  change before.cutCost side + sumOn left after.rowTotal = after.cutCost side + sumOn left before.rowTotal at cross
+  omega
 
 theorem Network.cutCost_add_capacity {base delta joined : Network} (left : joined.size = base.size)
     (right : delta.size = base.size) (capacity : ∀ i j, joined.capacity i j = base.capacity i j + delta.capacity i j)

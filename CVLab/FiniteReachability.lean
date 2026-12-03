@@ -520,6 +520,19 @@ theorem Walk.empty_end {relation : Fin n → Fin n → Prop} {u v : Fin n}
   cases walk
   rfl
 
+theorem Walk.crosses {relation : Fin n → Fin n → Prop} {u v : Fin n} {arcs : List (Arc n)}
+    (walk : Walk relation u arcs v) (side : Fin n → Bool)
+    (starts : side u = false) (ends : side v = true) :
+    ∃ arc ∈ arcs, side arc.1 = false ∧ side arc.2 = true := by
+  induction walk with
+  | nil => simp [starts] at ends
+  | @cons i j k rest _ _ ih =>
+    cases middle : side j with
+    | true => exact ⟨(i,j),List.mem_cons_self,starts,middle⟩
+    | false =>
+      obtain ⟨arc,used,last⟩ := ih middle ends
+      exact ⟨arc,List.mem_cons_of_mem _ used,last⟩
+
 def PathStep (edge : Graph n) (labels : Labels n) (u v : Fin n) : Prop :=
   edge u v = true ∧ labels.level u + 1 = labels.level v
 
