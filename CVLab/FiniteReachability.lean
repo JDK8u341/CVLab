@@ -746,4 +746,60 @@ theorem Tree.step_seen {edge : Graph n} {root : Fin n} {labels : Labels n} (tree
       · exact ih seenNext later
   exact along walk seenRoot used
 
+
+private theorem scan_filter (edge : Graph n) (neighbors : Fin n → Fin n → Bool)
+    (support : ∀ u v, edge u v = true → neighbors u v = true)
+    (u : Fin n) (depth : Nat) (vertices : List (Fin n)) (state : State n) :
+    scan edge u depth (vertices.filter (neighbors u)) state = scan edge u depth vertices state := by
+  induction vertices generalizing state with
+  | nil => rfl
+  | cons v rest ih =>
+    cases h : neighbors u v
+    · have off : edge u v = false := Bool.eq_false_iff.mpr fun on => by
+        have hit := support u v on
+        simp [h] at hit
+      simp [List.filter_cons,h,scan,off,ih]
+    · simp [List.filter_cons,h,scan,ih]
+
+private def visitNeighbors (edge : Graph n) (sink : Nat) (neighbors : Fin n → List (Fin n)) :
+    Nat → State n → Labels n
+  | 0, state => state.labels
+  | fuel+1, state =>
+    match state.pending.pop with
+    | none => state.labels
+    | some (u,rest) =>
+      if u.val == sink then state.labels else
+        visitNeighbors edge sink neighbors fuel
+          (scan edge u (state.labels.level u) (neighbors u) ⟨state.labels,rest⟩)
+
+private theorem visitNeighbors_exact (edge : Graph n) (sink : Nat)
+    (adjacent : Fin n → List (Fin n)) (neighbors : Fin n → Fin n → Bool)
+    (exactList : ∀ u, adjacent u = (List.finRange n).filter (neighbors u))
+    (support : ∀ u v, edge u v = true → neighbors u v = true)
+    (fuel : Nat) (state : State n) :
+    visitNeighbors edge sink adjacent fuel state = visit edge sink (List.finRange n) fuel state := by
+  induction fuel generalizing state with
+  | zero => rfl
+  | succ fuel ih =>
+    simp only [visitNeighbors,visit]
+    cases h : state.pending.pop with
+    | none => rfl
+    | some pair =>
+      obtain ⟨u,rest⟩ := pair
+      by_cases stop : (u.val == sink) = true
+      · simp [stop]
+      · simp only [if_neg stop,exactList,scan_filter edge neighbors support,ih]
+
+/-- Traverse precomputed neighbors in the same vertex order as the full scan. -/
+def searchNeighbors (edge : Graph n) (root : Fin n) (sink : Nat)
+    (neighbors : Fin n → List (Fin n)) : Labels n :=
+  visitNeighbors edge sink neighbors n ⟨start root,⟨[root],[]⟩⟩
+
+theorem searchNeighbors_exact (edge : Graph n) (root : Fin n) (sink : Nat)
+    (adjacent : Fin n → List (Fin n)) (neighbors : Fin n → Fin n → Bool)
+    (exactList : ∀ u, adjacent u = (List.finRange n).filter (neighbors u))
+    (support : ∀ u v, edge u v = true → neighbors u v = true) :
+    searchNeighbors edge root sink adjacent = search edge root sink :=
+  visitNeighbors_exact edge sink adjacent neighbors exactList support _ _
+
 end CVLab.FiniteReachability

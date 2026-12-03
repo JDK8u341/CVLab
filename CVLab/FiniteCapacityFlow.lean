@@ -1050,4 +1050,356 @@ theorem Network.cutCost_ofArcs (n : Nat) (arcs : List WeightedArc)
     rw [Network.cutCost_addArc _ (@square_ofArcs n rest) _ ((size_ofArcs _ _).symm ▸ head),tail,Nat.add_comm]
     rfl
 
+
+private def Network.pairActive (net : Network) (i j : Nat) : Bool :=
+  decide (0 < net.capacity i j + net.capacity j i)
+
+/-- Fixed adjacency order including every pair that can become residual during augmentation. -/
+structure Neighbors (original : Network) where
+  vertices : Nat → List Nat
+  exact : ∀ i, i < original.size → vertices i =
+    (((List.finRange original.size).filter (fun j => original.pairActive i j.val)).map Fin.val)
+
+def Network.prepareNeighbors (original : Network) : Neighbors original :=
+  let rows := Vector.ofFn (n := original.size) fun i =>
+    ((List.finRange original.size).filter (fun j => original.pairActive i.val j.val)).map Fin.val
+  ⟨fun i => if h : i < original.size then rows.get ⟨i,h⟩ else [],fun i h => by simp [rows,h,Vector.get]⟩
+
+private def checkedNeighbors (n : Nat) (raw : List Nat) : List (Fin n) :=
+  raw.filterMap (fun i => if h : i < n then some ⟨i,h⟩ else none)
+
+private theorem checkedNeighbors_exact (vertices : List (Fin n)) :
+    checkedNeighbors n (vertices.map Fin.val) = vertices := by
+  induction vertices with
+  | nil => rfl
+  | cons i rest ih =>
+    simp only [List.map_cons,checkedNeighbors,List.filterMap_cons,dif_pos i.isLt]
+    exact congrArg (i :: ·) ih
+
+private def Network.searchWith (net : Network) (source sink : Nat) (vertices : Nat → List Nat) : Search :=
+  ⟨net.size,if bounded : source < net.size then
+    FiniteReachability.searchNeighbors net.positiveGraph ⟨source,bounded⟩ sink
+      (fun i => checkedNeighbors net.size (vertices i.val))
+  else Vector.replicate net.size none⟩
+
+private theorem Network.searchWith_exact {original net : Network} (index : Neighbors original)
+    (same : net.size = original.size)
+    (pairs : ∀ i j, net.capacity i j+net.capacity j i = original.capacity i j+original.capacity j i)
+    (source sink : Nat) : net.searchWith source sink index.vertices = net.search source sink := by
+  unfold Network.searchWith Network.search
+  split
+  · apply congrArg (Search.mk net.size)
+    apply FiniteReachability.searchNeighbors_exact (neighbors := fun i j => original.pairActive i.val j.val)
+    · intro i
+      rw [index.exact i.val (same ▸ i.isLt)]
+      have len : (List.finRange original.size).map Fin.val = (List.finRange net.size).map Fin.val := by
+        rw [same]
+      have indices : (((List.finRange original.size).filter (fun j => original.pairActive i.val j.val)).map Fin.val) =
+          ((List.finRange net.size).filter (fun j => original.pairActive i.val j.val)).map Fin.val := by
+        have raw (n : Nat) : ((List.finRange n).filter (fun j => original.pairActive i.val j.val)).map Fin.val =
+            ((List.finRange n).map Fin.val).filter (original.pairActive i.val) := by
+          rw [List.filter_map]
+          rfl
+        rw [raw,raw,len]
+      rw [indices]
+      exact checkedNeighbors_exact _
+    · intro i j on
+      unfold Network.positiveGraph at on
+      unfold Network.pairActive
+      have nonzero := of_decide_eq_true on
+      have pair := pairs i.val j.val
+      exact decide_eq_true (by omega)
+  · rfl
+
+private def saturateWith (vertices : Nat → List Nat) (source sink : Nat) : Nat → Nat → Network → Option Result
+  | 0, _, _ => none
+  | fuel+1, round, net =>
+    let search := net.searchWith source sink vertices
+    if !search.reached sink then some ⟨net,search,round⟩ else
+      match search.path source sink with
+      | none => none
+      | some path =>
+        let amount := net.bottleneck path
+        if amount == 0 then none
+        else saturateWith vertices source sink fuel (round+1) (net.augment amount path)
+
+private theorem saturateWith_exact {original : Network} (index : Neighbors original) {source sink : Nat}
+    (distinct : source ≠ sink) (fuel round : Nat) (net : Network) (square : net.Square)
+    (sameSize : net.size = original.size) (fromBound : source < net.size) (toBound : sink < net.size)
+    (pairs : ∀ i j, net.capacity i j+net.capacity j i = original.capacity i j+original.capacity j i) :
+    saturateWith index.vertices source sink fuel round net = saturateFrom source sink fuel round net := by
+  induction fuel generalizing round net with
+  | zero => rfl
+  | succ fuel ih =>
+    rw [saturateWith,saturateFrom]
+    dsimp only
+    rw [Network.searchWith_exact (net := net) index sameSize pairs]
+    split
+    · rfl
+    · rename_i notOver
+      have reached : (net.search source sink).reached sink = true := by simpa using notOver
+      split
+      · rfl
+      · rename_i path found
+        split
+        · rfl
+        · obtain ⟨other,walk,good⟩ := net.search_augmenting_path fromBound toBound distinct reached
+          have same := Option.some.inj (walk.symm.trans found)
+          subst other
+          let amount := net.bottleneck path
+          have fits := (net.bottleneck_exact path good.nonempty amount).mp (Nat.le_refl _)
+          have size := net.size_augment amount path
+          apply ih (round+1) (net.augment amount path) (Network.square_augment square _ _) (size.trans sameSize)
+            (size.symm ▸ fromBound) (size.symm ▸ toBound)
+          intro i j
+          exact (net.augment_pair square amount good fits i j).trans (pairs i j)
+
+/-- Reuse the same sorted neighbor lists in every residual search. -/
+def Network.saturateNeighbors (net : Network) (source sink : Nat) (index : Neighbors net) : Option Result :=
+  saturateWith index.vertices source sink (net.size^3+1) 0 net
+
+theorem Network.saturateNeighbors_exact (net : Network) (square : net.Square) {source sink : Nat}
+    (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink)
+    (index : Neighbors net) : net.saturateNeighbors source sink index = net.saturate source sink :=
+  saturateWith_exact index distinct _ _ net square rfl fromBound toBound (fun _ _ => rfl)
+
+
+private theorem Network.addArc_capacity_ref (net : Network) (square : net.Square)
+    (arc : WeightedArc) (bounded : arc.bounded net.size) (i j : Nat) :
+    (net.addArc arc).capacity i j = net.capacity i j +
+      (if arc.tail = i ∧ arc.head = j then arc.capacity else 0) := by
+  rw [Network.addArc,Network.write_capacity square (arc.tail,arc.head) bounded _ (i,j)]
+  simp only [Prod.mk.injEq]
+  split <;> simp_all
+
+private theorem Network.initial_arc_support (n : Nat) (arcs : List WeightedArc)
+    (bounded : ∀ a ∈ arcs, a.bounded n) (i j : Nat) :
+    0 < (Network.ofArcs n arcs).capacity i j ↔ ∃ a ∈ arcs, a.tail = i ∧ a.head = j ∧ 0 < a.capacity := by
+  induction arcs with
+  | nil =>
+    by_cases a : i < n <;> by_cases b : j < n <;>
+      simp [Network.ofArcs,Network.ofFn,Network.capacity,getElem?_def,a,b]
+  | cons a rest ih =>
+    have localBound : a.bounded (Network.ofArcs n rest).size :=
+      (Network.size_ofArcs n rest).symm ▸ bounded a List.mem_cons_self
+    change 0 < ((Network.ofArcs n rest).addArc a).capacity i j ↔ _
+    rw [Network.addArc_capacity_ref _ (@Network.square_ofArcs n rest) a localBound]
+    have exactNext := ih (fun e used => bounded e (List.mem_cons_of_mem _ used))
+    have combined : 0 < (Network.ofArcs n rest).capacity i j +
+        (if a.tail = i ∧ a.head = j then a.capacity else 0) ↔
+        0 < (Network.ofArcs n rest).capacity i j ∨ (a.tail = i ∧ a.head = j ∧ 0 < a.capacity) := by
+      by_cases h : a.tail = i ∧ a.head = j
+      · simp [h]; omega
+      · simp [h,← and_assoc]
+    rw [combined,exactNext]
+    constructor
+    · rintro (⟨e,used,he⟩ | live)
+      · exact ⟨e,List.mem_cons_of_mem _ used,he⟩
+      · exact ⟨a,List.mem_cons_self,live⟩
+    · rintro ⟨e,used,live⟩
+      rcases List.mem_cons.mp used with rfl | later
+      · exact .inr live
+      · exact .inl ⟨e,later,live⟩
+
+theorem Network.pairActive_ofArcs (n : Nat) (arcs : List WeightedArc)
+    (bounded : ∀ a ∈ arcs, a.bounded n) (i j : Nat) :
+    (ofArcs n arcs).pairActive i j = true ↔
+      ∃ a ∈ arcs, (a.tail = i ∧ a.head = j ∨ a.tail = j ∧ a.head = i) ∧ 0 < a.capacity := by
+  unfold Network.pairActive
+  rw [decide_eq_true_eq]
+  have sums : 0 < (ofArcs n arcs).capacity i j + (ofArcs n arcs).capacity j i ↔
+      0 < (ofArcs n arcs).capacity i j ∨ 0 < (ofArcs n arcs).capacity j i := by omega
+  rw [sums,Network.initial_arc_support n arcs bounded,Network.initial_arc_support n arcs bounded]
+  constructor
+  · rintro (⟨a,ha,tail,head,pos⟩ | ⟨a,ha,tail,head,pos⟩)
+    · exact ⟨a,ha,.inl ⟨tail,head⟩,pos⟩
+    · exact ⟨a,ha,.inr ⟨tail,head⟩,pos⟩
+  · rintro ⟨a,ha,⟨tail,head⟩ | ⟨tail,head⟩,pos⟩
+    · exact .inl ⟨a,ha,tail,head,pos⟩
+    · exact .inr ⟨a,ha,tail,head,pos⟩
+
+private def collapseNeighbors : List Nat → List Nat
+  | a::b::rest => if a = b then collapseNeighbors (b::rest) else a :: collapseNeighbors (b::rest)
+  | xs => xs
+
+private theorem collapseNeighbors_mem (xs : List Nat) (x : Nat) :
+    x ∈ collapseNeighbors xs ↔ x ∈ xs := by
+  induction xs with
+  | nil => rfl
+  | cons a tail ih =>
+    cases tail with
+    | nil => rfl
+    | cons b rest =>
+      by_cases same : a = b
+      · subst a
+        rw [collapseNeighbors,if_pos rfl,ih]
+        simp [or_assoc]
+      · rw [collapseNeighbors,if_neg same,List.mem_cons,List.mem_cons,ih]
+
+private theorem collapseNeighbors_sorted (xs : List Nat) (sorted : xs.Pairwise (· ≤ ·)) :
+    (collapseNeighbors xs).Pairwise (· < ·) := by
+  induction xs with
+  | nil => exact .nil
+  | cons a tail ih =>
+    cases tail with
+    | nil => simp [collapseNeighbors]
+    | cons b rest =>
+      obtain ⟨small,ordered⟩ := List.pairwise_cons.mp sorted
+      by_cases same : a = b
+      · rw [collapseNeighbors,if_pos same]
+        exact ih ordered
+      · rw [collapseNeighbors,if_neg same]
+        refine List.pairwise_cons.mpr ⟨fun x used => ?_,ih ordered⟩
+        have first := small b List.mem_cons_self
+        have used := (collapseNeighbors_mem _ _).mp used
+        have second : b ≤ x := by
+          rcases List.mem_cons.mp used with rfl | next
+          · exact Nat.le_refl _
+          · exact (List.pairwise_cons.mp ordered).1 x next
+        omega
+
+private def sortNeighbors (xs : List Nat) : List Nat :=
+  collapseNeighbors (xs.mergeSort (fun a b => decide (a ≤ b)))
+
+private theorem sortNeighbors_mem (xs : List Nat) (i : Nat) : i ∈ sortNeighbors xs ↔ i ∈ xs :=
+  (collapseNeighbors_mem _ _).trans List.mem_mergeSort
+
+private theorem sortNeighbors_sorted (xs : List Nat) : (sortNeighbors xs).Pairwise (· < ·) := by
+  apply collapseNeighbors_sorted
+  simpa using List.sorted_mergeSort (le := fun a b : Nat => decide (a ≤ b))
+    (fun _ _ _ ab bc => decide_eq_true (Nat.le_trans (of_decide_eq_true ab) (of_decide_eq_true bc)))
+    (fun a b => by rcases Nat.le_total a b with ab | ba <;> simp_all) xs
+
+private theorem sorted_unique (xs ys : List Nat) (first : xs.Pairwise (· < ·)) (second : ys.Pairwise (· < ·))
+    (same : ∀ i, i ∈ xs ↔ i ∈ ys) : xs = ys := by
+  induction xs generalizing ys with
+  | nil =>
+    cases ys with
+    | nil => rfl
+    | cons b rest =>
+      have impossible := (same b).mpr List.mem_cons_self
+      simp at impossible
+  | cons a tail ih =>
+    cases ys with
+    | nil =>
+      have impossible := (same a).mp List.mem_cons_self
+      simp at impossible
+    | cons b rest =>
+      obtain ⟨lo,sortedTail⟩ := List.pairwise_cons.mp first
+      obtain ⟨hi,sortedRest⟩ := List.pairwise_cons.mp second
+      have equal : a = b := by
+        rcases List.mem_cons.mp ((same a).mp List.mem_cons_self) with h | follows
+        · exact h
+        · rcases List.mem_cons.mp ((same b).mpr List.mem_cons_self) with h | past
+          · exact h.symm
+          · exact (Nat.lt_asymm (lo b past) (hi a follows)).elim
+      subst b
+      congr 1
+      apply ih rest sortedTail sortedRest
+      intro i
+      constructor
+      · intro used
+        rcases List.mem_cons.mp ((same i).mp (List.mem_cons_of_mem _ used)) with rfl | h
+        · exact (Nat.lt_irrefl _ (lo _ used)).elim
+        · exact h
+      · intro used
+        rcases List.mem_cons.mp ((same i).mpr (List.mem_cons_of_mem _ used)) with rfl | h
+        · exact (Nat.lt_irrefl _ (hi _ used)).elim
+        · exact h
+
+private def appendNeighbor (rows : Array (List Nat)) (i j : Nat) : Array (List Nat) :=
+  rows.modify i (j :: ·)
+
+private theorem appendNeighbor_size (rows : Array (List Nat)) (i j : Nat) :
+    (appendNeighbor rows i j).size = rows.size := by simp [appendNeighbor]
+
+private theorem appendNeighbor_get (rows : Array (List Nat)) (i j k : Nat) (hi : i < rows.size) :
+    ((appendNeighbor rows i j)[k]?).getD [] =
+      if i = k then j :: (rows[k]?).getD [] else (rows[k]?).getD [] := by
+  unfold appendNeighbor
+  rw [Array.getElem?_modify]
+  by_cases hit : i = k
+  · subst k
+    simp [getElem?_def,hi]
+  · simp [hit]
+
+private def neighborRows (n : Nat) : List WeightedArc → Array (List Nat)
+  | [] => Array.replicate n []
+  | a::rest =>
+    let rows := neighborRows n rest
+    if a.capacity = 0 then rows else appendNeighbor (appendNeighbor rows a.tail a.head) a.head a.tail
+
+private theorem neighborRows_size (n : Nat) (arcs : List WeightedArc) : (neighborRows n arcs).size = n := by
+  induction arcs with
+  | nil => simp [neighborRows]
+  | cons a rest ih =>
+    by_cases zero : a.capacity = 0 <;> simp [neighborRows,appendNeighbor_size,ih,zero]
+
+private theorem neighborRows_mem (n : Nat) (arcs : List WeightedArc)
+    (bounded : ∀ a ∈ arcs, a.bounded n) (i j : Nat) :
+    j ∈ ((neighborRows n arcs)[i]?).getD [] ↔
+      ∃ a ∈ arcs, (a.tail = i ∧ a.head = j ∨ a.tail = j ∧ a.head = i) ∧ 0 < a.capacity := by
+  induction arcs with
+  | nil => by_cases h : i < n <;> simp [neighborRows,getElem?_def,h]
+  | cons a rest ih =>
+    have inside := bounded a List.mem_cons_self
+    have tail := ih (fun b used => bounded b (List.mem_cons_of_mem _ used))
+    have reform : (∃ e ∈ a::rest, (e.tail = i ∧ e.head = j ∨ e.tail = j ∧ e.head = i) ∧ 0 < e.capacity) ↔
+        ((a.tail = i ∧ a.head = j ∨ a.tail = j ∧ a.head = i) ∧ 0 < a.capacity) ∨
+          (∃ e ∈ rest, (e.tail = i ∧ e.head = j ∨ e.tail = j ∧ e.head = i) ∧ 0 < e.capacity) := by
+      constructor
+      · rintro ⟨e,used,h⟩
+        rcases List.mem_cons.mp used with rfl | next
+        · exact .inl h
+        · exact .inr ⟨e,next,h⟩
+      · rintro (h | ⟨e,used,h⟩)
+        · exact ⟨a,List.mem_cons_self,h⟩
+        · exact ⟨e,List.mem_cons_of_mem _ used,h⟩
+    rw [reform,← tail]
+    change a.tail < n ∧ a.head < n at inside
+    by_cases zero : a.capacity = 0
+    · simp [neighborRows,zero]
+    · rw [neighborRows,if_neg zero,appendNeighbor_get _ a.head a.tail i (by rw [appendNeighbor_size,neighborRows_size]; exact inside.2),
+        appendNeighbor_get _ a.tail a.head i (by rw [neighborRows_size]; exact inside.1)]
+      have positive := Nat.pos_of_ne_zero zero
+      by_cases atTail : a.tail = i <;> by_cases atHead : a.head = i <;>
+        simp [atTail,atHead,positive,List.mem_cons,eq_comm,or_assoc,or_left_comm,or_comm]
+
+private theorem mappedFin_sorted (xs : List (Fin n))
+    (sorted : xs.Pairwise (fun a b => a.val < b.val)) : (xs.map Fin.val).Pairwise (· < ·) := by
+  exact List.pairwise_map.mpr sorted
+
+private theorem finRange_order (n : Nat) : (List.finRange n).Pairwise (fun a b => a.val < b.val) := by
+  apply List.pairwise_iff_getElem.mpr
+  intro a b ha hb lt
+  simpa using lt
+
+/-- Build the same ordered adjacency directly from the arc list, keeping both orientations. -/
+def Network.prepareArcNeighbors (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
+    Neighbors (Network.ofArcs n arcs) := by
+  let rows := (neighborRows n arcs).map sortNeighbors
+  refine ⟨fun i => rows[i]?.getD [],?_⟩
+  intro i inRange
+  have hi : i < n := by simpa only [Network.size_ofArcs] using inRange
+  have row : rows[i]?.getD [] = sortNeighbors ((neighborRows n arcs)[i]?.getD []) := by
+    simp [rows,getElem?_def,neighborRows_size,hi]
+  dsimp only
+  rw [row]
+  apply sorted_unique _ _ (sortNeighbors_sorted _) (mappedFin_sorted _ ((finRange_order _).sublist List.filter_sublist))
+  intro j
+  rw [sortNeighbors_mem,neighborRows_mem n arcs bounded,← Network.pairActive_ofArcs n arcs bounded]
+  constructor
+  · intro on
+    have seen := (Network.pairActive_ofArcs n arcs bounded i j).mp on
+    obtain ⟨a,used,ports,_⟩ := seen
+    have size : j < (Network.ofArcs n arcs).size := by
+      rw [Network.size_ofArcs]
+      rcases ports with ⟨_,rfl⟩ | ⟨rfl,_⟩
+      · exact (bounded a used).2
+      · exact (bounded a used).1
+    exact List.mem_map.mpr ⟨⟨j,size⟩,List.mem_filter.mpr ⟨by simp [List.finRange,List.mem_ofFn],on⟩,rfl⟩
+  · intro mentioned
+    obtain ⟨k,h,rfl⟩ := List.mem_map.mp mentioned
+    exact (List.mem_filter.mp h).2
+
 end CVLab.FiniteCapacityFlow

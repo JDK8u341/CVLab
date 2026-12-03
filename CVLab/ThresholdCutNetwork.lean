@@ -358,7 +358,7 @@ theorem compile_arcCount (seams : List (Seam widths)) (prizes : List (Prize widt
     List.length_finRange,soft]
   omega
 
-private theorem compile_bounded (seams : List (Seam widths)) (prizes : List (Prize widths))
+theorem compile_bounded (seams : List (Seam widths)) (prizes : List (Prize widths))
     (arc : WeightedArc) (used : arc ∈ (compile seams prizes).arcs) :
     arc.bounded (compile seams prizes).vertexCount := by
   simp only [compile,List.mem_append,List.mem_map,List.mem_flatMap] at used
@@ -526,12 +526,16 @@ def solve (seams : List (Seam widths)) (prizes : List (Prize widths)) : Optimum 
   have source : 0 < net.size := by rw [size]; omega
   have sink : 1 < net.size := by rw [size]; omega
   have distinct : (0 : Nat) ≠ 1 := by decide
-  let out := net.saturate 0 1
+  let adjacency := Network.prepareArcNeighbors graph.vertexCount graph.arcs (compile_bounded seams prizes)
+  let out := net.saturateNeighbors 0 1 adjacency
+  have sameSearch : out = net.saturate 0 1 :=
+    net.saturateNeighbors_exact square source sink distinct adjacency
   have returned : out.isSome = true := by
     obtain ⟨_,found⟩ := net.saturate_total square source sink distinct
-    simp [out,found]
+    simp [sameSearch,found]
   let run := out.get returned
   have finished : net.saturate 0 1 = some run := by
+    rw [← sameSearch]
     change out = some (out.get returned)
     simp
   let side := run.cut.reached
