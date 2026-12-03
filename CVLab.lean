@@ -343,6 +343,8 @@ import CVLab.HighLifeLeastEvidence
 import CVLab.HighLifeEvidenceCache
 import CVLab.HighLifeChainQueries
 import CVLab.ThresholdGliderQueries
+import CVLab.CoupledGliderQueries
+import CVLab.ThresholdSeamClosure
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold

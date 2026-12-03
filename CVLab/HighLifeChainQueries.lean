@@ -1,6 +1,6 @@
 import CVLab.HighLifeLeastEvidence
 import CVLab.MonotoneSearch
-import CVLab.CellQueryPlan
+import CVLab.CellQueryCapacity
 
 namespace CVLab.HighLifeRowBlocks.Clause.Chain
 
@@ -203,40 +203,16 @@ theorem fixed_markers_at (clock : Int) (observed : List (Fin n)) :
     rw [← marker_signed_exact a clock i,← marker_signed_exact b clock i,Bool.xor_left_inj]
   simp only [sample]
 
-private def leaves : CellQueryPlan.Plan α Q → List α
-  | .done a => [a]
-  | .ask _ next => leaves (next false) ++ leaves (next true)
-
-private theorem run_mem_leaves (plan : CellQueryPlan.Plan α Q) (view : Q → Bool) :
-    CellQueryPlan.run view plan ∈ leaves plan := by
-  induction plan with
-  | done => simp [CellQueryPlan.run,leaves]
-  | ask query next ih =>
-    cases reply : view query <;> simp [CellQueryPlan.run,leaves,reply,ih]
-
-private theorem leaves_bound (plan : CellQueryPlan.Plan α Q) :
-    (leaves plan).length ≤ 2^plan.depth := by
-  induction plan with
-  | done => simp [leaves,CellQueryPlan.depth]
-  | ask query next ih =>
-    have left := Nat.le_trans (ih false) (Nat.pow_le_pow_right (by decide)
-      (Nat.le_max_left (next false).depth (next true).depth))
-    have right := Nat.le_trans (ih true) (Nat.pow_le_pow_right (by decide)
-      (Nat.le_max_right (next false).depth (next true).depth))
-    simp only [leaves,List.length_append,CellQueryPlan.depth,Nat.pow_succ]
-    change _ ≤ 2^max (next false).depth (next true).depth * 2
-    omega
-
 /-- Every decoder that distinguishes the thresholds needs this many binary leaves. -/
 theorem decision_bound (plan : CellQueryPlan.Plan Nat Q) (view : Fin (n+1) → Q → Bool)
     (decodes : ∀ threshold, CellQueryPlan.run (view threshold) plan = threshold.val) :
     n+1 ≤ 2^plan.depth := by
-  apply Nat.le_trans _ (leaves_bound plan)
   rw [← @List.length_range (n+1)]
-  apply nodup_length_of_subset _ _ List.nodup_range
-  intro i inRange
-  let t : Fin (n+1) := ⟨i,List.mem_range.mp inRange⟩
-  simpa only [decodes t] using run_mem_leaves plan (view t)
+  let observe (i : Nat) : Q → Bool := if h : i < n+1 then view ⟨i,h⟩ else fun _ => false
+  apply CellQueryPlan.output_bound plan observe _ List.nodup_range
+  intro i inside
+  have h := List.mem_range.mp inside
+  simpa [observe,h] using decodes ⟨i,h⟩
 
 def budget (n : Nat) : Nat := if n = 0 then 0 else n.log2+1
 
