@@ -148,8 +148,30 @@ private def huge : IO Unit := do
     throw (IO.userError "binary quota search disagreed with the exact independent-lane calculation")
   IO.println s!"The same family recovered the least quota of {quota+1} first probes on one lane and rejected an impossible budget."
 
+private abbrev allocationWidths : Fin 2 → Nat := fun i => if i.val = 0 then 5 else 7
+
+private def allocationEnds (lane : Fin 2) : FixedEnds allocationWidths := by
+  let w := allocationWidths lane
+  have large : 2 ≤ w := by simp [w,allocationWidths]; split <;> decide
+  exact ⟨lane,⟨0,w+1⟩,Nat.le_refl _,0,w-1,⟨Nat.le_refl _,by change 1 < w+1; omega⟩,
+    ⟨Nat.zero_le _,by change w-1+1 < w+1; omega⟩,by omega⟩
+
+private def greedyTie : IO Unit := do
+  let left := allocationEnds 0
+  let right := allocationEnds 1
+  let score (q : Nat × Nat) :=
+    compressedWidth [] [left.group q.1,right.group q.2] []
+  let path := [(1,1),(1,2),(2,2),(2,3),(2,4),(3,4)]
+  for (before,after) in path.zip (path.drop 1) do
+    unless score after == min (score (before.1+1,before.2)) (score (before.1,before.2+1)) do
+      throw (IO.userError "the fixed allocation path was not greedy")
+  unless score (3,4) == 2 && score (4,3) == 1 do
+    throw (IO.userError "the quota tie example did not separate the budgets")
+  IO.println "A greedy tie-breaking path on two independent lanes spent the same quota but used budget 2 where another split used 1."
+
 def main : IO Unit := do
   small
   quotaTrials
   improvement
   huge
+  greedyTie
