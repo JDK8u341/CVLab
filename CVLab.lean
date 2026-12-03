@@ -327,6 +327,7 @@ import CVLab.HickersonPeriodicGrammar
 import CVLab.DelayedPeriodicEquality
 import CVLab.DelayedPeriodicTiles
 import CVLab.DelayedPeriodicPlacement
+import CVLab.HighLifeRowBlocks
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
