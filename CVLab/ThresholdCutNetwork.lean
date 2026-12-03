@@ -538,23 +538,13 @@ def SeamSession.optimum {seams : List (Seam widths)} {prizes : List (Prize width
     (session : SeamSession seams prizes) : Optimum seams prizes := by
   let graph := compile seams prizes
   let net := Network.ofArcs graph.vertexCount graph.arcs
-  have size : net.size = (names seams prizes).length+2 := Network.size_ofArcs ..
-  have square : net.Square := @Network.square_ofArcs graph.vertexCount graph.arcs
-  have source : 0 < net.size := by rw [size]; omega
-  have sink : 1 < net.size := by rw [size]; omega
-  have distinct : (0 : Nat) ≠ 1 := by decide
   let run := session.run
-  have finished : net.saturate 0 1 = some run.dense := session.found
-  have allocated : run.residual.slotCount ≤ 2*graph.arcs.length := by
-    rw [SparseNetwork.saturateArcs_slots graph.vertexCount graph.arcs session.bounded 0 1 session.exact]
-    exact SparseNetwork.slots_ofArcs_le ..
   let side := run.cut.reached
-  have optimal := net.saturate_minCut square source sink distinct finished
   have asArcs (bits : Nat → Bool) : net.cutCost bits = graph.capacity bits :=
     Network.cutCost_ofArcs _ _ (compile_bounded seams prizes) bits
   have best (t : Thresholds widths) (ok : Legal seams t) : graph.capacity side + reward prizes t ≤ totalPrize prizes := by
-    have compare := optimal.2.2 (unpack (names seams prizes) (paint t)) rfl rfl
-    rw [asArcs,asArcs] at compare
+    have compare := session.optimal (unpack (names seams prizes) (paint t)) ⟨rfl,rfl⟩
+    rw [session.minimum_exact,asArcs,asArcs] at compare
     have exactCost := capacity_paint seams prizes t ok
     change graph.capacity (unpack (names seams prizes) (paint t)) + reward prizes t = totalPrize prizes at exactCost
     change graph.capacity side ≤ _ at compare
@@ -562,11 +552,11 @@ def SeamSession.optimum {seams : List (Seam widths)} {prizes : List (Prize width
   have bound : graph.capacity side ≤ totalPrize prizes :=
     Nat.le_trans (Nat.le_add_right ..) (best (EndpointSignatures.zeros widths) (EndpointSignatures.zeros_legal seams))
   have hard := respects_of_small seams prizes side bound
-  let model := readProjection seams prizes (interpretation (names seams prizes) side) optimal.1 optimal.2.1 hard
-  have balanced := capacity_model seams prizes side optimal.1 optimal.2.1 hard model
+  let model := readProjection seams prizes (interpretation (names seams prizes) side) session.terminal.1 session.terminal.2 hard
+  have balanced := capacity_model seams prizes side session.terminal.1 session.terminal.2 hard model
   change graph.capacity side + reward prizes model.t = totalPrize prizes at balanced
   have cutExact : session.minimum = graph.capacity side := session.minimum_eq
-  refine ⟨model.t,model.valid,?_,session.minimum,cutExact.symm ▸ balanced,run.augmentations,run.residual.slotCount,allocated⟩
+  refine ⟨model.t,model.valid,?_,session.minimum,cutExact.symm ▸ balanced,run.augmentations,run.residual.slotCount,session.slots_le⟩
   intro t valid
   have upper := best t valid
   omega

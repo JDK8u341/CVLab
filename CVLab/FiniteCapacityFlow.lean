@@ -1468,6 +1468,16 @@ theorem Network.cutCost_zero_iff {net : Network} (square : net.Square) (keep : N
       simp [right] at this
     · omega
 
+/-- With a conserved residual and a closed cut, another cut's excess is its residual capacity. -/
+theorem Conserved.cut_excess {net residual : Network} {source sink : Nat}
+    (trans : Conserved net residual source sink) (sourceBound : source < net.size)
+    {terminal keep : Nat → Bool} (start : terminal source = true) (stop : terminal sink = false)
+    (closed : residual.cutCost terminal = 0) (atSource : keep source = true) (atSink : keep sink = false) :
+    net.cutCost keep = net.cutCost terminal + residual.cutCost keep := by
+  have optimal := trans.cut_balance sourceBound start stop
+  have other := trans.cut_balance sourceBound atSource atSink
+  omega
+
 /-- Every cut's excess above the optimum is its capacity in the terminal residual. -/
 theorem Network.saturate_cut_excess {net : Network} (square : net.Square) {source sink : Nat}
     (sourceBound : source < net.size) (sinkBound : sink < net.size) (distinct : source ≠ sink)
@@ -1479,13 +1489,11 @@ theorem Network.saturate_cut_excess {net : Network} (square : net.Square) {sourc
   have terminal : result.residual.cutCost result.cut.reached = 0 := by
     apply Network.cutCost_zero
     intro i j left right
-    by_cases live : 0 < result.residual.capacity i j
-    · have := closed left live
-      simp [right] at this
+    by_cases h : 0 < result.residual.capacity i j
+    · have hit := closed left h
+      simp [right] at hit
     · omega
-  have optimal := trans.cut_balance sourceBound start stop
-  have other := trans.cut_balance sourceBound atSource atSink
-  omega
+  exact trans.cut_excess sourceBound start stop terminal atSource atSink
 
 /-- The previously computed search reaches only vertices belonging to every closed source side. -/
 theorem Network.search_preserves {net : Network} {source sink target : Nat} (fromBound : source < net.size)
@@ -1569,5 +1577,116 @@ def Network.appendArcNeighbors (n : Nat) (base added : List WeightedArc)
     · exact ⟨inside,a,List.mem_append.mpr (.inr ha),rest⟩
   · rintro ⟨inside,a,ha,rest⟩
     exact (List.mem_append.mp ha).elim (fun h => .inl ⟨inside,a,h,rest⟩) (fun h => .inr ⟨inside,a,h,rest⟩)
+
+
+theorem Network.rowTotal_add_capacity {base extra joined : Network} (left : joined.size = base.size)
+    (right : extra.size = base.size) (capacity : ∀ i j, joined.capacity i j = base.capacity i j+extra.capacity i j)
+    (i : Nat) : joined.rowTotal i = base.rowTotal i+extra.rowTotal i := by
+  unfold Network.rowTotal
+  rw [left,right]
+  change sumOn (List.range base.size) (joined.capacity i) = _
+  rw [show joined.capacity i = fun j => base.capacity i j+extra.capacity i j from funext (capacity i),sumOn_add]
+  rfl
+
+/-- Add the same capacities to both sides of a conservation certificate. -/
+theorem Conserved.add_capacity {before after before' after' delta : Network} {source sink : Nat}
+    (old : Conserved before after source sink) (left : before'.size = before.size) (right : after'.size = after.size)
+    (deltaSize : delta.size = before.size)
+    (raisesBefore : ∀ i j, before'.capacity i j = before.capacity i j + delta.capacity i j)
+    (raisesAfter : ∀ i j, after'.capacity i j = after.capacity i j + delta.capacity i j) :
+    Conserved before' after' source sink := by
+  refine ⟨right.trans (old.size.trans left.symm),?_,?_⟩
+  · intro i j
+    have pair := old.pairs i j
+    rw [raisesAfter,raisesAfter,raisesBefore,raisesBefore]
+    omega
+  · intro i first last
+    rw [Network.rowTotal_add_capacity right (deltaSize.trans old.size.symm) raisesAfter,
+      Network.rowTotal_add_capacity left deltaSize raisesBefore,old.rows i first last]
+
+/-- Capacity increments commute with concatenation of the input arc lists. -/
+theorem Network.capacity_ofArcs_append (n : Nat) (base added : List WeightedArc)
+    (bounded : ∀ a ∈ base, a.bounded n) (i j : Nat) :
+    (ofArcs n (base++added)).capacity i j = (ofArcs n base).capacity i j+(ofArcs n added).capacity i j := by
+  induction base with
+  | nil =>
+    change (ofArcs n added).capacity i j = (ofFn n (fun _ _ => 0)).capacity i j + (ofArcs n added).capacity i j
+    by_cases insideI : i < n <;> by_cases insideJ : j < n <;>
+      simp [Network.ofFn,Network.capacity,getElem?_def,insideI,insideJ]
+  | cons a rest ih =>
+    rw [List.cons_append,Network.capacity_ofArcs_cons n a (rest++added) (bounded a List.mem_cons_self),
+      Network.capacity_ofArcs_cons n a rest (bounded a List.mem_cons_self),ih (fun e used => bounded e (List.mem_cons_of_mem _ used))]
+    omega
+
+theorem Network.capacity_outside {net : Network} (square : net.Square) {i j : Nat}
+    (outside : ¬(i < net.size ∧ j < net.size)) : net.capacity i j = 0 := by
+  exact Nat.eq_zero_of_not_pos (fun live => outside (Network.capacity_bounds square live))
+
+/-- Saturation reports zero rounds exactly if the initial residual search misses the sink. -/
+theorem Network.saturate_zero_iff {net : Network} {source sink : Nat}
+    {result : Result} (found : net.saturate source sink = some result) :
+    result.augmentations = 0 ↔ (net.search source sink).reached sink = false := by
+  have seek (fuel round : Nat) (net : Network) (seen : saturateFrom source sink fuel round net = some result) :
+      round ≤ result.augmentations := by
+    induction fuel generalizing round net with
+    | zero => contradiction
+    | succ fuel ih =>
+      unfold saturateFrom at seen
+      dsimp only at seen
+      split at seen
+      · obtain rfl := Option.some.inj seen
+        exact Nat.le_refl _
+      · split at seen
+        · contradiction
+        · split at seen
+          · contradiction
+          · exact Nat.le_trans (Nat.le_succ _) (ih _ _ seen)
+  unfold Network.saturate at found
+  rw [saturateFrom] at found
+  dsimp only at found
+  by_cases missed : (net.search source sink).reached sink = false
+  · simp [missed] at found
+    rw [← found]
+    simp [missed]
+  · have hit : (net.search source sink).reached sink = true := by cases h : (net.search source sink).reached sink <;> simp_all
+    simp only [hit,Bool.not_true,Bool.false_eq_true,if_false] at found
+    split at found
+    · contradiction
+    · split at found
+      · contradiction
+      · have positive := seek _ _ _ found
+        simp [hit,show result.augmentations ≠ 0 by omega]
+
+
+/-- A residual row can be summed over its fixed adjacency, including zero residual slots. -/
+theorem Network.rowTotal_neighbors {net original : Network} (index : Neighbors original)
+    (same : net.size = original.size) {i : Nat} (hi : i < net.size)
+    (pairs : ∀ j, net.capacity i j+net.capacity j i = original.capacity i j+original.capacity j i) :
+    net.rowTotal i = sumOn (index.vertices i) (net.capacity i) := by
+  rw [index.exact i (same ▸ hi)]
+  unfold rowTotal
+  rw [same]
+  let vertices := List.finRange original.size
+  have raw : vertices.map Fin.val = List.range original.size := by
+    apply List.ext_getElem
+    · simp [vertices]
+    · intro j hj hk
+      simp [vertices]
+  rw [← raw]
+  unfold sumOn
+  simp only [List.map_map,Function.comp_def]
+  change (vertices.map (fun j => net.capacity i j.val)).sum =
+    ((vertices.filter (fun j => original.pairActive i j.val)).map (fun j => net.capacity i j.val)).sum
+  induction vertices with
+  | nil => rfl
+  | cons v rest ih =>
+    cases visible : original.pairActive i v.val
+    · have no : ¬ 0 < original.capacity i v.val+original.capacity v.val i := fun pos => by
+        have yes : original.pairActive i v.val = true := decide_eq_true pos
+        simp [visible] at yes
+      have pair := pairs v.val
+      have zero : net.capacity i v.val = 0 := by omega
+      simpa [List.filter_cons,visible,zero,List.sum_cons] using ih
+    · simp [List.filter_cons,visible,ih]
 
 end CVLab.FiniteCapacityFlow

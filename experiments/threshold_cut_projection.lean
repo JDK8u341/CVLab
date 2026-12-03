@@ -149,6 +149,8 @@ private def capacityChanges : IO Unit := do
     (source := 0) (sink := 1) (by decide) (by decide) (by decide)
   let mut unchanged := 0
   let mut repairedCut := 0
+  let mut warmRounds := 0
+  let mut coldRounds := 0
   for mask in List.range (2^edits.length) do
     let added := selectedArcs edits mask
     let bound := selectedArcs_bounded mask
@@ -156,8 +158,16 @@ private def capacityChanges : IO Unit := do
     let fresh := FiniteCapacityFlow.CutReuse.start 4 (editedBase++added)
       (fun arc member => (List.mem_append.mp member).elim (editedBase_bounded arc) (bound arc))
       (source := 0) (sink := 1) (by decide) (by decide) (by decide)
+    let resumed := old.appendSolve added bound
     unless (!probe.reached 1) == (fresh.minimum == old.minimum) && old.minimum ≤ fresh.minimum do
       throw (IO.userError s!"incorrect capacity-addition comparison at mask {mask}")
+    unless resumed.next.minimum == fresh.minimum && resumed.next.minimum == old.minimum+resumed.gain &&
+        ((resumed.next.run.augmentations == 0) == !probe.reached 1) && resumed.next.run.augmentations ≤ resumed.gain &&
+        resumed.next.run.residual.slotCount ≤ old.run.residual.slotCount+2*added.length &&
+        resumed.gain ≤ ((added.map (fun a => a.crossing old.run.cut.reached)).sum) do
+      throw (IO.userError s!"incorrect warm continuation at mask {mask}")
+    warmRounds := warmRounds+resumed.next.run.augmentations
+    coldRounds := coldRounds+fresh.run.augmentations
     if !probe.reached 1 then
       unless probe.reached 0 && ((editedBase++added).map (fun a => a.crossing probe.reached)).sum == old.minimum do
         throw (IO.userError s!"incorrect replacement cut at mask {mask}")
@@ -167,6 +177,36 @@ private def capacityChanges : IO Unit := do
   unless unchanged > 0 && unchanged < 2^edits.length && repairedCut > 0 do
     throw (IO.userError "the edit test did not exercise acceptance, rejection, and a replacement cut")
   IO.println s!"Of 256 capacity edits, {unchanged} retained the value after one search, including {repairedCut} requiring a replacement cut."
+  IO.println s!"The 256 warm continuations used {warmRounds} augmentations, compared with {coldRounds} cold augmentations."
+
+private def resumeBase : List WeightedArc := [⟨5,1,5⟩,⟨0,3,3⟩,⟨2,1,3⟩,⟨3,5,1⟩]
+private def resumeFirst : List WeightedArc := [⟨3,2,3⟩]
+private def resumeSecond : List WeightedArc := [⟨0,5,5⟩]
+
+private theorem resume_bounded : ∀ a ∈ resumeBase++resumeFirst++resumeSecond, a.bounded 6 := by
+  intro a used
+  simp only [resumeBase,resumeFirst,resumeSecond,List.cons_append,List.nil_append,List.mem_cons,List.not_mem_nil,or_false] at used
+  rcases used with rfl | rfl | rfl | rfl | rfl | rfl <;> unfold WeightedArc.bounded <;> decide
+
+private def reusableBranch : IO Unit := do
+  let initial := FiniteCapacityFlow.CutReuse.start 6 resumeBase
+    (fun a used => resume_bounded a (List.mem_append.mpr (.inl (List.mem_append.mpr (.inl used)))))
+    (source := 0) (sink := 1) (by decide) (by decide) (by decide)
+  let firstBound a (used : a ∈ resumeFirst) := resume_bounded a (List.mem_append.mpr (.inl (List.mem_append.mpr (.inr used))))
+  let secondBound a (used : a ∈ resumeSecond) := resume_bounded a (List.mem_append.mpr (.inr used))
+  let bothBound a (used : a ∈ resumeFirst++resumeSecond) := (List.mem_append.mp used).elim (firstBound a) (secondBound a)
+  let first := initial.appendSolve resumeFirst firstBound
+  let second := first.next.appendSolve resumeSecond secondBound
+  let fork := initial.appendSolve resumeSecond secondBound
+  let joint := initial.appendSolve (resumeFirst++resumeSecond) bothBound
+  let fresh := FiniteCapacityFlow.CutReuse.start 6 (resumeBase++resumeFirst++resumeSecond) resume_bounded
+    (source := 0) (sink := 1) (by decide) (by decide) (by decide)
+  unless initial.minimum == 1 && first.next.minimum == 3 && fork.next.minimum == 5 &&
+      second.next.minimum == 8 && second.next.minimum == joint.next.minimum && joint.next.minimum == fresh.minimum &&
+      joint.next.run.augmentations == 3 && fresh.run.augmentations == 2 &&
+      joint.next.run.residual.capacity 3 5 == 1 do
+    throw (IO.userError "the persistent branching or extra-augmentation example changed")
+  IO.println "Two successive edits and a separate branch preserved their distinct states. One joint warm update took 3 augmentations versus 2 fresh."
 
 private def uniquePrize : Prize shortWidths := ⟨0,1,2,by decide,by decide,1⟩
 private def tiedPrize : Prize shortWidths := ⟨0,0,1,by decide,by decide,1⟩
@@ -211,4 +251,5 @@ def main : IO Unit := do
   reverseArc
   largeSparse
   capacityChanges
+  reusableBranch
   seamChanges

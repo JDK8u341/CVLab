@@ -2,6 +2,8 @@ import CVLab.FiniteSparseFlow
 
 namespace CVLab.FiniteCapacityFlow.CutReuse
 
+def SourceSide (source sink : Nat) (side : Nat → Bool) : Prop := side source = true ∧ side sink = false
+
 /-- A terminal sparse residual, tied to its input arcs and distinguished endpoints. -/
 structure Session (n : Nat) (arcs : List WeightedArc) (source sink : Nat) where
   bounded : ∀ a ∈ arcs, a.bounded n
@@ -10,38 +12,60 @@ structure Session (n : Nat) (arcs : List WeightedArc) (source sink : Nat) where
   distinct : source ≠ sink
   neighbors : Neighbors (Network.ofArcs n arcs)
   run : SparseResult
-  exact : SparseNetwork.saturateArcs n arcs bounded source sink = some run
+  conserved : Conserved (Network.ofArcs n arcs) run.residual.dense source sink
+  symmetric : run.residual.Symmetric
+  terminal : SourceSide source sink run.cut.reached
+  closed : run.residual.dense.cutCost run.cut.reached = 0
+  slots_le : run.residual.slotCount ≤ 2*arcs.length
   minimum : Nat
   minimum_eq : minimum = (arcs.map (fun a => a.crossing run.cut.reached)).sum
 
+private theorem terminal_of_run {net : Network} (square : net.Square) {source sink : Nat}
+    (fromBound : source < net.size) {run : SparseResult} (found : net.saturate source sink = some run.dense) :
+    SourceSide source sink run.cut.reached ∧ run.residual.dense.cutCost run.cut.reached = 0 := by
+  obtain ⟨root,last,closed⟩ := net.saturate_closed square fromBound found
+  refine ⟨⟨root,last⟩,?_⟩
+  apply Network.cutCost_zero
+  intro i j left right
+  by_cases hit : 0 < run.residual.dense.capacity i j
+  · have yes : run.cut.reached j = true := closed left hit
+    simp [right] at yes
+  · omega
+
 def start (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) {source sink : Nat}
-    (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) : Session n arcs source sink :=
+    (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) : Session n arcs source sink := by
   let prepared := SparseNetwork.runArcs n arcs bounded source sink
   let out := prepared.2
   let run := out.get (SparseNetwork.saturateArcs_total n arcs bounded sourceBound sinkBound distinct)
-  ⟨bounded,sourceBound,sinkBound,distinct,prepared.1,run,by
+  have exactRun : SparseNetwork.saturateArcs n arcs bounded source sink = some run := by
     change out = some run
-    simp [run],(arcs.map (fun a => a.crossing run.cut.reached)).sum,rfl⟩
+    simp [run]
+  let net := Network.ofArcs n arcs
+  have size : net.size = n := Network.size_ofArcs ..
+  have square : net.Square := @Network.square_ofArcs n arcs
+  have found : net.saturate source sink = some run.dense := by
+    rw [← SparseNetwork.saturateArcs_exact n arcs bounded sourceBound sinkBound distinct,exactRun]
+    rfl
+  have valid := net.saturate_conserved square (size.symm ▸ sourceBound) (size.symm ▸ sinkBound) distinct found
+  have terminal := terminal_of_run square (size.symm ▸ sourceBound) found
+  have symmetric := SparseNetwork.saturateArcs_symmetric n arcs bounded source sink exactRun
+  have count : run.residual.slotCount ≤ 2*arcs.length := by
+    rw [SparseNetwork.saturateArcs_slots n arcs bounded source sink exactRun]
+    exact SparseNetwork.slots_ofArcs_le n arcs
+  exact ⟨bounded,sourceBound,sinkBound,distinct,prepared.1,run,valid,symmetric,terminal.1,terminal.2,count,
+    (arcs.map (fun a => a.crossing run.cut.reached)).sum,rfl⟩
 
 variable {n source sink : Nat} {base : List WeightedArc}
-
-theorem Session.found (session : Session n base source sink) :
-    (Network.ofArcs n base).saturate source sink = some session.run.dense := by
-  have same := SparseNetwork.saturateArcs_exact n base session.bounded session.sourceBound session.sinkBound session.distinct
-  rw [session.exact] at same
-  exact same.symm
-
-def SourceSide (source sink : Nat) (side : Nat → Bool) : Prop := side source = true ∧ side sink = false
 
 theorem Session.minimum_exact (session : Session n base source sink) :
     session.minimum = (Network.ofArcs n base).cutCost session.run.cut.reached :=
   session.minimum_eq.trans (Network.cutCost_ofArcs _ _ session.bounded _).symm
 
-private theorem Session.conserved (session : Session n base source sink) :
-    Conserved (Network.ofArcs n base) session.run.residual.dense source sink := by
-  exact Network.saturate_conserved (Network.square_ofArcs n base)
-    (by simpa [Network.size_ofArcs] using session.sourceBound)
-    (by simpa [Network.size_ofArcs] using session.sinkBound) session.distinct session.found
+theorem Session.optimal (session : Session n base source sink) (side : Nat → Bool) (legal : SourceSide source sink side) :
+    session.minimum ≤ (Network.ofArcs n base).cutCost side := by
+  rw [session.minimum_exact,session.conserved.cut_excess (by simpa [Network.size_ofArcs] using session.sourceBound)
+    session.terminal.1 session.terminal.2 session.closed legal.1 legal.2]
+  exact Nat.le_add_right _ _
 
 theorem Session.residualSize (session : Session n base source sink) : session.run.residual.size = n := by
   simpa [Network.size_ofArcs] using session.conserved.size
@@ -127,9 +151,8 @@ private theorem Session.new_cost (session : Session n base source sink) (added :
     (Network.ofArcs n (base++added)).cutCost side = session.minimum +
       session.run.residual.dense.cutCost side + (Network.ofArcs n added).cutCost side := by
   rw [Network.cutCost_append n base added session.bounded bounded,session.minimum_exact]
-  have excess := Network.saturate_cut_excess (Network.square_ofArcs n base)
-    (by simpa [Network.size_ofArcs] using session.sourceBound)
-    (by simpa [Network.size_ofArcs] using session.sinkBound) session.distinct session.found legal.1 legal.2
+  have excess := session.conserved.cut_excess (by simpa [Network.size_ofArcs] using session.sourceBound)
+    session.terminal.1 session.terminal.2 session.closed legal.1 legal.2
   exact congrArg (· + (Network.ofArcs n added).cutCost side) excess
 
 private theorem Session.closed_cost (session : Session n base source sink) (added : List WeightedArc)
@@ -230,21 +253,154 @@ theorem Session.afterAdding_minimum (session : Session n base source sink) (adde
       (start n (base++added) (boundAppend session added bounded) session.sourceBound session.sinkBound session.distinct).minimum =
         session.minimum := by
   let fresh := start n (base++added) (boundAppend session added bounded) session.sourceBound session.sinkBound session.distinct
-  have best := Network.saturate_minCut (Network.square_ofArcs n (base++added))
-    (by simpa [Network.size_ofArcs] using session.sourceBound)
-    (by simpa [Network.size_ofArcs] using session.sinkBound) session.distinct fresh.found
-  have side : SourceSide source sink fresh.run.cut.reached := ⟨best.1,best.2.1⟩
+  have side := fresh.terminal
   constructor
   · intro miss
     obtain ⟨oldSide,valid,eq⟩ := (session.afterAdding_exact added bounded).mp miss
-    have upper := best.2.2 oldSide valid.1 valid.2
+    have upper := fresh.optimal oldSide valid
     have lower := session.minimum_le added bounded _ side
-    change (Network.ofArcs n (base++added)).cutCost fresh.run.cut.reached ≤ _ at upper
-    rw [eq,← fresh.minimum_exact] at upper
+    rw [eq] at upper
     rw [← fresh.minimum_exact] at lower
     exact Nat.le_antisymm upper lower
   · intro equal
     apply (session.afterAdding_exact added bounded).mpr
     exact ⟨fresh.run.cut.reached,side,fresh.minimum_exact.symm.trans equal⟩
+
+
+private def Session.seed (session : Session n base source sink) (added : List WeightedArc) : SparseNetwork :=
+  session.run.residual.grow added
+
+private theorem Session.seed_capacity (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) (i j : Nat) :
+    (session.seed added).dense.capacity i j = session.run.residual.dense.capacity i j+(Network.ofArcs n added).capacity i j := by
+  simpa [seed,session.residualSize] using session.run.residual.grow_dense added
+    (fun a used => session.residualSize.symm ▸ bounded a used) i j
+
+private theorem Session.seed_conserved (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) : Conserved (Network.ofArcs n (base++added)) (session.seed added).dense source sink := by
+  apply session.conserved.add_capacity (delta := Network.ofArcs n added)
+  · simp [Network.size_ofArcs]
+  · simp [seed]
+  · simp [Network.size_ofArcs]
+  · exact Network.capacity_ofArcs_append n base added session.bounded
+  · exact session.seed_capacity added bounded
+
+private theorem Session.seed_reference (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) : (session.seed added).dense = session.reference added := by
+  apply SparseNetwork.dense_ext (x := (session.seed added).dense) (y := session.reference added)
+    (by simp [seed,session.residualSize,session.reference_size]) (SparseNetwork.dense_square _) (session.reference_square added)
+  intro i j hi hj
+  have size : (session.seed added).dense.size = n := by simp [seed,session.residualSize]
+  rw [session.seed_capacity added bounded,session.reference_capacity added (size ▸ hi) (size ▸ hj)]
+
+private def rowAt {original : Network} (net : SparseNetwork) (index : Neighbors original) (i : Nat) : Nat :=
+  ((index.vertices i).map (net.capacity i)).sum
+
+private theorem rowAt_exact {original : Network} {source sink : Nat} (net : SparseNetwork) (index : Neighbors original)
+    (valid : Conserved original net.dense source sink) {i : Nat} (hi : i < net.size) : rowAt net index i = net.dense.rowTotal i := by
+  rw [Network.rowTotal_neighbors index valid.size (by simpa using hi) (valid.pairs i)]
+  unfold rowAt
+  apply congrArg List.sum
+  apply List.map_congr_left
+  intro j present
+  have boundI : i < original.size := valid.size ▸ (net.dense_size.symm ▸ hi)
+  rw [index.exact i boundI] at present
+  obtain ⟨k,_,rfl⟩ := List.mem_map.mp present
+  have hj : k.val < net.size := net.dense_size ▸ (valid.size.symm ▸ k.isLt)
+  exact (net.dense_capacity hi hj).symm
+
+structure Addition (session : Session n base source sink) (added : List WeightedArc) where
+  next : Session n (base++added) source sink
+  /-- Additional flow carried after inserting the capacities. -/
+  gain : Nat
+  minimum_eq : next.minimum = session.minimum+gain
+  rounds_le : next.run.augmentations ≤ gain
+  slots_le : next.run.residual.slotCount ≤ session.run.residual.slotCount+2*added.length
+  zero_iff : ∀ bounded : ∀ a ∈ added, a.bounded n,
+    next.run.augmentations = 0 ↔ (session.afterAdding added bounded).reached sink = false
+
+/-- Keep the old feasible flow, insert the new capacities, and return a new terminal checkpoint. -/
+def Session.appendSolve (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) : Addition session added := by
+  let seed := session.seed added
+  let original := Network.ofArcs n (base++added)
+  let extra := Network.ofArcs n added
+  let index := Network.appendArcNeighbors n base added session.bounded bounded session.neighbors
+    (Network.prepareArcNeighbors n added bounded)
+  have size : seed.size = n := by simp [seed,Session.seed,session.residualSize]
+  have symmetric := session.run.residual.grow_symmetric added session.symmetric
+  have seeded := session.seed_conserved added bounded
+  let finished := seed.resume index seeded symmetric (size.symm ▸ session.sourceBound)
+    (size.symm ▸ session.sinkBound) session.distinct
+  let run := finished.run
+  have sourceBound : source < seed.dense.size := by simpa [size] using session.sourceBound
+  have sinkBound : sink < seed.dense.size := by simpa [size] using session.sinkBound
+  have flowed := seed.dense.saturate_conserved seed.dense_square sourceBound sinkBound session.distinct finished.exact
+  have terminal := terminal_of_run seed.dense_square sourceBound finished.exact
+  have checked := seeded.trans flowed
+  have slots : run.residual.slotCount ≤ session.run.residual.slotCount+2*added.length := by
+    rw [finished.sameSlots]
+    exact session.run.residual.grow_slots added
+  have totalSlots : run.residual.slotCount ≤ 2*(base++added).length := by
+    have old := session.slots_le
+    simp only [List.length_append]
+    omega
+  let gain := rowAt seed index source-rowAt run.residual index source
+  have drain := seed.dense.saturate_source_drop seed.dense_square sourceBound sinkBound session.distinct finished.exact
+  have ready : source < run.residual.size := by
+    have length := flowed.size
+    change run.residual.dense.size = seed.dense.size at length
+    simp only [SparseNetwork.dense_size] at length
+    exact length.symm ▸ (size.symm ▸ session.sourceBound)
+  have gainExact : gain = seed.dense.rowTotal source-run.residual.dense.rowTotal source := by
+    unfold gain
+    rw [rowAt_exact seed index seeded (size.symm ▸ session.sourceBound),rowAt_exact run.residual index checked ready]
+  have first := session.conserved.cut_balance (by simpa [Network.size_ofArcs] using session.sourceBound)
+    session.terminal.1 session.terminal.2
+  rw [session.closed,Nat.zero_add,← session.minimum_exact] at first
+  have last := checked.cut_balance (by simpa [Network.size_ofArcs] using session.sourceBound) terminal.1.1 terminal.1.2
+  change original.cutCost run.cut.reached+run.residual.dense.rowTotal source =
+    run.residual.dense.cutCost run.cut.reached+original.rowTotal source at last
+  rw [terminal.2,Nat.zero_add] at last
+  have initialSource : original.rowTotal source = (Network.ofArcs n base).rowTotal source+extra.rowTotal source :=
+    Network.rowTotal_add_capacity (by simp [original,Network.size_ofArcs]) (by simp [extra,Network.size_ofArcs])
+      (Network.capacity_ofArcs_append n base added session.bounded) source
+  have seededSource : seed.dense.rowTotal source = session.run.residual.dense.rowTotal source+extra.rowTotal source :=
+    Network.rowTotal_add_capacity (by simp [seed,Session.seed]) (by simp [extra,Network.size_ofArcs,session.residualSize])
+      (session.seed_capacity added bounded) source
+  change run.residual.dense.rowTotal source+run.augmentations ≤ seed.dense.rowTotal source at drain
+  change original.cutCost run.cut.reached+run.residual.dense.rowTotal source = original.rowTotal source at last
+  have exactCost : original.cutCost run.cut.reached = session.minimum+gain := by omega
+  let next : Session n (base++added) source sink :=
+    ⟨boundAppend session added bounded,session.sourceBound,session.sinkBound,session.distinct,index,run,checked,
+      finished.symmetric,terminal.1,terminal.2,totalSlots,session.minimum+gain,
+      exactCost.symm.trans (Network.cutCost_ofArcs _ _ (boundAppend session added bounded) _)⟩
+  refine ⟨next,gain,rfl,by change run.augmentations ≤ gain; omega,slots,?_⟩
+  intro typedAgain
+  change run.augmentations = 0 ↔ _
+  rw [session.afterAdding_search added typedAgain,← session.seed_reference added bounded]
+  exact Network.saturate_zero_iff finished.exact
+
+/-- A reusable branch agrees with a fresh solve, whichever optimal cut each search selected. -/
+theorem Addition.minimum_exact {session : Session n base source sink} {added : List WeightedArc}
+    (update : Addition session added) (bounded : ∀ a ∈ added, a.bounded n) :
+    update.next.minimum = (start n (base++added) (boundAppend session added bounded)
+      session.sourceBound session.sinkBound session.distinct).minimum := by
+  let fresh := start n (base++added) (boundAppend session added bounded) session.sourceBound session.sinkBound session.distinct
+  have one := update.next.optimal fresh.run.cut.reached fresh.terminal
+  have other := fresh.optimal update.next.run.cut.reached update.next.terminal
+  rw [← fresh.minimum_exact] at one
+  rw [← update.next.minimum_exact] at other
+  exact Nat.le_antisymm one other
+
+/-- The added capacity crossing the previous cut bounds both the gain and the warm work. -/
+theorem Addition.gain_le {session : Session n base source sink} {added : List WeightedArc}
+    (update : Addition session added) : update.gain ≤ (added.map (fun a => a.crossing session.run.cut.reached)).sum := by
+  have bounded (a : WeightedArc) (used : a ∈ added) : a.bounded n := update.next.bounded a (List.mem_append.mpr (.inr used))
+  have candidate := session.new_cost added bounded session.terminal
+  have best := update.next.optimal session.run.cut.reached session.terminal
+  rw [session.closed,Nat.add_zero,Network.cutCost_ofArcs n added bounded] at candidate
+  rw [update.minimum_eq,candidate] at best
+  omega
 
 end CVLab.FiniteCapacityFlow.CutReuse

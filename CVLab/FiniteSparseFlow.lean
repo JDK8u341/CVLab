@@ -66,7 +66,7 @@ theorem SparseNetwork.slots_ofArcs_le (n : Nat) (arcs : List WeightedArc) :
     change smaller.slots.size ≤ 2*rest.length at ih
     omega
 
-private def SparseNetwork.Symmetric (net : SparseNetwork) : Prop :=
+def SparseNetwork.Symmetric (net : SparseNetwork) : Prop :=
   ∀ a : Arc, a ∈ net.slots → flipArc a ∈ net.slots
 
 private theorem SparseNetwork.ofArcs_symmetric (n : Nat) (arcs : List WeightedArc) :
@@ -96,7 +96,7 @@ theorem SparseNetwork.dense_capacity (net : SparseNetwork) {i j : Nat}
     (insideI : i < net.size) (insideJ : j < net.size) : net.dense.capacity i j = net.capacity i j :=
   Network.capacity_ofFn _ _ insideI insideJ
 
-private theorem dense_ext {x y : Network} (size : x.size = y.size) (squareX : x.Square) (squareY : y.Square)
+theorem SparseNetwork.dense_ext {x y : Network} (size : x.size = y.size) (squareX : x.Square) (squareY : y.Square)
     (values : ∀ i j, i < x.size → j < x.size → x.capacity i j = y.capacity i j) : x = y := by
   have eqRows : x.rows = y.rows := by
     apply Array.ext size
@@ -126,7 +126,7 @@ private theorem SparseNetwork.capacity_ofArcs (n : Nat) (arcs : List WeightedArc
 
 theorem SparseNetwork.dense_ofArcs (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
     (ofArcs n arcs).dense = Network.ofArcs n arcs := by
-  apply dense_ext (by simp [Network.size_ofArcs]) (SparseNetwork.dense_square _) (@Network.square_ofArcs n arcs)
+  apply SparseNetwork.dense_ext (by simp [Network.size_ofArcs]) (SparseNetwork.dense_square _) (@Network.square_ofArcs n arcs)
   intro i j hi hj
   simp only [SparseNetwork.dense_size,SparseNetwork.size_ofArcs] at hi hj
   rw [SparseNetwork.dense_capacity _ (by simpa) (by simpa)]
@@ -182,7 +182,7 @@ private theorem SparseNetwork.augmentArc_dense (net : SparseNetwork) (amount : N
   have same : (net.augmentArc amount p).dense.size = (net.dense.augmentArc amount p).size := by
     have size := net.dense.size_augment amount [p]
     simpa [Network.augment] using size.symm
-  apply dense_ext same (SparseNetwork.dense_square _) next
+  apply SparseNetwork.dense_ext same (SparseNetwork.dense_square _) next
   intro i j liveI liveJ
   have boundI : i < net.size := by simpa using liveI
   have boundJ : j < net.size := by simpa using liveJ
@@ -432,5 +432,117 @@ theorem SparseNetwork.saturateArcs_slots (n : Nat) (arcs : List WeightedArc) (bo
     (source sink : Nat) {result : SparseResult} (ok : saturateArcs n arcs bounded source sink = some result) :
     result.residual.slotCount = (ofArcs n arcs).slotCount :=
   sparseLoop_count _ _ _ _ _ _ ok
+
+
+/-- Add arcs to an already stored residual. Updating a parallel arc preserves the prior flow. -/
+def SparseNetwork.grow (net : SparseNetwork) (added : List WeightedArc) : SparseNetwork :=
+  added.foldr (fun a state => state.addArc a) net
+
+@[simp] theorem SparseNetwork.grow_size (net : SparseNetwork) (added : List WeightedArc) :
+    (net.grow added).size = net.size := by
+  induction added with
+  | nil => rfl
+  | cons a tail ih => exact ih
+
+theorem SparseNetwork.grow_slots (net : SparseNetwork) (added : List WeightedArc) :
+    (net.grow added).slotCount ≤ net.slotCount+2*added.length := by
+  induction added with
+  | nil => simp [grow]
+  | cons a rest ih =>
+    let smaller := net.grow rest
+    let table := smaller.slots.insert (a.tail,a.head) (smaller.capacity a.tail a.head+a.capacity)
+    have left := TreeMap.size_insert_le (t := smaller.slots) (k := (a.tail,a.head))
+      (v := smaller.capacity a.tail a.head+a.capacity)
+    have right := TreeMap.size_insertIfNew_le (t := table) (k := (a.head,a.tail)) (v := 0)
+    change (table.insertIfNew (a.head,a.tail) 0).size ≤ net.slotCount+2*(rest.length+1)
+    change table.size ≤ smaller.slots.size+1 at left
+    change smaller.slots.size ≤ net.slotCount+2*rest.length at ih
+    omega
+
+theorem SparseNetwork.grow_symmetric (net : SparseNetwork) (added : List WeightedArc) (symmetric : net.Symmetric) :
+    (net.grow added).Symmetric := by
+  induction added with
+  | nil => exact symmetric
+  | cons a rest ih =>
+    intro p hp
+    change p ∈ ((net.grow rest).addArc a).slots at hp
+    change flipArc p ∈ ((net.grow rest).addArc a).slots
+    rw [SparseNetwork.addArc_mem] at hp ⊢
+    rcases hp with rfl | rfl | existing
+    · exact .inr (.inl rfl)
+    · exact .inl rfl
+    · exact .inr (.inr (ih p existing))
+
+private theorem SparseNetwork.grow_capacity (net : SparseNetwork) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded net.size) (i j : Nat) (hi : i < net.size) (hj : j < net.size) :
+    (net.grow added).capacity i j = net.capacity i j + (Network.ofArcs net.size added).capacity i j := by
+  induction added with
+  | nil => change net.capacity i j = net.capacity i j + (Network.ofFn net.size (fun _ _ => 0)).capacity i j
+           rw [Network.capacity_ofFn _ _ hi hj,Nat.add_zero]
+  | cons a rest ih =>
+    change ((net.grow rest).addArc a).capacity i j = _
+    rw [SparseNetwork.addArc_capacity,Network.capacity_ofArcs_cons net.size a rest (bounded a List.mem_cons_self),
+      ih (fun b used => bounded b (List.mem_cons_of_mem _ used)),Nat.add_assoc]
+
+theorem SparseNetwork.grow_dense (net : SparseNetwork) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded net.size) (i j : Nat) :
+    (net.grow added).dense.capacity i j = net.dense.capacity i j+(Network.ofArcs net.size added).capacity i j := by
+  by_cases inside : i < net.size ∧ j < net.size
+  · rw [SparseNetwork.dense_capacity _ (by simpa using inside.1) (by simpa using inside.2),net.dense_capacity inside.1 inside.2,
+      net.grow_capacity added bounded i j inside.1 inside.2]
+  · rw [Network.capacity_outside ((net.grow added).dense_square) (by simpa using inside),
+      Network.capacity_outside net.dense_square (by simpa using inside),
+      Network.capacity_outside (Network.square_ofArcs _ _) (by simpa [Network.size_ofArcs] using inside)]
+
+private theorem sparseLoop_symmetric (vertices : Nat → List Nat) (source sink fuel round : Nat) (net : SparseNetwork)
+    (symmetric : net.Symmetric) {result : SparseResult} (ok : sparseLoop vertices source sink fuel round net = some result) :
+    result.residual.Symmetric := by
+  induction fuel generalizing net round with
+  | zero => contradiction
+  | succ fuel ih =>
+    rw [sparseLoop] at ok
+    dsimp only at ok
+    split at ok
+    · obtain rfl := Option.some.inj ok
+      exact symmetric
+    · split at ok
+      · contradiction
+      · split at ok
+        · contradiction
+        · exact ih _ _ (net.augment_symmetric _ _ symmetric) ok
+
+theorem SparseNetwork.saturateArcs_symmetric (n : Nat) (arcs : List WeightedArc)
+    (bounded : ∀ a ∈ arcs, a.bounded n) (source sink : Nat) {result : SparseResult}
+    (ok : saturateArcs n arcs bounded source sink = some result) : result.residual.Symmetric :=
+  sparseLoop_symmetric _ _ _ _ _ _ (ofArcs_symmetric n arcs) ok
+
+/-- The continuation has a closed result, the same stored slots, and the reference execution. -/
+structure SparseNetwork.Continuation (seed : SparseNetwork) (source sink : Nat) where
+  run : SparseResult
+  exact : seed.dense.saturate source sink = some run.dense
+  symmetric : run.residual.Symmetric
+  sameSlots : run.residual.slotCount = seed.slotCount
+
+/-- Run shortest augmentations from a sparse feasible seed with a compatible adjacency. -/
+def SparseNetwork.resume {original : Network} {source sink : Nat} (net : SparseNetwork) (index : Neighbors original)
+    (seeded : Conserved original net.dense source sink) (symmetric : net.Symmetric)
+    (sourceBound : source < net.size) (sinkBound : sink < net.size) (distinct : source ≠ sink) :
+    Continuation net source sink := by
+  let out := sparseLoop index.vertices source sink (net.size^3+1) 0 net
+  have exactRun : out.map SparseResult.dense = net.dense.saturate source sink := by
+    unfold Network.saturate
+    rw [net.dense_size]
+    exact sparseLoop_exact index distinct _ _ net symmetric seeded.size (by simpa) (by simpa) seeded.pairs
+  have returned : out.isSome = true := by
+    obtain ⟨r,found⟩ := net.dense.saturate_total net.dense_square (by simpa) (by simpa) distinct
+    rw [found] at exactRun
+    cases outcome : out with
+    | none => simp [outcome] at exactRun
+    | some r => rfl
+  let run := out.get returned
+  have found : out = some run := by simp [run]
+  refine ⟨run,?_,sparseLoop_symmetric _ _ _ _ _ _ symmetric found,sparseLoop_count _ _ _ _ _ _ found⟩
+  rw [← exactRun,found]
+  rfl
 
 end CVLab.FiniteCapacityFlow
