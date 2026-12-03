@@ -1,4 +1,5 @@
 import CVLab.ThresholdCoveredWidth
+import CVLab.ThresholdCutNetwork
 
 open CVLab CVLab.ThresholdSeamClosure
 open CVLab.ThresholdSeamClosure.GroupBudget
@@ -251,18 +252,31 @@ private def coupled : IO Unit := do
   let reference := fun ids => (root.widthCertificate (denseRoot_closed seams layout) ids).val.chains.length
   unless reference yesReads == 2 && reference noReads == 1 do
     throw (IO.userError "wrong dense cost for the shared and competing cases")
+  let quota := QuotaBoxSearch.lows (SharedQuota.box competing)
+  unless quota == [1,1] do throw (IO.userError "the physical seam test expects the coarsest quota of one per group")
+  let prizes := ThresholdCuts.quotaPrizes competing quota (QuotaBoxSearch.lows_in (SharedQuota.box competing))
+  let edited := ThresholdCuts.prepareEditableHistory seams prizes
+  let some relaxed := edited.eraseAt 0 | throw (IO.userError "the original competing seam should be editable")
+  let some restored := relaxed.append seams | throw (IO.userError "the original competing seam should be re-addable")
+  unless edited.value == 1 && relaxed.value == 2 && restored.value == 1 do
+    throw (IO.userError "deleting the competing seam should admit joint occupancy of two")
   for rule in [life,highLife] do
     let mut rows : List (Vector Bool layout.size) := []
+    let mut allRows : List (Vector Bool layout.size) := []
     for x in List.finRange 8 do
       for y in List.finRange 8 do
+        let t : IndependentGliderQueries.Thresholds coupledWidths := Fin.cases x (fun _ => y)
+        let evolved := evolve rule 3 ((IndependentGliderQueries.grid coupledWidths t).decode 0)
+        let row := Vector.ofFn fun i =>
+          let name := layout.name i
+          evolved (Glider.marker 3 name.1.val name.2)
+        allRows := row::allRows
         if x.val > 3 || y.val ≤ 3 then
-          let t : IndependentGliderQueries.Thresholds coupledWidths := Fin.cases x (fun _ => y)
-          let evolved := evolve rule 3 ((IndependentGliderQueries.grid coupledWidths t).decode 0)
-          rows := (Vector.ofFn fun i =>
-            let name := layout.name i
-            evolved (Glider.marker 3 name.1.val name.2))::rows
+          rows := row::rows
     unless worstSecond ports rows yesReads == 2 && worstSecond ports rows noReads == 1 do
       throw (IO.userError "the coupled widths differed on directly simulated markers")
+    unless worstSecond ports allRows noReads == relaxed.value && worstSecond ports rows noReads == restored.value do
+      throw (IO.userError "the deleted and reinserted seam disagreed with direct physical evolution")
   unless (JointQuota.complete seams compatible).isSome && (JointQuota.complete seams competing).isNone &&
       (JointQuota.complete seams [lowEnds 0]).isSome && (JointQuota.complete seams [highEnds 1]).isSome do
     throw (IO.userError "the common-witness test did not distinguish individual and joint feasibility")
@@ -283,6 +297,7 @@ private def coupled : IO Unit := do
   unless cached.floor == 2 && (cached.search 2 1).point == some [1,1] do
     throw (IO.userError "antichain acceleration changed the competing instance's feasible target")
   IO.println "One seam gave different joint widths on compatible and competing pieces, checked after three generations in Life and HighLife."
+  IO.println "Deleting an initial competing seam raised the physical width from 1 to 2 in Life and HighLife; re-adding it restored 1."
 
 private abbrev graphWidths : Fin 3 → Nat := fun _ => 7
 

@@ -47,7 +47,7 @@ private structure CancellationState (plan : DecreaseCancellation session edit) (
   sole : ∀ i j, plan.loss.cut.reached i = true → plan.loss.cut.reached j = false →
     0 < net.dense.capacity i j → i = edit.removed.tail ∧ j = edit.removed.head
 
-private def CancellationState.initial (plan : DecreaseCancellation session edit) : CancellationState plan 0 := by
+@[inline] private def CancellationState.initial (plan : DecreaseCancellation session edit) : CancellationState plan 0 := by
   have flow := session.conserved.cut_balance (by simpa [Network.size_ofArcs] using session.sourceBound)
     session.terminal.1 session.terminal.2
   rw [← session.minimum_exact,session.closed,Nat.zero_add,Nat.add_comm] at flow
@@ -128,7 +128,7 @@ private theorem CancellationState.maskCapacity (state : CancellationState plan p
     rw [Network.capacity_outside (state.reference_square _) first,Network.capacity_outside state.net.dense_square second]
     split <;> rfl
 
-private def CancellationState.search (state : CancellationState plan paid) (threshold : Nat) : Search :=
+@[inline] private def CancellationState.search (state : CancellationState plan paid) (threshold : Nat) : Search :=
   searchWithCapacity state.net.size
     (cancellationCapacity state.net plan.loss.cut.reached edit.removed.tail edit.removed.head threshold)
     sink source session.neighbors.vertices
@@ -165,7 +165,7 @@ private structure CancellationPath (state : CancellationState plan paid) (thresh
     ((state.net.dense.augment amount path).rowTotal i : Int) = (state.net.dense.rowTotal i : Int) +
       (if i = source then (amount : Int) else 0) - (if i = sink then (amount : Int) else 0)
 
-private def CancellationState.route (state : CancellationState plan paid) (threshold : Nat) (query : Search)
+@[inline] private def CancellationState.route (state : CancellationState plan paid) (threshold : Nat) (query : Search)
     (searchEq : query = state.search threshold) (reached : query.reached source = true) : CancellationPath state threshold := by
   let ref := state.reference threshold
   let side := plan.loss.cut.reached
@@ -278,7 +278,7 @@ private def CancellationState.push (state : CancellationState plan paid) (route 
       rw [route.updated,if_neg first,if_neg second] at positive
       exact state.sole i j left right positive
 
-private def CancellationState.finish (state : CancellationState plan plan.loss.amount) (rounds : Nat) :
+@[inline] private def CancellationState.finish (state : CancellationState plan plan.loss.amount) (rounds : Nat) :
     Session n reduced source sink := by
   let final := state.net.reduce edit.removed
   have size : final.size = n := by simp [final,state.size]
@@ -462,7 +462,7 @@ private theorem CancellationState.finish_spec (state : CancellationState plan pl
   change (state.net.reduce edit.removed).slotCount = session.run.residual.slotCount
   rw [SparseNetwork.reduce_slots,state.slots]
 
-private def CancellationState.finishBounded (state : CancellationState plan plan.loss.amount)
+@[inline] private def CancellationState.finishBounded (state : CancellationState plan plan.loss.amount)
     (rounds limit : Nat) (work : rounds ≤ limit) :
     { next : Session n reduced source sink //
       next.minimum = session.minimum-plan.loss.amount ∧ next.run.augmentations ≤ limit ∧
@@ -470,9 +470,11 @@ private def CancellationState.finishBounded (state : CancellationState plan plan
   have spec := state.finish_spec rounds
   exact ⟨state.finish rounds,spec.1,spec.2.1.symm ▸ work,spec.2.2⟩
 
-private def cancelLoop (paid : Nat) (state : CancellationState plan paid) (fuel rounds : Nat)
+private def cancelLoop (before after : Thunk (List WeightedArc))
+    {session : Session n before.get source sink} {edit : DecreaseEdit n before.get after.get}
+    {plan : DecreaseCancellation session edit} (paid : Nat) (state : CancellationState plan paid) (fuel rounds : Nat)
     (sufficient : ¬ Exhausted sink source fuel (state.reference 1)) :
-    { next : Session n reduced source sink //
+    { next : Session n after.get source sink //
       next.minimum = session.minimum-plan.loss.amount ∧ next.run.augmentations ≤ fuel+rounds ∧
         next.run.residual.slotCount = session.run.residual.slotCount } := by
   if done : paid = plan.loss.amount then
@@ -512,13 +514,15 @@ private def cancelLoop (paid : Nat) (state : CancellationState plan paid) (fuel 
           have hit : ((state.reference 1).search sink source).reached source = true := state.search_exact 1 ▸ reached
           exact sufficient (.step hit route.found route.masked (Eq.mp (congrArg (Exhausted sink source fuel) step) longer))
         have same : fuel+(rounds+1) = fuel+1+rounds := by omega
-        exact same ▸ cancelLoop (paid+sent) next fuel (rounds+1) room
+        exact same ▸ cancelLoop before after (paid+sent) next fuel (rounds+1) room
 termination_by fuel
 
 /-- Withdraw the certified loss, preserving the rest of the rerouted flow.
 The returned cut and residual are exact and the round bound is independent of capacity magnitudes. -/
-def DecreaseCancellation.cancel (plan : DecreaseCancellation session edit) :
-    { next : Session n reduced source sink //
+def DecreaseCancellation.cancelDeferred (before after : Thunk (List WeightedArc))
+    {session : Session n before.get source sink} {edit : DecreaseEdit n before.get after.get}
+    (plan : DecreaseCancellation session edit) :
+    { next : Session n after.get source sink //
       next.minimum = session.minimum-plan.loss.amount ∧ next.run.augmentations ≤ n^3+1 ∧
         next.run.residual.slotCount = session.run.residual.slotCount } := by
   let state := CancellationState.initial plan
@@ -528,7 +532,13 @@ def DecreaseCancellation.cancel (plan : DecreaseCancellation session edit) :
       (size.symm ▸ session.sinkBound) (size.symm ▸ session.sourceBound)
     rw [size] at count
     omega
-  exact cancelLoop 0 state (n^3+1) 0 enough
+  exact cancelLoop before after 0 state (n^3+1) 0 enough
+
+@[inline] def DecreaseCancellation.cancel (plan : DecreaseCancellation session edit) :
+    { next : Session n reduced source sink //
+      next.minimum = session.minimum-plan.loss.amount ∧ next.run.augmentations ≤ n^3+1 ∧
+        next.run.residual.slotCount = session.run.residual.slotCount } :=
+  DecreaseCancellation.cancelDeferred (Thunk.pure base) (Thunk.pure reduced) plan
 
 /-- Test whether one reverse path can carry the entire certified loss. -/
 def DecreaseCancellation.tryReverse (plan : DecreaseCancellation session edit) : Option (Session n reduced source sink) := by

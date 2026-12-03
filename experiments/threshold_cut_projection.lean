@@ -525,6 +525,27 @@ private def historyChanges : IO Unit := do
     throw (IO.userError "the retained-name history disagreed with a fresh seam solve")
   IO.println s!"Two retained-name edits gave widths 2 then 1, using {first.augmentations} then {second.augmentations} warm augmentations. The independent branch kept width 2."
 
+private def historyDeletions : IO Unit := do
+  let initial := [firstSeam,localEdit,localEdit]
+  let old := prepareEditableHistory initial sequencePrizes
+  let some one := old.eraseAt 1 | throw (IO.userError "a middle duplicate should be addressable")
+  let some relaxed := one.eraseAt 1 | throw (IO.userError "the second copy should still be present")
+  let some fork := old.eraseAt 0 | throw (IO.userError "a sibling deletion should retain the duplicates")
+  let some restored := relaxed.append [localEdit] | throw (IO.userError "deletion lost the physical cut names")
+  let checked := relaxed.eraseOccurrence ⟨0,by decide⟩ firstSeam rfl
+  let some earliest := checked.append [firstSeam] | throw (IO.userError "the initial-only cut names were not reserved")
+  unless old.value == 1 && one.value == 1 && relaxed.value == 2 && fork.value == 2 && restored.value == 1 &&
+      relaxed.value == (solve [firstSeam] sequencePrizes).value &&
+      checked.value == (solve [] sequencePrizes).value && earliest.value == checked.value &&
+      fits [firstSeam] relaxed.threshold.val && !fits [localEdit] relaxed.threshold.val &&
+      fits [firstSeam,localEdit] restored.threshold.val && reward sequencePrizes relaxed.threshold.val == relaxed.value &&
+      old.vertices == relaxed.vertices && old.vertices == earliest.vertices &&
+      ((checked.eraseAt 0).isNone && (old.eraseAt 3).isNone) &&
+      one.retired == 1 && relaxed.retired == 2 && restored.retired == 2 &&
+      old.flow.run.residual.slotCount == checked.flow.run.residual.slotCount do
+    throw (IO.userError "editable seam deletion did not preserve identity, the sibling branch, or the joint optimum")
+  IO.println "Deleting one copy kept width 1; deleting the last copy raised it to 2. Re-adding it restored width 1."
+
 end CVLab.ThresholdCuts
 
 open CVLab.ThresholdCuts
@@ -553,3 +574,4 @@ def main : IO Unit := do
   detourUsesReverse
   seamChanges
   historyChanges
+  historyDeletions

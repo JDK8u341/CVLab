@@ -1,6 +1,6 @@
 import CVLab.ThresholdCutProjection
 import CVLab.ThresholdPieceAntichain
-import CVLab.FiniteCutReuse
+import CVLab.FiniteCutDetour
 
 namespace CVLab.ThresholdCuts
 
@@ -8,7 +8,7 @@ open ThresholdSeamClosure
 open ThresholdSeamClosure.EndpointSignatures (Legal)
 open IndependentGliderQueries (Thresholds)
 open FiniteCapacityFlow (WeightedArc Network SparseNetwork)
-open FiniteCapacityFlow.CutReuse (Session)
+open FiniteCapacityFlow.CutReuse (Session DecreaseEdit)
 
 variable {m : Nat} {widths : Fin m → Nat}
 
@@ -764,7 +764,67 @@ private theorem editArcs_append (seams : List (Seam widths)) (prizes : List (Pri
     editArcs seams prizes (previous++added) = editArcs seams prizes previous++editArcs seams prizes added := by
   simp [editArcs,seamArrows,List.map_append]
 
-/-- A branch of added seams with the original cut names and numbering held fixed. -/
+private def emptyHistoryArc : WeightedArc := ⟨0,0,0⟩
+
+/-- Zero-capacity placeholders account for stored residual addresses after deletions. -/
+private def historyArcs (graph : CutGraph) (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (retired : Nat) (active : List (Seam widths)) : List WeightedArc :=
+  (graph.arcs++List.replicate retired emptyHistoryArc)++editArcs seams prizes active
+
+-- Keep arc-list construction inside the thunk in compiled code.
+@[noinline] private def historyArcsBefore (graph : CutGraph) (seams : List (Seam widths))
+    (prizes : List (Prize widths)) (retired : Nat) (active : List (Seam widths)) (_ : Unit) : List WeightedArc :=
+  historyArcs graph seams prizes retired active
+
+@[noinline] private def historyArcsAfter (graph : CutGraph) (seams : List (Seam widths))
+    (prizes : List (Prize widths)) (retired : Nat) (active : List (Seam widths)) (pos : Nat)
+    (_ : Unit) : List WeightedArc :=
+  historyArcs graph seams prizes (retired+1) (active.eraseIdx pos)
+
+private theorem emptyHistoryArcs_bounded {n : Nat} (valid : 0 < n) (retired : Nat) :
+    ∀ a ∈ List.replicate retired emptyHistoryArc, a.bounded n := by
+  intro a used
+  have same := (List.mem_replicate.mp used).2
+  subst a
+  exact ⟨valid,valid⟩
+
+private theorem emptyHistoryArcs_capacity {n : Nat} (valid : 0 < n) (retired i j : Nat) :
+    (Network.ofArcs n (List.replicate retired emptyHistoryArc)).capacity i j = 0 := by
+  induction retired with
+  | zero => simp
+  | succ retired ih =>
+    rw [List.replicate_succ,Network.capacity_ofArcs_cons _ _ _ (show emptyHistoryArc.bounded n from ⟨valid,valid⟩),ih]
+    simp [emptyHistoryArc]
+
+private theorem historyArcs_bounded (graph : CutGraph) (same : graph = compile seams prizes) (retired : Nat)
+    (retained : RetainsSeams seams prizes active) :
+    ∀ a ∈ historyArcs graph seams prizes retired active, a.bounded graph.vertexCount := by
+  subst graph
+  intro a used
+  rcases List.mem_append.mp used with base | extra
+  · exact (List.mem_append.mp base).elim (compile_bounded seams prizes a)
+      (emptyHistoryArcs_bounded (by simp [compile]) retired a)
+  · exact editArcs_bounded seams prizes active retained a extra
+
+private theorem historyArcs_network (graph : CutGraph) (same : graph = compile seams prizes) (retired : Nat)
+    (active : List (Seam widths)) :
+    Network.ofArcs graph.vertexCount (historyArcs graph seams prizes retired active) =
+      Network.ofArcs graph.vertexCount (graph.arcs++editArcs seams prizes active) := by
+  subst graph
+  let graph := compile seams prizes
+  have pos : 0 < graph.vertexCount := by simp [graph,compile]
+  have base := compile_bounded seams prizes
+  have bounded (a : WeightedArc) (used : a ∈ graph.arcs++List.replicate retired emptyHistoryArc) :=
+    (List.mem_append.mp used).elim (base a) (emptyHistoryArcs_bounded pos retired a)
+  apply SparseNetwork.dense_ext (by simp [Network.size_ofArcs])
+    (@Network.square_ofArcs _ _) (@Network.square_ofArcs _ _)
+  intro i j _ _
+  change (Network.ofArcs graph.vertexCount ((graph.arcs++List.replicate retired emptyHistoryArc)++
+    editArcs seams prizes active)).capacity i j = _
+  rw [Network.capacity_ofArcs_append _ _ _ bounded,Network.capacity_ofArcs_append _ _ _ base,
+    Network.capacity_ofArcs_append _ _ _ base,emptyHistoryArcs_capacity pos,Nat.add_zero]
+
+/-- A branch of editable seams with the original cut names and numbering held fixed. -/
 structure SeamHistory (seams : List (Seam widths)) (prizes : List (Prize widths)) (previous : List (Seam widths)) where
   graph : CutGraph
   graph_eq : graph = compile seams prizes
@@ -773,13 +833,14 @@ structure SeamHistory (seams : List (Seam widths)) (prizes : List (Prize widths)
   prizeTotal : Nat
   prizeTotal_eq : prizeTotal = totalPrize prizes
   retained : RetainsSeams seams prizes previous
-  flow : Session graph.vertexCount (graph.arcs++editArcs seams prizes previous) 0 1
+  retired : Nat
+  flow : Session graph.vertexCount (historyArcs graph seams prizes retired previous) 0 1
 
 def prepareHistory (seams : List (Seam widths)) (prizes : List (Prize widths)) : SeamHistory seams prizes [] := by
   let graph := compile seams prizes
   let flow := prepareSeams seams prizes
-  have shape : graph.arcs = graph.arcs++editArcs seams prizes [] := by simp [editArcs,seamArrows]
-  exact ⟨graph,rfl,names seams prizes,rfl,totalPrize prizes,rfl,by simp [RetainsSeams],shape ▸ flow⟩
+  have shape : graph.arcs = historyArcs graph seams prizes 0 [] := by simp [historyArcs,editArcs,seamArrows]
+  exact ⟨graph,rfl,names seams prizes,rfl,totalPrize prizes,rfl,by simp [RetainsSeams],0,shape ▸ flow⟩
 
 variable {seams : List (Seam widths)} {prizes : List (Prize widths)} {previous : List (Seam widths)}
 
@@ -794,6 +855,7 @@ private theorem SeamHistory.top (history : SeamHistory seams prizes previous) : 
   rw [← history.graph_eq] at balanced
   dsimp only at balanced
   have bound := history.flow.optimal (unpack (names seams prizes) (paint zeros)) ⟨rfl,rfl⟩
+  rw [historyArcs_network _ history.graph_eq] at bound
   omega
 
 /-- Recover one joint witness for the complete accumulated seam list. -/
@@ -803,7 +865,7 @@ def SeamHistory.threshold (history : SeamHistory seams prizes previous) :
   have cut : (Network.ofArcs (compile seams prizes).vertexCount ((compile seams prizes).arcs++editArcs seams prizes previous)).cutCost
       side = history.flow.minimum := by
     rw [← history.graph_eq]
-    exact history.flow.minimum_exact.symm
+    simpa only [historyArcs_network _ history.graph_eq] using history.flow.minimum_exact.symm
   let model := editRead history.retained side history.flow.terminal cut history.top
   refine ⟨model.val,model.property.1,?_⟩
   have balanced := model.property.2
@@ -818,6 +880,7 @@ theorem SeamHistory.value_exact (history : SeamHistory seams prizes previous) :
   have lower := fresh.greatest model.val model.property.1
   rw [model.property.2,← fresh.value_exact] at lower
   have upperCost := history.flow.optimal (unpack (names seams prizes) (paint fresh.threshold)) ⟨rfl,rfl⟩
+  rw [historyArcs_network _ history.graph_eq] at upperCost
   have balanced := edit_paint history.retained fresh.threshold fresh.legal
   rw [← history.graph_eq] at balanced
   dsimp only at balanced
@@ -843,11 +906,11 @@ def SeamHistory.append (history : SeamHistory seams prizes previous) (added : Li
       rw [more_eq,history.graph_eq]
       exact editArcs_bounded seams prizes added retained
     let next := (history.flow.appendSolve more bounded).next
-    have shape : (history.graph.arcs++editArcs seams prizes previous)++more =
-        history.graph.arcs++editArcs seams prizes (previous++added) := by
-      rw [more_eq,editArcs_append,List.append_assoc]
+    have shape : historyArcs history.graph seams prizes history.retired previous++more =
+        historyArcs history.graph seams prizes history.retired (previous++added) := by
+      rw [more_eq,historyArcs,historyArcs,editArcs_append,List.append_assoc]
     exact some ⟨history.graph,history.graph_eq,history.vertices,history.vertices_eq,history.prizeTotal,history.prizeTotal_eq,
-      fun e used => (List.mem_append.mp used).elim (history.retained e) (retained e),shape ▸ next⟩
+      (fun e used => (List.mem_append.mp used).elim (history.retained e) (retained e)),history.retired,shape ▸ next⟩
   else
     exact none
 
@@ -867,6 +930,170 @@ theorem SeamHistory.append_isSome (history : SeamHistory seams prizes previous) 
       cases bad
     · intro legal
       exact (no (eq.symm ▸ (retainsSeams_exact ..).mpr legal)).elim
+
+private theorem editArcs_length (seams : List (Seam widths)) (prizes : List (Prize widths)) (extra : List (Seam widths)) :
+    (editArcs seams prizes extra).length = extra.length := by simp [editArcs,seamArrows]
+
+private theorem eraseOccurrence_split {α : Type} (xs : List α) (atIdx : Fin xs.length) :
+    xs = xs.take atIdx.val ++ xs.get atIdx :: xs.drop (atIdx.val+1) := by
+  have drop := List.drop_eq_getElem_cons (l := xs) atIdx.isLt
+  exact (List.take_append_drop atIdx.val xs).symm.trans (congrArg (xs.take atIdx.val ++ ·) drop)
+
+private theorem editArcs_erase_capacity (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (extra : List (Seam widths)) (pos : Fin extra.length) (fit : RetainsSeams seams prizes extra) (i j : Nat) :
+    let n := (compile seams prizes).vertexCount
+    (Network.ofArcs n (editArcs seams prizes extra)).capacity i j =
+      (Network.ofArcs n (editArcs seams prizes (extra.eraseIdx pos.val))).capacity i j +
+        (Network.ofArcs n (editArcs seams prizes [extra.get pos])).capacity i j := by
+  let n := (compile seams prizes).vertexCount
+  let old := extra.take pos.val
+  let tail := extra.drop (pos.val+1)
+  have bounded : ∀ a ∈ editArcs seams prizes old, a.bounded n := editArcs_bounded seams prizes old
+    (fun e used => fit e (List.mem_of_mem_take used))
+  have single : ∀ a ∈ editArcs seams prizes [extra.get pos], a.bounded n := editArcs_bounded seams prizes _
+    (fun e used => (List.mem_singleton.mp used).symm ▸ fit _ (List.get_mem extra pos))
+  have deleted := List.eraseIdx_eq_take_drop_succ (l := extra) (i := pos.val)
+  change (Network.ofArcs n (editArcs seams prizes extra)).capacity i j =
+    (Network.ofArcs n (editArcs seams prizes (extra.eraseIdx pos.val))).capacity i j +
+      (Network.ofArcs n (editArcs seams prizes [extra.get pos])).capacity i j
+  have whole : editArcs seams prizes extra = editArcs seams prizes (old++extra.get pos::tail) :=
+    congrArg (editArcs seams prizes) (eraseOccurrence_split extra pos)
+  have divided : editArcs seams prizes (extra.get pos :: tail) =
+      editArcs seams prizes [extra.get pos] ++ editArcs seams prizes tail := by
+    exact editArcs_append seams prizes [extra.get pos] tail
+  rw [whole,show extra.eraseIdx pos.val = old++tail from deleted,
+    editArcs_append,editArcs_append,divided,
+    Network.capacity_ofArcs_append _ _ _ bounded,Network.capacity_ofArcs_append _ _ _ bounded,
+    Network.capacity_ofArcs_append _ _ _ single]
+  omega
+
+/-- Erase exactly the addressed editable occurrence, preserving the fixed cut-name table.
+The list appears only in the types and proof. The runtime payload names the single removed seam. -/
+@[inline] def SeamHistory.eraseOccurrence (history : SeamHistory seams prizes previous) (pos : Fin previous.length)
+    (selected : Seam widths) (atPos : previous.get pos = selected) :
+    SeamHistory seams prizes (previous.eraseIdx pos.val) := by
+  let removed := Arrow.arc history.vertices (history.prizeTotal+1)
+    (.cut (selected.src,selected.trigger.val+1),.cut (selected.dst,selected.target.val+1))
+  have encoded : editArcs seams prizes [previous.get pos] = [removed] := by
+    rw [atPos]
+    simp [removed,editArcs,seamArrows,history.vertices_eq,history.prizeTotal_eq]
+  have retained : RetainsSeams seams prizes (previous.eraseIdx pos.val) :=
+    fun e used => history.retained e (List.mem_of_mem_eraseIdx used)
+  let edit : DecreaseEdit history.graph.vertexCount (historyArcs history.graph seams prizes history.retired previous)
+      (historyArcs history.graph seams prizes (history.retired+1) (previous.eraseIdx pos.val)) := by
+    refine ⟨removed,?_,historyArcs_bounded _ history.graph_eq _ retained,?_,?_⟩
+    · rw [history.graph_eq]
+      have bound := editArcs_bounded seams prizes [previous.get pos]
+        (fun e used => (List.mem_singleton.mp used).symm ▸ history.retained _ (List.get_mem previous pos))
+      exact bound removed (by rw [encoded]; exact List.mem_cons_self)
+    · have size := List.length_eraseIdx_of_lt pos.isLt
+      simp only [historyArcs,List.length_append,List.length_replicate,editArcs_length]
+      have inside := pos.isLt
+      omega
+    · intro i j
+      simp only [historyArcs_network _ history.graph_eq]
+      have base := compile_bounded seams prizes
+      rw [← history.graph_eq] at base
+      rw [Network.capacity_ofArcs_append _ _ _ base,Network.capacity_ofArcs_append _ _ _ base]
+      have divided := editArcs_erase_capacity seams prizes previous pos history.retained i j
+      dsimp only at divided
+      rw [encoded,← history.graph_eq] at divided
+      omega
+  let before : Thunk (List WeightedArc) := ⟨historyArcsBefore history.graph seams prizes history.retired previous⟩
+  let after : Thunk (List WeightedArc) := ⟨historyArcsAfter history.graph seams prizes history.retired previous pos.val⟩
+  let next := Session.decreaseDeferred before after history.flow edit
+  exact ⟨history.graph,history.graph_eq,history.vertices,history.vertices_eq,history.prizeTotal,history.prizeTotal_eq,
+    retained,history.retired+1,next⟩
+
+/-- Address an editable seam by its current ordinal. Out-of-range ordinals yield no edit. -/
+def SeamHistory.eraseAt (history : SeamHistory seams prizes previous) (pos : Nat) :
+    Option (SeamHistory seams prizes (previous.eraseIdx pos)) :=
+  match found : previous[pos]? with
+  | none => none
+  | some selected =>
+    have inside := (List.getElem?_eq_some_iff.mp found).choose
+    have equal := (List.getElem?_eq_some_iff.mp found).choose_spec
+    some (history.eraseOccurrence ⟨pos,inside⟩ selected equal)
+
+theorem SeamHistory.eraseAt_isSome (history : SeamHistory seams prizes previous) (pos : Nat) :
+    (history.eraseAt pos).isSome = true ↔ pos < previous.length := by
+  unfold eraseAt
+  split
+  · rename_i missing
+    simp [List.getElem?_eq_none_iff.mp missing]
+  · rename_i selected found
+    simp [(List.getElem?_eq_some_iff.mp found).choose]
+
+theorem SeamHistory.eraseOccurrence_mono (history : SeamHistory seams prizes previous) (pos : Fin previous.length)
+    (selected : Seam widths) (atPos : previous.get pos = selected) :
+    history.value ≤ (history.eraseOccurrence pos selected atPos).value := by
+  rw [history.value_exact,SeamHistory.value_exact,Optimum.value_exact,Optimum.value_exact]
+  apply (solve (seams++previous.eraseIdx pos.val) prizes).greatest
+  intro e used on
+  exact (solve (seams++previous) prizes).legal e
+    (List.mem_append.mpr ((List.mem_append.mp used).imp id List.mem_of_mem_eraseIdx)) on
+
+/-- Deleting one occurrence of an implication that still appears in the history preserves the optimum. -/
+theorem SeamHistory.eraseOccurrence_duplicate (history : SeamHistory seams prizes previous) (pos : Fin previous.length)
+    (selected : Seam widths) (atPos : previous.get pos = selected)
+    (stillUsed : selected ∈ previous.eraseIdx pos.val) :
+    (history.eraseOccurrence pos selected atPos).value = history.value := by
+  apply Nat.le_antisymm _ (history.eraseOccurrence_mono pos selected atPos)
+  let next := history.eraseOccurrence pos selected atPos
+  change next.value ≤ history.value
+  rw [next.value_exact,history.value_exact,Optimum.value_exact,Optimum.value_exact]
+  let chosen := (solve (seams++previous.eraseIdx pos.val) prizes)
+  apply (solve (seams++previous) prizes).greatest
+  intro e used
+  apply chosen.legal e
+  rcases List.mem_append.mp used with fixed | editable
+  · exact List.mem_append.mpr (.inl fixed)
+  · apply List.mem_append.mpr ∘ Or.inr
+    have divides := eraseOccurrence_split previous pos
+    rw [divides,atPos,List.mem_append,List.mem_cons] at editable
+    rw [List.eraseIdx_eq_take_drop_succ,List.mem_append] at stillUsed ⊢
+    rcases editable with left | rfl | right
+    · exact .inl left
+    · exact stillUsed
+    · exact .inr right
+
+/-- Reserve both names of each seam by tautological implications, so the initial seams themselves can be edited. -/
+def reserveSeams (initial : List (Seam widths)) : List (Seam widths) :=
+  initial.flatMap fun e => [⟨e.src,e.trigger,e.src,e.trigger⟩,⟨e.dst,e.target,e.dst,e.target⟩]
+
+theorem reserveSeams_legal (initial active : List (Seam widths)) (t : Thresholds widths) :
+    Legal (reserveSeams initial++active) t ↔ Legal active t := by
+  constructor
+  · exact fun legal e used => legal e (List.mem_append.mpr (.inr used))
+  · intro legal e used
+    rcases List.mem_append.mp used with reserved | live
+    · simp only [reserveSeams,List.mem_flatMap,List.mem_cons,List.not_mem_nil,or_false] at reserved
+      rcases reserved with ⟨a,_,rfl | rfl⟩ <;> exact id
+    · exact legal e live
+
+theorem reserveSeams_retains (initial : List (Seam widths)) (prizes : List (Prize widths)) :
+    RetainsSeams (reserveSeams initial) prizes initial := by
+  intro e used
+  have first : (⟨e.src,e.trigger,e.src,e.trigger⟩ : Seam widths) ∈ reserveSeams initial :=
+    List.mem_flatMap.mpr ⟨e,used,List.mem_cons_self⟩
+  have second : (⟨e.dst,e.target,e.dst,e.target⟩ : Seam widths) ∈ reserveSeams initial :=
+    List.mem_flatMap.mpr ⟨e,used,List.mem_cons_of_mem _ List.mem_cons_self⟩
+  exact ⟨trigger_mem _ prizes ⟨e.src,e.trigger,e.src,e.trigger⟩ first,
+    trigger_mem _ prizes ⟨e.dst,e.target,e.dst,e.target⟩ second⟩
+
+/-- Initialize an editable history in which every initial seam is addressable as an occurrence. -/
+def prepareEditableHistory (initial : List (Seam widths)) (prizes : List (Prize widths)) :
+    SeamHistory (reserveSeams initial) prizes initial := by
+  let base := prepareHistory (reserveSeams initial) prizes
+  let next := base.append initial
+  exact next.get ((base.append_isSome initial).mpr (reserveSeams_retains initial prizes))
+
+theorem SeamHistory.reservedValue_exact (initial : List (Seam widths))
+    (history : SeamHistory (reserveSeams initial) prizes previous) : history.value = (solve previous prizes).value := by
+  rw [history.value_exact,Optimum.value_exact,Optimum.value_exact]
+  apply Nat.le_antisymm
+  · exact (solve previous prizes).greatest _ ((reserveSeams_legal ..).mp (solve _ prizes).legal)
+  · exact (solve (reserveSeams initial++previous) prizes).greatest _ ((reserveSeams_legal ..).mpr (solve _ prizes).legal)
 
 open ThresholdSeamClosure.GroupBudget
 open IndependentChainConditionalBudget (Layout Port)
@@ -972,5 +1199,19 @@ theorem SeamHistory.quotaWidth_physical (seams previous : List (Seam widths)) (l
     PhysicalSecondBatchBudget (seams++previous) layout rule clock source budget ↔ history.value ≤ budget := by
   rw [history.value_exact]
   exact CVLab.ThresholdCuts.quotaWidth_physical (seams++previous) layout items outer qs fits good cover source addresses rule rules clock budget
+
+/-- Physical budgets depend only on the active seams. Reserved names do not impose a condition. -/
+theorem SeamHistory.reservedQuotaWidth_physical (initial previous : List (Seam widths)) (layout : Layout widths)
+    (items : List (FixedEnds widths)) (outer : List (Port widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs)
+    (history : SeamHistory (reserveSeams initial) (quotaPrizes items qs fits) previous)
+    (good : SharedQuota.valid previous items outer = true)
+    (cover : JointGap.Covers (SharedQuota.groups items qs) outer)
+    (source : List (Fin layout.size)) (addresses : source.map layout.port =
+      (SharedQuota.groups items qs).flatMap Group.markers ++ outer)
+    (rule : Rule) (rules : rule = life ∨ rule = highLife) (clock budget : Nat) :
+    PhysicalSecondBatchBudget previous layout rule clock source budget ↔ history.value ≤ budget := by
+  rw [history.reservedValue_exact initial]
+  exact CVLab.ThresholdCuts.quotaWidth_physical previous layout items outer qs fits good cover source addresses rule rules clock budget
 
 end CVLab.ThresholdCuts

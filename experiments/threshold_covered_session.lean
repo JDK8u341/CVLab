@@ -189,6 +189,16 @@ private def wide : IO Unit := do
       ThresholdCuts.reward editPrizes balanced.threshold.val == balanced.value && balanced.augmentations > 0 do
     throw (IO.userError "the opposing seam did not produce the verified covered width")
   IO.println s!"An added opposing seam on the 128-bit spans cut the covered budget in half with {balanced.augmentations} warm augmentation(s)."
+  let some relaxed := balanced.eraseAt 0 | throw (IO.userError "the opposing seam should be an editable occurrence")
+  let some restored := relaxed.append opposite | throw (IO.userError "the opposing seam names should still be retained")
+  let initial := ThresholdCuts.prepareEditableHistory (seams d++opposite) editPrizes
+  let some originalRemoved := initial.eraseAt (seams d).length
+    | throw (IO.userError "a seam from the initial inventory should be editable")
+  unless relaxed.value == 2*(d-1) && restored.value == balanced.value && originalRemoved.value == relaxed.value &&
+      ThresholdCuts.reward editPrizes relaxed.threshold.val == relaxed.value &&
+      originalRemoved.vertices == initial.vertices && balanced.value == d-1 do
+    throw (IO.userError "opposing seam deletion did not restore the original budget and leave the old branch readable")
+  IO.println "Deleting the opposing seam restored the covered budget on 128-bit spans, including from the initial inventory."
 
 private abbrev oneWidth : Fin 1 → Nat := fun _ => 20
 

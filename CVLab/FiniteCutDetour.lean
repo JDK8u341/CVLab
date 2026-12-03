@@ -351,7 +351,7 @@ private theorem DetourPath.bottleneck_ref (detour : DetourPath net u v 1) :
     rw [← eq p used]
     exact (ref.bottleneck_exact detour.path detour.valid.nonempty _).mp (Nat.le_refl _) p used
 
-private def Session.detourBlocked (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
+@[inline] private def Session.detourBlocked (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
     (query : Search) (same : query = searchDetour session edit.removed.tail edit.removed.head 1)
     (missing : query.reached edit.removed.head = false)
     (under : session.run.residual.capacity edit.removed.tail edit.removed.head < edit.removed.capacity) :
@@ -467,7 +467,8 @@ def DecreaseOutcome.keeps : DecreaseOutcome (source := source) (sink := sink) (e
   | .kept _ _ _ => true
   | .loses _ _ _ _ => false
 
-private def repairDetours (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
+private def repairDetours (before after : Thunk (List WeightedArc))
+    (session : Session n before.get source sink) (edit : DecreaseEdit n before.get after.get)
     (fuel spent : Nat) (sufficient : ¬ Exhausted edit.removed.tail edit.removed.head fuel
       (detourReference session.run.residual edit.removed.tail edit.removed.head 1)) :
     { outcome : DecreaseOutcome (source := source) (sink := sink) edit session.minimum //
@@ -526,12 +527,13 @@ private def repairDetours (session : Session n base source sink) (edit : Decreas
             exact sufficient (.step path.hit path.found path.filtered
               (Eq.mp (congrArg (Exhausted u v fuel) step) longer))
           have count : fuel+(spent+1) = fuel+1+spent := by omega
-          exact count ▸ repairDetours next edit fuel (spent+1) enoughFuel
+          exact count ▸ repairDetours before after next edit fuel (spent+1) enoughFuel
 termination_by fuel
 
 /-- Try retaining the optimum with direct subtraction and successive shortest detours.
 If a route falls short, later routes can undo its choices along reverse residual arcs. -/
-def Session.repairDecrease (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
+@[inline] def Session.repairDecreaseDeferred (before after : Thunk (List WeightedArc))
+    (session : Session n before.get source sink) (edit : DecreaseEdit n before.get after.get) :
     { outcome : DecreaseOutcome (source := source) (sink := sink) edit session.minimum //
       outcome.rounds ≤ n^3+1 } := by
   have enough (trace : Exhausted edit.removed.tail edit.removed.head (n^3+1)
@@ -542,7 +544,12 @@ def Session.repairDecrease (session : Session n base source sink) (edit : Decrea
       (size.symm ▸ edit.bounded.1) (size.symm ▸ edit.bounded.2)
     rw [size] at count
     omega
-  exact repairDetours session edit (n^3+1) 0 enough
+  exact repairDetours before after session edit (n^3+1) 0 enough
+
+@[inline] def Session.repairDecrease (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
+    { outcome : DecreaseOutcome (source := source) (sink := sink) edit session.minimum //
+      outcome.rounds ≤ n^3+1 } :=
+  Session.repairDecreaseDeferred (Thunk.pure base) (Thunk.pure reduced) session edit
 
 theorem Session.repairDecrease_keeps (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
     (reference : Session n reduced source sink) :
@@ -580,12 +587,18 @@ theorem Session.minimumByRepair_exact (session : Session n base source sink) (ed
     exact Nat.le_antisymm first second
   · exact (DecreaseLoss.exact _ reference).symm
 
-/-- Exact warm decrease, completing cancellation on the existing slots if the optimum drops. -/
+/-- Exact warm decrease with lazily supplied arc indices. The loops read the existing residual
+and the edit, so a caller can supply reference lists without constructing them during the update. -/
+@[inline] def Session.decreaseDeferred (before after : Thunk (List WeightedArc))
+    (session : Session n before.get source sink) (edit : DecreaseEdit n before.get after.get) :
+    Session n after.get source sink :=
+  match (Session.repairDecreaseDeferred before after session edit).val with
+  | .kept next _ _ => next
+  | .loses _ _ plan _ => (DecreaseCancellation.cancelDeferred before after plan).val
+
 @[inline] def Session.decrease (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
     Session n reduced source sink :=
-  match (session.repairDecrease edit).val with
-  | .kept next _ _ => next
-  | .loses _ _ plan _ => plan.cancel.val
+  Session.decreaseDeferred (Thunk.pure base) (Thunk.pure reduced) session edit
 
 theorem Session.decrease_value (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
     (session.decrease edit).minimum = session.minimumAfterDecrease edit.removed edit.bounded :=
