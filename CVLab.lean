@@ -309,6 +309,7 @@ import CVLab.DelayedBlockLifeHistoryIndex
 import CVLab.DelayedBlockLifeBooleanMatrix
 import CVLab.DelayedBlockRectangleStreamCost
 import CVLab.DelayedBlockPromisedQueries
+import CVLab.RectangleGliderEquality
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
