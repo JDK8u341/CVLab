@@ -341,6 +341,8 @@ import CVLab.HighLifeWindowPlan
 import CVLab.HighLifeConditionalProbes
 import CVLab.HighLifeLeastEvidence
 import CVLab.HighLifeEvidenceCache
+import CVLab.HighLifeChainQueries
+import CVLab.ThresholdGliderQueries
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
