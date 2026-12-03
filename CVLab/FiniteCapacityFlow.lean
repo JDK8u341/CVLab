@@ -1098,7 +1098,7 @@ structure WeightedArc where
   tail : Nat
   head : Nat
   capacity : Nat
-  deriving Repr
+  deriving Repr, DecidableEq
 
 def WeightedArc.crossing (arc : WeightedArc) (keep : Nat → Bool) : Nat :=
   if keep arc.tail && !keep arc.head then arc.capacity else 0

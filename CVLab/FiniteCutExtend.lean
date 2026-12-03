@@ -182,6 +182,38 @@ theorem Session.bridgeClosed_slots (session : Session n arcs source sink) (weigh
     (session.bridgeClosed first last weight lo hi obey).run.residual.slotCount ≤ session.run.residual.slotCount+4 :=
   (session.extendIsolated 1).run.residual.grow_slots (bridgeArcs n first last weight)
 
+theorem Session.bridgeClosed_capacity (session : Session n arcs source sink) (weight : Nat) {first last : Nat}
+    (lo : first < n) (hi : last < n)
+    (obey : session.run.cut.reached first = true → session.run.cut.reached last = true) :
+    let net := (session.bridgeClosed first last weight lo hi obey).run.residual
+    weight ≤ net.capacity first n ∧ weight ≤ net.capacity n last := by
+  let wide := (session.extendIsolated 1).run.residual
+  let links := bridgeArcs n first last weight
+  let net := wide.grow links
+  have size : wide.size = n+1 := (session.extendIsolated 1).residualSize
+  have bound : ∀ a ∈ links, a.bounded wide.size := fun a used => size.symm ▸ bridgeArcs_bounded lo hi a used
+  have amount (i j : Nat) (insideI : i < n+1) (insideJ : j < n+1) :
+      net.capacity i j = wide.dense.capacity i j + (Network.ofArcs (n+1) links).capacity i j := by
+    have widened : net.size = n+1 := by simp [net,size]
+    rw [← net.dense_capacity (widened.symm ▸ insideI) (widened.symm ▸ insideJ)]
+    simpa only [size] using wide.grow_dense links bound i j
+  let a : WeightedArc := ⟨first,n,weight⟩
+  let b : WeightedArc := ⟨n,last,weight⟩
+  have aBound : a.bounded (n+1) := ⟨Nat.lt.step lo,Nat.lt_succ_self _⟩
+  have bBound : b.bounded (n+1) := ⟨Nat.lt_succ_self _,Nat.lt.step hi⟩
+  change weight ≤ net.capacity first n ∧ weight ≤ net.capacity n last
+  constructor
+  · rw [amount _ _ (Nat.lt.step lo) (Nat.lt_succ_self _)]
+    change weight ≤ wide.dense.capacity first n + (Network.ofArcs (n+1) [a,b]).capacity first n
+    rw [Network.capacity_ofArcs_cons _ _ _ aBound,if_pos ⟨rfl,rfl⟩]
+    dsimp only [a]
+    omega
+  · rw [amount _ _ (Nat.lt_succ_self _) (Nat.lt.step hi)]
+    change weight ≤ wide.dense.capacity n last + (Network.ofArcs (n+1) [a,b]).capacity n last
+    rw [Network.capacity_ofArcs_cons _ _ _ aBound,Network.capacity_singleArc _ _ bBound,if_pos ⟨rfl,rfl⟩]
+    dsimp only [b]
+    omega
+
 @[inline] def Session.bridge (session : Session n arcs source sink) (first last weight : Nat)
     (lo : first < n) (hi : last < n) : Session (n+1) (arcs++bridgeArcs n first last weight) source sink :=
   ((session.extendIsolated 1).appendSolve _ (bridgeArcs_bounded lo hi)).next

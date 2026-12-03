@@ -104,6 +104,27 @@ theorem Session.optimal (session : Session n base source sink) (side : Nat → B
 theorem Session.residualSize (session : Session n base source sink) : session.run.residual.size = n := by
   simpa [Network.size_ofArcs] using session.conserved.size
 
+/-- Discard an empty residual pair while preserving the original capacities and the terminal cut. -/
+@[inline] def Session.releaseEmptyPair (session : Session n base source sink) (u v : Nat) :
+    { next : Session n base source sink // next.minimum = session.minimum ∧
+      next.run.cut = session.run.cut ∧ next.run.augmentations = session.run.augmentations } := by
+  let net := session.run.residual
+  if empty : net.capacity u v = 0 ∧ net.capacity v u = 0 then
+    let next := net.erasePair u v
+    have same : next.dense = net.dense := net.erasePair_dense empty.1 empty.2
+    have conserved : Conserved (Network.ofArcs n base) next.dense source sink := by
+      rw [same]
+      exact session.conserved
+    have closed : next.dense.cutCost session.run.cut.reached = 0 := by
+      rw [same]
+      exact session.closed
+    exact ⟨⟨session.bounded,session.sourceBound,session.sinkBound,session.distinct,session.rows,
+      ⟨next,session.run.cut,session.run.augmentations⟩,conserved,
+      net.erasePair_symmetric u v session.symmetric,net.erasePair_bounded u v session.keysBounded,
+      session.terminal,closed,
+      Nat.le_trans (net.erasePair_slots u v) session.slots_le,session.minimum,session.minimum_eq⟩,rfl,rfl,rfl⟩
+  else exact ⟨session,rfl,rfl,rfl⟩
+
 @[inline] def Session.neighbors (session : Session n base source sink) :
     Neighbors (Network.ofArcs n base) := session.rows.index n session.bounded
 

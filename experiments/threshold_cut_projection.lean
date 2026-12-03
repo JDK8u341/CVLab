@@ -665,22 +665,69 @@ private def refineAndRemoveShortcut (scale : Nat) : IO Unit := do
     let full := old.bridgeClosed 2 3 weight (by decide) (by decide) obey
     let links := FiniteCapacityFlow.CutReuse.bridgeArcs 4 2 3 weight
     let edit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] (traffic++links) shortcut weight (Nat.le_refl _) full.bounded
-    let some repaired := full.tryDecreaseDetour edit
+    let some searched := full.tryDecreaseDetour edit
       | throw (IO.userError "the fresh two-edge bridge should carry the old shortcut flow")
+    have room := old.bridgeClosed_capacity weight (by decide : 2 < 4) (by decide : 3 < 4) obey
+    let repaired := (full.decreaseThrough edit 4 (by decide) (by change 2 ≠ 4; decide) (by change 4 ≠ 3; decide)
+      (Nat.le_trans (Nat.sub_le ..) room.1) (Nat.le_trans (Nat.sub_le ..) room.2)).val
+    let doubled := full.append [shortcut] (fun a used => by
+      obtain rfl := List.mem_singleton.mp used
+      change 2 < 5 ∧ 3 < 5
+      decide)
+    let removeCopy := FiniteCapacityFlow.CutReuse.DecreaseEdit.atIndex _ ⟨0,by simp [traffic,links]⟩
+      shortcut rfl weight (Nat.le_refl _) doubled.bounded
+    let single := doubled.tryDecreaseCovered removeCopy
+    let some single := single | throw (IO.userError "a second shortcut should cover one deletion")
+    let retained := (single.releaseEmptyPair 2 3).val
     for mask in List.range 8 do
       let side := fun i => i == 0 || (i == 2 && mask.testBit 0) || (i == 3 && mask.testBit 1) ||
         (i == 4 && mask.testBit 2)
-      let cost := fun arcs : List WeightedArc => (arcs.map (·.crossing side)).sum
+      let cost (arcs : List WeightedArc) := (arcs.map (fun (a : WeightedArc) => a.crossing side)).sum
       unless min weight (cost (shortcut::(traffic++links))) == min weight (cost (traffic++links)) do
         throw (IO.userError "removing a bridged shortcut changed a cut below the hard weight")
     unless 0 < scale && old.minimum == 2*scale && full.minimum == old.minimum &&
         full.run.residual.capacity 2 3 == 3*scale && repaired.minimum == full.minimum &&
         repaired.run.residual.capacity 2 3 == 0 && repaired.run.residual.capacity 2 4 == 3*scale &&
-        repaired.run.residual.capacity 4 3 == 3*scale && !repaired.rows.contains 2 3 do
+        repaired.run.residual.capacity 4 3 == 3*scale && !repaired.rows.contains 2 3 &&
+        (List.range 5).all (fun i => (List.range 5).all (fun j =>
+          repaired.run.residual.capacity i j == searched.run.residual.capacity i j)) &&
+        repaired.run.cut.adjusted.size == 1 && repaired.run.cut.search.size == 4 && repaired.run.augmentations == 0 &&
+        retained.run.residual.capacity 2 3 == 3*scale && retained.run.residual.capacity 3 2 == 2*scale &&
+        retained.rows.contains 2 3 && retained.run.residual.slots.contains (2,3) do
       throw (IO.userError "the shortcut removal did not reuse the bridge or preserve the cut value")
-    IO.println s!"At scale {scale}, removing a bridged shortcut preserved all eight truncated cuts and rerouted {2*scale} units."
+    IO.println s!"At scale {scale}, the specified two hops rerouted {2*scale} units and matched the searched residual on every pair."
   else
     throw (IO.userError "the original minimum cut crossed a shortcut heavier than its total value")
+
+private def successiveReplacements : IO Unit := do
+  let widths : Fin 1 → Nat := fun _ => span+2
+  let prizes : List (Prize widths) := [⟨0,1,span+1,by decide,by decide,1⟩]
+  let base := (prepareHistory [] prizes).toNamed
+  let some gap := base.checkGap 0 2 1 (span+1) | throw (IO.userError "missing initial gap")
+  let some first := base.findShortcut gap | throw (IO.userError "missing initial shortcut")
+  let one := (base.refineReplacing gap first.val first.property).val
+  let some inner := one.checkGap 0 3 2 (span+1) | throw (IO.userError "missing new gap")
+  let some second := one.findShortcut inner | throw (IO.userError "missing bridge arc")
+  let two := (one.refineReplacing inner second.val second.property).val
+  let seam : Seam widths := ⟨0,⟨2,by decide⟩,0,⟨0,by decide⟩⟩
+  let some joined := two.append [seam] | throw (IO.userError "the retired arc hid a stable cut address")
+  let restore : Seam widths := ⟨0,⟨1,by decide⟩,0,⟨span,by decide⟩⟩
+  let some restored := two.append [restore] | throw (IO.userError "a reclaimed pair could not be reactivated")
+  let again := (one.address (0,2),one.address (0,span+1))
+  unless base.value == one.value && one.value == two.value && joined.value == (solve [seam] prizes).value &&
+      (joined.threshold.val 0).val == 3 && !two.flow.rows.contains (base.address (0,1)) (base.address (0,span+1)) &&
+      !two.flow.rows.contains (one.address (0,2)) (one.address (0,span+1)) &&
+      base.flow.rows.contains (base.address (0,1)) (base.address (0,span+1)) &&
+      two.address (0,2) == one.address (0,2) && two.address (0,3) == one.size &&
+      two.flow.run.cut.adjusted.size == 2 && two.flow.run.cut.search.size == base.size &&
+      two.flow.run.residual.slotCount == base.flow.run.residual.slotCount+4 &&
+      !two.flow.run.residual.slots.contains again && !two.flow.run.residual.slots.contains again.swap &&
+      restored.flow.run.residual.slots.contains again && restored.flow.run.residual.slots.contains again.swap &&
+      restored.value == two.value &&
+      ((two.arcs ())[first.val]?).map (·.capacity) == some 0 &&
+      ((two.arcs ())[second.val]?).map (·.capacity) == some 0 do
+    throw (IO.userError "successive replacements lost a cut identity or left a retired adjacency alive")
+  IO.println "Two replacements reclaimed four directed slots, then a branch reactivated a pair and another branch decoded threshold 3."
 
 end CVLab.ThresholdCuts
 
@@ -718,3 +765,4 @@ def main : IO Unit := do
   longRefinement
   refineAndRemoveShortcut 1
   refineAndRemoveShortcut span
+  successiveReplacements

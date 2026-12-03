@@ -107,6 +107,40 @@ theorem SparseNetwork.capacity_outside (net : SparseNetwork) (valid : net.KeysBo
     (outside : ¬ (i < net.size ∧ j < net.size)) : net.capacity i j = 0 :=
   TreeMap.getD_eq_fallback (fun hit => outside (valid (i,j) hit))
 
+/-- Physically remove a zero-capacity pair. Both directions are removed together. -/
+def SparseNetwork.erasePair (net : SparseNetwork) (u v : Nat) : SparseNetwork :=
+  ⟨net.size,(net.slots.erase (u,v)).erase (v,u)⟩
+
+theorem SparseNetwork.erasePair_capacity (net : SparseNetwork) {u v : Nat}
+    (forward : net.capacity u v = 0) (reverse : net.capacity v u = 0) (i j : Nat) :
+    (net.erasePair u v).capacity i j = net.capacity i j := by
+  simp only [erasePair,capacity,TreeMap.getD_erase,compare_eq_iff_eq,Prod.mk.injEq]
+  split
+  · rename_i equal
+    obtain ⟨rfl,rfl⟩ := equal
+    exact reverse.symm
+  · split
+    · rename_i equal
+      obtain ⟨rfl,rfl⟩ := equal
+      exact forward.symm
+    · rfl
+
+theorem SparseNetwork.erasePair_symmetric (net : SparseNetwork) (u v : Nat) (valid : net.Symmetric) :
+    (net.erasePair u v).Symmetric := by
+  intro p used
+  rcases p with ⟨i,j⟩
+  simp only [erasePair,TreeMap.mem_erase,ne_eq,compare_eq_iff_eq,Prod.mk.injEq,flipArc] at used ⊢
+  exact ⟨fun h => used.2.1 ⟨h.2,h.1⟩,fun h => used.1 ⟨h.2,h.1⟩,valid (i,j) used.2.2⟩
+
+theorem SparseNetwork.erasePair_bounded (net : SparseNetwork) (u v : Nat) (valid : net.KeysBounded) :
+    (net.erasePair u v).KeysBounded := by
+  intro p used
+  exact valid p (TreeMap.mem_of_mem_erase (TreeMap.mem_of_mem_erase used))
+
+theorem SparseNetwork.erasePair_slots (net : SparseNetwork) (u v : Nat) :
+    (net.erasePair u v).slotCount ≤ net.slotCount :=
+  Nat.le_trans TreeMap.size_erase_le TreeMap.size_erase_le
+
 /-- Dense materialization for comparison in proofs and diagnostics. -/
 def SparseNetwork.dense (net : SparseNetwork) : Network := Network.ofFn net.size net.capacity
 
@@ -134,6 +168,16 @@ theorem SparseNetwork.dense_ext {x y : Network} (size : x.size = y.size) (square
     have eq := values i j hx (widthX ▸ jx)
     simpa [Network.capacity,rowX,rowY,getElem?_def,jx,jy] using eq
   cases x; cases y; cases eqRows; rfl
+
+theorem SparseNetwork.erasePair_dense (net : SparseNetwork) {u v : Nat}
+    (forward : net.capacity u v = 0) (reverse : net.capacity v u = 0) : (net.erasePair u v).dense = net.dense := by
+  apply dense_ext (x := (net.erasePair u v).dense) (y := net.dense) (by simp [erasePair])
+    (net.erasePair u v).dense_square net.dense_square
+  intro i j hi hj
+  have left : i < net.size := by simpa [erasePair] using hi
+  have right : j < net.size := by simpa [erasePair] using hj
+  exact ((net.erasePair u v).dense_capacity left right).trans
+    ((net.erasePair_capacity forward reverse i j).trans (net.dense_capacity left right).symm)
 
 private theorem SparseNetwork.capacity_ofArcs (n : Nat) (arcs : List WeightedArc)
     (bounded : ∀ a ∈ arcs, a.bounded n) (i j : Nat) (hi : i < n) (hj : j < n) :

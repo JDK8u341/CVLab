@@ -1999,6 +1999,117 @@ private def NamedSession.seamEdge (state : NamedSession seams prizes active) (e 
 -- Pass the address reader itself across a seam append, without a closure capturing the old checkpoint.
 @[noinline] private def retainAddress (read : CutName m → Nat) : CutName m → Nat := read
 
+@[noinline] private def zeroArcAt (arcs : Unit → List WeightedArc) (pos : Nat) (arc : WeightedArc)
+    (_ : Unit) : List WeightedArc := (arcs ()).set pos {arc with capacity := arc.capacity-arc.capacity}
+
+/-- The weighted occurrence at this address is the shortcut between the two endpoints of the gap. -/
+def NamedSession.shortcut (state : NamedSession seams prizes active) (gap : NameGap state.keys) : WeightedArc :=
+  ⟨state.address (gap.lane,gap.lower),state.address (gap.lane,gap.upper),state.total+1⟩
+
+/-- Diagnose an unindexed checkpoint by replaying its arc inventory and finding the first matching occurrence. -/
+def NamedSession.findShortcut (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    Option {pos : Nat // (state.arcs ())[pos]? = some (state.shortcut gap)} := by
+  let arcs := state.arcs ()
+  let target := state.shortcut gap
+  match found : arcs.findIdx? (fun a => decide (a = target)) with
+  | none => exact none
+  | some pos => exact some ⟨pos,by
+    obtain ⟨atPos,matchAt,_⟩ := List.findIdx?_eq_some_iff_getElem.mp found
+    exact List.getElem?_eq_some_iff.mpr ⟨atPos,of_decide_eq_true matchAt⟩⟩
+
+set_option maxHeartbeats 800000 in
+private def NamedSession.replaceShortcut (state : NamedSession seams prizes active) (gap : NameGap state.keys)
+    (pos : Nat) (selected : (state.arcs ())[pos]? = some (state.shortcut gap)) :
+    {next : NamedSession seams prizes active // next.size = state.size+1 ∧ next.keys = (state.refine gap).keys ∧
+      next.address = (state.refine gap).address ∧ next.value = state.value ∧ next.augmentations = 0} := by
+  let full := state.refine gap
+  let removed := state.shortcut gap
+  let changeArcs := zeroArcAt full.arcs pos removed
+  let links := bridgeArcs state.size removed.tail removed.head removed.capacity
+  have fullArcs : full.arcs () = state.arcs ()++links := rfl
+  have atOld := (List.getElem?_eq_some_iff.mp selected).choose
+  have foundAt : (full.arcs ())[pos]? = some removed := by
+    rw [fullArcs,List.getElem?_append_left atOld]
+    exact selected
+  have atFull := (List.getElem?_eq_some_iff.mp foundAt).choose
+  have found : (full.arcs ()).get ⟨pos,atFull⟩ = removed := by
+    exact (List.getElem?_eq_some_iff.mp foundAt).choose_spec
+  let edit : DecreaseEdit full.size (full.arcs ()) (changeArcs ()) :=
+    DecreaseEdit.atIndex (full.arcs ()) ⟨pos,atFull⟩ removed found removed.capacity (Nat.le_refl _) full.flow.bounded
+  have edge : edit.removed = removed := rfl
+  have hlo : removed.tail < state.size := state.addressBound _ gap.lower_mem
+  have hhi : removed.head < state.size := state.addressBound _ gap.upper_mem
+  have available : removed.capacity ≤ full.flow.run.residual.capacity removed.tail state.size ∧
+      removed.capacity ≤ full.flow.run.residual.capacity state.size removed.head :=
+    state.flow.bridgeClosed_capacity removed.capacity hlo hhi (state.refine_obeys gap)
+  let worked := full.flow.decreaseThrough edit state.size (show state.size < full.size from Nat.lt_succ_self _)
+    (by rw [edge]; exact Nat.ne_of_lt hlo) (by rw [edge]; exact Nat.ne_of_gt hhi)
+    (by rw [edge]; exact Nat.le_trans (Nat.sub_le ..) available.1)
+    (by rw [edge]; exact Nat.le_trans (Nat.sub_le ..) available.2)
+  have cost (side : Nat → Bool) : arcCost (full.arcs ()) side = arcCost (changeArcs ()) side+removed.crossing side := by
+    have eq := edit.cutCost side
+    rw [Network.cutCost_ofArcs _ _ full.flow.bounded,Network.cutCost_ofArcs _ _ edit.reducedBounded,edge] at eq
+    exact eq
+  have cheap (side : Nat → Bool) (small : arcCost (changeArcs ()) side ≤ state.total) :
+      removed.crossing side = 0 := by
+    have bridgeSmall : arcCost links side ≤ state.total := by
+      have eq : changeArcs () = (state.arcs ()).set pos {removed with capacity := removed.capacity-removed.capacity} ++ links := by
+        dsimp only [changeArcs,zeroArcAt]
+        rw [fullArcs,List.set_append_left _ _ atOld]
+      rw [eq,arcCost_append] at small
+      omega
+    have respect := arcCost_obeys bridgeSmall (show ∀ a ∈ links, a.capacity = state.total+1 from by
+      intro a used
+      simp only [links,bridgeArcs,List.mem_cons,List.not_mem_nil,or_false] at used
+      rcases used with rfl | rfl <;> rfl)
+    have first : (⟨removed.tail,state.size,removed.capacity⟩ : WeightedArc) ∈ links := List.mem_cons_self
+    have last : (⟨state.size,removed.head,removed.capacity⟩ : WeightedArc) ∈ links := List.mem_cons_of_mem _ List.mem_cons_self
+    cases on : side removed.tail
+    · simp [WeightedArc.crossing,on]
+    · have reaches := respect _ last (respect _ first on)
+      change side removed.head = true at reaches
+      simp [WeightedArc.crossing,on,reaches]
+  let next : NamedSession seams prizes active :=
+    ⟨full.size,full.keys,retainAddress full.address,full.originalKeys,full.cutBound,full.addressBound,full.addressIdentity,
+      full.named,full.total,full.total_eq,changeArcs,worked.val,by
+        intro t legal
+        obtain ⟨side,terminals,reads,score⟩ := full.serialize t legal
+        have same := cost side
+        have no := cheap side (by change _ ≤ full.total; omega)
+        rw [no,Nat.add_zero] at same
+        exact ⟨side,terminals,reads,same ▸ score⟩,
+      mapDecoder full.deserialize (fun _ t => t) (by
+        intro side small
+        have same := cost side
+        rw [cheap side small,Nat.add_zero] at same
+        exact same.symm ▸ small) (by
+        intro side t small witness
+        have same := cost side
+        rw [cheap side small,Nat.add_zero] at same
+        exact ⟨witness.1,witness.2.1,same ▸ witness.2.2⟩)⟩
+  refine ⟨next,rfl,rfl,rfl,?_,worked.property.2.2⟩
+  exact (congrArg (full.total-·) worked.property.1).trans (state.refine_value gap).1
+
+@[noinline] private def NamedSession.reclaim (state : NamedSession seams prizes active) (u v : Nat) :
+    {next : NamedSession seams prizes active // next.size = state.size ∧ next.keys = state.keys ∧
+      next.address = state.address ∧ next.value = state.value ∧ next.augmentations = state.augmentations} := by
+  let reclaimed := state.flow.releaseEmptyPair u v
+  let next : NamedSession seams prizes active := { state with flow := reclaimed.val }
+  exact ⟨next,rfl,rfl,rfl,congrArg (state.total-·) reclaimed.property.1,reclaimed.property.2.2⟩
+
+/-- Refine a certified gap and retire the specified occurrence of its old shortcut, without a search.
+A zero-capacity placeholder keeps occurrence addresses stable, and an empty pair releases its physical slots. -/
+def NamedSession.refineReplacing (state : NamedSession seams prizes active) (gap : NameGap state.keys)
+    (pos : Nat) (selected : (state.arcs ())[pos]? = some (state.shortcut gap)) :
+    {next : NamedSession seams prizes active // next.size = state.size+1 ∧ next.keys = (state.refine gap).keys ∧
+      next.address = (state.refine gap).address ∧ next.value = state.value ∧ next.augmentations = 0} := by
+  let replacement := state.replaceShortcut gap pos selected
+  let shortcut := state.shortcut gap
+  let updated := replacement.val.reclaim shortcut.tail shortcut.head
+  obtain ⟨size,keys,address,value,rounds⟩ := replacement.property
+  obtain ⟨size',keys',address',value',rounds'⟩ := updated.property
+  exact ⟨updated.val,size'.trans size,keys'.trans keys,address'.trans address,value'.trans value,rounds'.trans rounds⟩
+
 /-- Add a batch of seams whose endpoints already have addresses. -/
 def NamedSession.appendChecked (state : NamedSession seams prizes active) (more : List (Seam widths))
     (named : NamedSeams state.keys more) : NamedSession seams prizes (active++more) := by

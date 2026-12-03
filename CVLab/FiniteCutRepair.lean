@@ -37,6 +37,25 @@ def DecreaseEdit.atOccurrence (beforeArcs suffix : List WeightedArc) (arc : Weig
       Network.capacity_ofArcs_cons n less suffix lessBound,Network.capacity_singleArc n removed removedBound]
     by_cases ports : arc.tail = i ∧ arc.head = j <;> simp [ports,less,removed] <;> omega
 
+/-- Use the supplied occurrence identity. The executable edit payload requires only the selected arc. -/
+@[inline] def DecreaseEdit.atIndex (arcs : List WeightedArc) (i : Fin arcs.length) (arc : WeightedArc)
+    (selected : arcs.get i = arc) (amount : Nat) (fits : amount ≤ arc.capacity)
+    (bounded : ∀ a ∈ arcs, a.bounded n) :
+    DecreaseEdit n arcs (arcs.set i.val {arc with capacity := arc.capacity-amount}) := by
+  have drop : arcs.drop i.val = arcs.get i :: arcs.drop (i.val+1) := List.drop_eq_getElem_cons i.isLt
+  have shape : arcs = arcs.take i.val ++ arc::arcs.drop (i.val+1) := by
+    rw [← selected,← drop,List.take_append_drop]
+  have changed : arcs.set i.val {arc with capacity := arc.capacity-amount} =
+      arcs.take i.val ++ {arc with capacity := arc.capacity-amount}::arcs.drop (i.val+1) := by
+    rw [List.set_eq_take_append_cons_drop,if_pos i.isLt]
+  let edit := DecreaseEdit.atOccurrence (arcs.take i.val) (arcs.drop (i.val+1)) arc amount fits
+    (fun a used => bounded a (shape.symm ▸ used))
+  exact ⟨{arc with capacity := amount},edit.bounded,fun a used => edit.reducedBounded a (changed ▸ used),
+    by simp,fun a b => by
+      refine (congrArg (fun xs => (Network.ofArcs n xs).capacity a b) shape).trans ?_
+      rw [changed]
+      exact edit.capacity a b⟩
+
 theorem DecreaseEdit.cutCost (edit : DecreaseEdit n base reduced) (side : Nat → Bool) :
     (Network.ofArcs n base).cutCost side =
       (Network.ofArcs n reduced).cutCost side+edit.removed.crossing side := by
