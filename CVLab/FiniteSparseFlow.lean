@@ -89,10 +89,10 @@ def SparseNetwork.dense (net : SparseNetwork) : Network := Network.ofFn net.size
 @[simp] theorem SparseNetwork.dense_size (net : SparseNetwork) : net.dense.size = net.size :=
   Network.size_ofFn ..
 
-private theorem SparseNetwork.dense_square (net : SparseNetwork) : net.dense.Square :=
+theorem SparseNetwork.dense_square (net : SparseNetwork) : net.dense.Square :=
   @Network.square_ofFn net.size net.capacity
 
-private theorem SparseNetwork.dense_capacity (net : SparseNetwork) {i j : Nat}
+theorem SparseNetwork.dense_capacity (net : SparseNetwork) {i j : Nat}
     (insideI : i < net.size) (insideJ : j < net.size) : net.dense.capacity i j = net.capacity i j :=
   Network.capacity_ofFn _ _ insideI insideJ
 
@@ -387,11 +387,15 @@ private theorem sparseLoop_exact {original : Network} (index : Neighbors origina
           rw [after]
           exact (Network.augment_pair net.dense_square amount good fits i j).trans (pairs i j)
 
+/-- Prepare ordered neighbors once and share them with the sparse result. -/
+def SparseNetwork.runArcs (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n)
+    (source sink : Nat) : Neighbors (Network.ofArcs n arcs) × Option SparseResult :=
+  let index := Network.prepareArcNeighbors n arcs bounded
+  (index,sparseLoop index.vertices source sink (n^3+1) 0 (ofArcs n arcs))
+
 /-- Saturate an arc list while retaining only its forward and reverse residual slots. -/
 def SparseNetwork.saturateArcs (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n)
-    (source sink : Nat) : Option SparseResult :=
-  let index := Network.prepareArcNeighbors n arcs bounded
-  sparseLoop index.vertices source sink (n^3+1) 0 (ofArcs n arcs)
+    (source sink : Nat) : Option SparseResult := (runArcs n arcs bounded source sink).2
 
 theorem SparseNetwork.saturateArcs_exact (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n)
     {source sink : Nat} (fromBound : source < n) (toBound : sink < n) (distinct : source ≠ sink) :

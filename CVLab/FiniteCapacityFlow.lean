@@ -1100,18 +1100,19 @@ private def Network.searchWith (net : Network) (source sink : Nat) (vertices : N
   searchWithCapacity net.size net.capacity source sink vertices
 
 
-theorem Network.searchWith_exact {original net : Network} (index : Neighbors original)
+/-- Ordered neighbors may come from a larger graph containing every positive residual arc. -/
+theorem Network.searchWith_supported {original net : Network} (index : Neighbors original)
     (same : net.size = original.size)
-    (pairs : ∀ i j, net.capacity i j+net.capacity j i = original.capacity i j+original.capacity j i)
-    (source sink : Nat) : net.searchWith source sink index.vertices = net.search source sink := by
-  unfold Network.searchWith searchWithCapacity Network.search
+    (support : ∀ i j, i < net.size → j < net.size → 0 < net.capacity i j →
+      0 < original.capacity i j + original.capacity j i)
+    (source sink : Nat) : searchWithCapacity net.size net.capacity source sink index.vertices = net.search source sink := by
+  unfold searchWithCapacity Network.search
   split
   · apply congrArg (Search.mk net.size)
     apply FiniteReachability.searchNeighbors_exact (neighbors := fun i j => original.pairActive i.val j.val)
     · intro i
       rw [index.exact i.val (same ▸ i.isLt)]
-      have len : (List.finRange original.size).map Fin.val = (List.finRange net.size).map Fin.val := by
-        rw [same]
+      have len : (List.finRange original.size).map Fin.val = (List.finRange net.size).map Fin.val := by rw [same]
       have indices : (((List.finRange original.size).filter (fun j => original.pairActive i.val j.val)).map Fin.val) =
           ((List.finRange net.size).filter (fun j => original.pairActive i.val j.val)).map Fin.val := by
         have raw (n : Nat) : ((List.finRange n).filter (fun j => original.pairActive i.val j.val)).map Fin.val =
@@ -1122,12 +1123,17 @@ theorem Network.searchWith_exact {original net : Network} (index : Neighbors ori
       rw [indices]
       exact checkedNeighbors_exact _
     · intro i j on
-      unfold Network.positiveGraph at on
-      unfold Network.pairActive
-      have nonzero := of_decide_eq_true on
-      have pair := pairs i.val j.val
-      exact decide_eq_true (by omega)
+      exact decide_eq_true (support i.val j.val i.isLt j.isLt (of_decide_eq_true on))
   · rfl
+
+theorem Network.searchWith_exact {original net : Network} (index : Neighbors original)
+    (same : net.size = original.size)
+    (pairs : ∀ i j, net.capacity i j+net.capacity j i = original.capacity i j+original.capacity j i)
+    (source sink : Nat) : net.searchWith source sink index.vertices = net.search source sink := by
+  apply Network.searchWith_supported index same (source := source) (sink := sink)
+  intro i j _ _ positive
+  have pair := pairs i j
+  omega
 
 private def saturateWith (vertices : Nat → List Nat) (source sink : Nat) : Nat → Nat → Network → Option Result
   | 0, _, _ => none
@@ -1426,5 +1432,142 @@ def Network.prepareArcNeighbors (n : Nat) (arcs : List WeightedArc) (bounded : �
   · intro mentioned
     obtain ⟨k,h,rfl⟩ := List.mem_map.mp mentioned
     exact (List.mem_filter.mp h).2
+
+
+private theorem sumOn_le_of_mem (xs : List Nat) (f : Nat → Nat) (i : Nat) (used : i ∈ xs) : f i ≤ sumOn xs f := by
+  induction xs with
+  | nil => contradiction
+  | cons j rest ih =>
+    rcases List.mem_cons.mp used with rfl | tail
+    · exact Nat.le_add_right _ _
+    · exact Nat.le_trans (ih tail) (Nat.le_add_left _ _)
+
+/-- Zero cut capacity is equivalent to closure under all positive residual arcs. -/
+theorem Network.cutCost_zero_iff {net : Network} (square : net.Square) (keep : Nat → Bool) :
+    net.cutCost keep = 0 ↔ ∀ i j, keep i = true → 0 < net.capacity i j → keep j = true := by
+  constructor
+  · intro zero i j included live
+    cases outside : keep j
+    · obtain ⟨hi,hj⟩ := Network.capacity_bounds square live
+      let left := (List.range net.size).filter keep
+      let right := (List.range net.size).filter (fun j => !keep j)
+      have row := sumOn_le_of_mem right (net.capacity i) j
+        (List.mem_filter.mpr ⟨List.mem_range.mpr hj,by simp [outside]⟩)
+      have cross := sumOn_le_of_mem left (fun k => sumOn right (net.capacity k)) i
+        (List.mem_filter.mpr ⟨List.mem_range.mpr hi,included⟩)
+      change sumOn left (fun k => sumOn right (net.capacity k)) = 0 at zero
+      have nonpos := Nat.le_trans row cross
+      rw [zero] at nonpos
+      exact (Nat.not_lt_of_ge nonpos live).elim
+    · rfl
+  · intro closed
+    apply Network.cutCost_zero
+    intro i j left right
+    by_cases live : 0 < net.capacity i j
+    · have := closed i j left live
+      simp [right] at this
+    · omega
+
+/-- Every cut's excess above the optimum is its capacity in the terminal residual. -/
+theorem Network.saturate_cut_excess {net : Network} (square : net.Square) {source sink : Nat}
+    (sourceBound : source < net.size) (sinkBound : sink < net.size) (distinct : source ≠ sink)
+    {result : Result} (found : net.saturate source sink = some result) {keep : Nat → Bool}
+    (atSource : keep source = true) (atSink : keep sink = false) :
+    net.cutCost keep = net.cutCost result.cut.reached + result.residual.cutCost keep := by
+  have trans := net.saturate_conserved square sourceBound sinkBound distinct found
+  obtain ⟨start,stop,closed⟩ := net.saturate_closed square sourceBound found
+  have terminal : result.residual.cutCost result.cut.reached = 0 := by
+    apply Network.cutCost_zero
+    intro i j left right
+    by_cases live : 0 < result.residual.capacity i j
+    · have := closed left live
+      simp [right] at this
+    · omega
+  have optimal := trans.cut_balance sourceBound start stop
+  have other := trans.cut_balance sourceBound atSource atSink
+  omega
+
+/-- The previously computed search reaches only vertices belonging to every closed source side. -/
+theorem Network.search_preserves {net : Network} {source sink target : Nat} (fromBound : source < net.size)
+    (toBound : target < net.size) {keep : Nat → Bool} (start : keep source = true)
+    (closed : ∀ i j, keep i = true → 0 < net.capacity i j → keep j = true)
+    (seen : (net.search source sink).reached target = true) : keep target = true := by
+  let root : Fin net.size := ⟨source,fromBound⟩
+  let dest : Fin net.size := ⟨target,toBound⟩
+  have flags : (net.search source sink).labels.seenAt target = true := seen
+  simp only [Network.search,dif_pos fromBound] at flags
+  change (FiniteReachability.search net.positiveGraph root sink).seenAt dest.val = true at flags
+  rw [FiniteReachability.Labels.seenAt_val] at flags
+  have path := (FiniteReachability.search_spec net.positiveGraph root sink).1.seen_sound flags
+  have keeps (i : Fin net.size) (walk : FiniteReachability.Reachable net.positiveGraph root i) : keep i.val = true := by
+    induction walk with
+    | root => exact start
+    | step _ edge ih => exact closed _ _ ih (of_decide_eq_true edge)
+  exact keeps dest path
+
+theorem Network.cutCost_append (n : Nat) (base extra : List WeightedArc)
+    (boundedBase : ∀ a ∈ base, a.bounded n) (boundedExtra : ∀ a ∈ extra, a.bounded n) (keep : Nat → Bool) :
+    (ofArcs n (base++extra)).cutCost keep = (ofArcs n base).cutCost keep+(ofArcs n extra).cutCost keep := by
+  have both a (used : a ∈ base++extra) : a.bounded n :=
+    (List.mem_append.mp used).elim (boundedBase a) (boundedExtra a)
+  rw [cutCost_ofArcs _ _ both,cutCost_ofArcs _ _ boundedBase,cutCost_ofArcs _ _ boundedExtra,List.map_append]
+  generalize base.map (fun a => a.crossing keep) = xs
+  generalize extra.map (fun a => a.crossing keep) = ys
+  induction xs with
+  | nil => simp
+  | cons x tail ih => simp [List.sum_cons,ih,Nat.add_assoc]
+
+
+private theorem Neighbors.mem_vertices {net : Network} (index : Neighbors net) {i : Nat} (hi : i < net.size) (j : Nat) :
+    j ∈ index.vertices i ↔ j < net.size ∧ net.pairActive i j = true := by
+  rw [index.exact i hi]
+  constructor
+  · intro used
+    obtain ⟨k,present,rfl⟩ := List.mem_map.mp used
+    exact ⟨k.isLt,(List.mem_filter.mp present).2⟩
+  · rintro ⟨inside,active⟩
+    exact List.mem_map.mpr ⟨⟨j,inside⟩,List.mem_filter.mpr ⟨by simp [List.finRange,List.mem_ofFn],active⟩,rfl⟩
+
+private theorem Neighbors.sorted {net : Network} (index : Neighbors net) {i : Nat} (hi : i < net.size) :
+    (index.vertices i).Pairwise (· < ·) := by
+  rw [index.exact i hi]
+  exact mappedFin_sorted _ ((finRange_order _).sublist List.filter_sublist)
+
+def joinNeighborRows (left right : List Nat) : List Nat :=
+  collapseNeighbors (List.merge left right (fun a b => decide (a ≤ b)))
+
+/-- Join two prepared adjacency lists at each visited vertex, with no rescan of the old arc list. -/
+def Network.appendArcNeighbors (n : Nat) (base added : List WeightedArc)
+    (fitBase : ∀ a ∈ base, a.bounded n) (fitAdded : ∀ a ∈ added, a.bounded n)
+    (left : Neighbors (ofArcs n base)) (right : Neighbors (ofArcs n added)) : Neighbors (ofArcs n (base++added)) := by
+  let merge (i : Nat) := List.merge (left.vertices i) (right.vertices i) (fun a b => decide (a ≤ b))
+  refine ⟨fun i => joinNeighborRows (left.vertices i) (right.vertices i),?_⟩
+  intro i hi
+  have atN : i < n := by simpa [Network.size_ofArcs] using hi
+  have leftBound : i < (ofArcs n base).size := by simpa [Network.size_ofArcs] using atN
+  have rightBound : i < (ofArcs n added).size := by simpa [Network.size_ofArcs] using atN
+  have ordered : (merge i).Pairwise (· ≤ ·) := by
+    simpa [merge] using List.sorted_merge (le := fun a b : Nat => decide (a ≤ b))
+      (fun _ _ _ ab bc => decide_eq_true (Nat.le_trans (of_decide_eq_true ab) (of_decide_eq_true bc)))
+      (fun a b => by rcases Nat.le_total a b with ab | ba <;> simp_all)
+      (left.vertices i) (right.vertices i)
+      ((left.sorted leftBound).imp (fun h => decide_eq_true (Nat.le_of_lt h)))
+      ((right.sorted rightBound).imp (fun h => decide_eq_true (Nat.le_of_lt h)))
+  let canonical := (ofArcs n (base++added)).prepareNeighbors
+  rw [← canonical.exact i hi]
+  change collapseNeighbors (merge i) = canonical.vertices i
+  apply sorted_unique _ _ (collapseNeighbors_sorted _ ordered) (canonical.sorted hi)
+  intro j
+  rw [collapseNeighbors_mem,show merge i = List.merge (left.vertices i) (right.vertices i) (fun a b => decide (a ≤ b)) from rfl,
+    List.mem_merge,left.mem_vertices leftBound,right.mem_vertices rightBound,canonical.mem_vertices hi]
+  have both a (used : a ∈ base++added) : a.bounded n := (List.mem_append.mp used).elim (fitBase a) (fitAdded a)
+  simp only [Network.size_ofArcs,Network.pairActive_ofArcs n base fitBase i j,
+    Network.pairActive_ofArcs n added fitAdded i j,Network.pairActive_ofArcs n (base++added) both i j]
+  constructor
+  · rintro (⟨inside,a,ha,rest⟩ | ⟨inside,a,ha,rest⟩)
+    · exact ⟨inside,a,List.mem_append.mpr (.inl ha),rest⟩
+    · exact ⟨inside,a,List.mem_append.mpr (.inr ha),rest⟩
+  · rintro ⟨inside,a,ha,rest⟩
+    exact (List.mem_append.mp ha).elim (fun h => .inl ⟨inside,a,h,rest⟩) (fun h => .inr ⟨inside,a,h,rest⟩)
 
 end CVLab.FiniteCapacityFlow

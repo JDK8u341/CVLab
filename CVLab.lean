@@ -409,6 +409,7 @@ import CVLab.ThresholdJointQuota
 import CVLab.ThresholdPieceCompatibility
 import CVLab.ThresholdCoveredSession
 import CVLab.ThresholdCutNetwork
+import CVLab.FiniteCutReuse
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp

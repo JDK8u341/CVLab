@@ -1,4 +1,5 @@
 import CVLab.ThresholdCutNetwork
+import CVLab.FiniteCutReuse
 
 namespace CVLab.ThresholdCuts
 
@@ -120,6 +121,82 @@ private def largeSparse : IO Unit := do
     throw (IO.userError "the large sparse network changed its endpoint meanings")
   IO.println s!"The {highVertices}-vertex network used {result.residual.slotCount} capacity slots and one 130-bit augmentation."
 
+private def editedBase : List WeightedArc := [⟨0,2,1⟩,⟨2,1,1⟩]
+
+private def edits : List WeightedArc :=
+  [⟨0,2,span⟩,⟨2,1,2⟩,⟨0,3,3⟩,⟨3,1,1⟩,⟨2,3,4⟩,⟨3,2,5⟩,⟨2,2,1⟩,⟨1,0,0⟩]
+
+private theorem editedBase_bounded : ∀ a ∈ editedBase, a.bounded 4 := by
+  intro a used
+  simp only [editedBase,List.mem_cons,List.not_mem_nil,or_false] at used
+  rcases used with rfl | rfl <;> unfold WeightedArc.bounded <;> decide
+
+private theorem edits_bounded : ∀ a ∈ edits, a.bounded 4 := by
+  intro a used
+  simp only [edits,List.mem_cons,List.not_mem_nil,or_false] at used
+  rcases used with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> unfold WeightedArc.bounded <;> decide
+
+private def selectedArcs (arcs : List WeightedArc) (mask : Nat) : List WeightedArc :=
+  ((arcs.zipIdx).filter (fun (_,i) => mask.testBit i)).map Prod.fst
+
+private theorem selectedArcs_bounded (mask : Nat) : ∀ a ∈ selectedArcs edits mask, a.bounded 4 := by
+  intro a used
+  obtain ⟨entry,present,rfl⟩ := List.mem_map.mp used
+  exact edits_bounded _ (List.fst_mem_of_mem_zipIdx (List.mem_filter.mp present).1)
+
+private def capacityChanges : IO Unit := do
+  let old := FiniteCapacityFlow.CutReuse.start 4 editedBase editedBase_bounded
+    (source := 0) (sink := 1) (by decide) (by decide) (by decide)
+  let mut unchanged := 0
+  let mut repairedCut := 0
+  for mask in List.range (2^edits.length) do
+    let added := selectedArcs edits mask
+    let bound := selectedArcs_bounded mask
+    let probe := old.afterAdding added bound
+    let fresh := FiniteCapacityFlow.CutReuse.start 4 (editedBase++added)
+      (fun arc member => (List.mem_append.mp member).elim (editedBase_bounded arc) (bound arc))
+      (source := 0) (sink := 1) (by decide) (by decide) (by decide)
+    unless (!probe.reached 1) == (fresh.minimum == old.minimum) && old.minimum ≤ fresh.minimum do
+      throw (IO.userError s!"incorrect capacity-addition comparison at mask {mask}")
+    if !probe.reached 1 then
+      unless probe.reached 0 && ((editedBase++added).map (fun a => a.crossing probe.reached)).sum == old.minimum do
+        throw (IO.userError s!"incorrect replacement cut at mask {mask}")
+      unchanged := unchanged+1
+      if (added.map (fun a => a.crossing old.run.cut.reached)).sum > 0 then
+        repairedCut := repairedCut+1
+  unless unchanged > 0 && unchanged < 2^edits.length && repairedCut > 0 do
+    throw (IO.userError "the edit test did not exercise acceptance, rejection, and a replacement cut")
+  IO.println s!"Of 256 capacity edits, {unchanged} retained the value after one search, including {repairedCut} requiring a replacement cut."
+
+private def uniquePrize : Prize shortWidths := ⟨0,1,2,by decide,by decide,1⟩
+private def tiedPrize : Prize shortWidths := ⟨0,0,1,by decide,by decide,1⟩
+
+private def localEdit : Seam shortWidths := ⟨0,1,0,0⟩
+private def missingEdit : Seam shortWidths := ⟨0,2,0,0⟩
+
+private def seamChanges : IO Unit := do
+  let prizes := [tiedPrize,uniquePrize]
+  let old := prepareSeams [] prizes
+  let oldModel := solve [] prizes
+  unless old.score == 1 && !fits [localEdit] oldModel.threshold do
+    throw (IO.userError "the tied example needs a different optimum after the edit")
+  match old.checkAppend [localEdit] with
+  | .keeps t _ _ _ =>
+    unless fits [localEdit] t && (t 0).val == 0 && reward prizes t == old.score &&
+        (solve [localEdit] prizes).value == old.score do
+      throw (IO.userError "seam check returned an invalid replacement threshold")
+  | _ => throw (IO.userError "a retained seam should preserve the tied optimum")
+  match old.checkAppend [missingEdit] with
+  | .missingCuts _ => pure ()
+  | _ => throw (IO.userError "an unnamed cutoff should be reported as missing")
+  let strict := prepareSeams [] [uniquePrize]
+  match strict.checkAppend [localEdit] with
+  | .loses _ =>
+    unless strict.score == 1 && (solve [localEdit] [uniquePrize]).value == 0 do
+      throw (IO.userError "the retained seam should remove the unique optimum")
+  | _ => throw (IO.userError "a retained seam with strict change should be rejected for reuse")
+  IO.println "Seam edits preserved a tie with a new threshold, detected strict loss, and reported an unretained cut name."
+
 end CVLab.ThresholdCuts
 
 open CVLab.ThresholdCuts
@@ -133,3 +210,5 @@ def main : IO Unit := do
   long
   reverseArc
   largeSparse
+  capacityChanges
+  seamChanges
