@@ -93,12 +93,13 @@ theorem IndexedRoute.CutMemo.read_fresh (state : cache.CutMemo cut inside output
       ((RouteFrame.compile leaf cache.trace.frames.reverse).2.take cut)) := by
   rw [state.read_exact v legal, cache.readCut_exact leaf same cut inside v legal]
 
-/-- Move the memo to a certified edit when both the root models and this prefix agree. -/
+/-- Reuse the original readout when the prefix agrees and every new legal input was already legal. -/
 def IndexedRoute.CutMemo.move (state : cache.CutMemo cut inside outputs) (new : Summary k) (closed : new.Closed)
     (edit : IndexedRoute.Edit n k) (agrees : edit = cache.replace new closed) (fits : cut ≤ edit.cache.length)
-    (same : cache.root.Same edit.cache.root) (prior : cut ≤ cache.length-edit.closures) : edit.cache.CutMemo cut fits outputs :=
+    (admitted : ∀ v, edit.cache.root.Accepts v → cache.root.Accepts v) (prior : cut ≤ cache.length-edit.closures) :
+    edit.cache.CutMemo cut fits outputs :=
   ⟨state.memo, state.length, fun v good => by
-    rw [state.meaning v ((same v).mpr good)]
+    rw [state.meaning v (admitted v good)]
     subst edit
     rw [cache.replace_prefix new closed cut inside v prior]⟩
 
@@ -107,24 +108,24 @@ def IndexedRoute.CutMemo.tryMove (state : cache.CutMemo cut inside outputs) (new
     (edit : IndexedRoute.Edit n k) (agrees : edit = cache.replace new closed) (fits : cut ≤ edit.cache.length) :
     Option (edit.cache.CutMemo cut fits outputs) :=
   if prior : cut ≤ cache.length-edit.closures then
-    if stable : cache.root.equivalent edit.cache.root = true then
+    if stable : edit.cache.root.implies cache.root = true then
       some (state.move new closed edit agrees fits
-        ((Summary.equivalent_exact cache.root_closed edit.cache.root_closed).mp stable) prior)
+        ((Summary.implies_exact edit.cache.root_closed cache.root_closed).mp stable) prior)
     else none
   else none
 
 theorem IndexedRoute.CutMemo.tryMove_exact (state : cache.CutMemo cut inside outputs) (new : Summary k) (closed : new.Closed)
     (edit : IndexedRoute.Edit n k) (agrees : edit = cache.replace new closed) (fits : cut ≤ edit.cache.length) :
     (state.tryMove new closed edit agrees fits).isSome = true ↔
-      cut ≤ cache.length-edit.closures ∧ cache.root.Same edit.cache.root := by
+      cut ≤ cache.length-edit.closures ∧ (∀ v, edit.cache.root.Accepts v → cache.root.Accepts v) := by
   unfold tryMove
   split
   · rename_i prior
     split
     · rename_i stable
-      exact ⟨fun _ => ⟨prior, (Summary.equivalent_exact cache.root_closed edit.cache.root_closed).mp stable⟩, fun _ => rfl⟩
+      exact ⟨fun _ => ⟨prior, (Summary.implies_exact edit.cache.root_closed cache.root_closed).mp stable⟩, fun _ => rfl⟩
     · rename_i differs
-      exact ⟨fun no => Bool.noConfusion no, fun ok => (differs ((Summary.equivalent_exact cache.root_closed edit.cache.root_closed).mpr ok.2)).elim⟩
+      exact ⟨fun no => Bool.noConfusion no, fun ok => (differs ((Summary.implies_exact edit.cache.root_closed cache.root_closed).mpr ok.2)).elim⟩
   · rename_i outside
     exact ⟨fun no => Bool.noConfusion no, fun ok => (outside ok.1).elim⟩
 

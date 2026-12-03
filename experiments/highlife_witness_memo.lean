@@ -109,6 +109,25 @@ private def changedAdmission : IO Unit := do
     (warmed.resume.tryMove changedLeaf.view.summary changedLeaf.summary_closed edit rfl (Nat.zero_le _)).isNone do
       throw (IO.userError "a changed model set must refuse migration even at the root cut")
 
+private def contractedAdmission : IO Unit := do
+  let loose := Prepared.build (leaf [])
+  let tight := Prepared.build (leaf [.pin 0 false])
+  let cache := IndexedRoute.prepare ([] : List (RouteFrame 8 8)) loose.view.summary loose.summary_closed
+  let target := cache.prepareCutMemo 0 (Nat.zero_le _) [0]
+  let some seeded := target.readChecked (rootRequest 0) | throw (IO.userError "zero should be legal in the loose model")
+  let edit := cache.replace tight.view.summary tight.summary_closed
+  let some restricted := seeded.resume.tryMove tight.view.summary tight.summary_closed edit rfl (Nat.zero_le _)
+    | throw (IO.userError "a stricter root with the same prefix should retain the memo")
+  let some checked := restricted.readChecked (rootRequest 0) | throw (IO.userError "zero should still be legal")
+  let newer := edit.cache.prepareCutMemo 0 (Nat.zero_le _) [0]
+  unless checked.step.hit && checked.step.values == [false] && (restricted.readChecked (rootRequest 1)).isNone &&
+      restricted.memo.key.length == 1 && newer.memo.key.isEmpty do
+    throw (IO.userError "a stricter root should reuse the old key even if it admits a shorter key")
+  let undo := edit.cache.replace loose.view.summary loose.summary_closed
+  unless (restricted.tryMove loose.view.summary loose.summary_closed undo rfl (Nat.zero_le _)).isNone do
+    throw (IO.userError "loosening a root should fail the migration check")
+  IO.println "A strict contraction kept a cached entry, and the reverse expansion required a new plan."
+
 def main : IO Unit := do
   small
   let depth := 4093
@@ -117,3 +136,4 @@ def main : IO Unit := do
   if inside : cut ≤ cache.length then stress cache cut inside
   else throw (IO.userError "expected a deep indexed route")
   changedAdmission
+  contractedAdmission
