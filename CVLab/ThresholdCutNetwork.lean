@@ -1,12 +1,13 @@
 import CVLab.ThresholdCutProjection
 import CVLab.ThresholdPieceAntichain
+import CVLab.FiniteSparseFlow
 
 namespace CVLab.ThresholdCuts
 
 open ThresholdSeamClosure
 open ThresholdSeamClosure.EndpointSignatures (Legal)
 open IndependentGliderQueries (Thresholds)
-open FiniteCapacityFlow (WeightedArc Network)
+open FiniteCapacityFlow (WeightedArc Network SparseNetwork SparseResult)
 
 variable {m : Nat} {widths : Fin m → Nat}
 
@@ -506,6 +507,9 @@ structure Optimum (seams : List (Seam widths)) (prizes : List (Prize widths)) wh
   cutCapacity : Nat
   balance : cutCapacity + reward prizes threshold = totalPrize prizes
   augmentations : Nat
+  /-- The allocation of ordered residual capacity slots after saturation. -/
+  residualSlots : Nat
+  slots_le : residualSlots ≤ 2*(compile seams prizes).arcs.length
 
 /-- Read the scalar optimum without reconstructing individual threshold coordinates. -/
 def Optimum.value {seams : List (Seam widths)} {prizes : List (Prize widths)} (result : Optimum seams prizes) : Nat :=
@@ -525,19 +529,20 @@ def solve (seams : List (Seam widths)) (prizes : List (Prize widths)) : Optimum 
   have square : net.Square := @Network.square_ofArcs graph.vertexCount graph.arcs
   have source : 0 < net.size := by rw [size]; omega
   have sink : 1 < net.size := by rw [size]; omega
+  have fromBound : 0 < graph.vertexCount := by simp [graph,compile]
+  have toBound : 1 < graph.vertexCount := by simp [graph,compile]
   have distinct : (0 : Nat) ≠ 1 := by decide
-  let adjacency := Network.prepareArcNeighbors graph.vertexCount graph.arcs (compile_bounded seams prizes)
-  let out := net.saturateNeighbors 0 1 adjacency
-  have sameSearch : out = net.saturate 0 1 :=
-    net.saturateNeighbors_exact square source sink distinct adjacency
-  have returned : out.isSome = true := by
-    obtain ⟨_,found⟩ := net.saturate_total square source sink distinct
-    simp [sameSearch,found]
+  let out := SparseNetwork.saturateArcs graph.vertexCount graph.arcs (compile_bounded seams prizes) 0 1
+  have returned : out.isSome = true :=
+    SparseNetwork.saturateArcs_total _ _ (compile_bounded seams prizes) fromBound toBound distinct
   let run := out.get returned
-  have finished : net.saturate 0 1 = some run := by
-    rw [← sameSearch]
-    change out = some (out.get returned)
-    simp
+  have found : out = some run := by simp [run]
+  have sameSearch : out.map SparseResult.dense = net.saturate 0 1 :=
+    SparseNetwork.saturateArcs_exact _ _ (compile_bounded seams prizes) fromBound toBound distinct
+  have finished : net.saturate 0 1 = some run.dense := by rw [← sameSearch,found]; rfl
+  have allocated : run.residual.slotCount ≤ 2*graph.arcs.length := by
+    rw [SparseNetwork.saturateArcs_slots _ _ (compile_bounded seams prizes) 0 1 found]
+    exact SparseNetwork.slots_ofArcs_le ..
   let side := run.cut.reached
   obtain ⟨root,last,minimum⟩ := net.saturate_minCut square source sink distinct finished
   have asArcs (bits : Nat → Bool) : net.cutCost bits = graph.capacity bits :=
@@ -555,7 +560,7 @@ def solve (seams : List (Seam widths)) (prizes : List (Prize widths)) : Optimum 
   let model := readProjection seams prizes (interpretation (names seams prizes) side) root last hard
   have balanced := capacity_model seams prizes side root last hard model
   change graph.capacity side + reward prizes model.t = totalPrize prizes at balanced
-  refine ⟨model.t,model.valid,?_,graph.capacity side,balanced,run.augmentations⟩
+  refine ⟨model.t,model.valid,?_,graph.capacity side,balanced,run.augmentations,run.residual.slotCount,allocated⟩
   intro t valid
   have upper := best t valid
   omega

@@ -303,7 +303,8 @@ theorem Network.subtractBottleneck_progress (net : Network) (path : List Arc)
   · obtain ⟨arc,used,hit⟩ := net.bottleneck_attained path nonempty
     exact ⟨arc,positive arc used,by simp [net.subtractPath_capacity _ _ simple,used,hit]⟩
 
-private def Network.augmentArc (net : Network) (amount : Nat) (arc : Arc) : Network :=
+/-- Update one ordered arc and the corresponding reverse residual capacity. -/
+def Network.augmentArc (net : Network) (amount : Nat) (arc : Arc) : Network :=
   let forward := net.debit amount arc
   forward.write arc.2 arc.1 (forward.capacity arc.2 arc.1 + amount)
 
@@ -317,7 +318,7 @@ private theorem flipArc_eq_iff (a b : Arc) : flipArc a = b ↔ a = flipArc b := 
   · simpa only [flipArc_flipArc] using congrArg flipArc hit
   · simpa only [flipArc_flipArc] using congrArg flipArc hit
 
-private theorem Network.augmentArc_capacity {net : Network} (square : net.Square) (amount : Nat) {arc : Arc}
+theorem Network.augmentArc_capacity {net : Network} (square : net.Square) (amount : Nat) {arc : Arc}
     (inside : arc.1 < net.size ∧ arc.2 < net.size) (different : flipArc arc ≠ arc) (read : Arc) :
     (net.augmentArc amount arc).capacity read.1 read.2 =
       if arc = read then net.capacity read.1 read.2 - amount
@@ -546,7 +547,8 @@ structure Result where
   cut : Search
   augmentations : Nat
 
-private def saturateFrom (source sink : Nat) : Nat → Nat → Network → Option Result
+/-- The reference augmentation loop with an explicit remaining round budget. -/
+def saturateFrom (source sink : Nat) : Nat → Nat → Network → Option Result
   | 0, _, _ => none
   | fuel+1, round, net =>
     let search := net.search source sink
@@ -1076,17 +1078,33 @@ private theorem checkedNeighbors_exact (vertices : List (Fin n)) :
     simp only [List.map_cons,checkedNeighbors,List.filterMap_cons,dif_pos i.isLt]
     exact congrArg (i :: ·) ih
 
-private def Network.searchWith (net : Network) (source sink : Nat) (vertices : Nat → List Nat) : Search :=
-  ⟨net.size,if bounded : source < net.size then
-    FiniteReachability.searchNeighbors net.positiveGraph ⟨source,bounded⟩ sink
-      (fun i => checkedNeighbors net.size (vertices i.val))
-  else Vector.replicate net.size none⟩
+/-- Search ordered neighbor lists with a supplied capacity reader. -/
+def searchWithCapacity (n : Nat) (capacity : Nat → Nat → Nat) (source sink : Nat)
+    (vertices : Nat → List Nat) : Search :=
+  ⟨n,if bounded : source < n then
+    FiniteReachability.searchNeighbors (fun u v => decide (0 < capacity u.val v.val)) ⟨source,bounded⟩ sink
+      (fun i => checkedNeighbors n (vertices i.val))
+  else Vector.replicate n none⟩
 
-private theorem Network.searchWith_exact {original net : Network} (index : Neighbors original)
+theorem searchWithCapacity_congr (n : Nat) {a b : Nat → Nat → Nat} (source sink : Nat)
+    (vertices : Nat → List Nat) (same : ∀ i j, i < n → j < n → a i j = b i j) :
+    searchWithCapacity n a source sink vertices = searchWithCapacity n b source sink vertices := by
+  have graphs : (fun (i j : Fin n) => decide (0 < a i.val j.val)) =
+      (fun (i j : Fin n) => decide (0 < b i.val j.val)) := by
+    funext i j
+    rw [same i.val j.val i.isLt j.isLt]
+  unfold searchWithCapacity
+  rw [graphs]
+
+private def Network.searchWith (net : Network) (source sink : Nat) (vertices : Nat → List Nat) : Search :=
+  searchWithCapacity net.size net.capacity source sink vertices
+
+
+theorem Network.searchWith_exact {original net : Network} (index : Neighbors original)
     (same : net.size = original.size)
     (pairs : ∀ i j, net.capacity i j+net.capacity j i = original.capacity i j+original.capacity j i)
     (source sink : Nat) : net.searchWith source sink index.vertices = net.search source sink := by
-  unfold Network.searchWith Network.search
+  unfold Network.searchWith searchWithCapacity Network.search
   split
   · apply congrArg (Search.mk net.size)
     apply FiniteReachability.searchNeighbors_exact (neighbors := fun i j => original.pairActive i.val j.val)
@@ -1171,6 +1189,13 @@ private theorem Network.addArc_capacity_ref (net : Network) (square : net.Square
   rw [Network.addArc,Network.write_capacity square (arc.tail,arc.head) bounded _ (i,j)]
   simp only [Prod.mk.injEq]
   split <;> simp_all
+
+/-- Parallel arcs contribute additively to the dense reference. -/
+theorem Network.capacity_ofArcs_cons (n : Nat) (a : WeightedArc) (rest : List WeightedArc)
+    (inside : a.bounded n) (i j : Nat) :
+    (Network.ofArcs n (a::rest)).capacity i j = (Network.ofArcs n rest).capacity i j +
+      (if a.tail = i ∧ a.head = j then a.capacity else 0) :=
+  Network.addArc_capacity_ref _ (@Network.square_ofArcs n rest) a ((Network.size_ofArcs n rest).symm ▸ inside) i j
 
 private theorem Network.initial_arc_support (n : Nat) (arcs : List WeightedArc)
     (bounded : ∀ a ∈ arcs, a.bounded n) (i j : Nat) :
