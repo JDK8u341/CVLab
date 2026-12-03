@@ -411,6 +411,7 @@ import CVLab.ThresholdCoveredSession
 import CVLab.ThresholdCutNetwork
 import CVLab.FiniteCutReuse
 import CVLab.FiniteCutDecrease
+import CVLab.FiniteCutDetour
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp

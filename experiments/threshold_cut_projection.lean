@@ -1,5 +1,5 @@
 import CVLab.ThresholdCutNetwork
-import CVLab.FiniteCutDecrease
+import CVLab.FiniteCutDetour
 
 namespace CVLab.ThresholdCuts
 
@@ -247,10 +247,14 @@ private theorem decreaseArc_bounded (amount : Nat) : (decreaseArc amount).bounde
   change 0 < 4 ∧ 2 < 4
   decide
 
+private theorem decreaseFits (rest : List WeightedArc) (fits : ∀ a ∈ rest, a.bounded 4) (amount : Nat) :
+    ∀ a ∈ decreaseArc amount :: rest, a.bounded 4 :=
+  fun a used =>
+    (List.mem_cons.mp used).elim (fun eq => eq.symm ▸ decreaseArc_bounded _) (fits a)
+
 private def decreaseSession (rest : List WeightedArc) (fits : ∀ a ∈ rest, a.bounded 4) (amount : Nat) :
     FiniteCapacityFlow.CutReuse.Session 4 (decreaseArc amount :: rest) 0 1 :=
-  FiniteCapacityFlow.CutReuse.start 4 _ (fun a used =>
-    (List.mem_cons.mp used).elim (fun eq => eq.symm ▸ decreaseArc_bounded _) (fits a))
+  FiniteCapacityFlow.CutReuse.start 4 _ (decreaseFits rest fits amount)
     (by decide) (by decide) (by decide)
 
 private def twoRoutes (direct alternate downstream : Nat) :=
@@ -270,20 +274,99 @@ private def decreaseChecks : IO Unit := do
     let answer := old.minimumAfterDecrease (decreaseArc 5) (decreaseArc_bounded 5)
     unless old.minimum == 5 && old.run.residual.capacity 0 2 == 0 && answer == alt do
       throw (IO.userError "a reduction failed to distinguish no, partial, and full rerouting")
+  let mut covered := 0
+  let mut detoured := 0
   for mask in List.range (2^edits.length) do
     let rest := editedBase++selectedArcs edits mask
     have fits (a : WeightedArc) (used : a ∈ rest) : a.bounded 4 :=
       (List.mem_append.mp used).elim (editedBase_bounded a) (selectedArcs_bounded mask a)
     let old := decreaseSession rest fits 5
-    for amount in [0,1,3,5] do
+    for amount in ([0,1,3,5] : List (Fin 6)) do
       let current := (decreaseSession rest fits (5-amount)).minimum
       let answer := old.minimumAfterDecrease (decreaseArc amount) (decreaseArc_bounded amount)
+      let edit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] rest (decreaseArc 5) (↑amount)
+        (Nat.le_of_lt_succ amount.isLt) (decreaseFits rest fits 5)
+      let latest := old.decrease edit
+      let reusable := old.tryDecreaseCovered edit
       let costs := (List.range 4).map fun side =>
         ((decreaseArc (5-amount)::rest).map (fun a => a.crossing (fun i =>
           (i == 0) || (i == 2 && side.testBit 0) || (i == 3 && side.testBit 1)))).sum
-      unless answer == current && costs.all (fun cost => answer ≤ cost) && costs.contains answer do
+      unless answer == current && latest.minimum == answer && costs.all (fun cost => answer ≤ cost) && costs.contains answer &&
+          reusable.isSome == decide (↑amount ≤ old.run.residual.capacity 0 2) do
         throw (IO.userError s!"single-arc decrease disagreed with the reference for mask {mask}, amount {amount}")
-  IO.println "1024 single-arc decreases agreed with cold solves and all four legal cuts. Full, partial and zero rerouting were exercised."
+      if let some trial := reusable then
+        covered := covered+1
+        unless trial.run.augmentations == 0 && trial.minimum == old.minimum && trial.run.residual.capacity 0 2 ==
+            old.run.residual.capacity 0 2-amount do
+          throw (IO.userError "the covered reduction changed flow or did not update the residual")
+      else if let some trial := old.tryDecreaseDetour edit then
+        detoured := detoured+1
+        unless trial.minimum == old.minimum && trial.run.residual.capacity 0 2 == 0 do
+          throw (IO.userError "a detour did not preserve the minimum or cover the residual shortfall")
+  IO.println s!"1024 decreases matched cold solves and explicit cuts. Direct repair handled {covered}, one detour handled {detoured}."
+
+private def decreaseBranch : IO Unit := do
+  let direct : WeightedArc := ⟨0,1,2⟩
+  let middle : WeightedArc := ⟨2,3,4⟩
+  let arcs := [direct,middle]
+  have bounded (a : WeightedArc) (used : a ∈ arcs) : a.bounded 4 := by
+    simp only [arcs,List.mem_cons,List.not_mem_nil,or_false] at used
+    rcases used with rfl | rfl <;> simp [direct,middle,WeightedArc.bounded]
+  let initial := FiniteCapacityFlow.CutReuse.start 4 arcs bounded (source := 0) (sink := 1)
+    (by decide) (by decide) (by decide)
+  let erase := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [direct] [] middle 4 (by decide) bounded
+  let some removed := initial.tryDecreaseCovered erase
+    | throw (IO.userError "a completely unused arc could not be removed locally")
+  let additions : List WeightedArc := [⟨0,2,3⟩,⟨3,1,3⟩]
+  have fits (a : WeightedArc) (used : a ∈ additions) : a.bounded 4 := by
+    simp only [additions,List.mem_cons,List.not_mem_nil,or_false] at used
+    rcases used with rfl | rfl <;> unfold WeightedArc.bounded <;> decide
+  let originalBranch := (initial.appendSolve additions fits).next
+  let removedBranch := (removed.appendSolve additions fits).next
+  let restored := (removedBranch.appendSolve [middle] (fun a used => by
+    have eq := List.mem_singleton.mp used
+    subst a
+    change 2 < 4 ∧ 3 < 4
+    decide)).next
+  unless removed.minimum == 2 && removed.run.augmentations == 0 && removed.rows.rowCount == 2 &&
+      !removed.rows.contains 2 3 && !removed.rows.contains 3 2 && initial.rows.contains 2 3 &&
+      originalBranch.minimum == 5 && removedBranch.minimum == 2 && restored.minimum == 5 &&
+      restored.rows.contains 2 3 && restored.rows.contains 3 2 do
+    throw (IO.userError "a deletion followed by a branched append failed to preserve endpoint identity")
+  IO.println "A covered deletion erased both neighbor entries. The old and reduced branches then reached values 5 and 2; re-adding the pair restored 5."
+
+private def detourBranch : IO Unit := do
+  let arc := decreaseArc 5
+  let alternative : List WeightedArc := [⟨2,1,5⟩,⟨0,3,5⟩,⟨3,2,5⟩]
+  have fits (a : WeightedArc) (used : a ∈ alternative) : a.bounded 4 := by
+    simp only [alternative,List.mem_cons,List.not_mem_nil,or_false] at used
+    rcases used with rfl | rfl | rfl <;> simp [WeightedArc.bounded]
+  let old := decreaseSession alternative fits 5
+  let edit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] alternative arc 5 (by decide)
+    (decreaseFits alternative fits 5)
+  let some detoured := old.tryDecreaseDetour edit
+    | throw (IO.userError "the single alternative route should carry the old flow")
+  let additions : List WeightedArc := [⟨0,2,2⟩,⟨2,1,2⟩]
+  have bounded (a : WeightedArc) (used : a ∈ additions) : a.bounded 4 := by
+    simp only [additions,List.mem_cons,List.not_mem_nil,or_false] at used
+    rcases used with rfl | rfl <;> simp [WeightedArc.bounded]
+  let next := (detoured.appendSolve additions bounded).next
+  unless (old.tryDecreaseCovered edit).isNone && old.run.residual.capacity 0 3 == 5 &&
+      detoured.run.residual.capacity 0 3 == 0 && detoured.run.residual.capacity 3 0 == 5 &&
+      detoured.run.residual.capacity 3 2 == 0 && detoured.run.residual.capacity 2 3 == 5 &&
+      !detoured.rows.contains 0 2 && detoured.minimum == 5 && next.minimum == 7 && next.run.augmentations == 1 do
+    throw (IO.userError "the rerouted certificate failed subsequent edits")
+  let splitRoutes : List WeightedArc := [⟨2,1,5⟩,⟨0,3,3⟩,⟨3,2,3⟩,⟨0,4,2⟩,⟨4,2,2⟩]
+  have splitFits (a : WeightedArc) (used : a ∈ arc::splitRoutes) : a.bounded 5 := by
+    simp only [arc,decreaseArc,splitRoutes,List.mem_cons,List.not_mem_nil,or_false] at used
+    rcases used with rfl | rfl | rfl | rfl | rfl | rfl <;> simp [WeightedArc.bounded]
+  let split := FiniteCapacityFlow.CutReuse.start 5 (arc::splitRoutes) splitFits (source := 0) (sink := 1)
+    (by decide) (by decide) (by decide)
+  let splitEdit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] splitRoutes arc 5 (by decide) splitFits
+  unless (split.tryDecreaseCovered splitEdit).isNone && (split.tryDecreaseDetour splitEdit).isNone &&
+      (split.decrease splitEdit).minimum == 5 do
+    throw (IO.userError "the two-route fallback did not preserve the value")
+  IO.println "One detour preserved value 5 and allowed a warm increase to 7. Two smaller routes required the fallback and retained value 5."
 
 private def uniquePrize : Prize shortWidths := ⟨0,1,2,by decide,by decide,1⟩
 private def tiedPrize : Prize shortWidths := ⟨0,0,1,by decide,by decide,1⟩
@@ -354,5 +437,7 @@ def main : IO Unit := do
   reusableBranch
   longParallelHistory
   decreaseChecks
+  decreaseBranch
+  detourBranch
   seamChanges
   historyChanges

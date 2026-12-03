@@ -164,4 +164,33 @@ theorem PersistentNeighbors.grow_untouched (old : PersistentNeighbors arcs) (add
     · obtain ⟨left,right⟩ := untouched a List.mem_cons_self (Nat.pos_of_ne_zero zero)
       simpa [addNeighbors,zero,readRow_insert_other _ left,readRow_insert_other _ right] using tail
 
+private def eraseNeighbor (table : NeighborTable) (i j : Nat) : NeighborTable :=
+  let row := (readRow table i).erase j
+  if row.isEmpty then table.erase i else table.insert i row
+
+private theorem mem_readRow_erase (table : NeighborTable) (i j k v : Nat) :
+    v ∈ readRow (eraseNeighbor table i j) k ↔ v ∈ readRow table k ∧ ¬ (i = k ∧ j = v) := by
+  unfold eraseNeighbor
+  dsimp only
+  by_cases same : i = k
+  · subst k
+    split
+    · rename_i empty
+      have absent : v ∉ (readRow table i).erase j := fun used => by
+        have nonempty := TreeSet.isEmpty_eq_false_of_contains (TreeSet.mem_iff_contains.mp used)
+        simp [empty] at nonempty
+      simpa [readRow,TreeMap.getD_erase_self,TreeSet.mem_erase,compare_eq_iff_eq,and_comm] using absent
+    · simp [readRow,TreeMap.getD_insert_self,TreeSet.mem_erase,compare_eq_iff_eq,and_comm]
+  · split <;> simp [readRow,TreeMap.getD_erase,TreeMap.getD_insert,compare_eq_iff_eq,same]
+
+/-- Restrict support at a single unordered pair, keeping other rows and entries shared. -/
+@[inline] def PersistentNeighbors.restrictPair (old : PersistentNeighbors arcs) (u v : Nat) (drop : Bool)
+    (retained : ∀ i j, (∃ a ∈ reduced, (a.tail = i ∧ a.head = j ∨ a.tail = j ∧ a.head = i) ∧ 0 < a.capacity) ↔
+      (∃ a ∈ arcs, (a.tail = i ∧ a.head = j ∨ a.tail = j ∧ a.head = i) ∧ 0 < a.capacity) ∧
+        ¬(drop = true ∧ ((u = i ∧ v = j) ∨ (v = i ∧ u = j)))) : PersistentNeighbors reduced := by
+  refine ⟨if drop then eraseNeighbor (eraseNeighbor old.table u v) v u else old.table,?_⟩
+  intro i j
+  rw [retained,← old.support]
+  cases drop <;> simp [mem_readRow_erase] <;> exact and_assoc
+
 end CVLab.FiniteCapacityFlow

@@ -161,6 +161,49 @@ private theorem SparseNetwork.replace_capacity (net : SparseNetwork) {p : Arc} (
   cases q
   simp [SparseNetwork.replace,SparseNetwork.capacity,present,TreeMap.getD_insert,compare_eq_iff_eq]
 
+/-- Subtract capacity from one existing slot, retaining its address and its reverse slot. -/
+def SparseNetwork.reduce (net : SparseNetwork) (change : WeightedArc) : SparseNetwork :=
+  if change.capacity = 0 then net
+  else net.replace (change.tail,change.head) (net.capacity change.tail change.head-change.capacity)
+
+@[simp] theorem SparseNetwork.reduce_size (net : SparseNetwork) (change : WeightedArc) :
+    (net.reduce change).size = net.size := by
+  unfold reduce
+  split <;> simp
+
+@[simp] theorem SparseNetwork.reduce_slots (net : SparseNetwork) (change : WeightedArc) :
+    (net.reduce change).slotCount = net.slotCount := by
+  unfold reduce
+  split <;> simp
+
+theorem SparseNetwork.reduce_symmetric (net : SparseNetwork) (change : WeightedArc) (symmetry : net.Symmetric) :
+    (net.reduce change).Symmetric := by
+  unfold reduce
+  split
+  · exact symmetry
+  · intro p used
+    simpa only [replace_mem] using symmetry p (by simpa only [replace_mem] using used)
+
+theorem SparseNetwork.reduce_capacity (net : SparseNetwork) (c : WeightedArc) (i j : Nat) :
+    (net.reduce c).capacity i j = net.capacity i j-(if c.tail = i ∧ c.head = j then c.capacity else 0) := by
+  unfold reduce
+  by_cases zero : c.capacity = 0
+  · simp [zero]
+  rw [if_neg zero]
+  by_cases present : (c.tail,c.head) ∈ net.slots
+  · simpa only [Prod.mk.injEq] using (net.replace_capacity present (net.capacity c.tail c.head-c.capacity) (i,j)).trans
+      (by by_cases same : (c.tail,c.head) = (i,j)
+          · obtain ⟨a,b⟩ := Prod.mk.inj same
+            simp [a,b]
+          · have other : ¬(c.tail = i ∧ c.head = j) := fun h => same (Prod.ext h.1 h.2)
+            simp [same,other])
+  · rw [replace,if_neg present]
+    by_cases same : c.tail = i ∧ c.head = j
+    · obtain ⟨rfl,rfl⟩ := same
+      have absent : net.capacity c.tail c.head = 0 := TreeMap.getD_eq_fallback present
+      simp [absent]
+    · simp [same]
+
 private def SparseNetwork.augmentArc (net : SparseNetwork) (amount : Nat) (arc : Arc) : SparseNetwork :=
   let forward := net.replace arc (net.capacity arc.1 arc.2 - amount)
   forward.replace (flipArc arc) (forward.capacity arc.2 arc.1 + amount)
@@ -232,7 +275,7 @@ def SparseNetwork.augment (net : SparseNetwork) (amount : Nat) (path : List Arc)
   | nil => rfl
   | cons a rest ih => exact (ih (net.augmentArc amount a)).trans (net.augmentArc_mem amount a p)
 
-private theorem SparseNetwork.augment_symmetric (net : SparseNetwork) (amount : Nat) (path : List Arc)
+theorem SparseNetwork.augment_symmetric (net : SparseNetwork) (amount : Nat) (path : List Arc)
     (initial : net.Symmetric) : (net.augment amount path).Symmetric := by
   intro p present
   simpa using initial p (by simpa using present)
@@ -259,7 +302,7 @@ private theorem SparseNetwork.dense_augment_aux (net : SparseNetwork) (amount : 
     · intro p used
       simpa [next] using supported p (List.mem_cons_of_mem _ used)
 
-private theorem SparseNetwork.dense_augment (net : SparseNetwork) (amount : Nat) {path : List Arc}
+theorem SparseNetwork.dense_augment (net : SparseNetwork) (amount : Nat) {path : List Arc}
     (symmetric : net.Symmetric) (good : AugmentingPath net.dense path) :
     (net.augment amount path).dense = net.dense.augment amount path := by
   have bounds (p : Arc) (used : p ∈ path) : p.1 < net.size ∧ p.2 < net.size := by

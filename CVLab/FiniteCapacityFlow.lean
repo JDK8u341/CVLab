@@ -436,7 +436,7 @@ private theorem sum_change (xs : List Nat) (f g : Nat → Nat) (unique : xs.Nodu
       have rest := ih distinct remains (fun y used => unchanged y (List.mem_cons_of_mem _ used))
       omega
 
-private theorem Network.row_augmentArc {net : Network} (square : net.Square) (amount : Nat) {arc : Arc}
+theorem Network.row_augmentArc {net : Network} (square : net.Square) (amount : Nat) {arc : Arc}
     (inside : arc.1 < net.size ∧ arc.2 < net.size) (different : arc.1 ≠ arc.2)
     (enough : amount ≤ net.capacity arc.1 arc.2) (i : Nat) :
     ((net.augmentArc amount arc).rowTotal i : Int) =
@@ -1624,6 +1624,25 @@ theorem Conserved.add_capacity {before after before' after' delta : Network} {so
     rw [Network.rowTotal_add_capacity right (deltaSize.trans old.size.symm) raisesAfter,
       Network.rowTotal_add_capacity left deltaSize raisesBefore,old.rows i first last]
 
+/-- Remove equal capacities from the original and residual networks of a feasible flow. -/
+theorem Conserved.cancel_capacity {before after before' after' delta : Network} {source sink : Nat}
+    (old : Conserved before after source sink) (left : before.size = before'.size) (right : after.size = after'.size)
+    (deltaSize : delta.size = before'.size)
+    (raisesBefore : ∀ i j, before.capacity i j = before'.capacity i j + delta.capacity i j)
+    (raisesAfter : ∀ i j, after.capacity i j = after'.capacity i j + delta.capacity i j) :
+    Conserved before' after' source sink := by
+  have same := right.symm.trans (old.size.trans left)
+  refine ⟨same,?_,?_⟩
+  · intro i j
+    have pair := old.pairs i j
+    rw [raisesAfter,raisesAfter,raisesBefore,raisesBefore] at pair
+    omega
+  · intro i first last
+    have row := old.rows i first last
+    rw [Network.rowTotal_add_capacity right (deltaSize.trans same.symm) raisesAfter,
+      Network.rowTotal_add_capacity left deltaSize raisesBefore] at row
+    omega
+
 /-- Capacity increments commute with concatenation of the input arc lists. -/
 theorem Network.capacity_ofArcs_append (n : Nat) (base added : List WeightedArc)
     (bounded : ∀ a ∈ base, a.bounded n) (i j : Nat) :
@@ -1641,6 +1660,18 @@ theorem Network.capacity_ofArcs_append (n : Nat) (base added : List WeightedArc)
 theorem Network.capacity_outside {net : Network} (square : net.Square) {i j : Nat}
     (outside : ¬(i < net.size ∧ j < net.size)) : net.capacity i j = 0 := by
   exact Nat.eq_zero_of_not_pos (fun live => outside (Network.capacity_bounds square live))
+
+@[simp] theorem Network.capacity_emptyArcs (n i j : Nat) : (ofArcs n []).capacity i j = 0 := by
+  change (ofFn n (fun _ _ => 0)).capacity i j = 0
+  by_cases hi : i < n <;> by_cases hj : j < n
+  · exact Network.capacity_ofFn n _ hi hj
+  · apply Network.capacity_outside (Network.square_ofFn n _); simp [Network.size_ofFn,hj]
+  · apply Network.capacity_outside (Network.square_ofFn n _); simp [Network.size_ofFn,hi]
+  · apply Network.capacity_outside (Network.square_ofFn n _); simp [Network.size_ofFn,hi]
+
+theorem Network.capacity_singleArc (n : Nat) (a : WeightedArc) (bounded : a.bounded n) (i j : Nat) :
+    (ofArcs n [a]).capacity i j = if a.tail = i ∧ a.head = j then a.capacity else 0 := by
+  rw [Network.capacity_ofArcs_cons n a [] bounded,Network.capacity_emptyArcs,Nat.zero_add]
 
 /-- Saturation reports zero rounds exactly if the initial residual search misses the sink. -/
 theorem Network.saturate_zero_iff {net : Network} {source sink : Nat}
