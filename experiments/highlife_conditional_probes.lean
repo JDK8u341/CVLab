@@ -1,4 +1,4 @@
-import CVLab.HighLifeConditionalProbes
+import CVLab.HighLifeLeastEvidence
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 
@@ -17,6 +17,9 @@ private def recipes : List (CellRecipe (Fin 3)) :=
   [.literal false,.literal true] ++
   ((List.finRange 3).flatMap fun i => [.bit i false,.bit i true]) ++
   ((List.finRange 3).flatMap fun i => (List.finRange 3).map fun j => .implication i j)
+
+private def evidence (n : Nat) (code : Nat) (bit : Bool) : List (Fin n) :=
+  (List.finRange n).filter fun i => code / (3 ^ i.val) % 3 == if bit then 2 else 1
 
 private def exhaustive : IO Unit := do
   let mut live := 0
@@ -44,6 +47,34 @@ private def exhaustive : IO Unit := do
               throw (IO.userError s!"a proposed probe set disagrees with the reference for {edges}, {pins}, {mask}")
             checks := checks+1
   IO.println s!"{checks} fixed-probe cases across {live} satisfiable graph/pin cases."
+
+private def partialEvidence : IO Unit := do
+  let mut checks := 0
+  for edges in [:64] do
+    for pins in [:27] do
+      let cs := constraints edges pins
+      let table := summarize cs id
+      let root : Fin 2 → Fin 3 := fun i =>
+        if edges.testBit 2 then (if i.val = 0 then 0 else 2) else 1
+      let models := ((List.range 8).map values).filter (fun v => cs.all (eval v))
+      unless table.feasible root [] [] == !models.isEmpty do
+        throw (IO.userError "the empty evidence was accepted for an inconsistent summary")
+      if !models.isEmpty then
+        let least := (List.range 4).filterMap fun mask =>
+          let fits := models.filter fun v => (List.finRange 2).all (fun i => v (root i) == mask.testBit i.val)
+          if fits.isEmpty then none else some (fun key => fits.all (fun v => v key))
+        for code in [:27] do
+          let on := evidence 3 code true
+          let off := evidence 3 code false
+          let fits := least.filter (fun v => on.all v && off.all (fun key => !v key))
+          unless table.feasible root on off == !fits.isEmpty do
+            throw (IO.userError s!"incorrect least-witness completion for {edges}, {pins}, {code}")
+          for recipe in recipes do
+            for bit in [false,true] do
+              unless table.possibleCell root on off recipe bit == fits.any (fun v => recipe.eval v == bit) do
+                throw (IO.userError s!"incorrect possible cell value for {edges}, {pins}, {code}")
+              checks := checks+1
+  IO.println s!"Checked {checks} possible cell values against jointly admissible least witnesses."
 
 private def firstPart : List (Clause (Fin 5)) := [.pin 0 true,.arrow 1 2,.arrow 2 1]
 private def secondPart : List (Clause (Fin 5)) := [.arrow 2 3,.pin 4 false]
@@ -88,23 +119,45 @@ private def physical : IO Unit := do
   unless opt.keys.length == 1 && plain.keys.length == 5 do
     throw (IO.userError s!"expected to reduce [0,1,2,3,4] to one probe, got {opt.keys.length}, {plain.keys.length}")
   let view := exampleNet.withWitness
+  let sessions := (List.range 4).filterMap (fun mask => view.openSession (fun i => mask.testBit i.val))
   let mut checks := 0
   let mut directChecks := 0
-  for mask in [:4] do
-    let requested : Fin 2 → Bool := fun i => mask.testBit i.val
-    if let some session := view.openSession requested then
-      let reduced := opt.read view session.requested
-      unless opt.keys == other.keys && reduced == other.read view session.requested &&
-          reduced == session.window (routes ∘ wire) pixels do
-        throw (IO.userError "conditional window changed a physical read")
-      for name in List.finRange 5 do
-        unless view.query session.requested (.leaf name) ==
-            some (splitProjection.summary.choose root session.requested name) do
-          throw (IO.userError "direct boundary transfer changed the least witness")
-        directChecks := directChecks+1
-      checks := checks+1
+  for session in sessions do
+    let reduced := opt.read view session.requested
+    unless opt.keys == other.keys && reduced == other.read view session.requested &&
+        reduced == session.window (routes ∘ wire) pixels do
+      throw (IO.userError "conditional window changed a physical read")
+    for name in List.finRange 5 do
+      unless view.query session.requested (.leaf name) ==
+          some (splitProjection.summary.choose root session.requested name) do
+        throw (IO.userError "direct boundary transfer changed the least witness")
+      directChecks := directChecks+1
+    checks := checks+1
   IO.println s!"Reduced five physical source probes to one across {checks} feasible root boundaries."
   IO.println s!"Compared {directChecks} direct boundary transfers with recursive witness recovery."
+  let mut evidenceChecks := 0
+  for code in [:243] do
+    let on := evidence 5 code true
+    let off := evidence 5 code false
+    let fits := sessions.filter fun session =>
+      let actual (i : Fin 5) := view.query session.requested (.leaf i)
+      on.all (fun i => actual i == some true) && off.all (fun i => actual i == some false)
+    for point in pixels do
+      for bit in [false,true] do
+        unless splitProjection.summary.possibleCell root on off (point.recipe wire) bit ==
+            fits.any (fun session => session.decode (routes ∘ wire) point.clock point.point == bit) do
+          throw (IO.userError "partial witness evidence changed a physical read")
+        evidenceChecks := evidenceChecks+1
+  IO.println s!"Compared {evidenceChecks} partial-evidence answers with the physical decoder."
+
+private def wideRoot : IO Unit := do
+  let table := summarize ([.arrow 0 128,.arrow 128 129] : List (Clause (Fin 130))) id
+  let root : Fin 128 → Fin 130 := fun i => ⟨i.val,by omega⟩
+  unless table.feasible root [1] [129] && !(table.feasible root [0] [129]) &&
+      table.possibleCell root [0] [] (.bit 129 false) true &&
+      !(table.possibleCell root [0] [] (.bit 129 false) false) do
+    throw (IO.userError "failed joint evidence propagation across the wide root interface")
+  IO.println s!"Resolved joint evidence on an interface with {(2^128 : Nat)} feasible root assignments."
 
 private def sparse : IO Unit := do
   let size := 2^128
@@ -118,5 +171,7 @@ private def sparse : IO Unit := do
 
 def main : IO Unit := do
   exhaustive
+  partialEvidence
   physical
+  wideRoot
   sparse

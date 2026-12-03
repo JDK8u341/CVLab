@@ -339,6 +339,7 @@ import CVLab.HighLifeSummaryCapacity
 import CVLab.HighLifeSummaryWitness
 import CVLab.HighLifeWindowPlan
 import CVLab.HighLifeConditionalProbes
+import CVLab.HighLifeLeastEvidence
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
