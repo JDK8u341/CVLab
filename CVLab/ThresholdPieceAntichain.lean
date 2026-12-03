@@ -37,7 +37,7 @@ private theorem select_common (seams : List (Seam widths)) (items : List (FixedE
       (List.mem_map_of_mem (List.mem_filter.mpr ⟨mem_finRange j,hj⟩))
       ((comparisons_exact seams items i j).mp yes)
 
-private theorem quotas_length (items : List (FixedEnds widths)) (qs : List Nat)
+theorem quotas_length (items : List (FixedEnds widths)) (qs : List Nat)
     (fits : Contains (SharedQuota.box items) qs) : qs.length = items.length := by
   induction items generalizing qs with
   | nil => cases qs with
@@ -70,7 +70,7 @@ private theorem groups_ordinals (items : List (FixedEnds widths)) (qs : List Nat
   · intro j left right
     simp [List.get_eq_getElem,SharedQuota.groups,List.getElem_zipWith]
 
-private theorem order (seams : List (Seam widths)) (items : List (FixedEnds widths)) (outer : List (Port widths))
+theorem order (seams : List (Seam widths)) (items : List (FixedEnds widths)) (outer : List (Port widths))
     (checked : SharedQuota.valid seams items outer = true) :
     WeightedChainDecomposition.Order (comparisons seams items) := by
   let qs := QuotaBoxSearch.lows (SharedQuota.box items)

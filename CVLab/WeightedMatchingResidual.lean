@@ -1,5 +1,5 @@
 import CVLab.WeightedChainDecomposition
-import CVLab.FiniteCapacityBound
+import CVLab.FlowSeed
 
 namespace CVLab.WeightedMatchingResidual
 
@@ -71,10 +71,9 @@ private theorem initial_sink (before : Fin n → Fin n → Bool) (weight : Fin n
   have same : right j - n = j.val := by unfold right; omega
   simp [initialCapacity,noStart,endGe,endLt,same]
 
-private theorem row_partition (net : Network) (size : net.size = sink n+1) (v : Nat) :
-    net.rowTotal v = total (fun i : Fin n => net.capacity v i.val) +
-      total (fun i : Fin n => net.capacity v (right i)) +
-      net.capacity v (source n) + net.capacity v (sink n) := by
+private theorem vertices_sum (n : Nat) (f : Nat → Nat) :
+    ((List.range (sink n+1)).map f).sum =
+      total (fun i : Fin n => f i.val) + total (fun i : Fin n => f (right i)) + f (source n) + f (sink n) := by
   have indexes : (List.finRange n).map Fin.val = List.range n := by
     apply List.ext_getElem
     · simp
@@ -82,11 +81,18 @@ private theorem row_partition (net : Network) (size : net.size = sink n+1) (v : 
       simp
   have sumAppend (a b : List Nat) : (a++b).sum = a.sum+b.sum := by
     induction a <;> simp_all [Nat.add_assoc]
-  unfold Network.rowTotal total
-  rw [size,List.range_succ,sink,List.range_succ,source,show 2*n = n+n by omega,List.range_add]
+  unfold total
+  rw [List.range_succ,sink,List.range_succ,source,show 2*n = n+n by omega,List.range_add]
   simp only [List.map_append,List.map_singleton]
   rw [← indexes]
   simp [List.map_map,Function.comp_def,right,sumAppend,Nat.add_assoc]
+
+private theorem row_partition (net : Network) (size : net.size = sink n+1) (v : Nat) :
+    net.rowTotal v = total (fun i : Fin n => net.capacity v i.val) +
+      total (fun i : Fin n => net.capacity v (right i)) +
+      net.capacity v (source n) + net.capacity v (sink n) := by
+  unfold Network.rowTotal
+  rw [size,vertices_sum]
 
 private theorem initialShape (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
     {i j : Nat} (boundedI : i < sink n+1) (boundedJ : j < sink n+1) :
@@ -325,6 +331,179 @@ theorem initial_saturates (before : Fin n → Fin n → Bool) (weight : Fin n �
     omega
   · unfold sink
     omega
+
+private def sent (flow : Matrix n) (outs ins : Vector Nat n) (i j : Nat) : Nat :=
+  if a : i = source n ∧ j < n then outs.get ⟨j,a.2⟩
+  else if b : n ≤ i ∧ i < source n ∧ j = sink n then ins.get ⟨i-n,by unfold source at b; omega⟩
+  else if c : i < n ∧ n ≤ j ∧ j < source n then flow ⟨i,c.1⟩ ⟨j-n,by unfold source at c; omega⟩
+  else 0
+
+private theorem sent_fits (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (flow : Matrix n)
+    (valid : MatchingValid before weight flow) (i j : Nat) :
+    sent flow (Vector.ofFn (outgoing flow)) (Vector.ofFn (incoming flow)) i j ≤ (initial before weight).capacity i j := by
+  unfold sent
+  split
+  · rename_i start
+    let p : Fin n := ⟨j,start.2⟩
+    change (Vector.ofFn (outgoing flow)).get p ≤ (initial before weight).capacity i p.val
+    calc
+      _ = outgoing flow p := by simp [Vector.get]
+      _ ≤ weight p := (valid.1 p).2
+      _ = (initial before weight).capacity i p.val := by rw [start.1,initial_source before weight p]
+  · split
+    · rename_i stop
+      let p : Fin n := ⟨i-n,by unfold source at stop; omega⟩
+      have equal : right p = i := by unfold right; dsimp [p]; omega
+      change (Vector.ofFn (incoming flow)).get p ≤ (initial before weight).capacity i j
+      calc
+        _ = incoming flow p := by simp [Vector.get]
+        _ ≤ weight p := (valid.1 p).1
+        _ = (initial before weight).capacity i j := by rw [← equal,stop.2.2,initial_sink before weight p]
+    · split
+      · rename_i compare
+        let a : Fin n := ⟨i,compare.1⟩
+        let b : Fin n := ⟨j-n,by unfold source at compare; omega⟩
+        have rightB : right b = j := by unfold right; dsimp [b]; omega
+        change flow a b ≤ (initial before weight).capacity a.val j
+        rw [← rightB]
+        have pair := comparisonPair before weight a b
+        rw [initial_reverse,Nat.add_zero] at pair
+        rw [pair]
+        by_cases positive : 0 < flow a b
+        · rw [if_pos (valid.2 a b positive)]
+          exact Nat.le_trans (term_le_total (flow a) b)
+            (Nat.le_trans (valid.1 a).2 (Nat.le_trans (term_le_total weight a) (Nat.le_add_left ..)))
+        · exact (Nat.eq_zero_of_le_zero (Nat.le_of_not_lt positive)).symm ▸ Nat.zero_le _
+      · exact Nat.zero_le _
+
+private theorem sent_balanced (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (flow : Matrix n)
+    (valid : MatchingValid before weight flow) (i : Nat) (notSource : i ≠ source n) (notSink : i ≠ sink n) :
+    let f := sent flow (Vector.ofFn (outgoing flow)) (Vector.ofFn (incoming flow))
+    ((List.range (sink n+1)).map (f i)).sum = ((List.range (sink n+1)).map (fun j => f j i)).sum := by
+  let f := sent flow (Vector.ofFn (outgoing flow)) (Vector.ofFn (incoming flow))
+  change ((List.range (sink n+1)).map (f i)).sum = ((List.range (sink n+1)).map (fun j => f j i)).sum
+  have left (a b : Fin n) : f a.val b.val = 0 := by
+    have ha := a.isLt; have hb := b.isLt
+    simp [f,sent,source,sink,show a.val ≠ 2*n by omega,show ¬ n ≤ a.val by omega,show ¬ n ≤ b.val by omega]
+  have rightSide (a b : Fin n) : f (right a) (right b) = 0 := by
+    have ha := a.isLt; have hb := b.isLt
+    simp [f,sent,source,sink,right,show n+a.val ≠ 2*n by omega,show n+b.val ≠ 2*n+1 by omega,
+      show ¬ n+a.val < n by omega]
+  have backwards (a b : Fin n) : f (right b) a.val = 0 := by
+    have ha := a.isLt; have hb := b.isLt
+    simp [f,sent,source,sink,right,show n+b.val ≠ 2*n by omega,show a.val ≠ 2*n+1 by omega,
+      show ¬ n+b.val < n by omega]
+  have forward (a b : Fin n) : f a.val (right b) = flow a b := by
+    have ha := a.isLt; have hb := b.isLt
+    simp [f,sent,source,right,ha,show a.val ≠ 2*n by omega,show ¬ n ≤ a.val by omega,
+      show n+b.val < 2*n by omega,show n+b.val-n = b.val by omega]
+  have enters (a : Fin n) : f (source n) a.val = outgoing flow a := by
+    simp [f,sent,a.isLt,Vector.get]
+  have exits (b : Fin n) : f (right b) (sink n) = incoming flow b := by
+    have hb := b.isLt
+    simp [f,sent,source,sink,right,show n+b.val ≠ 2*n by omega,show n+b.val < 2*n by omega,
+      show n+b.val-n = b.val by omega,Vector.get]
+  have fromSink (j : Nat) : f (sink n) j = 0 := by
+    simp [f,sent,sink,source,show ¬ 2*n+1 < 2*n by omega,show ¬ 2*n+1 < n by omega]
+  have intoSource (j : Nat) : f j (source n) = 0 := by
+    simp [f,sent,sink,source,show ¬ 2*n < n by omega]
+  by_cases low : i < n
+  · let a : Fin n := ⟨i,low⟩
+    have toSink : f a.val (sink n) = 0 := by
+      have ha := a.isLt
+      simp [f,sent,sink,source,ha,show a.val ≠ 2*n by omega,show ¬ n ≤ a.val by omega,
+        show ¬ 2*n+1 < 2*n by omega]
+    change ((List.range (sink n+1)).map (f a.val)).sum =
+      ((List.range (sink n+1)).map (fun j => f j a.val)).sum
+    rw [vertices_sum,vertices_sum]
+    simp only [total_zero (left a),total_zero (left · a),total_zero (backwards a),
+      fromSink,intoSource,toSink,enters,Nat.add_zero,Nat.zero_add]
+    exact congrArg total (funext (forward a))
+  · by_cases mid : i < source n
+    · let b : Fin n := ⟨i-n,by unfold source at mid; omega⟩
+      have equals : i = right b := by unfold right; dsimp [b]; omega
+      have fromSource : f (source n) (right b) = 0 := by
+        have hb := b.isLt
+        simp [f,sent,sink,source,right,show ¬ n+b.val < n by omega,show ¬ 2*n < n by omega]
+      rw [equals,vertices_sum,vertices_sum]
+      simp only [total_zero (backwards · b),total_zero (rightSide b),total_zero (rightSide · b),
+        fromSink,intoSource,exits,fromSource,Nat.add_zero,Nat.zero_add]
+      exact congrArg total (funext (fun j => (forward j b).symm))
+    · have outside : ¬ i < (initial before weight).size := by rw [initial_size]; unfold sink at *; omega
+      have zero (j : Nat) : f i j = 0 ∧ f j i = 0 := by
+        refine ⟨?_,?_⟩ <;> apply Nat.eq_zero_of_le_zero (Nat.le_of_not_lt ?_) <;> intro h
+        · exact outside (((initial before weight).capacity_bounds (initial_square before weight)
+            (Nat.lt_of_lt_of_le h (sent_fits before weight flow valid i j))).1)
+        · exact outside (((initial before weight).capacity_bounds (initial_square before weight)
+            (Nat.lt_of_lt_of_le h (sent_fits before weight flow valid j i))).2)
+      have same : f i = (fun j => f j i) := funext fun j => (zero j).1.trans (zero j).2.symm
+      rw [same]
+
+/-- Form the residual network for the new weights while retaining a feasible matching. -/
+def seed (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (flow : Matrix n) : Network :=
+  let used := sent flow (Vector.ofFn (outgoing flow)) (Vector.ofFn (incoming flow))
+  let capacity := initialCapacity before weight (1+total weight)
+  Network.ofFn (sink n+1) (fun i j => capacity i j-used i j+used j i)
+
+theorem seed_square (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (flow : Matrix n) :
+    (seed before weight flow).Square :=
+  @Network.square_ofFn _ _
+
+theorem seed_conserved (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (flow : Matrix n)
+    (valid : MatchingValid before weight flow) :
+    FiniteCapacityFlow.Conserved (initial before weight) (seed before weight flow) (source n) (sink n) := by
+  have same : (initial before weight).seed (sent flow (Vector.ofFn (outgoing flow)) (Vector.ofFn (incoming flow))) =
+      seed before weight flow := Network.seed_ofFn ..
+  rw [← same]
+  apply Network.seed_conserved _ (initial_square before weight) _ (sent_fits before weight flow valid)
+  intro i hs ht
+  rw [initial_size]
+  exact sent_balanced before weight flow valid i hs ht
+
+/-- Keep every comparison entry whose two incident vertices still have room for their old totals. -/
+def trim (flow : Matrix n) (weight : Fin n → Nat) : Matrix n :=
+  let rows := Vector.ofFn (fun i => decide (outgoing flow i ≤ weight i))
+  let cols := Vector.ofFn (fun j => decide (incoming flow j ≤ weight j))
+  fun i j => if rows.get i && cols.get j then flow i j else 0
+
+theorem trim_entry (flow : Matrix n) (weight : Fin n → Nat) (i j : Fin n) :
+    trim flow weight i j =
+      if outgoing flow i ≤ weight i ∧ incoming flow j ≤ weight j then flow i j else 0 := by
+  simp [trim,Vector.get,Bool.and_eq_true]
+
+private theorem total_mono (a b : Fin n → Nat) (le : ∀ i, a i ≤ b i) : total a ≤ total b := by
+  unfold total
+  induction List.finRange n with
+  | nil => exact Nat.le_refl 0
+  | cons i rest ih => exact Nat.add_le_add (le i) ih
+
+theorem trim_valid (before : Fin n → Fin n → Bool) {oldWeight : Fin n → Nat}
+    (weight : Fin n → Nat) {flow : Matrix n} (old : MatchingValid before oldWeight flow) :
+    MatchingValid before weight (trim flow weight) := by
+  have shrinks (i j : Fin n) : trim flow weight i j ≤ flow i j := by
+    rw [trim_entry]
+    split
+    · exact Nat.le_refl _
+    · exact Nat.zero_le _
+  refine ⟨fun i => ⟨?_,?_⟩,fun i j live => old.2 i j (Nat.lt_of_lt_of_le live (shrinks i j))⟩
+  · by_cases fits : incoming flow i ≤ weight i
+    · exact Nat.le_trans (total_mono _ _ (fun j => shrinks j i)) fits
+    · have zero (j : Fin n) : trim flow weight j i = 0 := by simp [trim_entry,fits]
+      unfold incoming
+      rw [total_zero zero]
+      exact Nat.zero_le _
+  · by_cases fits : outgoing flow i ≤ weight i
+    · exact Nat.le_trans (total_mono _ _ (shrinks i)) fits
+    · have zero (j : Fin n) : trim flow weight i j = 0 := by simp [trim_entry,fits]
+      unfold outgoing
+      rw [total_zero zero]
+      exact Nat.zero_le _
+
+theorem trim_exact (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
+    (flow : Matrix n) (feasible : MatchingValid before weight flow) :
+    trim flow weight = flow := by
+  funext i j
+  simp [trim_entry,(feasible.1 i).2,(feasible.1 j).1]
 
 def picked (reached : Nat → Bool) (i : Fin n) : Bool :=
   selected (fun j : Fin n => reached j.val) (fun j : Fin n => reached (right j)) i

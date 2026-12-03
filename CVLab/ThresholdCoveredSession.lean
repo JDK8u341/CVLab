@@ -1,0 +1,206 @@
+import CVLab.ThresholdCoveredWidth
+
+namespace CVLab.ThresholdSeamClosure.GroupBudget.CoveredWidth
+
+open EndpointSignatures
+open IndependentChainConditionalBudget (Port Layout)
+open PieceAntichain (gapWeight quotas_length)
+open QuotaBoxSearch (Contains)
+
+variable {m : Nat} {widths : Fin m → Nat}
+
+private theorem in_span (items : List (FixedEnds widths)) (qs : List Nat) (fits : Contains (SharedQuota.box items) qs)
+    (p : Port widths) :
+    (∃ a ∈ SharedQuota.groups items qs, p.1 = a.lane ∧ a.place.coord 0 ≤ p.2.val ∧ p.2.val ≤ a.place.coord a.gaps) ↔
+    (∃ a ∈ items, p.1 = a.lane ∧ a.first ≤ p.2.val ∧ p.2.val ≤ a.last) := by
+  induction items generalizing qs with
+  | nil => simp [SharedQuota.groups]
+  | cons a tail ih =>
+    cases qs with
+    | nil => exact False.elim fits
+    | cons q rest =>
+      have first : (a.group q).place.coord 0 = a.first := balancedCoord_first ..
+      have last : (a.group q).place.coord (a.group q).gaps = a.last :=
+        balancedCoord_last _ _ _ (a.gaps_pos q) (Nat.le_of_lt a.ordered)
+      change (∃ b ∈ a.group q::SharedQuota.groups tail rest, p.1 = b.lane ∧ b.place.coord 0 ≤ p.2.val ∧
+        p.2.val ≤ b.place.coord b.gaps) ↔ _
+      simp only [List.mem_cons,exists_prop,or_and_right,exists_or,exists_eq_left,first,last,ih rest fits.2.2]
+      rfl
+
+theorem coverage_invariant (items : List (FixedEnds widths)) (outer : List (Port widths))
+    (qs rs : List Nat) (fitQ : Contains (SharedQuota.box items) qs) (fitR : Contains (SharedQuota.box items) rs) :
+    JointGap.Covers (SharedQuota.groups items qs) outer ↔ JointGap.Covers (SharedQuota.groups items rs) outer := by
+  unfold JointGap.Covers
+  simp only [in_span items qs fitQ,in_span items rs fitR]
+
+structure Prepared (seams : List (Seam widths)) (items : List (FixedEnds widths)) (outer : List (Port widths)) where
+  relation : Fin items.length → Fin items.length → Bool
+  relation_exact : relation = PieceCompatibility.comparisons seams items
+  admitted : SharedQuota.valid seams items outer = true
+  covered : ∀ qs, Contains (SharedQuota.box items) qs → JointGap.Covers (SharedQuota.groups items qs) outer
+
+/-- Validate fixed spans once and cache the complete conflict comparison matrix. -/
+def prepare (seams : List (Seam widths)) (items : List (FixedEnds widths)) (outer : List (Port widths)) :
+    Option (Prepared seams items outer) :=
+  let low := QuotaBoxSearch.lows (SharedQuota.box items)
+  if accepted : SharedQuota.valid seams items outer then
+    if complete : check (SharedQuota.groups items low) outer then
+      let compare := PieceCompatibility.comparisons seams items
+      let matrix : Vector (Vector Bool items.length) items.length :=
+        Vector.ofFn (fun i => Vector.ofFn (compare i))
+      some ⟨fun i j => (matrix.get i).get j,by
+        funext i j
+        simp [matrix,compare,Vector.get],accepted,by
+        have safe := (GroupBudget.check_exact ..).mp accepted
+        have covers := (check_exact _ _ safe.2.1 safe.2.2).mp complete
+        exact fun qs fits =>
+          (coverage_invariant items outer low qs (QuotaBoxSearch.lows_in _) fits).mp covers⟩
+    else none
+  else none
+
+theorem prepare_exact (seams : List (Seam widths)) (items : List (FixedEnds widths)) (outer : List (Port widths)) :
+    (prepare seams items outer).isSome = true ↔ SharedQuota.valid seams items outer = true ∧
+      JointGap.Covers (SharedQuota.groups items (QuotaBoxSearch.lows (SharedQuota.box items))) outer := by
+  unfold prepare
+  dsimp only
+  by_cases valid : SharedQuota.valid seams items outer = true
+  · rw [dif_pos valid]
+    have safe := (GroupBudget.check_exact ..).mp valid
+    have support := check_exact _ _ safe.2.1 safe.2.2
+    by_cases counted : check (SharedQuota.groups items (QuotaBoxSearch.lows (SharedQuota.box items))) outer = true
+    · rw [dif_pos counted]
+      simp [valid,support.mp counted]
+    · rw [dif_neg counted]
+      simp only [Option.isSome_none,Bool.false_eq_true,valid,true_and,false_iff]
+      exact fun cover => counted (support.mpr cover)
+  · simp [valid]
+
+section Trial
+
+variable {seams : List (Seam widths)} {items : List (FixedEnds widths)} {outer : List (Port widths)}
+
+theorem Prepared.order (p : Prepared seams items outer) : WeightedChainDecomposition.Order p.relation :=
+  p.relation_exact.symm ▸ PieceAntichain.order seams items outer p.admitted
+
+private def weightsFor (items : List (FixedEnds widths)) (qs : List Nat) (fits : Contains (SharedQuota.box items) qs) :
+    Vector Nat items.length :=
+  let masses : Vector Nat items.length := ⟨(items.map (fun a => a.capacity-1)).toArray,by simp⟩
+  let counts : Vector Nat items.length := ⟨qs.toArray,by simpa using quotas_length items qs fits⟩
+  Vector.ofFn fun i => masses.get i / counts.get i
+
+private theorem weightsFor_exact (items : List (FixedEnds widths)) (qs : List Nat)
+    (fits : Contains (SharedQuota.box items) qs) : (weightsFor items qs fits).get = gapWeight items qs fits := by
+  funext i
+  simp [weightsFor,gapWeight,Vector.get,List.get_eq_getElem]
+
+structure Trial (p : Prepared seams items outer) where
+  quotas : List Nat
+  fits : Contains (SharedQuota.box items) quotas
+  weights : Vector Nat items.length
+  weights_exact : weights.get = gapWeight items quotas fits
+  state : WeightedAntichain.State p.relation weights.get
+  /-- An absent count means the optimum was reused without starting a flow search. -/
+  searched : Option Nat
+
+def Prepared.start (p : Prepared seams items outer) (qs : List Nat) : Option (Trial p) :=
+  letI := decideContains (SharedQuota.box items) qs
+  if fits : Contains (SharedQuota.box items) qs then
+    let w := weightsFor items qs fits
+    let state := WeightedAntichain.start p.relation w.get p.order
+    some ⟨qs,fits,w,weightsFor_exact items qs fits,state,some state.optimum.augmentations⟩
+  else none
+
+/-- Change arbitrary quotas, retaining both the fixed comparison matrix and a feasible old matching. -/
+def Trial.update {p : Prepared seams items outer} (previous : Trial p) (qs : List Nat) : Option (Trial p) :=
+  letI := decideContains (SharedQuota.box items) qs
+  if fits : Contains (SharedQuota.box items) qs then
+    let w := weightsFor items qs fits
+    if same : previous.weights = w then
+      some ⟨qs,fits,w,weightsFor_exact items qs fits,same ▸ previous.state,none⟩
+    else
+      let state := WeightedAntichain.reweight p.order previous.state w.get
+      some ⟨qs,fits,w,weightsFor_exact items qs fits,state,some state.optimum.augmentations⟩
+  else none
+
+def Trial.width {p : Prepared seams items outer} (state : Trial p) : Nat :=
+  WeightedAntichain.value state.weights.get state.state.optimum.keep
+
+theorem Trial.width_exact {p : Prepared seams items outer} (trial : Trial p) (layout : Layout widths) :
+    trial.width = SharedQuota.cost seams items outer trial.quotas := by
+  rw [← PieceAntichain.interiorWidth_exact seams layout items outer trial.quotas trial.fits p.admitted
+    (p.covered _ trial.fits)]
+  let equivalent : WeightedAntichain.Optimum (PieceCompatibility.comparisons seams items)
+      (gapWeight items trial.quotas trial.fits) :=
+    p.relation_exact ▸ trial.weights_exact ▸ trial.state.optimum
+  have same : trial.width = WeightedAntichain.value (gapWeight items trial.quotas trial.fits) equivalent.keep := by
+    unfold Trial.width
+    have eq (r : Fin items.length → Fin items.length → Bool) (w : Fin items.length → Nat)
+        (rEq : r = PieceCompatibility.comparisons seams items) (wEq : w = gapWeight items trial.quotas trial.fits)
+        (a : WeightedAntichain.Optimum r w) :
+        WeightedAntichain.value w a.keep =
+        WeightedAntichain.value (gapWeight items trial.quotas trial.fits) (rEq ▸ wEq ▸ a).keep := by
+      cases rEq
+      cases wEq
+      rfl
+    exact eq _ _ p.relation_exact trial.weights_exact trial.state.optimum
+  rw [same]
+  exact WeightedAntichain.Optimum.value_eq ..
+
+theorem Prepared.start_exact (p : Prepared seams items outer) (qs : List Nat) :
+    match p.start qs with
+    | none => ¬ Contains (SharedQuota.box items) qs
+    | some r => r.quotas = qs := by
+  unfold Prepared.start
+  dsimp only
+  by_cases fit : Contains (SharedQuota.box items) qs
+  · rw [dif_pos fit]
+  · rw [dif_neg fit]
+    exact fit
+
+theorem Trial.update_exact {p : Prepared seams items outer} (old : Trial p) (qs : List Nat) :
+    match old.update qs with
+    | none => ¬ Contains (SharedQuota.box items) qs
+    | some r => r.quotas = qs := by
+  unfold Trial.update
+  dsimp only
+  by_cases fit : Contains (SharedQuota.box items) qs
+  · rw [dif_pos fit]
+    by_cases same : old.weights = weightsFor items qs fit
+    · rw [dif_pos same]
+    · rw [dif_neg same]
+  · rw [dif_neg fit]
+    exact fit
+
+theorem Trial.update_reuses {p : Prepared seams items outer} (old : Trial p) (qs : List Nat)
+    (fits : Contains (SharedQuota.box items) qs)
+    (sameWeights : gapWeight items qs fits = gapWeight items old.quotas old.fits) :
+    ∃ next, old.update qs = some next ∧ next.searched = none ∧ next.width = old.width := by
+  have same : old.weights = weightsFor items qs fits := by
+    apply Vector.ext
+    intro i hi
+    exact congrFun (old.weights_exact.trans (sameWeights.symm.trans (weightsFor_exact items qs fits).symm)) ⟨i,hi⟩
+  unfold Trial.update
+  dsimp only
+  rw [dif_pos fits]
+  rw [dif_pos same]
+  refine ⟨_,rfl,rfl,?_⟩
+  unfold Trial.width
+  have preserve (w : Vector Nat items.length) (h : old.weights = w) :
+      WeightedAntichain.value w.get (h ▸ old.state).optimum.keep = old.width := by
+    cases h
+    rfl
+  exact preserve _ same
+
+theorem Trial.width_physical {p : Prepared seams items outer} (trial : Trial p) (layout : Layout widths)
+    (source : List (Fin layout.size)) (addresses : source.map layout.port =
+      (SharedQuota.groups items trial.quotas).flatMap Group.markers ++ outer)
+    (rule : Rule) (rules : rule = life ∨ rule = highLife) (clock budget : Nat) :
+    PhysicalSecondBatchBudget seams layout rule clock source budget ↔ trial.width ≤ budget := by
+  rw [trial.width_exact layout]
+  rw [← PieceAntichain.interiorWidth_exact seams layout items outer trial.quotas trial.fits p.admitted
+    (p.covered _ trial.fits)]
+  exact PieceAntichain.interiorWidth_physical seams layout items outer trial.quotas trial.fits p.admitted
+    (p.covered _ trial.fits) source addresses rule rules clock budget
+
+end Trial
+end CVLab.ThresholdSeamClosure.GroupBudget.CoveredWidth

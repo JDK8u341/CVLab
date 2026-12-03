@@ -4,9 +4,9 @@ import CVLab.InteractionExamples
 namespace CVLab.WeightedAntichain
 
 open WeightedChainDecomposition (Order WeightedPath)
-open WeightedMatchingResidual (initial source sink picked initial_saturates initial_saturate_consistent
-  initial_saturate_closed)
+open WeightedMatchingResidual (initial source sink picked)
 open WeightedPosetCut (total mask)
+open FiniteCapacityFlow (Network Result)
 
 variable {n : Nat}
 
@@ -93,21 +93,15 @@ structure Optimum (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) w
   compatible : IsAntichain before keep
   greatest : ∀ other, IsAntichain before other → value weight other ≤ value weight keep
 
-/-- Read a maximum-weight antichain from the terminal residual cut.
-    Chain decomposition establishes optimality in the proof and is erased at runtime. -/
-def maximize (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before) :
+theorem Optimum.value_eq {before : Fin n → Fin n → Bool} {weight : Fin n → Nat}
+    (a b : Optimum before weight) : value weight a.keep = value weight b.keep :=
+  Nat.le_antisymm (b.greatest _ a.compatible) (a.greatest _ b.compatible)
+private def optimumFromCut (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
+    (result : Result) (rounds : result.augmentations ≤ (2*n+2)^3)
+    (coherent : WeightedMatchingResidual.Consistent result.residual before weight)
+    (closed : WeightedMatchingResidual.ClosedCut n result.residual result.cut.reached) :
     Optimum before weight := by
-  let run := (initial before weight).saturate (source n) (sink n)
-  have returned : run.isSome = true := Option.isSome_iff_exists.mpr (initial_saturates before weight)
-  let result := run.get returned
-  have found : run = some result := (Option.some_get returned).symm
-  let coherent := initial_saturate_consistent before weight found
-  let closed := initial_saturate_closed before weight found
   have cert := coherent.cutWitness order closed
-  have rounds := FiniteCapacityFlow.Network.saturate_rounds_le (initial before weight) found
-  rw [WeightedMatchingResidual.initial_size] at rounds
-  have size : sink n+1 = 2*n+2 := by simp [sink,source,Nat.add_assoc]
-  rw [size] at rounds
   refine ⟨picked result.cut.reached,result.augmentations,rounds,cert.1,?_⟩
   intro other compatible
   have coverage := cert.2
@@ -137,5 +131,55 @@ def maximize (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order
       | cons c rest ih =>
         exact Nat.add_le_add (compare c List.mem_cons_self)
           (ih (fun d used => compare d (List.mem_cons_of_mem _ used)))
+
+structure State (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) where
+  optimum : Optimum before weight
+  flow : WeightedPosetCut.Matrix n
+  valid : WeightedChainDecomposition.MatchingValid before weight flow
+
+private def finish (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
+    (net : Network) (square : net.Square)
+    (seeded : FiniteCapacityFlow.Conserved (initial before weight) net (source n) (sink n)) :
+    State before weight := by
+  have size : net.size = sink n+1 := seeded.size.trans (WeightedMatchingResidual.initial_size ..)
+  have startIn : source n < net.size := by rw [size,sink]; omega
+  have endIn : sink n < net.size := by rw [size]; omega
+  have different : source n ≠ sink n := by unfold sink; omega
+  let run := net.saturate (source n) (sink n)
+  have returned : run.isSome = true := Option.isSome_iff_exists.mpr (net.saturate_total square startIn endIn different)
+  let result := run.get returned
+  have found : run = some result := (Option.some_get returned).symm
+  have kept := seeded.trans (net.saturate_conserved square startIn endIn different found)
+  have coherent := WeightedMatchingResidual.consistent_of_conserved kept
+  have closed := net.saturate_closed square startIn found
+  have rounds := net.saturate_rounds_le found
+  rw [size,show sink n+1 = 2*n+2 by simp [sink,source,Nat.add_assoc]] at rounds
+  exact ⟨optimumFromCut before weight order result rounds coherent ⟨closed.1,closed.2.1,closed.2.2⟩,
+    WeightedMatchingResidual.matching result.residual n,coherent.valid⟩
+
+/-- Start with zero matching and cache the final matching along with its optimum. -/
+def start (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before) : State before weight :=
+  finish before weight order (initial before weight) (@WeightedMatchingResidual.initial_square n before weight)
+    ⟨rfl,fun _ _ => rfl,fun _ _ _ => rfl⟩
+
+/-- Read a maximum-weight antichain. The chain decomposition proving optimality is erased. -/
+def maximize (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before) :
+    Optimum before weight :=
+  (start before weight order).optimum
+
+/-- Reuse the feasible portion of the old matching and resume ordinary residual augmentation. -/
+def reweight {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (previous : State before oldWeight) (weight : Fin n → Nat) : State before weight :=
+  let flow := WeightedMatchingResidual.trim previous.flow weight
+  let net := WeightedMatchingResidual.seed before weight flow
+  finish before weight order net
+    (@WeightedMatchingResidual.seed_square n before weight flow)
+    (WeightedMatchingResidual.seed_conserved before weight flow
+      (WeightedMatchingResidual.trim_valid before weight previous.valid))
+
+theorem reweight_value {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (previous : State before oldWeight) (weight : Fin n → Nat) :
+    value weight (reweight order previous weight).optimum.keep = value weight (maximize before weight order).keep := by
+  exact Optimum.value_eq ..
 
 end CVLab.WeightedAntichain

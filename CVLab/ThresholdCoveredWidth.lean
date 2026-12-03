@@ -132,7 +132,7 @@ theorem check_exact (rows : List (Group widths)) (outer : List (Port widths))
     obtain ⟨j,_,rfl⟩ := List.mem_map.mp used
     exact (reads (layout.port j)).mpr (cover _)
 
-private def decideContains : (ranges : QuotaBoxSearch.Box) → (qs : List Nat) →
+def decideContains : (ranges : QuotaBoxSearch.Box) → (qs : List Nat) →
     Decidable (QuotaBoxSearch.Contains ranges qs)
   | [], [] => isTrue trivial
   | [], _::_ => isFalse id

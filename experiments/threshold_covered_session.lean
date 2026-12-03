@@ -1,0 +1,139 @@
+import CVLab.ThresholdCoveredSession
+
+open CVLab CVLab.ThresholdSeamClosure GroupBudget
+open CVLab.IndependentChainConditionalBudget (Layout Port)
+open CVLab.ThresholdSeamClosure.EndpointSignatures (denseRoot denseRoot_closed portName)
+
+private def widths (d : Nat) : Fin 2 → Nat := fun _ => 2*d+3
+
+private def ends (d : Nat) (positive : 0 < d) (lane : Fin 2) (upper : Bool) : FixedEnds (widths d) :=
+  if upper then
+    ⟨lane,⟨d+2,2*d+4⟩,by change 2*d+4 ≤ 2*d+3+1; omega,d+2,2*d+2,
+      ⟨Nat.le_refl _,by change d+2+1 < 2*d+4; omega⟩,
+      ⟨by change d+2 ≤ 2*d+2; omega,by change 2*d+2+1 < 2*d+4; omega⟩,by omega⟩
+  else
+    ⟨lane,⟨0,d+2⟩,by change d+2 ≤ 2*d+3+1; omega,0,d,
+      ⟨Nat.zero_le _,by change 1 < d+2; omega⟩,
+      ⟨Nat.zero_le _,by change d+1 < d+2; omega⟩,positive⟩
+
+private def items (d : Nat) (positive : 0 < d) : List (FixedEnds (widths d)) :=
+  [ends d positive 0 false,ends d positive 0 true,ends d positive 1 false,ends d positive 1 true]
+
+private def boundary (d : Nat) (lane : Fin 2) : Fin (widths d lane) :=
+  ⟨d+1,by change d+1 < 2*d+3; omega⟩
+
+private def seams (d : Nat) : List (Seam (widths d)) := [⟨0,boundary d 0,1,boundary d 1⟩]
+
+private def outer (d : Nat) : List (Port (widths d)) := [⟨0,boundary d 0⟩,⟨1,boundary d 1⟩]
+
+private def expected (d a b c e : Nat) : Nat :=
+  let w := fun q => (d-1)/q
+  max (w a+w c) (max (w b+w c) (w b+w e))
+
+private def small : IO Unit := do
+  let d := 4
+  let shape := items d (by decide)
+  let constraints := seams d
+  let observed := outer d
+  let some p := CoveredWidth.prepare constraints shape observed
+    | throw (IO.userError "rejected a covered instance")
+  let some start := p.start [1,1,1,1] | throw (IO.userError "failed to start a covered search")
+  let layout := Layout.build (widths d)
+  let ports := List.finRange layout.size
+  let root := denseRoot constraints layout
+  let mut current := start
+  let mut coldRounds := 0
+  let mut resumedRounds := 0
+  let mut cacheHits := 0
+  for a in [1,2,3,4] do
+    for b in [1,2,3,4] do
+      for c in [1,2,3,4] do
+        for e in [1,2,3,4] do
+          let qs := [a,b,c,e]
+          let some changed := current.update qs | throw (IO.userError "failed to update legal quotas")
+          let some cold := p.start qs | throw (IO.userError "failed to solve the cold reference")
+          let read := (SharedQuota.groups shape qs).flatMap Group.markers ++ observed
+          let addresses := read.filterMap fun port => ports.find? fun j => layout.name j == portName port
+          unless addresses.length == read.length do throw (IO.userError "missing dense port")
+          let reference := (root.widthCertificate (denseRoot_closed constraints layout) addresses).val.chains.length
+          unless changed.width == expected d a b c e && changed.width == reference &&
+              changed.width == cold.width && changed.quotas == qs do
+            throw (IO.userError s!"wrong covered width at quotas {qs}")
+          current := changed
+          coldRounds := coldRounds+cold.searched.getD 0
+          resumedRounds := resumedRounds+changed.searched.getD 0
+          if changed.searched.isNone then cacheHits := cacheHits+1
+  unless (start.update [1,0,1,1]).isNone && (start.update [1,1,1]).isNone &&
+      (start.update [1,1,1,5]).isNone && (p.start [1,0,1,1]).isNone &&
+      (CoveredWidth.prepare constraints shape observed.tail).isNone do
+    throw (IO.userError "an invalid update or uncovered context was admitted")
+  let some branch := start.update [1,2,1,3] | throw (IO.userError "could not fork the saved state")
+  unless start.quotas == [1,1,1,1] && start.width == 6 && branch.width == expected d 1 2 1 3 do
+    throw (IO.userError "a branch changed the original state")
+  unless cacheHits > 0 && resumedRounds < coldRounds do throw (IO.userError "expected work savings were absent")
+  IO.println s!"256 dense comparisons. Fresh {coldRounds} augmentations, resumed {resumedRounds}, reused {cacheHits} equal-weight results."
+
+private def wide : IO Unit := do
+  let d := 2^128
+  let shape := items d (by decide)
+  let some p := CoveredWidth.prepare (seams d) shape (outer d)
+    | throw (IO.userError "rejected a 128-bit context")
+  let q := d/2
+  let some first := p.start [1,q,1,q] | throw (IO.userError "missing initial widths")
+  let some same := first.update [1,d-1,1,d-1] | throw (IO.userError "failed to reuse a quotient plateau")
+  let some larger := same.update [1,q,1,1] | throw (IO.userError "failed to increase a weight")
+  let some smaller := larger.update [1,q,1,d] | throw (IO.userError "failed to repair the decreased capacity")
+  let some freshLarge := p.start larger.quotas | throw (IO.userError "missing fresh large reference")
+  let some freshSmall := p.start smaller.quotas | throw (IO.userError "missing fresh small reference")
+  unless first.width == 2*(d-1) && same.width == first.width &&
+      same.quotas == [1,d-1,1,d-1] && same.searched.isNone &&
+      larger.width == freshLarge.width && smaller.width == freshSmall.width &&
+      larger.width == expected d 1 q 1 1 && smaller.width == expected d 1 q 1 d do
+    throw (IO.userError "wide reweighting disagreed with the cold score")
+  IO.println s!"Three 128-bit updates: unchanged {same.searched}, larger {larger.searched} (fresh {freshLarge.searched}), smaller {smaller.searched} (fresh {freshSmall.searched})."
+
+private abbrev oneWidth : Fin 1 → Nat := fun _ => 20
+
+private def third (j : Fin 3) : FixedEnds oneWidth :=
+  let lo := 7*j.val
+  ⟨0,⟨lo,lo+7⟩,by change 7*j.val+7 ≤ 21; have := j.isLt; omega,lo,lo+5,
+    ⟨Nat.le_refl _,by change lo+1 < lo+7; omega⟩,
+    ⟨Nat.le_add_right ..,by change lo+5+1 < lo+7; omega⟩,by omega⟩
+
+private def threePieceCounts : Option (Nat × Nat × Option Nat × Option Nat) := do
+  let constraints : List (Seam oneWidth) := [⟨0,6,0,6⟩,⟨0,13,0,13⟩]
+  let groups := (List.finRange 3).map third
+  let observed : List (Port oneWidth) := [⟨0,6⟩,⟨0,13⟩]
+  let p ← CoveredWidth.prepare constraints groups observed
+  let old ← p.start [1,5,2]
+  let resumed ← old.update [1,1,1]
+  let fresh ← p.start [1,1,1]
+  return (resumed.width,fresh.width,resumed.searched,fresh.searched)
+
+private def chain (a b : Fin 3) : Bool := decide (a.val < b.val)
+
+private theorem chain_order : WeightedChainDecomposition.Order chain := by
+  refine ⟨fun i => decide_eq_false (Nat.lt_irrefl i.val),?_⟩
+  intro i j k ij jk
+  have first : i.val < j.val := of_decide_eq_true ij
+  have second : j.val < k.val := of_decide_eq_true jk
+  exact decide_eq_true (Nat.lt_trans first second)
+
+private def firstChainWeight (i : Fin 3) : Nat := if i.val = 0 then 4 else if i.val = 1 then 0 else 2
+
+set_option maxRecDepth 4096 in
+private theorem chain_rounds :
+    let old := WeightedAntichain.start chain firstChainWeight chain_order
+    (WeightedAntichain.reweight chain_order old (fun _ => 4)).optimum.augmentations = 3 ∧
+      (WeightedAntichain.start chain (fun _ => 4) chain_order).optimum.augmentations = 2 := by
+  decide +kernel
+
+private def moreRounds : IO Unit := do
+  unless threePieceCounts == some (4,4,some 3,some 2) do
+    throw (IO.userError "the extra-augmentation counterexample changed")
+  IO.println "On three consecutive pieces, retaining the prior feasible match took 3 augmentations versus 2 fresh."
+
+def main : IO Unit := do
+  small
+  wide
+  moreRounds

@@ -706,7 +706,7 @@ structure Conserved (before after : Network) (source sink : Nat) : Prop where
   pairs : ∀ i j, after.capacity i j + after.capacity j i = before.capacity i j + before.capacity j i
   rows : ∀ i, i ≠ source → i ≠ sink → after.rowTotal i = before.rowTotal i
 
-private theorem Conserved.trans {before between after : Network} {source sink : Nat}
+theorem Conserved.trans {before between after : Network} {source sink : Nat}
     (a : Conserved before between source sink) (b : Conserved between after source sink) :
     Conserved before after source sink :=
   ⟨b.size.trans a.size,fun i j => (b.pairs i j).trans (a.pairs i j),
