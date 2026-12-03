@@ -372,6 +372,8 @@ import CVLab.HighLifeOuterProbeWidth
 import CVLab.HighLifeSingleProbeBudget
 import CVLab.HighLifeProbeWidthCertificate
 import CVLab.HighLifeProbeWidthSearch
+import CVLab.HighLifeCertifiedProbeWidth
+import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
