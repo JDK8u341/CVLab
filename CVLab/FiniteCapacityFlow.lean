@@ -1405,20 +1405,17 @@ private theorem finRange_order (n : Nat) : (List.finRange n).Pairwise (fun a b =
   intro a b ha hb lt
   simpa using lt
 
-/-- Build the same ordered adjacency directly from the arc list, keeping both orientations. -/
-def Network.prepareArcNeighbors (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
+/-- Certify ordered rows from the support of the positive input arcs. -/
+def Network.arcNeighborsOf (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n)
+    (row : Nat → List Nat) (sorted : ∀ i, (row i).Pairwise (· < ·))
+    (support : ∀ i j, j ∈ row i ↔
+      ∃ a ∈ arcs, (a.tail = i ∧ a.head = j ∨ a.tail = j ∧ a.head = i) ∧ 0 < a.capacity) :
     Neighbors (Network.ofArcs n arcs) := by
-  let rows := (neighborRows n arcs).map sortNeighbors
-  refine ⟨fun i => rows[i]?.getD [],?_⟩
+  refine ⟨row,?_⟩
   intro i inRange
-  have hi : i < n := by simpa only [Network.size_ofArcs] using inRange
-  have row : rows[i]?.getD [] = sortNeighbors ((neighborRows n arcs)[i]?.getD []) := by
-    simp [rows,getElem?_def,neighborRows_size,hi]
-  dsimp only
-  rw [row]
-  apply sorted_unique _ _ (sortNeighbors_sorted _) (mappedFin_sorted _ ((finRange_order _).sublist List.filter_sublist))
+  apply sorted_unique _ _ (sorted i) (mappedFin_sorted _ ((finRange_order _).sublist List.filter_sublist))
   intro j
-  rw [sortNeighbors_mem,neighborRows_mem n arcs bounded,← Network.pairActive_ofArcs n arcs bounded]
+  rw [support,← Network.pairActive_ofArcs n arcs bounded]
   constructor
   · intro on
     have seen := (Network.pairActive_ofArcs n arcs bounded i j).mp on
@@ -1433,6 +1430,19 @@ def Network.prepareArcNeighbors (n : Nat) (arcs : List WeightedArc) (bounded : �
     obtain ⟨k,h,rfl⟩ := List.mem_map.mp mentioned
     exact (List.mem_filter.mp h).2
 
+/-- Build the same ordered adjacency directly from the arc list, keeping both orientations. -/
+def Network.prepareArcNeighbors (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
+    Neighbors (Network.ofArcs n arcs) := by
+  let rows := (neighborRows n arcs).map sortNeighbors
+  have read (i : Nat) : rows[i]?.getD [] = sortNeighbors ((neighborRows n arcs)[i]?.getD []) := by
+    by_cases hi : i < n <;> simp [rows,getElem?_def,neighborRows_size,hi,sortNeighbors,collapseNeighbors]
+  apply arcNeighborsOf n arcs bounded (fun i => rows[i]?.getD [])
+  · intro i
+    rw [read]
+    exact sortNeighbors_sorted _
+  · intro i j
+    rw [read,sortNeighbors_mem,neighborRows_mem n arcs bounded]
+
 
 private theorem sumOn_le_of_mem (xs : List Nat) (f : Nat → Nat) (i : Nat) (used : i ∈ xs) : f i ≤ sumOn xs f := by
   induction xs with
@@ -1441,6 +1451,16 @@ private theorem sumOn_le_of_mem (xs : List Nat) (f : Nat → Nat) (i : Nat) (use
     rcases List.mem_cons.mp used with rfl | tail
     · exact Nat.le_add_right _ _
     · exact Nat.le_trans (ih tail) (Nat.le_add_left _ _)
+
+theorem Network.capacity_le_cutCost (net : Network) {side : Nat → Bool} {i j : Nat}
+    (hi : i < net.size) (hj : j < net.size) (inside : side i = true) (outside : side j = false) :
+    net.capacity i j ≤ net.cutCost side := by
+  let vertices := List.range net.size
+  have head : j ∈ vertices.filter (fun k => !side k) :=
+    List.mem_filter.mpr ⟨List.mem_range.mpr hj,by simp [outside]⟩
+  have tail : i ∈ vertices.filter side := List.mem_filter.mpr ⟨List.mem_range.mpr hi,inside⟩
+  exact Nat.le_trans (sumOn_le_of_mem _ (net.capacity i) _ head)
+    (sumOn_le_of_mem _ (fun k => sumOn (vertices.filter (fun l => !side l)) (net.capacity k)) _ tail)
 
 /-- Zero cut capacity is equivalent to closure under all positive residual arcs. -/
 theorem Network.cutCost_zero_iff {net : Network} (square : net.Square) (keep : Nat → Bool) :

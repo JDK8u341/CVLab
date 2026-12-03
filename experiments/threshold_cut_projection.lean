@@ -1,5 +1,5 @@
 import CVLab.ThresholdCutNetwork
-import CVLab.FiniteCutReuse
+import CVLab.FiniteCutDecrease
 
 namespace CVLab.ThresholdCuts
 
@@ -208,6 +208,83 @@ private def reusableBranch : IO Unit := do
     throw (IO.userError "the persistent branching or extra-augmentation example changed")
   IO.println "Two successive edits and a separate branch preserved their distinct states. One joint warm update took 3 augmentations versus 2 fresh."
 
+private def repeatedArc : WeightedArc := ⟨2,3,1⟩
+
+private def parallelHistory {arcs : List WeightedArc}
+    (state : FiniteCapacityFlow.CutReuse.Session 8 arcs 0 1) : Nat → Bool
+  | 0 => state.minimum == 1 && state.rows.rowCount == 4 && state.rows.vertices 0 == [1] && state.rows.vertices 1 == [0] &&
+      state.rows.vertices 2 == [3] && state.rows.vertices 3 == [2] && state.rows.vertices 4 == []
+  | count+1 =>
+    let edit := state.appendSolve [repeatedArc] (fun a used => by
+      have same := List.mem_singleton.mp used
+      subst a
+      unfold repeatedArc WeightedArc.bounded
+      decide)
+    edit.next.run.augmentations == 0 && parallelHistory edit.next count
+
+private def longParallelHistory : IO Unit := do
+  let initial := FiniteCapacityFlow.CutReuse.start 8 [⟨0,1,1⟩] (fun a used => by
+    have same := List.mem_singleton.mp used
+    subst a
+    unfold WeightedArc.bounded
+    decide) (source := 0) (sink := 1) (by decide) (by decide) (by decide)
+  let count := 8192
+  unless parallelHistory initial count && initial.rows.rowCount == 2 && initial.rows.vertices 2 == [] do
+    throw (IO.userError "parallel edits enlarged the neighbor index or changed the initial branch")
+  let high := 2^40
+  let base := FiniteCapacityFlow.PersistentNeighbors.ofArcs [⟨1,high,1⟩]
+  let left := base.grow [⟨high,1,3⟩,⟨high,high,1⟩,⟨high,7,0⟩]
+  let right := base.grow [⟨high,5,1⟩,⟨5,high,1⟩]
+  unless base.rowCount == 2 && base.vertices high == [1] && left.rowCount == 2 && left.vertices high == [1,high] &&
+      right.rowCount == 3 && right.vertices high == [1,5] && right.contains 5 high && !left.contains high 7 do
+    throw (IO.userError "sparse neighbor branches disagreed on ordering, support, or a distant row")
+  IO.println s!"{count} warm parallel edits kept four indexed rows, four neighbors and zero additional augmentations."
+  IO.println s!"Forked neighbor lookups used the explicit vertex {high}, with a self-loop, reverse arcs and a zero arc."
+
+private def decreaseArc (amount : Nat) : WeightedArc := ⟨0,2,amount⟩
+
+private theorem decreaseArc_bounded (amount : Nat) : (decreaseArc amount).bounded 4 := by
+  change 0 < 4 ∧ 2 < 4
+  decide
+
+private def decreaseSession (rest : List WeightedArc) (fits : ∀ a ∈ rest, a.bounded 4) (amount : Nat) :
+    FiniteCapacityFlow.CutReuse.Session 4 (decreaseArc amount :: rest) 0 1 :=
+  FiniteCapacityFlow.CutReuse.start 4 _ (fun a used =>
+    (List.mem_cons.mp used).elim (fun eq => eq.symm ▸ decreaseArc_bounded _) (fits a))
+    (by decide) (by decide) (by decide)
+
+private def twoRoutes (direct alternate downstream : Nat) :=
+  let rest : List WeightedArc := [⟨2,1,5⟩,⟨0,3,alternate⟩,⟨3,2,downstream⟩]
+  have fits (a : WeightedArc) (used : a ∈ rest) : a.bounded 4 := by
+    simp only [rest,List.mem_cons,List.not_mem_nil,or_false] at used
+    rcases used with rfl | rfl | rfl <;> simp [WeightedArc.bounded]
+  decreaseSession rest fits direct
+
+private theorem separate_decreases_can_conflict :
+    (twoRoutes 5 5 5).minimum = 5 ∧ (twoRoutes 0 5 5).minimum = 5 ∧
+      (twoRoutes 5 0 5).minimum = 5 ∧ (twoRoutes 0 0 5).minimum = 0 := by decide +kernel
+
+private def decreaseChecks : IO Unit := do
+  for alt in [0,3,5] do
+    let old := twoRoutes 5 alt alt
+    let answer := old.minimumAfterDecrease (decreaseArc 5) (decreaseArc_bounded 5)
+    unless old.minimum == 5 && old.run.residual.capacity 0 2 == 0 && answer == alt do
+      throw (IO.userError "a reduction failed to distinguish no, partial, and full rerouting")
+  for mask in List.range (2^edits.length) do
+    let rest := editedBase++selectedArcs edits mask
+    have fits (a : WeightedArc) (used : a ∈ rest) : a.bounded 4 :=
+      (List.mem_append.mp used).elim (editedBase_bounded a) (selectedArcs_bounded mask a)
+    let old := decreaseSession rest fits 5
+    for amount in [0,1,3,5] do
+      let current := (decreaseSession rest fits (5-amount)).minimum
+      let answer := old.minimumAfterDecrease (decreaseArc amount) (decreaseArc_bounded amount)
+      let costs := (List.range 4).map fun side =>
+        ((decreaseArc (5-amount)::rest).map (fun a => a.crossing (fun i =>
+          (i == 0) || (i == 2 && side.testBit 0) || (i == 3 && side.testBit 1)))).sum
+      unless answer == current && costs.all (fun cost => answer ≤ cost) && costs.contains answer do
+        throw (IO.userError s!"single-arc decrease disagreed with the reference for mask {mask}, amount {amount}")
+  IO.println "1024 single-arc decreases agreed with cold solves and all four legal cuts. Full, partial and zero rerouting were exercised."
+
 private def uniquePrize : Prize shortWidths := ⟨0,1,2,by decide,by decide,1⟩
 private def tiedPrize : Prize shortWidths := ⟨0,0,1,by decide,by decide,1⟩
 
@@ -275,5 +352,7 @@ def main : IO Unit := do
   largeSparse
   capacityChanges
   reusableBranch
+  longParallelHistory
+  decreaseChecks
   seamChanges
   historyChanges

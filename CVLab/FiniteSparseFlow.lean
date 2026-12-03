@@ -1,4 +1,5 @@
 import CVLab.FiniteCapacityBound
+import CVLab.PersistentFlowNeighbors
 import Std.Data.TreeMap.Lemmas
 
 namespace CVLab.FiniteCapacityFlow
@@ -388,10 +389,15 @@ private theorem sparseLoop_exact {original : Network} (index : Neighbors origina
           exact (Network.augment_pair net.dense_square amount good fits i j).trans (pairs i j)
 
 /-- Prepare ordered neighbors once and share them with the sparse result. -/
-def SparseNetwork.runArcs (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n)
+def SparseNetwork.runIndexedArcs (n : Nat) (arcs : List WeightedArc) (source sink : Nat) :
+    PersistentNeighbors arcs × Option SparseResult :=
+  let rows := PersistentNeighbors.ofArcs arcs
+  (rows,sparseLoop rows.vertices source sink (n^3+1) 0 (ofArcs n arcs))
+
+@[inline] def SparseNetwork.runArcs (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n)
     (source sink : Nat) : Neighbors (Network.ofArcs n arcs) × Option SparseResult :=
-  let index := Network.prepareArcNeighbors n arcs bounded
-  (index,sparseLoop index.vertices source sink (n^3+1) 0 (ofArcs n arcs))
+  let (rows,result) := runIndexedArcs n arcs source sink
+  (rows.index n bounded,result)
 
 /-- Saturate an arc list while retaining only its forward and reverse residual slots. -/
 def SparseNetwork.saturateArcs (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n)
@@ -402,7 +408,7 @@ theorem SparseNetwork.saturateArcs_exact (n : Nat) (arcs : List WeightedArc) (bo
     (saturateArcs n arcs bounded source sink).map SparseResult.dense = (Network.ofArcs n arcs).saturate source sink := by
   let net := ofArcs n arcs
   let reference := Network.ofArcs n arcs
-  let index := Network.prepareArcNeighbors n arcs bounded
+  let index := (PersistentNeighbors.ofArcs arcs).index n bounded
   have representation : net.dense = reference := dense_ofArcs n arcs bounded
   have size : net.dense.size = reference.size := congrArg Network.size representation
   have square : net.dense.size = n := by simp [net]

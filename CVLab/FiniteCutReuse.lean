@@ -10,7 +10,7 @@ structure Session (n : Nat) (arcs : List WeightedArc) (source sink : Nat) where
   sourceBound : source < n
   sinkBound : sink < n
   distinct : source ≠ sink
-  neighbors : Neighbors (Network.ofArcs n arcs)
+  rows : PersistentNeighbors arcs
   run : SparseResult
   conserved : Conserved (Network.ofArcs n arcs) run.residual.dense source sink
   symmetric : run.residual.Symmetric
@@ -34,7 +34,7 @@ private theorem terminal_of_run {net : Network} (square : net.Square) {source si
 
 def start (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) {source sink : Nat}
     (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) : Session n arcs source sink := by
-  let prepared := SparseNetwork.runArcs n arcs bounded source sink
+  let prepared := SparseNetwork.runIndexedArcs n arcs source sink
   let out := prepared.2
   let run := out.get (SparseNetwork.saturateArcs_total n arcs bounded sourceBound sinkBound distinct)
   have exactRun : SparseNetwork.saturateArcs n arcs bounded source sink = some run := by
@@ -70,6 +70,9 @@ theorem Session.optimal (session : Session n base source sink) (side : Nat → B
 theorem Session.residualSize (session : Session n base source sink) : session.run.residual.size = n := by
   simpa [Network.size_ofArcs] using session.conserved.size
 
+@[inline] def Session.neighbors (session : Session n base source sink) :
+    Neighbors (Network.ofArcs n base) := session.rows.index n session.bounded
+
 private theorem boundAppend (session : Session n base source sink) (added : List WeightedArc)
     (bounded : ∀ a ∈ added, a.bounded n) (a : WeightedArc) (used : a ∈ base++added) : a.bounded n :=
   (List.mem_append.mp used).elim (session.bounded a) (bounded a)
@@ -81,18 +84,6 @@ def probeAdded (n : Nat) (net : SparseNetwork) (neighbors : Nat → List Nat)
   let addedRows := Network.prepareArcNeighbors n added bounded
   searchWithCapacity n (fun i j => net.capacity i j+extra.capacity i j) source sink
     (fun i => joinNeighborRows (neighbors i) (addedRows.vertices i))
-
-/-- One residual reachability query tests whether adding arcs changes the previous optimum. -/
-def Session.afterAdding (session : Session n base source sink) (added : List WeightedArc)
-    (bounded : ∀ a ∈ added, a.bounded n) : Search :=
-  probeAdded session.run.residual.size session.run.residual session.neighbors.vertices added
-    (fun a used => session.residualSize.symm ▸ bounded a used) source sink
-
-private theorem probeSize {a b : Nat} (same : a = b) (net : SparseNetwork) (neighbors : Nat → List Nat)
-    (added : List WeightedArc) (left : ∀ e ∈ added, e.bounded a) (right : ∀ e ∈ added, e.bounded b)
-    (source sink : Nat) : probeAdded a net neighbors added left source sink = probeAdded b net neighbors added right source sink := by
-  cases same
-  rfl
 
 private def Session.reference (session : Session n base source sink) (added : List WeightedArc) : Network :=
   Network.ofFn n (fun i j => session.run.residual.dense.capacity i j+(Network.ofArcs n added).capacity i j)
@@ -108,23 +99,38 @@ private theorem Session.reference_capacity (session : Session n base source sink
     (session.reference added).capacity i j = session.run.residual.dense.capacity i j+(Network.ofArcs n added).capacity i j :=
   Network.capacity_ofFn _ _ hi hj
 
+private def Session.seed (session : Session n base source sink) (added : List WeightedArc) : SparseNetwork :=
+  session.run.residual.grow added
+
+private theorem Session.seed_capacity (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) (i j : Nat) :
+    (session.seed added).dense.capacity i j = session.run.residual.dense.capacity i j+(Network.ofArcs n added).capacity i j := by
+  simpa [seed,session.residualSize] using session.run.residual.grow_dense added
+    (fun a used => session.residualSize.symm ▸ bounded a used) i j
+
+/-- One residual reachability query tests whether adding arcs changes the previous optimum. -/
+@[inline] def Session.afterAdding (session : Session n base source sink) (added : List WeightedArc)
+    (bounded : ∀ a ∈ added, a.bounded n) : Search :=
+  let seed := session.seed added
+  let rows := session.rows.grow added
+  let index := rows.index n (boundAppend session added bounded)
+  searchWithCapacity seed.size seed.capacity source sink index.vertices
+
 private theorem Session.afterAdding_search (session : Session n base source sink) (added : List WeightedArc)
     (bounded : ∀ a ∈ added, a.bounded n) : session.afterAdding added bounded = (session.reference added).search source sink := by
   let net := session.reference added
-  let index := Network.appendArcNeighbors n base added session.bounded bounded session.neighbors
-    (Network.prepareArcNeighbors n added bounded)
-  unfold Session.afterAdding
-  rw [probeSize session.residualSize _ _ added _ bounded source sink]
-  change searchWithCapacity n (fun i j => session.run.residual.capacity i j+(SparseNetwork.ofArcs n added).capacity i j)
-    source sink index.vertices = net.search source sink
-  have readers : searchWithCapacity n (fun i j => session.run.residual.capacity i j+(SparseNetwork.ofArcs n added).capacity i j)
-      source sink index.vertices = searchWithCapacity n net.capacity source sink index.vertices := by
+  let seed := session.seed added
+  let index := (session.rows.grow added).index n (boundAppend session added bounded)
+  have size : seed.size = n := by simp [seed,Session.seed,session.residualSize]
+  change searchWithCapacity seed.size seed.capacity source sink index.vertices = net.search source sink
+  rw [size]
+  have readers : searchWithCapacity n seed.capacity source sink index.vertices =
+      searchWithCapacity n net.capacity source sink index.vertices := by
     apply searchWithCapacity_congr
     intro i j hi hj
-    have res := session.run.residual.dense_capacity (session.residualSize.symm ▸ hi) (session.residualSize.symm ▸ hj)
-    have extra := (SparseNetwork.ofArcs n added).dense_capacity (i := i) (j := j) (by simpa) (by simpa)
-    rw [SparseNetwork.dense_ofArcs n added bounded] at extra
-    rw [session.reference_capacity added hi hj,res,extra]
+    have value := seed.dense_capacity (size.symm ▸ hi) (size.symm ▸ hj)
+    rw [session.seed_capacity added bounded] at value
+    rw [← value,session.reference_capacity added hi hj]
   rw [readers]
   refine (congrArg (fun k => searchWithCapacity k net.capacity source sink index.vertices)
     (session.reference_size added).symm).trans ?_
@@ -267,15 +273,6 @@ theorem Session.afterAdding_minimum (session : Session n base source sink) (adde
     exact ⟨fresh.run.cut.reached,side,fresh.minimum_exact.symm.trans equal⟩
 
 
-private def Session.seed (session : Session n base source sink) (added : List WeightedArc) : SparseNetwork :=
-  session.run.residual.grow added
-
-private theorem Session.seed_capacity (session : Session n base source sink) (added : List WeightedArc)
-    (bounded : ∀ a ∈ added, a.bounded n) (i j : Nat) :
-    (session.seed added).dense.capacity i j = session.run.residual.dense.capacity i j+(Network.ofArcs n added).capacity i j := by
-  simpa [seed,session.residualSize] using session.run.residual.grow_dense added
-    (fun a used => session.residualSize.symm ▸ bounded a used) i j
-
 private theorem Session.seed_conserved (session : Session n base source sink) (added : List WeightedArc)
     (bounded : ∀ a ∈ added, a.bounded n) : Conserved (Network.ofArcs n (base++added)) (session.seed added).dense source sink := by
   apply session.conserved.add_capacity (delta := Network.ofArcs n added)
@@ -325,8 +322,8 @@ structure Addition (session : Session n base source sink) (added : List Weighted
   let seed := session.seed added
   let original := Network.ofArcs n (base++added)
   let extra := Network.ofArcs n added
-  let index := Network.appendArcNeighbors n base added session.bounded bounded session.neighbors
-    (Network.prepareArcNeighbors n added bounded)
+  let rows := session.rows.grow added
+  let index := rows.index n (boundAppend session added bounded)
   have size : seed.size = n := by simp [seed,Session.seed,session.residualSize]
   have symmetric := session.run.residual.grow_symmetric added session.symmetric
   have seeded := session.seed_conserved added bounded
@@ -372,7 +369,7 @@ structure Addition (session : Session n base source sink) (added : List Weighted
   change original.cutCost run.cut.reached+run.residual.dense.rowTotal source = original.rowTotal source at last
   have exactCost : original.cutCost run.cut.reached = session.minimum+gain := by omega
   let next : Session n (base++added) source sink :=
-    ⟨boundAppend session added bounded,session.sourceBound,session.sinkBound,session.distinct,index,run,checked,
+    ⟨boundAppend session added bounded,session.sourceBound,session.sinkBound,session.distinct,rows,run,checked,
       finished.symmetric,terminal.1,terminal.2,totalSlots,session.minimum+gain,
       exactCost.symm.trans (Network.cutCost_ofArcs _ _ (boundAppend session added bounded) _)⟩
   refine ⟨next,gain,rfl,by change run.augmentations ≤ gain; omega,slots,?_⟩

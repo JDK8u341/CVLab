@@ -719,14 +719,12 @@ def SeamSession.checkAppend {seams : List (Seam widths)} {prizes : List (Prize w
   · have supported := (retainsSeams_exact seams prizes added).mp retained
     let additions := editArcs seams prizes added
     let bounded := editArcs_bounded seams prizes added supported
-    let search := FiniteCapacityFlow.CutReuse.probeAdded session.run.residual.size session.run.residual
-      session.neighbors.vertices additions (fun a used => session.residualSize.symm ▸ bounded a used) 0 1
-    have replaySearch : search = session.afterAdding additions bounded := rfl
+    let search := session.afterAdding additions bounded
     by_cases hit : search.reached 1 = true
     · apply SeamEdit.loses
       let fresh := solve (seams++added) prizes
       have balance := edit_paint supported fresh.threshold fresh.legal
-      have excess := session.afterAdding_excess additions bounded (replaySearch ▸ hit)
+      have excess := session.afterAdding_excess additions bounded hit
         (unpack (names seams prizes) (paint fresh.threshold)) ⟨rfl,rfl⟩
       change fresh.value < session.score
       unfold SeamSession.score
@@ -735,7 +733,7 @@ def SeamSession.checkAppend {seams : List (Seam widths)} {prizes : List (Prize w
       rw [← fresh.value_exact] at balance
       omega
     · have missed : search.reached 1 = false := Bool.eq_false_iff.mpr hit
-      have replay := session.afterAdding_witness additions bounded (replaySearch ▸ missed)
+      have replay := session.afterAdding_witness additions bounded missed
       let zeros := EndpointSignatures.zeros widths
       have zeroCost := edit_paint supported zeros (EndpointSignatures.zeros_legal (seams++added))
       have minBound := session.minimum_le additions bounded (unpack (names seams prizes) (paint zeros)) ⟨rfl,rfl⟩
