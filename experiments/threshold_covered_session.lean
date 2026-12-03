@@ -157,6 +157,17 @@ private theorem repair_tight :
       WeightedMatchingRepair.volume (WeightedMatchingResidual.trim adjacentFlow middleCap) = 0 := by
   decide +kernel
 
+private theorem repair_tight_optimal (kept : WeightedPosetCut.Matrix 3)
+    (sub : ∀ i j, kept i j ≤ adjacentFlow i j)
+    (fits : WeightedChainDecomposition.MatchingValid chain middleCap kept) :
+    WeightedMatchingRepair.volume kept ≤ 2 := by
+  rw [← repair_tight.2.2.1]
+  have elsewhere : ∀ i : Fin 3, i ≠ 1 →
+      WeightedPosetCut.outgoing adjacentFlow i ≤ middleCap i ∧
+        WeightedPosetCut.incoming adjacentFlow i ≤ middleCap i := by decide +kernel
+  exact WeightedMatchingRepair.repair_single_optimal adjacentFlow kept middleCap 1
+    (by decide +kernel) elsewhere sub (fits.1 1).2 (fits.1 1).1
+
 private def forkedFlow (i j : Fin 3) : Nat := if i.val = 0 && 0 < j.val then 1 else 0
 
 private def remainingFlow (i j : Fin 3) : Nat := if i.val = 0 && j.val = 2 then 1 else 0

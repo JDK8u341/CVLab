@@ -145,20 +145,30 @@ private theorem capRows_volume (flow : Matrix n) (weight : Fin n → Nat) :
   rw [capRows_sum]
   omega
 
-theorem repair_loss (flow : Matrix n) (weight : Fin n → Nat) :
-    volume flow ≤ volume (repair flow weight) +
-      total (fun i => outgoing flow i-weight i) + total (fun j => incoming flow j-weight j) := by
+private theorem repair_balance (flow : Matrix n) (weight : Fin n → Nat) :
+    volume (repair flow weight) + total (fun i => outgoing flow i-weight i) +
+      total (fun j => incoming (capRows flow weight) j-weight j) = volume flow := by
   let mid := capRows flow weight
   have first := capRows_volume flow weight
   have last := capRows_volume (fun j i => mid i j) weight
   change total (incoming (repair flow weight)) + total (fun j => incoming mid j-weight j) = total (incoming mid) at last
   rw [← total_outgoing_eq_incoming,← total_outgoing_eq_incoming] at last
+  change volume mid + _ = _ at first
+  change volume (repair flow weight) + _ = volume mid at last
+  dsimp only [mid] at first last
+  omega
+
+theorem repair_loss (flow : Matrix n) (weight : Fin n → Nat) :
+    volume flow ≤ volume (repair flow weight) +
+      total (fun i => outgoing flow i-weight i) + total (fun j => incoming flow j-weight j) := by
+  let mid := capRows flow weight
+  have balance := repair_balance flow weight
   have smaller : total (fun j => incoming mid j-weight j) ≤ total (fun j => incoming flow j-weight j) := by
     apply total_mono
     intro j
     exact Nat.sub_le_sub_right (total_mono _ _ (fun i => capRows_entry flow weight i j)) _
-  change volume mid + _ = _ at first
-  change volume (repair flow weight) + _ = volume mid at last
+  change volume (repair flow weight) + _ + total (fun j => incoming mid j-weight j) = volume flow at balance
+  dsimp only [mid] at smaller balance
   omega
 
 /-- One unit of vertex capacity can affect both its left and its right copy. -/
@@ -174,5 +184,94 @@ theorem repair_exact (before : Fin n → Fin n → Bool) (weight : Fin n → Nat
     (flow : Matrix n) (fits : MatchingValid before weight flow) : repair flow weight = flow := by
   funext i j
   exact repair_entry_eq flow weight i j (fits.1 i).2 (fits.1 j).1
+
+private theorem total_single (k : Fin n) (value : Nat) :
+    total (fun i => if i = k then value else 0) = value := by
+  have sumOnly (xs : List (Fin n)) (unique : xs.Nodup) :
+      (xs.map (fun i => if i = k then value else 0)).sum = if k ∈ xs then value else 0 := by
+    induction xs with
+    | nil => simp
+    | cons i rest ih =>
+      obtain ⟨fresh,tail⟩ := List.nodup_cons.mp unique
+      by_cases same : i = k
+      · subst i
+        simp [ih tail,fresh]
+      · simp [ih tail,same,Ne.symm same]
+  have unique : (List.finRange n).Nodup := by
+    apply List.pairwise_iff_getElem.mpr
+    intro i j _ _ order same
+    have values := congrArg Fin.val same
+    simp at values
+    omega
+  unfold total
+  rw [sumOnly _ unique,if_pos (by simp [List.finRange,List.mem_ofFn] : k ∈ List.finRange n)]
+
+private theorem total_at (f : Fin n → Nat) (k : Fin n) (elsewhere : ∀ i, i ≠ k → f i = 0) :
+    total f = f k := by
+  have same : f = fun i => if i = k then f k else 0 := by
+    funext i
+    by_cases eq : i = k
+    · simp [eq]
+    · simp [eq,elsewhere i eq]
+  exact (congrArg total same).trans (total_single k (f k))
+
+private theorem two_margins (removed : Matrix n) (k : Fin n) (noLoop : removed k k = 0) :
+    outgoing removed k+incoming removed k ≤ volume removed := by
+  let part := fun i => (if i = k then outgoing removed k else 0)+removed i k
+  have fits (i : Fin n) : part i ≤ outgoing removed i := by
+    by_cases same : i = k
+    · subst i
+      simp [part,noLoop]
+    · simpa [part,same,outgoing] using WeightedPosetCut.term_le_total (removed i) k
+  have sum := total_mono part (outgoing removed) fits
+  unfold part at sum
+  rw [totalAdd,total_single] at sum
+  exact sum
+
+/-- If only one vertex can be over capacity, the two affected margins are disjoint off the diagonal.
+    The repair then retains as much of the old matching as any feasible entrywise submatching. -/
+theorem repair_single_optimal (flow kept : Matrix n) (weight : Fin n → Nat) (k : Fin n)
+    (noLoop : flow k k = 0)
+    (elsewhere : ∀ i, i ≠ k → outgoing flow i ≤ weight i ∧ incoming flow i ≤ weight i)
+    (sub : ∀ i j, kept i j ≤ flow i j)
+    (sourceFits : outgoing kept k ≤ weight k) (targetFits : incoming kept k ≤ weight k) :
+    volume kept ≤ volume (repair flow weight) := by
+  let mid := capRows flow weight
+  have columnSame : incoming mid k = incoming flow k := by
+    apply congrArg total
+    funext i
+    by_cases same : i = k
+    · subst i
+      have shrinks := capRows_entry flow weight k k
+      change capRows flow weight k k = flow k k
+      omega
+    · exact capRows_eq flow weight i (elsewhere i same).1 k
+  have rowLoss : total (fun i => outgoing flow i-weight i) = outgoing flow k-weight k :=
+    total_at _ k (fun i other => Nat.sub_eq_zero_of_le (elsewhere i other).1)
+  have colLoss : total (fun i => incoming mid i-weight i) = incoming flow k-weight k := by
+    rw [total_at _ k ?_,columnSame]
+    intro i other
+    apply Nat.sub_eq_zero_of_le
+    exact Nat.le_trans (total_mono _ _ (fun j => capRows_entry flow weight j i)) (elsewhere i other).2
+  have exactLoss := repair_balance flow weight
+  change volume (repair flow weight) + _ + total (fun j => incoming mid j-weight j) = volume flow at exactLoss
+  rw [rowLoss,colLoss] at exactLoss
+  let removed : Matrix n := fun i j => flow i j-kept i j
+  have outEq (i : Fin n) : outgoing kept i+outgoing removed i = outgoing flow i := by
+    unfold outgoing
+    rw [← totalAdd]
+    exact congrArg total (funext fun j => Nat.add_sub_of_le (sub i j))
+  have inEq (j : Fin n) : incoming kept j+incoming removed j = incoming flow j := by
+    unfold incoming
+    rw [← totalAdd]
+    exact congrArg total (funext fun i => Nat.add_sub_of_le (sub i j))
+  have splitVol : volume kept+volume removed = volume flow := by
+    unfold volume
+    rw [← totalAdd]
+    exact congrArg total (funext outEq)
+  have margins := two_margins removed k (by simp [removed,noLoop])
+  have outBound := outEq k
+  have inBound := inEq k
+  omega
 
 end CVLab.WeightedMatchingRepair
