@@ -33,6 +33,31 @@ private theorem castEdges_read (e : Expression k r m) (arcs : IndexMap m count)
     rfl
   exact compare (edges_size e).symm arcs i
 
+theorem verifyInput_of_labels (e : Expression k r m) (target : LifeIndependent.Edges n)
+    (vertices : IndexMap (k+r) n) (arcs : IndexMap m target.size) (v : vertices.Inverse) (a : arcs.Inverse)
+    (correct : ∀ i, let edge := e.piece (fun (_ _ : Fin 2) => 0) i
+      target[(arcs.toTarget.get i).val] =
+        (vertices.toTarget.get (flatName edge.source),vertices.toTarget.get (flatName edge.target))) :
+    (verifyInput e target vertices arcs).isSome = true := by
+  apply (verifyInput_has e target vertices arcs).mpr
+  have maps : (castEdges e arcs).Inverse := by
+    have move {i j : Nat} (same : i = j) (map : IndexMap i target.size) (ok : map.Inverse) :
+        (same ▸ map : IndexMap j target.size).Inverse := by
+      cases same
+      exact ok
+    exact move _ arcs a
+  refine ⟨v,maps,fun j => ?_⟩
+  let i := Fin.cast (edges_size e) j
+  have same : edgeIndex e i = j := Fin.ext rfl
+  rw [← same]
+  change (fun j : Fin target.size => target[j.val]) ((castEdges e arcs).toTarget.get (edgeIndex e i)) = _
+  rw [castEdges_read]
+  have ports : (edges e)[(edgeIndex e i).val] =
+      let edge := e.piece (fun (_ _ : Fin 2) => 0) i
+      (flatName edge.source,flatName edge.target) := Array.getElem_ofFn _
+  rw [ports]
+  exact correct i
+
 theorem verifyInput_names (e : Expression k r m) (target : LifeIndependent.Edges n)
     (vertices : IndexMap (k+r) n) (arcs : IndexMap m target.size) (mapping : Relabeling (edges e) target)
     (accepted : verifyInput e target vertices arcs = some mapping) :

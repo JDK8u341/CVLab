@@ -225,6 +225,59 @@ private def checkNested : IO Unit := do
   compare (balanced.highObserved high highWanted) (linear.highObserved high highWanted)
   compare (balanced.lifeObserved life lifeWanted) (linear.lifeObserved life lifeWanted)
 
+/-- Compare the recursive compiler with literal paths in a four-bag tree.
+    The graph has two parallel directed edges and one loop. -/
+private def checkAcceptance : IO Unit := do
+  let graph : LifeIndependent.Edges 2 := #[(0,1),(0,1),(0,0)]
+  let choices : List (Array (Fin 2)) := [#[],#[0],#[1],#[1,0]]
+  let bagIds := List.finRange 4
+  let vertices := List.finRange 2
+  let onPath : List (Fin 4 × Fin 4 × List (Fin 4)) :=
+    [(0,1,[]),(0,2,[]),(0,3,[1]),(1,2,[0]),(1,3,[]),(2,3,[0,1])]
+  let mut checked := 0
+  let mut admitted := 0
+  for root in choices do
+    for west in choices do
+      for east in choices do
+        for bottom in choices do
+          let bags : Vector (Array (Fin 2)) 4 := #v[root,west,east,bottom]
+          let contains (bag : Fin 4) (name : Fin 2) := (bags.get bag).contains name
+          let connected := vertices.all fun v =>
+            bagIds.any (contains · v) && onPath.all (fun (a,b,middle) =>
+              !(contains a v && contains b v) || middle.all (contains · v))
+          for first in bagIds do
+            for second in bagIds do
+              for third in bagIds do
+                let owners : Vector (Fin 4) 3 := #v[first,second,third]
+                let edgesAt (i : Fin 4) := (List.finRange 3).filter fun j => owners.get j == i
+                let endpoints := contains first 0 && contains first 1 && contains second 0 &&
+                  contains second 1 && contains third 0
+                let tree : BagTree 2 3 := .node root (edgesAt 0)
+                  (.cons (.node west (edgesAt 1) (.cons (.node bottom (edgesAt 3) .nil) .nil))
+                    (.cons (.node east (edgesAt 2) .nil) .nil))
+                let expected := connected && endpoints
+                unless (compileBags graph tree).isSome == expected &&
+                    (compileBagsLinear graph tree).isSome == expected do
+                  throw (IO.userError "tree-path acceptance disagrees with the compiler")
+                checked := checked+1
+                if expected then admitted := admitted+1
+  (← IO.getStderr).putStrLn s!"{checked} candidate decompositions, {admitted} accepted by both compilers"
+
+private def checkLoop (high : Atlas true) (life : Atlas false) : IO Unit := do
+  let graph : LifeIndependent.Edges 1 := #[(0,0)]
+  let tree : BagTree 1 1 := .node #[] [] (.cons (.node #[0] [0] .nil) .nil)
+  let some plan := compileBags graph tree
+    | throw (IO.userError "a single loop with one owner must be admitted")
+  let highOutput := outputSite true (IndependentEncoding.address graph.toList 0)
+  let lifeOutput := outputSite false (LifeIndependent.address graph 0)
+  let highCatalog := plan.highObserved high []
+  let lifeCatalog := plan.lifeObserved life []
+  let highActive := plan.highObserved high [⟨2,highOutput,true⟩]
+  let lifeActive := plan.lifeObserved life [⟨2,lifeOutput,true⟩]
+  unless highCatalog.count == 1 && lifeCatalog.count == 2 &&
+      highActive.count == 0 && lifeActive.count == 0 do
+    throw (IO.userError "loop semantics or its auxiliary choices changed")
+
 def main (args : List String) : IO Unit := do
   let life := Atlas.build false
   if args == ["scale"] then
@@ -234,6 +287,7 @@ def main (args : List String) : IO Unit := do
     checkMany 512 life true
     return
   rejectionChecks
+  checkAcceptance
   checkNested
   for invalid in malformed do
     unless (compileBags target invalid).isNone && (compileBagsLinear target invalid).isNone do
@@ -250,6 +304,7 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "the declared input multigraph was rejected")
   let high := Atlas.build true
   checkBinderOrder high
+  checkLoop high life
   let highSite := fun i => outputSite true (IndependentEncoding.address target.toList i)
   let lifeSite := fun i => outputSite false (LifeIndependent.address target i)
   let names := List.finRange 5
