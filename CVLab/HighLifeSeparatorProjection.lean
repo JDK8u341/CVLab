@@ -144,6 +144,13 @@ private theorem boundaryPins_exact (expose : Fin k → Name) (value : Fin k → 
     (boundaryPins expose value).all (eval full) = true ↔ ∀ i, full (expose i) = value i := by
   simp only [boundaryPins,List.all_map,List.all_eq_true,mem_finRange,forall_const,Function.comp_apply,eval,beq_iff_eq]
 
+theorem extend_valid_inputs (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n)
+    (value : Fin k → Bool) (full : Fin n → Bool) (model : clauses.all (eval full) = true)
+    (boundary : ∀ i, full (expose i) = value i) :
+    (clauses++boundaryPins expose value).all (eval full) = true := by
+  rw [List.all_append,Bool.and_eq_true_iff]
+  exact ⟨model,(boundaryPins_exact expose value full).mpr boundary⟩
+
 theorem extend_some (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) (value : Fin k → Bool)
     (full : Fin n → Bool) (found : extend clauses expose value = some full) :
     clauses.all (eval full) = true ∧ ∀ i, full (expose i) = value i := by

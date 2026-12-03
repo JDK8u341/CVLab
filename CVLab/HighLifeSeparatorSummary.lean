@@ -353,4 +353,83 @@ theorem Summary.addPin_exact (s : Summary k) (i : Fin k) (bit : Bool) (v : Fin k
     (s.addPin i bit).Accepts v ↔ s.Accepts v ∧ v i = bit := by
   cases bit <;> simp [addPin,Accepts,vector_set_gate,and_assoc,and_left_comm,and_comm]
 
+/-- The unrestricted table has already propagated the original positive
+    pins. New true interface values add only their outgoing consequences. -/
+@[nospecialize] def Summary.choose (table : Summary n) (expose : Fin k → Fin n)
+    (v : Fin k → Bool) : Fin n → Bool :=
+  fun key => table.positive.get key ||
+    (List.finRange k).any (fun i => v i && table.paths.entry (expose i) key)
+
+theorem choose_read (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n)
+    (v : Fin k → Bool) (key : Fin n) :
+    (summarize clauses id).choose expose v key = true ↔
+      (∃ a, .pin a true ∈ clauses ∧ Between clauses a key) ∨
+      ∃ i, v i = true ∧ Between clauses (expose i) key := by
+  have exactCopy (a b : Fin n) : (copyEdges (closure clauses) id).entry a b = (closure clauses).entry a b := by
+    simp [copyEdges,Matrix.entry,Vector.get]
+  simp [Summary.choose,summarize,Vector.get,List.any_eq_true,mem_finRange,mem_pinNames,exactCopy,closure_exact]
+
+theorem choose_dominated (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n)
+    (v : Fin k → Bool) (other : Fin n → Bool) (model : clauses.all (eval other) = true)
+    (boundary : ∀ i, v i = true → other (expose i) = true)
+    (key : Fin n) (selected : (summarize clauses id).choose expose v key = true) :
+    other key = true := by
+  rcases (choose_read clauses expose v key).mp selected with ⟨a,pinned,path⟩ | ⟨i,atEdge,path⟩
+  · exact path.preserves other model (pin_value clauses other model pinned)
+  · exact path.preserves other model (boundary i atEdge)
+
+theorem choose_extends (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n)
+    (v : Fin k → Bool) (fits : (summarize clauses expose).Accepts v) :
+    let full := (summarize clauses id).choose expose v
+    clauses.all (eval full) = true ∧ ∀ i, full (expose i) = v i := by
+  obtain ⟨other,model,onEdge⟩ := (summarize_models clauses expose v).mp fits
+  let full := (summarize clauses id).choose expose v
+  have subset (key : Fin n) (selected : full key = true) : other key = true :=
+    choose_dominated clauses expose v other model (fun i t => (onEdge i).trans t) key selected
+  have chooseTrue (key : Fin n) := choose_read clauses expose v key
+  change clauses.all (eval full) = true ∧ ∀ i, full (expose i) = v i
+  refine ⟨List.all_eq_true.mpr ?_,?_⟩
+  · intro c member
+    cases c with
+    | reject => exact List.all_eq_true.mp model _ member
+    | pin key bit =>
+      cases bit with
+      | true =>
+        have hit : full key = true := (chooseTrue key).mpr (Or.inl ⟨key,member,.refl⟩)
+        simp [eval,hit]
+      | false =>
+        have quiet : full key = false := Bool.eq_false_iff.mpr fun selected =>
+          Bool.noConfusion ((pin_value clauses other model member).symm.trans (subset key selected))
+        simp [eval,quiet]
+    | arrow src dst =>
+      by_cases h : full src = true
+      · have hit : full dst = true := (chooseTrue dst).mpr (by
+          rcases (chooseTrue src).mp h with ⟨a,pinned,path⟩ | ⟨i,edge,path⟩
+          · exact Or.inl ⟨a,pinned,path.step member⟩
+          · exact Or.inr ⟨i,edge,path.step member⟩)
+        simp [eval,h,hit]
+      · simp [eval,Bool.eq_false_iff.mpr h]
+  · intro i
+    cases e : v i with
+    | true => exact (chooseTrue _).mpr (Or.inr ⟨i,e,.refl⟩)
+    | false =>
+      exact Bool.eq_false_iff.mpr fun hit => Bool.noConfusion (((onEdge i).trans e).symm.trans (subset _ hit))
+
+def Summary.restrict (table : Summary n) (expose : Fin k → Fin n) : Summary k :=
+  ⟨table.conflict,Vector.ofFn (table.positive.get ∘ expose),
+    Vector.ofFn (table.negative.get ∘ expose),copyEdges table.paths expose⟩
+
+theorem restrict_summarize (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) :
+    (summarize clauses id).restrict expose = summarize clauses expose := by
+  simp only [Summary.restrict,summarize]
+  congr 1
+  · apply Vector.ext
+    simp [Vector.get]
+  · apply Vector.ext
+    simp [Vector.get]
+  · apply Vector.ext
+    intro i h
+    apply Vector.ext
+    simp [copyEdges,Matrix.entry,Vector.get]
+
 end CVLab.HighLifeRowBlocks.Clause

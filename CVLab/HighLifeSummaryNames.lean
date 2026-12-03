@@ -10,6 +10,18 @@ private def mentions (key : Name) : Clause Name → Prop
 def Uses (clauses : List (Clause Name)) (key : Name) : Prop :=
   ∃ c ∈ clauses, mentions key c
 
+theorem uses_rename (clauses : List (Clause Name)) (renameTo : Name → Other) (key : Other)
+    (use : Uses (clauses.map (rename renameTo)) key) : ∃ name, renameTo name = key := by
+  obtain ⟨_,inMap,reads⟩ := use
+  obtain ⟨c,_,rfl⟩ := List.mem_map.mp inMap
+  cases c with
+  | reject => contradiction
+  | pin name _ => exact ⟨name,reads.symm⟩
+  | arrow a b =>
+    rcases reads with left | right
+    · exact ⟨a,left.symm⟩
+    · exact ⟨b,right.symm⟩
+
 private theorem eval_congr_on (clauses : List (Clause Name)) (a b : Name → Bool)
     (same : ∀ key, Uses clauses key → a key = b key) :
     clauses.all (eval a) = clauses.all (eval b) := by
@@ -40,7 +52,9 @@ theorem NamedAssembly.amalgamate (a : Assembly l r k) (name : Fin a.size → Nam
     (leftPins : ∀ i, f (name (a.leftSlot i)) = bag (a.leftSlot i))
     (rightPins : ∀ i, g (name (a.rightSlot i)) = bag (a.rightSlot i)) :
     ∃ full : Name → Bool, (∀ j, full (name j) = bag j) ∧
-      left.all (eval full) = true ∧ right.all (eval full) = true := by
+      left.all (eval full) = true ∧ right.all (eval full) = true ∧
+      (∀ key, Uses left key → full key = f key) ∧
+      (∀ key, Uses right key → full key = g key) := by
   classical
   let full : Name → Bool := fun key =>
     if yes : ∃ j, name j = key then bag (Classical.choose yes)
@@ -49,24 +63,22 @@ theorem NamedAssembly.amalgamate (a : Assembly l r k) (name : Fin a.size → Nam
     let seen : ∃ i, name i = name j := ⟨j,rfl⟩
     have same : Classical.choose seen = j := valid.distinct (Classical.choose_spec seen)
     simp [full,dif_pos seen,same]
-  refine ⟨full,inBag,?_,?_⟩
-  · rw [eval_congr_on left full f]
-    · exact lef
-    · intro key used
-      by_cases known : ∃ j, name j = key
-      · obtain ⟨j,rfl⟩ := known
-        obtain ⟨i,atSlot⟩ := valid.leftVisible j used
-        rw [inBag,← atSlot,leftPins]
-      · simp [full,dif_neg known,used]
-  · rw [eval_congr_on right full g]
-    · exact rig
-    · intro key used
-      by_cases known : ∃ j, name j = key
-      · obtain ⟨j,rfl⟩ := known
-        obtain ⟨i,atSlot⟩ := valid.rightVisible j used
-        rw [inBag,← atSlot,rightPins]
-      · have separate : ¬ Uses left key := fun shared => known (valid.common key shared used)
-        simp [full,dif_neg known,separate]
+  have first (key : Name) (used : Uses left key) : full key = f key := by
+    by_cases known : ∃ j, name j = key
+    · obtain ⟨j,rfl⟩ := known
+      obtain ⟨i,atSlot⟩ := valid.leftVisible j used
+      rw [inBag,← atSlot,leftPins]
+    · simp [full,dif_neg known,used]
+  have second (key : Name) (used : Uses right key) : full key = g key := by
+    by_cases known : ∃ j, name j = key
+    · obtain ⟨j,rfl⟩ := known
+      obtain ⟨i,atSlot⟩ := valid.rightVisible j used
+      rw [inBag,← atSlot,rightPins]
+    · have separate : ¬ Uses left key := fun shared => known (valid.common key shared used)
+      simp [full,dif_neg known,separate,used]
+  refine ⟨full,inBag,?_,?_,first,second⟩
+  · rw [eval_congr_on left full f first,lef]
+  · rw [eval_congr_on right full g second,rig]
 
 theorem NamedAssembly.join_models (a : Assembly l r k) (name : Fin a.size → Fin n)
     (left right : List (Clause (Fin n))) (valid : NamedAssembly a name left right) (v : Fin k → Bool) :
@@ -78,7 +90,7 @@ theorem NamedAssembly.join_models (a : Assembly l r k) (name : Fin a.size → Fi
   simp only [summarize_models,Function.comp_apply]
   constructor
   · rintro ⟨bag,localOK,⟨f,onLeft,leftPins⟩,⟨g,onRight,rightPins⟩,onTop⟩
-    obtain ⟨full,inBag,lf,rt⟩ := valid.amalgamate a name left right bag f g onLeft onRight leftPins rightPins
+    obtain ⟨full,inBag,lf,rt,_,_⟩ := valid.amalgamate a name left right bag f g onLeft onRight leftPins rightPins
     refine ⟨full,?_,fun i => (inBag _).trans (onTop i)⟩
     have read : full ∘ name = bag := funext inBag
     rw [List.all_append,List.all_append,renamed_models,read,localOK,lf,rt]
@@ -180,6 +192,56 @@ theorem summarizeLocal_exact [DecidableEq Name] (clauses : List (Clause Name))
     · exact valid
     · intro key used
       exact denseValue_at keys key full ((actualNames_cover clauses expose key).mpr (Or.inr used))
+
+structure LocalWitness (Name : Type) (k : Nat) where
+  size : Nat
+  table : Summary size
+  index : Name → Fin size
+  ports : Fin k → Fin size
+
+def LocalWitness.summary (w : LocalWitness Name k) : Summary k := w.table.restrict w.ports
+
+@[nospecialize] def LocalWitness.choose (w : LocalWitness Name k) (v : Fin k → Bool) : Name → Bool :=
+  let selected := w.table.choose w.ports v
+  fun key => selected (w.index key)
+
+@[nospecialize] def prepareLocal [DecidableEq Name] (clauses : List (Clause Name))
+    (expose : Fin k → Name) : LocalWitness Name k :=
+  let keys := actualNames clauses expose
+  let atName := denseName keys
+  ⟨keys.length+1,summarize (clauses.map (rename atName)) id,atName,atName ∘ expose⟩
+
+theorem prepareLocal_summary [DecidableEq Name] (clauses : List (Clause Name)) (expose : Fin k → Name) :
+    (prepareLocal clauses expose).summary = summarizeLocal clauses expose := by
+  exact restrict_summarize _ _
+
+theorem prepareLocal_extends [DecidableEq Name] (clauses : List (Clause Name)) (expose : Fin k → Name)
+    (v : Fin k → Bool) (fits : (prepareLocal clauses expose).summary.Accepts v) :
+    let full := (prepareLocal clauses expose).choose v
+    clauses.all (eval full) = true ∧ ∀ i, full (expose i) = v i := by
+  rw [prepareLocal_summary] at fits
+  have extension := choose_extends (clauses.map (rename (denseName (actualNames clauses expose))))
+    (denseName (actualNames clauses expose) ∘ expose) v fits
+  simp only [renamed_models] at extension
+  exact extension
+
+theorem prepareLocal_dominated [DecidableEq Name] (clauses : List (Clause Name)) (expose : Fin k → Name)
+    (v : Fin k → Bool) (other : Name → Bool) (valid : clauses.all (eval other) = true)
+    (edge : ∀ i, v i = true → other (expose i) = true)
+    (key : Name) (used : Uses clauses key ∨ ∃ i, expose i = key)
+    (one : (prepareLocal clauses expose).choose v key = true) : other key = true := by
+  let keys := actualNames clauses expose
+  let dense := denseValue keys other
+  have agree (key : Name) (inKeys : (∃ i, expose i = key) ∨ Uses clauses key) :
+      dense (denseName keys key) = other key := denseValue_at keys key other ((actualNames_cover ..).mpr inKeys)
+  have model : (clauses.map (rename (denseName keys))).all (eval dense) = true := by
+    rw [renamed_models]
+    exact (eval_congr_on clauses (dense ∘ denseName keys) other (fun key h => agree key (Or.inr h))).trans valid
+  have larger (i : Fin k) (h : v i = true) : dense (denseName keys (expose i)) = true :=
+    (agree _ (Or.inl ⟨i,rfl⟩)).trans (edge i h)
+  have result := choose_dominated _ (denseName keys ∘ expose) v dense model larger (denseName keys key) one
+  rw [agree key (used.elim Or.inr Or.inl)] at result
+  exact result
 
 /-- Each node stores only its local operations and children. A global
     name map at a join lives in the accompanying semantic certificate. -/

@@ -19,9 +19,19 @@ structure Assembly (left right out : Nat) where
   keep : Fin out → Fin size
   localClauses : List (Clause (Fin size))
 
+def Assembly.constraints (a : Assembly l r k) (left : Summary l) (right : Summary r) :
+    List (Clause (Fin a.size)) :=
+  a.localClauses ++ left.asClauses.map (rename a.leftSlot) ++ right.asClauses.map (rename a.rightSlot)
+
 def Assembly.join (a : Assembly l r k) (left : Summary l) (right : Summary r) : Summary k :=
-  summarize (a.localClauses ++ left.asClauses.map (rename a.leftSlot) ++
-    right.asClauses.map (rename a.rightSlot)) a.keep
+  summarize (a.constraints left right) a.keep
+
+theorem Assembly.constraints_exact (a : Assembly l r k) (left : Summary l) (right : Summary r)
+    (bag : Fin a.size → Bool) :
+    (a.constraints left right).all (eval bag) = true ↔
+      a.localClauses.all (eval bag) = true ∧ left.Accepts (bag ∘ a.leftSlot) ∧ right.Accepts (bag ∘ a.rightSlot) := by
+  simp only [Assembly.constraints,List.all_append,Bool.and_eq_true_iff,renamed_models,
+    Summary.asClauses_exact,and_assoc]
 
 theorem Assembly.join_exact (a : Assembly l r k) (left : Summary l) (right : Summary r)
     (values : Fin k → Bool) :
@@ -29,8 +39,7 @@ theorem Assembly.join_exact (a : Assembly l r k) (left : Summary l) (right : Sum
       ∃ bag : Fin a.size → Bool, a.localClauses.all (eval bag) = true ∧
         left.Accepts (bag ∘ a.leftSlot) ∧ right.Accepts (bag ∘ a.rightSlot) ∧
         ∀ i, bag (a.keep i) = values i := by
-  simp only [Assembly.join,summarize_models,List.all_append,Bool.and_eq_true_iff,renamed_models,
-    Summary.asClauses_exact,and_assoc]
+  simp only [Assembly.join,summarize_models,constraints_exact,and_assoc]
 
 /-- A network can contain distinct private name spaces. Only the specified
     slots are exposed when two networks meet. -/
