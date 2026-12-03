@@ -581,6 +581,64 @@ private def refineHistory (k : Nat) (positive : 0 < k) : IO Unit := do
     throw (IO.userError "refinement must preserve names and agree with the rebuilt graph and one joint witness")
   IO.println s!"Inserted {k+1} without augmenting. The two branches scored 7 each and their joint constraints scored 4."
 
+private def repeatedRefinement (k : Nat) (positive : 0 < k) : IO Unit := do
+  let widths : Fin 2 → Nat := fun _ => k+5
+  let prizes : List (Prize widths) :=
+    [⟨0,1,k+4,by dsimp [widths]; omega,by omega,4⟩,
+     ⟨1,1,3,by dsimp [widths]; omega,by decide,3⟩,
+     ⟨1,2,2,by dsimp [widths]; omega,by decide,0⟩]
+  let right : Seam widths := ⟨0,⟨k+1,by simp [widths]⟩,1,⟨0,by simp [widths]⟩⟩
+  let left : Seam widths := ⟨1,⟨2,by dsimp [widths]; omega⟩,0,⟨k,by simp [widths]⟩⟩
+  let base := (prepareHistory [] prizes).toNamed
+  let some above := base.checkGap 0 (k+2) 1 (k+4) | throw (IO.userError "the first gap should be present")
+  let highFirst := base.refine above
+  let some rightOnly := highFirst.append [right] | throw (IO.userError "the newest upper cut was lost")
+  let some below := rightOnly.checkGap 0 (k+1) 1 (k+2) | throw (IO.userError "the fresh upper cut cannot bracket an insertion")
+  let highThenLow := rightOnly.refine below
+  let some joined := highThenLow.append [left] | throw (IO.userError "the new lower cut was lost")
+  let some lower := base.checkGap 0 (k+1) 1 (k+4) | throw (IO.userError "the lower-first branch lost the old gap")
+  let lowFirst := base.refine lower
+  let some leftOnly := lowFirst.append [left] | throw (IO.userError "the lower-first branch lost its new cut")
+  let some upper := leftOnly.checkGap 0 (k+2) (k+1) (k+4) | throw (IO.userError "the fresh lower cut cannot bracket an insertion")
+  let lowThenHigh := leftOnly.refine upper
+  let some other := lowThenHigh.append [right] | throw (IO.userError "the new upper cut was lost in reverse order")
+  let decode := joined.threshold.val
+  let reverseDecode := other.threshold.val
+  unless base.value == 7 && rightOnly.value == 7 && leftOnly.value == 7 &&
+      highFirst.augmentations == 0 && lowFirst.augmentations == 0 &&
+      highThenLow.augmentations == 0 && lowThenHigh.augmentations == 0 &&
+      highThenLow.value == rightOnly.value && lowThenHigh.value == leftOnly.value &&
+      joined.value == 4 && joined.value == other.value && joined.value == (solve [left,right] prizes).value &&
+      fits [right] highThenLow.threshold.val && fits [left] lowThenHigh.threshold.val &&
+      fits [left,right] decode && fits [left,right] reverseDecode && reward prizes decode == reward prizes reverseDecode &&
+      joined.address (0,k+2) == base.size && joined.address (0,k+1) == base.size+1 &&
+      other.address (0,k+1) == base.size && other.address (0,k+2) == base.size+1 &&
+      joined.address (1,2) == base.address (1,2) && other.address (1,2) == base.address (1,2) &&
+      joined.size == base.size+2 && (rightOnly.checkGap 0 (k+1) 1 (k+4)).isNone &&
+      (base.append [left,right]).isNone && (leftOnly.append [right]).isNone do
+    throw (IO.userError "interleaved refinement changed the stable addresses or the joint optimum")
+  IO.println s!"Repeated cuts {k+1}, {k+2} bracketed each other in both schedules, with a joint optimum of 4."
+
+private def longRefinement : IO Unit := do
+  let widths : Fin 1 → Nat := fun _ => span+1
+  let prizes : List (Prize widths) := [⟨0,1,span+1,by decide,by decide,1⟩]
+  let base := (prepareHistory [] prizes).toNamed
+  let mut state := base
+  for i in List.range 64 do
+    let some gap := state.checkGap 0 (i+2) (i+1) (span+1)
+      | throw (IO.userError s!"the preceding insertion did not register its name at step {i}")
+    state := state.refine gap
+    unless state.size == base.size+i+1 && state.augmentations == 0 && state.value == 1 do
+      throw (IO.userError "an isolated cut insertion changed the optimal weight")
+  let seam : Seam widths := ⟨0,⟨64,by decide⟩,0,⟨0,by decide⟩⟩
+  let some next := state.append [seam] | throw (IO.userError "the last cut cannot serve as a trigger")
+  unless (next.threshold.val 0).val == 65 && next.value == (solve [seam] prizes).value &&
+      state.address (0,2) == base.size && next.address (0,65) == base.size+63 &&
+      state.keys.length == base.keys.length+64 &&
+      state.flow.run.residual.slotCount ≤ base.flow.run.residual.slotCount+4*64 do
+    throw (IO.userError "the long refinement chain lost a stored address or disagreed with a rebuilt solve")
+  IO.println s!"64 refinements used {state.size-base.size} new vertices and {state.flow.run.residual.slotCount-base.flow.run.residual.slotCount} more residual slots. The final seam decoded threshold 65."
+
 end CVLab.ThresholdCuts
 
 open CVLab.ThresholdCuts
@@ -612,3 +670,6 @@ def main : IO Unit := do
   historyDeletions
   refineHistory 1 (by decide)
   refineHistory span (by decide)
+  repeatedRefinement 1 (by decide)
+  repeatedRefinement span (by decide)
+  longRefinement

@@ -270,6 +270,14 @@ private def coupled : IO Unit := do
   unless (base.append offset).isNone && inserted.value == 2 && shifted.value == 1 &&
       cold == some shifted.value do
     throw (IO.userError s!"the refined seam yielded {shifted.value} from {inserted.value}; covered solve returned {cold}")
+  let named := base.toNamed
+  let some outerGap := named.checkGap 0 6 4 8 | throw (IO.userError "the physical outer gap should be present")
+  let staged := named.refine outerGap
+  let some innerGap := staged.checkGap 0 5 4 6 | throw (IO.userError "the physical inner gap should use its new neighbor")
+  let twice := staged.refine innerGap
+  let some shiftedTwice := twice.append offset | throw (IO.userError "a twice-refined physical trigger was lost")
+  unless twice.value == base.value && twice.augmentations == 0 && shiftedTwice.value == shifted.value do
+    throw (IO.userError "repeated refinement changed the covered width")
   for rule in [life,highLife] do
     let mut rows : List (Vector Bool layout.size) := []
     let mut allRows : List (Vector Bool layout.size) := []
@@ -290,7 +298,7 @@ private def coupled : IO Unit := do
       throw (IO.userError "the coupled widths differed on directly simulated markers")
     unless worstSecond ports allRows noReads == relaxed.value && worstSecond ports rows noReads == restored.value do
       throw (IO.userError "the deleted and reinserted seam disagreed with direct physical evolution")
-    unless worstSecond ports offsetRows noReads == shifted.value do
+    unless worstSecond ports offsetRows noReads == shiftedTwice.value do
       throw (IO.userError "the refined physical seam disagreed with directly evolved markers")
   unless (JointQuota.complete seams compatible).isSome && (JointQuota.complete seams competing).isNone &&
       (JointQuota.complete seams [lowEnds 0]).isSome && (JointQuota.complete seams [highEnds 1]).isSome do
@@ -313,7 +321,7 @@ private def coupled : IO Unit := do
     throw (IO.userError "antichain acceleration changed the competing instance's feasible target")
   IO.println "One seam gave different joint widths on compatible and competing pieces, checked after three generations in Life and HighLife."
   IO.println "Deleting an initial competing seam raised the physical width from 1 to 2 in Life and HighLife; re-adding it restored 1."
-  IO.println "A fresh cut admitted an offset seam and reduced the physical width from 2 to 1 in both rules."
+  IO.println "Two successive new cuts admitted an offset seam and reduced the physical width from 2 to 1 in both rules."
 
 private abbrev graphWidths : Fin 3 → Nat := fun _ => 7
 

@@ -1100,45 +1100,71 @@ theorem SeamHistory.reservedValue_exact (initial : List (Seam widths))
 open FiniteCapacityFlow.CutReuse (bridgeArcs SourceSide)
 
 /-- An interior coordinate and its two consecutive distinct retained cutoffs on the same lane. -/
-structure CutGap (seams : List (Seam widths)) (prizes : List (Prize widths)) where
+structure NameGap (known : List (CutName m)) where
   lane : Fin m
   middle : Nat
   lower : Nat
   upper : Nat
-  lower_mem : (lane,lower) ∈ names seams prizes
-  upper_mem : (lane,upper) ∈ names seams prizes
+  lower_mem : (lane,lower) ∈ known
+  upper_mem : (lane,upper) ∈ known
   lower_lt : lower < middle
   upper_gt : middle < upper
-  noInterior : ∀ p, (lane,p) ∈ names seams prizes → p ≤ lower ∨ upper ≤ p
+  noInterior : ∀ p, (lane,p) ∈ known → p ≤ lower ∨ upper ≤ p
 
-theorem CutGap.fresh (gap : CutGap seams prizes) : (gap.lane,gap.middle) ∉ names seams prizes := by
+abbrev CutGap (seams : List (Seam widths)) (prizes : List (Prize widths)) := NameGap (names seams prizes)
+
+theorem NameGap.fresh {known : List (CutName m)} (gap : NameGap known) : (gap.lane,gap.middle) ∉ known := by
   intro used
   have outside := gap.noInterior gap.middle used
   have lo := gap.lower_lt
   have hi := gap.upper_gt
   omega
 
-/-- Check a proposed bracket by reading the cached names on its track. -/
-def SeamHistory.checkCutGap (history : SeamHistory seams prizes previous) (lane : Fin m) (middle lower upper : Nat) :
-    Option (CutGap seams prizes) := by
-  let distinct := history.vertices.all fun p => p.1 != lane || p.2 ≤ lower || upper ≤ p.2
+theorem CutGap.fresh (gap : CutGap seams prizes) : (gap.lane,gap.middle) ∉ names seams prizes :=
+  NameGap.fresh gap
+
+/-- Validate a proposed bracket against the complete current name table. -/
+def NameGap.check (known : List (CutName m)) (lane : Fin m) (middle lower upper : Nat) :
+    Option (NameGap known) := by
+  let distinct := known.all fun p => p.1 != lane || p.2 ≤ lower || upper ≤ p.2
   if lo : lower < middle then
     if hi : middle < upper then
-      if left : history.vertices.contains (lane,lower) = true then
-        if right : history.vertices.contains (lane,upper) = true then
+      if left : known.contains (lane,lower) = true then
+        if right : known.contains (lane,upper) = true then
           if checked : distinct = true then
             have contains := List.all_eq_true.mp checked
-            refine some ⟨lane,middle,lower,upper,?_,?_,lo,hi,?_⟩
-            · simpa [← history.vertices_eq] using left
-            · simpa [← history.vertices_eq] using right
-            · intro p present
-              have used := contains (lane,p) (history.vertices_eq.symm ▸ present)
-              simpa using used
+            exact some ⟨lane,middle,lower,upper,by simpa using left,by simpa using right,lo,hi,
+              fun p present => by simpa using contains (lane,p) present⟩
           else exact none
         else exact none
       else exact none
     else exact none
   else exact none
+
+theorem NameGap.check_isSome (known : List (CutName m)) (lane : Fin m) (middle lower upper : Nat) :
+    (NameGap.check known lane middle lower upper).isSome = true ↔
+      lower < middle ∧ middle < upper ∧ (lane,lower) ∈ known ∧ (lane,upper) ∈ known ∧
+        (∀ p, (lane,p) ∈ known → p ≤ lower ∨ upper ≤ p) := by
+  have distinct : (known.all fun p => p.1 != lane || p.2 ≤ lower || upper ≤ p.2) = true ↔
+      (∀ p, (lane,p) ∈ known → p ≤ lower ∨ upper ≤ p) := by
+    rw [List.all_eq_true]
+    constructor
+    · intro h p used
+      simpa using h (lane,p) used
+    · rintro h ⟨i,p⟩ used
+      by_cases same : i = lane
+      · subst i
+        simpa using h p used
+      · simp [same]
+  by_cases lo : lower < middle <;> by_cases hi : middle < upper <;>
+    by_cases left : (lane,lower) ∈ known <;> by_cases right : (lane,upper) ∈ known <;>
+    simp [NameGap.check,lo,hi,left,right,distinct]
+
+/-- Check a proposed bracket by reading the cached names on its track. -/
+def SeamHistory.checkCutGap (history : SeamHistory seams prizes previous) (lane : Fin m) (middle lower upper : Nat) :
+    Option (CutGap seams prizes) := by
+  change Option (NameGap (names seams prizes))
+  exact history.vertices_eq ▸ NameGap.check history.vertices lane middle lower upper
 
 private def CutGap.links (history : SeamHistory seams prizes previous) (gap : CutGap seams prizes) : List WeightedArc :=
   bridgeArcs history.graph.vertexCount ((Node.cut (gap.lane,gap.lower)).index history.vertices)
@@ -1304,12 +1330,12 @@ theorem RefinedHistory.append_isSome {history : SeamHistory seams prizes previou
     · intro ready
       exact False.elim (no (by simpa [CutGap.Ready,List.all_eq_true,history.vertices_eq] using ready))
 
-private def CutGap.fitBit (gap : CutGap seams prizes) (t : Thresholds widths) (high : Bool) : Thresholds widths :=
+private def NameGap.fitBit {known : List (CutName m)} (gap : NameGap known) (t : Thresholds widths) (high : Bool)
+    (bound : gap.upper ≤ widths gap.lane+1) : Thresholds widths :=
   fun i => if atLane : i = gap.lane then
     let v := if high then min (t i).val (gap.middle-1) else max (t i).val gap.middle
     ⟨v,by
       have original := (t i).isLt
-      have bound : gap.upper ≤ widths gap.lane+1 := names_bound seams prizes _ gap.upper_mem
       have strictly := gap.upper_gt
       subst i
       dsimp only [v]
@@ -1318,23 +1344,24 @@ private def CutGap.fitBit (gap : CutGap seams prizes) (t : Thresholds widths) (h
       · exact Nat.max_lt.mpr ⟨original,by omega⟩⟩
   else t i
 
-private theorem CutGap.fitBit_new (gap : CutGap seams prizes) (t : Thresholds widths) (high : Bool) :
-    high = true ↔ (gap.fitBit t high gap.lane).val < gap.middle := by
+private theorem NameGap.fitBit_new {known : List (CutName m)} (gap : NameGap known) (t : Thresholds widths) (high : Bool)
+    (bound : gap.upper ≤ widths gap.lane+1) : high = true ↔ (gap.fitBit t high bound gap.lane).val < gap.middle := by
   have pos := gap.lower_lt
-  cases high <;> simp [CutGap.fitBit] <;> omega
+  cases high <;> simp [NameGap.fitBit] <;> omega
 
-private theorem CutGap.fitBit_old (gap : CutGap seams prizes) (t : Thresholds widths) (high : Bool)
+private theorem NameGap.fitBit_old {known : List (CutName m)} (gap : NameGap known) (t : Thresholds widths) (high : Bool)
+    (bound : gap.upper ≤ widths gap.lane+1)
     (towardsUpper : high = true → (t gap.lane).val < gap.upper)
     (fromLower : (t gap.lane).val < gap.lower → high = true)
-    (i : Fin m) (p : Nat) (used : (i,p) ∈ names seams prizes) :
-    (gap.fitBit t high i).val < p ↔ (t i).val < p := by
+    (i : Fin m) (p : Nat) (used : (i,p) ∈ known) :
+    (gap.fitBit t high bound i).val < p ↔ (t i).val < p := by
   by_cases lane : i = gap.lane
   · subst i
     have outside := gap.noInterior p used
     have left := gap.lower_lt
     have right := gap.upper_gt
-    cases high <;> simp [CutGap.fitBit] at towardsUpper fromLower ⊢ <;> omega
-  · simp [CutGap.fitBit,lane]
+    cases high <;> simp [NameGap.fitBit] at towardsUpper fromLower ⊢ <;> omega
+  · simp [NameGap.fitBit,lane]
 
 private theorem legal_of_name_agreement (t : Thresholds widths) (u : Thresholds widths)
     (agrees : ∀ i p, (i,p) ∈ names seams prizes → ((u i).val < p ↔ (t i).val < p))
@@ -1519,7 +1546,8 @@ def RefinedHistory.threshold {history : SeamHistory seams prizes previous} {gap 
   have originalBound : state.flow.minimum ≤ totalPrize prizes := by simpa [history.prizeTotal_eq] using upper
   let model := editRead history.retained side state.flow.terminal originalCost originalBound
   let high := side history.graph.vertexCount
-  let u := gap.fitBit model.val high
+  have cap : gap.upper ≤ widths gap.lane+1 := names_bound seams prizes _ gap.upper_mem
+  let u := gap.fitBit model.val high cap
   have agrees (i p) (used : (i,p) ∈ names seams prizes) :
       side ((Node.cut (i,p)).index history.vertices) = true ↔ (model.val i).val < p := by
     rw [history.vertices_eq]
@@ -1529,7 +1557,7 @@ def RefinedHistory.threshold {history : SeamHistory seams prizes previous} {gap 
   have leftUsed : left ∈ rest := List.mem_append.mpr (.inl List.mem_cons_self)
   have rightUsed : right ∈ rest := List.mem_append.mpr (.inl (List.mem_cons_of_mem _ List.mem_cons_self))
   have changeModel : ∀ i p, (i,p) ∈ names seams prizes → ((u i).val < p ↔ (model.val i).val < p) :=
-    gap.fitBit_old _ _ (fun on => (agrees _ _ gap.upper_mem).mp (respects right rightUsed on))
+    gap.fitBit_old _ _ cap (fun on => (agrees _ _ gap.upper_mem).mp (respects right rightUsed on))
       (fun hit => respects left leftUsed ((agrees _ _ gap.lower_mem).mpr hit))
   have preserves := reward_of_name_agreement model.val u changeModel
   have balance := model.property.2.1
@@ -1538,7 +1566,7 @@ def RefinedHistory.threshold {history : SeamHistory seams prizes previous} {gap 
     rcases used with equal | old
     · obtain ⟨rfl,rfl⟩ := Prod.mk.inj equal
       rw [CutGap.index,if_pos rfl]
-      exact gap.fitBit_new model.val high
+      exact gap.fitBit_new model.val high cap
     · rw [gap.index_old history old,changeModel i p old]
       exact agrees i p old
   refine ⟨u,?_,?_⟩
@@ -1574,6 +1602,468 @@ theorem RefinedHistory.value_exact {history : SeamHistory seams prizes previous}
   apply Nat.le_antisymm upper
   change fresh.value ≤ history.prizeTotal-state.flow.minimum
   omega
+
+private abbrev arcCost (arcs : List WeightedArc) (side : Nat → Bool) : Nat :=
+  (arcs.map (·.crossing side)).sum
+
+private theorem arcCost_append (old added : List WeightedArc) (side : Nat → Bool) :
+    arcCost (old++added) side = arcCost old side+arcCost added side := by
+  induction old with
+  | nil => simp [arcCost]
+  | cons a rest ih =>
+    change a.crossing side + arcCost (rest++added) side = _
+    rw [ih]
+    exact (Nat.add_assoc ..).symm
+
+private theorem arcCost_zero {arcs : List WeightedArc} {side : Nat → Bool}
+    (obeys : ∀ a ∈ arcs, side a.tail = true → side a.head = true) : arcCost arcs side = 0 := by
+  have noCross (a : WeightedArc) (used : a ∈ arcs) : a.crossing side = 0 := by
+    cases tail : side a.tail
+    · simp [WeightedArc.crossing,tail]
+    · simp [WeightedArc.crossing,tail,obeys a used tail]
+  unfold arcCost
+  rw [List.map_congr_left noCross]
+  have empty (xs : List WeightedArc) : (xs.map (fun _ => (0 : Nat))).sum = 0 := by
+    induction xs with
+    | nil => rfl
+    | cons _ _ ih => simpa using ih
+  exact empty arcs
+
+private theorem arcCost_charge (arcs : List WeightedArc) (side : Nat → Bool) (a : WeightedArc)
+    (used : a ∈ arcs) : a.crossing side ≤ arcCost arcs side := by
+  induction arcs with
+  | nil => contradiction
+  | cons b rest ih =>
+    rcases List.mem_cons.mp used with rfl | later
+    · exact Nat.le_add_right ..
+    · exact Nat.le_trans (ih later) (Nat.le_add_left ..)
+
+private theorem arcCost_obeys {arcs : List WeightedArc} {side : Nat → Bool} {total : Nat}
+    (bound : arcCost arcs side ≤ total) (hard : ∀ a ∈ arcs, a.capacity = total+1) :
+    ∀ a ∈ arcs, side a.tail = true → side a.head = true := by
+  intro a used on
+  cases atHead : side a.head
+  · have charge := arcCost_charge arcs side a used
+    simp [WeightedArc.crossing,on,atHead,hard a used] at charge
+    omega
+  · rfl
+
+private theorem arcCost_congr {arcs : List WeightedArc} {side painted : Nat → Bool}
+    (same : ∀ a ∈ arcs, side a.tail = painted a.tail ∧ side a.head = painted a.head) :
+    arcCost arcs side = arcCost arcs painted := by
+  unfold arcCost
+  apply congrArg List.sum
+  apply List.map_congr_left
+  intro a used
+  simp [WeightedArc.crossing,(same a used).1,(same a used).2]
+
+/-- Cut names include the lane identity. Satisfying a seam refers to its two named tests. -/
+def NamedSeams (keys : List (CutName m)) (active : List (Seam widths)) : Prop :=
+  ∀ e ∈ active, (e.src,e.trigger.val+1) ∈ keys ∧ (e.dst,e.target.val+1) ∈ keys
+
+private abbrev CutReading (keys : List (CutName m)) (address : CutName m → Nat)
+    (side : Nat → Bool) (t : Thresholds widths) : Prop :=
+  ∀ p ∈ keys, side (address p) = true ↔ (t p.1).val < p.2
+
+private theorem NamedSeams.legal_of_reads {keys : List (CutName m)} {active : List (Seam widths)}
+    (named : NamedSeams keys active) {t u : Thresholds widths}
+    (agrees : ∀ p ∈ keys, ((u p.1).val < p.2 ↔ (t p.1).val < p.2)) (legal : Legal active t) : Legal active u := by
+  intro e used fromOn
+  have ports := named e used
+  exact Nat.le_of_lt_succ ((agrees _ ports.2).mpr
+    (Nat.lt_succ_of_le (legal e used (Nat.le_of_lt_succ ((agrees _ ports.1).mp (Nat.lt_succ_of_le fromOn))))))
+
+/-- A finite sparse checkpoint with a total decoder for every sufficiently cheap terminal cut.
+The semantic arc list is suspended. Its edges are already represented by the sparse flow and rows. -/
+structure NamedSession (original : List (Seam widths)) (prizes : List (Prize widths))
+    (active : List (Seam widths)) where
+  size : Nat
+  keys : List (CutName m)
+  address : CutName m → Nat
+  originalKeys : ∀ p ∈ names original prizes, p ∈ keys
+  cutBound : ∀ p ∈ keys, p.2 ≤ widths p.1+1
+  addressBound : ∀ p ∈ keys, address p < size
+  addressIdentity : ∀ p ∈ keys, ∀ q ∈ keys, address p = address q → p = q
+  named : NamedSeams keys active
+  total : Nat
+  total_eq : total = totalPrize prizes
+  arcs : Unit → List WeightedArc
+  flow : Session size (arcs ()) 0 1
+  serialize : ∀ t : Thresholds widths, Legal active t → ∃ side : Nat → Bool,
+    SourceSide 0 1 side ∧ CutReading keys address side t ∧ arcCost (arcs ()) side+reward prizes t = total
+  deserialize : ∀ side : Nat → Bool, SourceSide 0 1 side → arcCost (arcs ()) side ≤ total →
+    {t : Thresholds widths // Legal active t ∧ CutReading keys address side t ∧
+      arcCost (arcs ()) side+reward prizes t = total}
+
+/-- Start a recursively editable branch from a fixed-name checkpoint, sharing its solved flow. -/
+def SeamHistory.toNamed (history : SeamHistory seams prizes previous) : NamedSession seams prizes (seams++previous) := by
+  let known := history.vertices
+  let addr := fun p => (Node.cut p).index known
+  let arcs := historyArcsBefore history.graph seams prizes history.retired previous
+  have named : NamedSeams known (seams++previous) := by
+    intro e used
+    dsimp only [known]
+    rw [history.vertices_eq]
+    exact (List.mem_append.mp used).elim (fun h => ⟨trigger_mem seams prizes e h,target_mem seams prizes e h⟩)
+      (history.retained e)
+  have cost (side : Nat → Bool) : arcCost (arcs ()) side =
+      (Network.ofArcs (compile seams prizes).vertexCount
+        ((compile seams prizes).arcs++editArcs seams prizes previous)).cutCost side := by
+    dsimp only [arcCost,arcs,historyArcsBefore]
+    rw [← Network.cutCost_ofArcs history.graph.vertexCount _ history.flow.bounded,
+      historyArcs_network _ history.graph_eq,history.graph_eq]
+  refine ⟨history.graph.vertexCount,known,addr,?_,?_,?_,?_,named,history.prizeTotal,history.prizeTotal_eq,
+    arcs,history.flow,?_,?_⟩
+  · intro p used
+    change p ∈ history.vertices
+    exact history.vertices_eq.symm ▸ used
+  · intro p used
+    exact names_bound seams prizes p (history.vertices_eq ▸ used)
+  · intro p used
+    exact history.name_bound (history.vertices_eq ▸ used)
+  · intro p used q other same
+    have atSame : known.idxOf p = known.idxOf q := Nat.add_right_cancel same
+    have reads := getIdxOf known p used
+    rw [atSame,getIdxOf known q other] at reads
+    exact (Option.some.inj reads).symm
+  · intro t legal
+    let side := unpack (names seams prizes) (paint t)
+    refine ⟨side,⟨rfl,rfl⟩,?_,?_⟩
+    · intro p used
+      have present : p ∈ names seams prizes := history.vertices_eq ▸ used
+      change side ((Node.cut p).index history.vertices) = true ↔ _
+      dsimp only [side]
+      rw [history.vertices_eq,unpack_exact _ _ (v := .cut p) present]
+      simp [paint]
+    · rw [cost,history.prizeTotal_eq]
+      exact edit_paint history.retained t legal
+  · intro side terminals small
+    have present : (Network.ofArcs (compile seams prizes).vertexCount
+        ((compile seams prizes).arcs++editArcs seams prizes previous)).cutCost side ≤ totalPrize prizes := by
+      rw [← cost,← history.prizeTotal_eq]
+      exact small
+    let model := editRead history.retained side terminals rfl present
+    refine ⟨model.val,model.property.1,?_,?_⟩
+    · intro p used
+      have here : p ∈ names seams prizes := history.vertices_eq ▸ used
+      change side ((Node.cut p).index history.vertices) = true ↔ _
+      rw [history.vertices_eq]
+      exact model.property.2.2 p.1 p.2 here
+    · rw [history.prizeTotal_eq]
+      rw [cost]
+      exact model.property.2.1
+
+variable {active : List (Seam widths)}
+
+def NamedSession.value (state : NamedSession seams prizes active) : Nat := state.total-state.flow.minimum
+
+def NamedSession.augmentations (state : NamedSession seams prizes active) : Nat := state.flow.run.augmentations
+
+private theorem NamedSession.top (state : NamedSession seams prizes active) : state.flow.minimum ≤ state.total := by
+  let zeros := EndpointSignatures.zeros widths
+  obtain ⟨side,legal,_,cost⟩ := state.serialize zeros (EndpointSignatures.zeros_legal _)
+  have best := state.flow.optimal side legal
+  rw [Network.cutCost_ofArcs _ _ state.flow.bounded] at best
+  exact Nat.le_trans best (Nat.le.intro cost)
+
+/-- A single decoded vector shares all threshold tests of the currently active seam list. -/
+def NamedSession.threshold (state : NamedSession seams prizes active) :
+    {t : Thresholds widths // Legal active t ∧ reward prizes t = state.value} := by
+  have bound : arcCost (state.arcs ()) state.flow.run.cut.reached ≤ state.total := by
+    dsimp only [arcCost]
+    rw [← state.flow.minimum_eq]
+    exact state.top
+  let model := state.deserialize state.flow.run.cut.reached state.flow.terminal bound
+  refine ⟨model.val,model.property.1,?_⟩
+  have cost := model.property.2.2
+  have optimum := state.flow.minimum_eq
+  change state.flow.minimum = arcCost (state.arcs ()) state.flow.run.cut.reached at optimum
+  unfold NamedSession.value
+  omega
+
+theorem NamedSession.value_exact (state : NamedSession seams prizes active) : state.value = (solve active prizes).value := by
+  let best := solve active prizes
+  let decoded := state.threshold
+  have lower := best.greatest decoded.val decoded.property.1
+  rw [decoded.property.2,← best.value_exact] at lower
+  obtain ⟨side,terminals,_,cost⟩ := state.serialize best.threshold best.legal
+  have upper := state.flow.optimal side terminals
+  rw [Network.cutCost_ofArcs _ _ state.flow.bounded] at upper
+  change state.flow.minimum ≤ arcCost (state.arcs ()) side at upper
+  rw [← best.value_exact] at cost
+  apply Nat.le_antisymm lower
+  change best.value ≤ state.total-state.flow.minimum
+  omega
+
+/-- Schedules with the same legal vectors have the same optimal value, regardless of address allocation. -/
+theorem NamedSession.value_congr {other : List (Seam widths)} (left : NamedSession seams prizes active)
+    (right : NamedSession seams prizes other) (equiv : ∀ t, Legal active t ↔ Legal other t) :
+    left.value = right.value := by
+  apply Nat.le_antisymm
+  · rw [left.value_exact,right.value_exact,Optimum.value_exact,Optimum.value_exact]
+    exact (solve other prizes).greatest _ ((equiv _).mp (solve active prizes).legal)
+  · rw [left.value_exact,right.value_exact,Optimum.value_exact,Optimum.value_exact]
+    exact (solve active prizes).greatest _ ((equiv _).mpr (solve other prizes).legal)
+
+@[noinline] private def laterArcs (old : Unit → List WeightedArc) (added : List WeightedArc) (_ : Unit) :
+    List WeightedArc := old ()++added
+
+-- Keep only the input decoder and transformation. The proof of correctness may use the whole old state.
+@[noinline] private def mapDecoder {α : Type} {accept accepts : (Nat → Bool) → Prop}
+    {oldSpec newSpec : (Nat → Bool) → α → Prop}
+    (input : ∀ side, SourceSide 0 1 side → accept side → {t // oldSpec side t})
+    (adjust : (Nat → Bool) → α → α) (within : ∀ side, accepts side → accept side)
+    (sound : ∀ side t, accepts side → oldSpec side t → newSpec side (adjust side t)) :
+    ∀ side, SourceSide 0 1 side → accepts side → {t // newSpec side t} :=
+  fun side terminals accepted =>
+    let old := input side terminals (within side accepted)
+    ⟨adjust side old.val,sound side old.val accepted old.property⟩
+
+/-- Validate against the current table, including every cut added in earlier refinements. -/
+def NamedSession.checkGap (state : NamedSession seams prizes active) (i : Fin m) (c a b : Nat) :
+    Option (NameGap state.keys) := NameGap.check state.keys i c a b
+
+private def NameGap.extendAddress {keys : List (CutName m)} (gap : NameGap keys) (size : Nat)
+    (address : CutName m → Nat) (p : CutName m) : Nat :=
+  if p = (gap.lane,gap.middle) then size else address p
+
+private theorem NameGap.extendAddress_old {keys : List (CutName m)} (gap : NameGap keys) (size : Nat)
+    (address : CutName m → Nat) (p : CutName m) (used : p ∈ keys) :
+    gap.extendAddress size address p = address p := by
+  apply if_neg
+  intro same
+  exact gap.fresh (same ▸ used)
+
+private theorem NameGap.extendAddress_new {keys : List (CutName m)} (gap : NameGap keys) (size : Nat)
+    (address : CutName m → Nat) : gap.extendAddress size address (gap.lane,gap.middle) = size := if_pos rfl
+
+private def NameGap.adjustReading {keys : List (CutName m)} (gap : NameGap keys) (size : Nat)
+    (cap : gap.upper ≤ widths gap.lane+1) (side : Nat → Bool) (t : Thresholds widths) : Thresholds widths :=
+  gap.fitBit t (side size) cap
+
+private theorem NamedSession.refine_identity (state : NamedSession seams prizes active) (gap : NameGap state.keys)
+    {p q : CutName m} (hp : p ∈ (gap.lane,gap.middle)::state.keys) (hq : q ∈ (gap.lane,gap.middle)::state.keys)
+    (same : gap.extendAddress state.size state.address p = gap.extendAddress state.size state.address q) : p = q := by
+  rcases List.mem_cons.mp hp with rfl | oldP
+  · rcases List.mem_cons.mp hq with rfl | oldQ
+    · rfl
+    · rw [gap.extendAddress_new,gap.extendAddress_old _ _ _ oldQ] at same
+      exact False.elim (Nat.ne_of_lt (state.addressBound q oldQ) same.symm)
+  · rw [gap.extendAddress_old _ _ _ oldP] at same
+    rcases List.mem_cons.mp hq with rfl | oldQ
+    · rw [gap.extendAddress_new] at same
+      exact False.elim (Nat.ne_of_lt (state.addressBound p oldP) same)
+    · rw [gap.extendAddress_old _ _ _ oldQ] at same
+      exact state.addressIdentity p oldP q oldQ same
+
+-- Refine with the old shortcut kept. Every cut below the hard weight still represents a single vector.
+def NamedSession.refine (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    NamedSession seams prizes active := by
+  let name := (gap.lane,gap.middle)
+  let addr := gap.extendAddress state.size state.address
+  let lo := state.address (gap.lane,gap.lower)
+  let hi := state.address (gap.lane,gap.upper)
+  let weight := state.total+1
+  let links := bridgeArcs state.size lo hi weight
+  let arcs := laterArcs state.arcs links
+  have hlo : lo < state.size := state.addressBound _ gap.lower_mem
+  have hhi : hi < state.size := state.addressBound _ gap.upper_mem
+  have cap : gap.upper ≤ widths gap.lane+1 := state.cutBound _ gap.upper_mem
+  have left : (⟨lo,state.size,weight⟩ : WeightedArc) ∈ links := List.mem_cons_self
+  have right : (⟨state.size,hi,weight⟩ : WeightedArc) ∈ links := List.mem_cons_of_mem _ List.mem_cons_self
+  have linksMember (a : WeightedArc) (used : a ∈ links) :
+      a = ⟨lo,state.size,weight⟩ ∨ a = ⟨state.size,hi,weight⟩ := by
+    simpa only [links,bridgeArcs,List.mem_cons,List.not_mem_nil,or_false] using used
+  have splitCost (side : Nat → Bool) : arcCost (arcs ()) side = arcCost (state.arcs ()) side+arcCost links side :=
+    arcCost_append _ _ _
+  refine ⟨state.size+1,name::state.keys,addr,?_,?_,?_,?_,?_,state.total,state.total_eq,arcs,
+    state.flow.bridge lo hi weight hlo hhi,?_,?_⟩
+  · intro p used
+    exact List.mem_cons_of_mem _ (state.originalKeys p used)
+  · intro p used
+    rcases List.mem_cons.mp used with rfl | prior
+    · exact Nat.le_trans (Nat.le_of_lt gap.upper_gt) cap
+    · exact state.cutBound p prior
+  · intro p used
+    dsimp only [addr]
+    rcases List.mem_cons.mp used with rfl | prior
+    · rw [show name = (gap.lane,gap.middle) from rfl,gap.extendAddress_new]
+      exact Nat.lt_succ_self _
+    · rw [gap.extendAddress_old _ _ _ prior]
+      exact Nat.lt.step (state.addressBound p prior)
+  · intro p hp q hq same
+    exact state.refine_identity gap hp hq same
+  · intro e used
+    let ports := state.named e used
+    exact ⟨List.mem_cons_of_mem _ ports.1,List.mem_cons_of_mem _ ports.2⟩
+  · intro t legal
+    obtain ⟨old,terminals,oldReading,oldCost⟩ := state.serialize t legal
+    let side := fun a => if a = state.size then decide ((t gap.lane).val < gap.middle) else old a
+    have keep {a : Nat} (bound : a < state.size) : side a = old a := if_neg (Nat.ne_of_lt bound)
+    have new : side state.size = decide ((t gap.lane).val < gap.middle) := if_pos rfl
+    have oldExact (p : CutName m) (used : p ∈ state.keys) :
+        side (state.address p) = true ↔ (t p.1).val < p.2 := by
+      rw [keep (state.addressBound p used)]
+      exact oldReading p used
+    refine ⟨side,⟨(keep state.flow.sourceBound).trans terminals.1,(keep state.flow.sinkBound).trans terminals.2⟩,?_,?_⟩
+    · intro p used
+      dsimp only [addr]
+      rcases List.mem_cons.mp used with rfl | oldName
+      · rw [show name = (gap.lane,gap.middle) from rfl,gap.extendAddress_new,new]
+        simp
+      · rw [gap.extendAddress_old _ _ _ oldName]
+        exact oldExact p oldName
+    · have sameCost : arcCost (state.arcs ()) side = arcCost (state.arcs ()) old :=
+        arcCost_congr fun a used => let bound := state.flow.bounded a used; ⟨keep bound.1,keep bound.2⟩
+      have extraZero : arcCost links side = 0 := by
+        apply arcCost_zero
+        intro a used fromOn
+        rcases linksMember a used with rfl | rfl
+        · have atLower := (oldExact _ gap.lower_mem).mp fromOn
+          exact new.trans (decide_eq_true (Nat.lt_trans atLower gap.lower_lt))
+        · have atMiddle : (t gap.lane).val < gap.middle := by
+            apply of_decide_eq_true
+            exact new.symm.trans fromOn
+          exact (oldExact _ gap.upper_mem).mpr (Nat.lt_trans atMiddle gap.upper_gt)
+      rw [splitCost,sameCost,extraZero,Nat.add_zero]
+      exact oldCost
+  · refine mapDecoder state.deserialize (gap.adjustReading state.size cap) ?_ ?_
+    · intro side small
+      rw [splitCost] at small
+      omega
+    intro side model small witness
+    rw [splitCost] at small
+    have obey := arcCost_obeys (show arcCost links side ≤ state.total by omega)
+      (fun a used => (linksMember a used).elim (fun h => h ▸ rfl) (fun h => h ▸ rfl))
+    have extraZero := arcCost_zero obey
+    let high := side state.size
+    let t := gap.fitBit model high cap
+    have atLower := witness.2.1 _ gap.lower_mem
+    have atUpper := witness.2.1 _ gap.upper_mem
+    have keep (p : CutName m) (used : p ∈ state.keys) : (t p.1).val < p.2 ↔ (model p.1).val < p.2 :=
+      gap.fitBit_old _ _ cap (fun on => atUpper.mp (obey _ right on))
+        (fun hit => obey _ left (atLower.mpr hit)) p.1 p.2 used
+    refine ⟨state.named.legal_of_reads keep witness.1,?_,?_⟩
+    · intro p used
+      dsimp only [addr]
+      rcases List.mem_cons.mp used with rfl | prior
+      · rw [show name = (gap.lane,gap.middle) from rfl,gap.extendAddress_new]
+        exact gap.fitBit_new model high cap
+      · change side (gap.extendAddress state.size state.address p) = true ↔ (t p.1).val < p.2
+        rw [gap.extendAddress_old _ _ _ prior,keep p prior]
+        exact witness.2.1 p prior
+    · change arcCost (arcs ()) side + reward prizes t = state.total
+      rw [splitCost,extraZero,Nat.add_zero,
+        reward_of_name_agreement (seams := seams) model t
+          (fun i p used => keep (i,p) (state.originalKeys _ used))]
+      exact witness.2.2
+
+theorem NamedSession.refine_address (state : NamedSession seams prizes active) (gap : NameGap state.keys)
+    (p : CutName m) (old : p ∈ state.keys) : (state.refine gap).address p = state.address p :=
+  gap.extendAddress_old _ _ _ old
+
+theorem NamedSession.refine_fresh (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    (state.refine gap).address (gap.lane,gap.middle) = state.size := gap.extendAddress_new _ _
+
+theorem NamedSession.refine_slots (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    (state.refine gap).flow.run.residual.slotCount ≤ state.flow.run.residual.slotCount+4 :=
+  state.flow.bridge_slots (state.total+1) (state.addressBound _ gap.lower_mem) (state.addressBound _ gap.upper_mem)
+
+private theorem NamedSession.refine_keeps (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    (state.refine gap).flow.minimum = state.flow.minimum ∧ (state.refine gap).augmentations = 0 := by
+  let side := state.flow.run.cut.reached
+  have top := state.flow.minimum_eq ▸ state.top
+  let model := state.deserialize side state.flow.terminal top
+  have obey (on : side (state.address (gap.lane,gap.lower)) = true) :
+      side (state.address (gap.lane,gap.upper)) = true := by
+    have low := (model.property.2.1 _ gap.lower_mem).mp on
+    have ordered := Nat.lt_trans gap.lower_lt gap.upper_gt
+    exact (model.property.2.1 _ gap.upper_mem).mpr (Nat.lt_trans low ordered)
+  exact state.flow.bridge_keeps (weight := state.total+1)
+    (state.addressBound _ gap.lower_mem) (state.addressBound _ gap.upper_mem) obey
+
+/-- Pure refinement preserves the optimum and needs no further flow augmentation. -/
+theorem NamedSession.refine_value (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    (state.refine gap).value = state.value ∧ (state.refine gap).augmentations = 0 :=
+  let keep := state.refine_keeps gap
+  ⟨congrArg (state.total-·) keep.1,keep.2⟩
+
+private def NamedSession.seamEdge (state : NamedSession seams prizes active) (e : Seam widths) : WeightedArc :=
+  ⟨state.address (e.src,e.trigger.val+1),state.address (e.dst,e.target.val+1),state.total+1⟩
+
+-- Pass the address reader itself across a seam append, without a closure capturing the old checkpoint.
+@[noinline] private def retainAddress (read : CutName m → Nat) : CutName m → Nat := read
+
+/-- Add a batch of seams whose endpoints already have addresses. -/
+def NamedSession.appendChecked (state : NamedSession seams prizes active) (more : List (Seam widths))
+    (named : NamedSeams state.keys more) : NamedSession seams prizes (active++more) := by
+  let added := more.map state.seamEdge
+  let arcs := laterArcs state.arcs added
+  have fit (a : WeightedArc) (used : a ∈ added) : a.bounded state.size := by
+    obtain ⟨e,here,rfl⟩ := List.mem_map.mp used
+    have ports := named e here
+    exact ⟨state.addressBound _ ports.1,state.addressBound _ ports.2⟩
+  have splitCost (side : Nat → Bool) : arcCost (arcs ()) side = arcCost (state.arcs ()) side+arcCost added side :=
+    arcCost_append _ _ _
+  refine ⟨state.size,state.keys,retainAddress state.address,state.originalKeys,state.cutBound,state.addressBound,state.addressIdentity,
+    (fun e used => (List.mem_append.mp used).elim (state.named e) (named e)),state.total,state.total_eq,
+    arcs,(state.flow.appendSolve added fit).next,?_,?_⟩
+  · intro t legal
+    obtain ⟨side,terminals,reads,cost⟩ := state.serialize t (fun e used => legal e (List.mem_append_left _ used))
+    have extraZero : arcCost added side = 0 := by
+      apply arcCost_zero
+      intro a used on
+      obtain ⟨e,here,rfl⟩ := List.mem_map.mp used
+      let ports := named e here
+      have hit := Nat.le_of_lt_succ ((reads _ ports.1).mp on)
+      exact (reads _ ports.2).mpr (Nat.lt_succ_of_le (legal e (List.mem_append_right _ here) hit))
+    refine ⟨side,terminals,reads,?_⟩
+    rw [splitCost,extraZero,Nat.add_zero]
+    exact cost
+  · refine mapDecoder state.deserialize (fun _ t => t) ?_ ?_
+    · intro side small
+      rw [splitCost] at small
+      omega
+    intro side model small witness
+    rw [splitCost] at small
+    have obey := arcCost_obeys (show arcCost added side ≤ state.total by omega) (by
+      intro a used
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp used
+      rfl)
+    have extraZero := arcCost_zero obey
+    refine ⟨?_,witness.2.1,?_⟩
+    · intro e used fromOn
+      rcases List.mem_append.mp used with prior | new
+      · exact witness.1 e prior fromOn
+      · have ports := named e new
+        let reads := witness.2.1
+        have bit := (reads _ ports.1).mpr (Nat.lt_succ_of_le fromOn)
+        have passed := obey (state.seamEdge e) (List.mem_map_of_mem new) bit
+        exact Nat.le_of_lt_succ ((reads _ ports.2).mp passed)
+    · rw [splitCost,extraZero,Nat.add_zero]
+      exact witness.2.2
+
+/-- Reject a new seam if either endpoint still lacks a name. A successful state stays editable. -/
+def NamedSession.append (state : NamedSession seams prizes active) (more : List (Seam widths)) :
+    Option (NamedSession seams prizes (active++more)) := by
+  let fits := more.all fun e => state.keys.contains (e.src,e.trigger.val+1) && state.keys.contains (e.dst,e.target.val+1)
+  if yes : fits = true then
+    exact some (state.appendChecked more (by simpa [NamedSeams,fits,List.all_eq_true] using yes))
+  else exact none
+
+theorem NamedSession.append_isSome (state : NamedSession seams prizes active) (more : List (Seam widths)) :
+    (state.append more).isSome = true ↔ NamedSeams state.keys more := by
+  unfold NamedSession.append
+  dsimp only
+  split
+  · rename_i yes
+    simpa [NamedSeams,List.all_eq_true] using yes
+  · rename_i no
+    constructor
+    · intro bad
+      cases bad
+    · intro ready
+      exact False.elim (no (by simpa [NamedSeams,List.all_eq_true] using ready))
 
 open ThresholdSeamClosure.GroupBudget
 open IndependentChainConditionalBudget (Layout Port)
@@ -1695,6 +2185,20 @@ theorem RefinedHistory.quotaWidth_physical (seams previous added : List (Seam wi
   rw [state.value_exact]
   exact CVLab.ThresholdCuts.quotaWidth_physical ((seams++previous)++added) layout items outer qs fits
     good cover source addresses rule rules clock budget
+
+/-- The physical interpretation follows any finite sequence of refinements and supported appends. -/
+theorem NamedSession.quotaWidth_physical (seams active : List (Seam widths)) (layout : Layout widths)
+    (items : List (FixedEnds widths)) (outer : List (Port widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs)
+    (state : NamedSession seams (quotaPrizes items qs fits) active)
+    (good : SharedQuota.valid active items outer = true)
+    (cover : JointGap.Covers (SharedQuota.groups items qs) outer)
+    (source : List (Fin layout.size)) (addresses : source.map layout.port =
+      (SharedQuota.groups items qs).flatMap Group.markers ++ outer)
+    (rule : Rule) (rules : rule = life ∨ rule = highLife) (clock budget : Nat) :
+    PhysicalSecondBatchBudget active layout rule clock source budget ↔ state.value ≤ budget := by
+  rw [state.value_exact]
+  exact CVLab.ThresholdCuts.quotaWidth_physical active layout items outer qs fits good cover source addresses rule rules clock budget
 
 /-- Physical budgets depend only on the active seams. Reserved names do not impose a condition. -/
 theorem SeamHistory.reservedQuotaWidth_physical (initial previous : List (Seam widths)) (layout : Layout widths)

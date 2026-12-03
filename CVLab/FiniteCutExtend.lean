@@ -84,6 +84,12 @@ private theorem bridgeArcs_bounded {first last n weight : Nat} (lo : first < n) 
     (lo : first < n) (hi : last < n) : Session (n+1) (arcs++bridgeArcs n first last weight) source sink :=
   ((session.extendIsolated 1).appendSolve _ (bridgeArcs_bounded lo hi)).next
 
+/-- A two-edge bridge introduces at most four directed residual slots. -/
+theorem Session.bridge_slots (session : Session n arcs source sink) {first last : Nat} (weight : Nat)
+    (lo : first < n) (hi : last < n) :
+    (session.bridge first last weight lo hi).run.residual.slotCount ≤ session.run.residual.slotCount+4 := by
+  exact ((session.extendIsolated 1).appendSolve _ (bridgeArcs_bounded lo hi)).slots_le
+
 /-- If the old chosen cut respects the shortcut, inserting the path needs no augmentation. -/
 theorem Session.bridge_keeps (session : Session n arcs source sink) {first last weight : Nat}
     (lo : first < n) (hi : last < n)
