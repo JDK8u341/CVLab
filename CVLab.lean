@@ -367,6 +367,12 @@ import CVLab.IndependentChainConditionalBudget
 import CVLab.IndependentChainBudgetAllocation
 import CVLab.IndependentChainBatchRead
 import CVLab.CoupledChainConditionalBudget
+import CVLab.HighLifeConditionalPortClasses
+import CVLab.HighLifeOuterProbeWidth
+import CVLab.HighLifeSingleProbeBudget
+import CVLab.HighLifeProbeWidthCertificate
+import CVLab.HighLifeProbeWidthSearch
+import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold

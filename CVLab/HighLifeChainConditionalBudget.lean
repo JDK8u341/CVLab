@@ -15,6 +15,10 @@ def markerBoundsIn (key : List (Fin n)) (sample : Fin n → Bool) (initial : Nat
 def markerBounds (outer : List (Fin n)) (t : Fin (n+1)) : Nat × Nat :=
   markerBoundsIn outer (bits t) (0,n)
 
+theorem markerBounds_singleton (i : Fin n) (t : Fin (n+1)) :
+    markerBounds [i] t = if bits t i then (0,i.val) else (i.val+1,n) := by
+  cases hit : bits t i <;> simp [markerBounds,markerBoundsIn,boundsStep,hit,Nat.min_eq_right (Nat.le_of_lt i.isLt)]
+
 private theorem boundsStep_exact (t w : Fin (n+1)) (span : Nat × Nat) (i : Fin n) :
     (boundsStep (bits t) span i).1 ≤ w.val ∧ w.val ≤ (boundsStep (bits t) span i).2 ↔
       (span.1 ≤ w.val ∧ w.val ≤ span.2) ∧ bits w i = bits t i := by
