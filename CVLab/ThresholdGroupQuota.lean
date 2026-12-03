@@ -54,7 +54,7 @@ def Compatible (s : FixedEnds widths) (seams : List (Seam widths)) (other : List
     (s.group 1::other).Pairwise Group.Separate ∧
     separatedFrom (s.group 1::other) outer
 
-private theorem context (s : FixedEnds widths) (seams : List (Seam widths)) (other : List (Group widths))
+theorem context (s : FixedEnds widths) (seams : List (Seam widths)) (other : List (Group widths))
     (outer : List (Port widths)) (good : s.Compatible seams other outer) (n : Nat) :
     admitted seams (s.group n::other) ∧
       (s.group n::other).Pairwise Group.Separate ∧ separatedFrom (s.group n::other) outer := by
@@ -125,10 +125,10 @@ theorem cost_le_placement (s : FixedEnds widths) (seams : List (Seam widths)) (l
     balanced_gap _ _ _ (s.gaps_pos n) (s.gaps_le n) s.left s.right j
   exact Nat.le_of_succ_le_succ (Nat.le_trans fit (gapSize_lower covered))
 
-/-- More available gaps never worsen the best second-batch budget at fixed ends. -/
-theorem cost_mono (s : FixedEnds widths) (seams : List (Seam widths)) (layout : Layout widths)
+/-- Fixed ends and the widest unresolved gap determine the group cost in any outside context. -/
+theorem cost_of_gap_le (s : FixedEnds widths) (seams : List (Seam widths)) (layout : Layout widths)
     (other : List (Group widths)) (outer : List (Port widths)) (good : s.Compatible seams other outer)
-    (i j : Nat) (order : i ≤ j) :
+    (i j : Nat) (order : gapSize (s.gaps j) s.capacity ≤ gapSize (s.gaps i) s.capacity) :
     s.cost seams other outer j ≤ s.cost seams other outer i := by
   let a := s.group i
   let b := s.group j
@@ -152,17 +152,23 @@ theorem cost_mono (s : FixedEnds widths) (seams : List (Seam widths)) (layout : 
     first_gap_max _ _ _ (s.gaps_pos i) (s.gaps_le i) s.left s.right
   have maxB : (b.place.gapAt k).gap+1 ≤ gapSize (s.gaps j) s.capacity :=
     balanced_gap _ _ _ (s.gaps_pos j) (s.gaps_le j) s.left s.right k
-  have total := a.place.span_le ((a.place.gapAt a.widest).gap+1)
-    (fun q => Nat.succ_le_succ (a.maximal q))
-  have distance : a.place.coord a.gaps-a.place.coord 0 = s.capacity := by
-    change balancedCoord (s.gaps i) s.first s.last (s.gaps i) -
-      balancedCoord (s.gaps i) s.first s.last 0 = s.capacity
-    rw [balancedCoord_first,balancedCoord_last _ _ _ (s.gaps_pos i) (Nat.le_of_lt s.ordered)]
-    rfl
-  rw [distance] at total
-  have bound : s.capacity ≤ s.gaps j*((a.place.gapAt a.widest).gap+1) :=
-    Nat.le_trans total (Nat.mul_le_mul_right _ (s.gaps_mono i j order))
-  exact Nat.le_of_succ_le_succ (Nat.le_trans maxB (gapSize_lower bound))
+  exact Nat.le_of_succ_le_succ (Nat.le_trans maxB (Nat.le_trans order (Nat.le_of_eq maxA.symm)))
+
+theorem cost_same_gap (s : FixedEnds widths) (seams : List (Seam widths)) (layout : Layout widths)
+    (other : List (Group widths)) (outer : List (Port widths)) (good : s.Compatible seams other outer)
+    (i j : Nat) (equal : gapSize (s.gaps i) s.capacity = gapSize (s.gaps j) s.capacity) :
+    s.cost seams other outer i = s.cost seams other outer j :=
+  Nat.le_antisymm (s.cost_of_gap_le seams layout other outer good j i (Nat.le_of_eq equal))
+    (s.cost_of_gap_le seams layout other outer good i j (Nat.le_of_eq equal.symm))
+
+/-- More available gaps never worsen the best second-batch budget at fixed ends. -/
+theorem cost_mono (s : FixedEnds widths) (seams : List (Seam widths)) (layout : Layout widths)
+    (other : List (Group widths)) (outer : List (Port widths)) (good : s.Compatible seams other outer)
+    (i j : Nat) (order : i ≤ j) :
+    s.cost seams other outer j ≤ s.cost seams other outer i := by
+  apply s.cost_of_gap_le seams layout other outer good
+  exact gapSize_lower (Nat.le_trans (gapSize_covers (s.gaps i) s.capacity (s.gaps_pos i))
+    (Nat.mul_le_mul_right _ (s.gaps_mono i j order)))
 
 /-- Find the least positive number of gaps that meets the supplied budget. -/
 def search (s : FixedEnds widths) (seams : List (Seam widths)) (other : List (Group widths))

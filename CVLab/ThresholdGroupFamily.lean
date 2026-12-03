@@ -165,7 +165,7 @@ def admitted (seams : List (Seam widths)) (groups : List (Group widths)) : Prop 
 def separatedFrom (groups : List (Group widths)) (outer : List (Port widths)) : Prop :=
   ∀ a ∈ groups, OutsidePorts a.lane a.piece outer
 
-private theorem portSet_width (seams : List (Seam widths)) (layout : Layout widths)
+theorem portSet_width (seams : List (Seam widths)) (layout : Layout widths)
     (xs ys : List (Port widths)) (same : ∀ p, p ∈ xs ↔ p ∈ ys) :
     width seams xs = width seams ys := by
   have equal (t u : Thresholds widths) : Fiber.Matches (readPorts xs t) u ↔ Fiber.Matches (readPorts ys t) u := by

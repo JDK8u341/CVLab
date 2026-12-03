@@ -60,6 +60,30 @@ theorem gapSize_lower {n d h : Nat} (bound : d ≤ n*h) :
       omega
     · omega
 
+theorem gapSize_covers (n d : Nat) (positive : 0 < n) : d ≤ n*gapSize n d := by
+  have split := Nat.div_add_mod d n
+  have remainder := Nat.mod_lt d positive
+  unfold gapSize
+  by_cases zero : d%n = 0
+  · rw [if_pos zero,Nat.add_zero]
+    omega
+  · rw [if_neg zero,Nat.mul_add,Nat.mul_one]
+    omega
+
+/-- For positive interval length the widest unresolved gap is a floor quotient. -/
+theorem gapSize_eq_div {n d : Nat} (positive : 0 < n) (nonempty : 0 < d) :
+    gapSize n d = (d-1)/n+1 := by
+  have short := (Nat.div_lt_iff_lt_mul positive).mp (Nat.lt_succ_self ((d-1)/n))
+  rw [Nat.mul_comm] at short
+  change d-1 < n*((d-1)/n+1) at short
+  have lower := gapSize_covers n d positive
+  apply Nat.le_antisymm
+  · exact gapSize_lower (by omega)
+  · apply Nat.succ_le_of_lt
+    apply (Nat.div_lt_iff_lt_mul positive).mpr
+    rw [Nat.mul_comm]
+    omega
+
 /-- Header-sized placement. Each marker is decoded by its ordinal. -/
 def balanced {r : Range} (n f l : Nat) (positive : 0 < n) (capacity : n ≤ l-f)
     (left : EndpointSignatures.Range.Internal r f) (right : EndpointSignatures.Range.Internal r l) :
