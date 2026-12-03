@@ -1,0 +1,166 @@
+import CVLab.HickersonWordReader
+import CVLab.HickersonSignedWordReader
+import CVLab.HickersonMarkedReader
+import CVLab.HickersonFamilies
+
+open CVLab CVLab.Hickerson
+
+private abbrev Cells := Std.HashSet Point
+
+-- Decode the archived table directly: bit zero is column -4, otherRows are
+-- consecutive rows, and the panel exit code stores horizontal carry plus two.
+private def physical (origin : Point) (word : List Label) : Cells := Id.run do
+  let mut x := origin.1
+  let mut y := origin.2
+  let mut cells : Cells := {}
+  for label in word do
+    let data := (component label).panel
+    for row in data.firstRow :: data.otherRows do
+      for i in [:row.log2+1] do
+        if row.testBit i then cells := cells.insert (x+(i : Int)-4,y)
+      y := y+1
+    x := x+(data.exitCode.val : Int)-2
+  return cells
+
+-- A bounded test oracle following only real outgoing edges. It is not a
+-- strategy for reading any of the words from its physical configuration.
+private def completed : Nat → Label → List (List Label)
+  | 0,_ => []
+  | fuel+1,label =>
+    let c := component label
+    if c.finish then [[label]] else
+      c.followers.flatMap fun next => (completed fuel next).map (label :: ·)
+
+private def shortWords : List (List Label) := ((List.finRange 63).filter (fun i => (component i).start)).flatMap (completed 7)
+
+-- Establish the marker from the entire finite support before running the
+-- information-limited reader. Its position is supplied to the reader.
+private def checkMarker (origin : Point) (word : List Label) (cells : Cells) : IO Unit := do
+  let sorted := cells.toList.mergeSort fun a b => a.2 < b.2 || (a.2 == b.2 && a.1 ≤ b.1)
+  let some marker := sorted.head? | throw (IO.userError "legal word has no first live cell")
+  let some head := word.head? | throw (IO.userError "expected a nonempty legal word")
+  let offset : Point := if head == 14 then (-1,1) else if head == 4 || head == 10 then (2,0) else (1,0)
+  let bits := (cells.contains (marker.1-2,marker.2+1),cells.contains (marker.1-1,marker.2+1))
+  let expected := if head == 14 then (false,false) else if head == 4 || head == 10 then (true,true) else (false,true)
+  let probes := [(marker.1-2,marker.2+1),(marker.1-1,marker.2+1)]
+  let inferred := MarkedReader.identifyOffset marker cells.contains
+  unless sub marker origin == offset && bits == expected && MarkedReader.offsetSites marker == probes &&
+      inferred.map (sub marker) == some origin do
+    throw (IO.userError s!"independently located first cell or two-probe anchor mismatch at {origin}, head {head}")
+  let sites := MarkedReader.sites marker origin word
+  let observed := Std.HashSet.ofList sites
+  unless sites.length == 10*word.length+3 &&
+      MarkedReader.read marker word.length cells.contains == some (origin,word) &&
+      MarkedReader.read marker word.length (fun p => observed.contains p && cells.contains p) == some (origin,word) &&
+      (MarkedReader.read marker (word.length-1) cells.contains).isNone do
+    throw (IO.userError s!"marked reader, budget, or transcript replay at {origin}, word {word}")
+
+private def checkWord (origin : Point) (word : List Label) (cells : Cells) : IO Unit := do
+  let n := word.length
+  let world := cells.contains
+  let trace := WordReader.sites origin word
+  let render := Hickerson.alphabet.render origin word
+  unless trace.length == 10*n+1 && trace.all (fun p => world p == render p) do
+    throw (IO.userError s!"incorrect sample list for {word} at {origin}")
+  let observed := Std.HashSet.ofList trace
+  unless WordReader.read origin n (fun p => observed.contains p && world p) == some word do
+    throw (IO.userError "retaining only the reported oracle sites changed the recovered word")
+  for limit in [n,n+1,n+9] do
+    unless WordReader.read origin limit world == some word do
+      throw (IO.userError s!"reader did not recover {word} at {origin} with fuel {limit}")
+  for limit in [:n] do
+    unless (WordReader.read origin limit world).isNone do
+      throw (IO.userError s!"reader finished early on {word} at {origin} with fuel {limit}")
+
+private def firstFive (origin : Point) (cells : Cells) :=
+  Std.HashSet.ofList (cells.toList.filter fun p => origin.2 ≤ p.2 && p.2 < origin.2+5)
+
+private def exceptionalPair (origin : Point) (words : List (List Label)) : IO Nat := do
+  let aWords := words.filter fun w => w.head? == some 4
+  let bWords := words.filter fun w => w.head? == some 10
+  let p := add origin (-1,5)
+  let some a := aWords.head? | throw (IO.userError "missing A2 example")
+  let prefixCells := firstFive origin (physical origin a)
+  for (words,on_) in [(aWords,false),(bWords,true)] do
+    unless !words.isEmpty do throw (IO.userError "missing exceptional start")
+    for w in words do
+      let cells := physical origin w
+      let head := firstFive origin cells
+      unless head.size == prefixCells.size && head.toList.all prefixCells.contains && cells.contains p == on_ do
+        throw (IO.userError s!"A2/B2 common five rows or distinguishing cell wrong for {w} at {origin}")
+  return aWords.length+bWords.length
+
+-- Sparse B3/S23 from the archived panels gives the physically observed
+-- residual phase without calling render, act or the inverse query oracle.
+private def lifeStep (seed : Cells) : Cells := Id.run do
+  let mut counts : Std.HashMap Point Nat := {}
+  for p in seed do
+    for d in ([(-1,-1),(-1,0),(-1,1),(0,-1),(0,1),(1,-1),(1,0),(1,1)] : List Point) do
+      let q := add p d
+      counts := counts.insert q (counts.getD q 0+1)
+  let mut cells : Cells := {}
+  for (p,around) in counts do
+    if around == 3 || (around == 2 && seed.contains p) then cells := cells.insert p
+  return cells
+
+private def archivalFrames (word : List Label) (origin : Point) : IO Nat := do
+  let seed := physical origin word
+  let one := lifeStep seed
+  let phases := #[seed,one,lifeStep one]
+  let huge : Int := 10^40
+  let mut count := 0
+  for cycles in ([-huge,-1,0,1,huge] : List Int) do
+    for residue in [:3] do
+      let offset := (3*cycles+4,-cycles-3)
+      let frame : TravelingFrameAlgebra.Frame := ⟨offset,3*cycles+(residue : Int)⟩
+      let moved := (offset.1-cycles,offset.2)
+      let cloud := Std.HashSet.ofList (phases[residue]!.toList.map (fun p => add p moved))
+      unless SignedWordReader.readAt origin frame word.length cloud.contains == some word &&
+          (SignedWordReader.readAt origin frame (word.length-1) cloud.contains).isNone do
+        throw (IO.userError s!"signed recovery or fuel boundary for {word}, frame {(frame.offset,frame.clock)}")
+      count := count+1
+  let witness := add origin (0,-1)
+  let perturbed := seed.insert witness
+  unless !seed.contains witness && perturbed.size == seed.size+1 &&
+      !(WordReader.sites origin word).contains witness &&
+      WordReader.read origin word.length perturbed.contains == some word do
+    throw (IO.userError "extra live cell above the word unexpectedly changed its readout")
+  return count
+
+private def longWord : IO Unit := do
+  let word := familyWord 128
+  let origin : Point := (-10^18,10^18)
+  let cells := physical origin word
+  checkMarker origin word cells
+  let marker := add origin (1,0)
+  let sites := MarkedReader.sites marker origin word
+  unless word.length == 773 && sites.length == 7733 do throw (IO.userError "unexpected long-word dimensions")
+  IO.println s!"familyWord 128: recovered {word.length} labels from {cells.size} stored live coordinates; {sites.length} scheduled point reads ({(Std.HashSet.ofList sites).size} distinct sites)."
+
+def main : IO Unit := do
+  let words := shortWords
+  unless words.length == 207 && words.eraseDups.length == 207 do throw (IO.userError "short legal language count")
+  let huge : Int := 10^35
+  let origins : List Point := [(0,0),(-17,-9),(31,-47),(-huge,huge)]
+  let mut frames := 0
+  for (w,size) in [(([0,24,7] : List Label),25),([12,54,13],88)] do
+    unless words.contains w do throw (IO.userError "missing archival word")
+    for origin in origins do
+      let cells := physical origin w
+      unless cells.size == size do throw (IO.userError "archival word has wrong population")
+      checkWord origin w cells
+    frames := frames+(← archivalFrames w (-17,-9))
+  let mut exceptional := 0
+  for origin in origins do
+    exceptional := exceptional+(← exceptionalPair origin words)
+    for w in words do
+      let cells := physical origin w
+      checkWord origin w cells
+      checkMarker origin w cells
+  let counts := (List.range 8).map fun k => (words.filter fun (w : List Label) => w.length == k).length
+  IO.println s!"{words.length} legal words, counts by exact length 0..7 are {counts}"
+  IO.println s!"All decoded at {origins.length} known anchors with exact and extra fuel; every shorter budget exhausted. Replay succeeded using only the reported 10n+1 sites."
+  IO.println s!"Original 25- and 88-cell ships recovered; {exceptional} translated A2/B2 words agree on the complete first five rows and split at local (-1,5)."
+  IO.println s!"{frames} signed archival frames decoded at all residues. Adding one unseen live cell above each source changed its whole plane and preserved its word readout."
+  IO.println s!"All {words.length*origins.length} independent first-live-cell markers gave the correct two-probe anchor and word; replay used only the reported 10n+3 sites."
+  longWord

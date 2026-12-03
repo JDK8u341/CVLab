@@ -316,6 +316,11 @@ import CVLab.RectangleGliderCatalogInverse
 import CVLab.GliderCycleClockBudget
 import CVLab.TravelingReturnQueries
 import CVLab.HickersonFrameFaithful
+import CVLab.HickersonQueryCapacity
+import CVLab.HickersonUnknownOrigin
+import CVLab.HickersonSignedWordReader
+import CVLab.HickersonOrbitIdentity
+import CVLab.HickersonMarkerCapacity
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
