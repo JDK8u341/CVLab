@@ -1,4 +1,4 @@
-import CVLab.HighLifeLeastEvidence
+import CVLab.HighLifeEvidenceCache
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 
@@ -56,8 +56,10 @@ private def partialEvidence : IO Unit := do
       let table := summarize cs id
       let root : Fin 2 → Fin 3 := fun i =>
         if edges.testBit 2 then (if i.val = 0 then 0 else 2) else 1
+      let index := Summary.EvidenceIndex.build table root
+      let checkpoint := Summary.EvidenceCache.empty index
       let models := ((List.range 8).map values).filter (fun v => cs.all (eval v))
-      unless table.feasible root [] [] == !models.isEmpty do
+      unless table.feasible root [] [] == !models.isEmpty && checkpoint.feasible == !models.isEmpty do
         throw (IO.userError "the empty evidence was accepted for an inconsistent summary")
       if !models.isEmpty then
         let least := (List.range 4).filterMap fun mask =>
@@ -66,12 +68,15 @@ private def partialEvidence : IO Unit := do
         for code in [:27] do
           let on := evidence 3 code true
           let off := evidence 3 code false
+          let history := on.map (·,true) ++ off.map (·,false)
+          let cache := checkpoint.replay history
           let fits := least.filter (fun v => on.all v && off.all (fun key => !v key))
-          unless table.feasible root on off == !fits.isEmpty do
+          unless table.feasible root on off == !fits.isEmpty && cache.feasible == !fits.isEmpty do
             throw (IO.userError s!"incorrect least-witness completion for {edges}, {pins}, {code}")
           for recipe in recipes do
             for bit in [false,true] do
-              unless table.possibleCell root on off recipe bit == fits.any (fun v => recipe.eval v == bit) do
+              let expected := fits.any (fun v => recipe.eval v == bit)
+              unless table.possibleCell root on off recipe bit == expected && cache.possibleCell recipe bit == expected do
                 throw (IO.userError s!"incorrect possible cell value for {edges}, {pins}, {code}")
               checks := checks+1
   IO.println s!"Checked {checks} possible cell values against jointly admissible least witnesses."
@@ -135,17 +140,19 @@ private def physical : IO Unit := do
     checks := checks+1
   IO.println s!"Reduced five physical source probes to one across {checks} feasible root boundaries."
   IO.println s!"Compared {directChecks} direct boundary transfers with recursive witness recovery."
+  let index := Summary.EvidenceIndex.build splitProjection.summary root
   let mut evidenceChecks := 0
   for code in [:243] do
     let on := evidence 5 code true
     let off := evidence 5 code false
+    let cache := Summary.EvidenceCache.load index on off
     let fits := sessions.filter fun session =>
       let actual (i : Fin 5) := view.query session.requested (.leaf i)
       on.all (fun i => actual i == some true) && off.all (fun i => actual i == some false)
     for point in pixels do
       for bit in [false,true] do
-        unless splitProjection.summary.possibleCell root on off (point.recipe wire) bit ==
-            fits.any (fun session => session.decode (routes ∘ wire) point.clock point.point == bit) do
+        let expected := fits.any (fun session => session.decode (routes ∘ wire) point.clock point.point == bit)
+        unless cache.possibleCell (point.recipe wire) bit == expected do
           throw (IO.userError "partial witness evidence changed a physical read")
         evidenceChecks := evidenceChecks+1
   IO.println s!"Compared {evidenceChecks} partial-evidence answers with the physical decoder."
@@ -153,11 +160,19 @@ private def physical : IO Unit := do
 private def wideRoot : IO Unit := do
   let table := summarize ([.arrow 0 128,.arrow 128 129] : List (Clause (Fin 130))) id
   let root : Fin 128 → Fin 130 := fun i => ⟨i.val,by omega⟩
+  let index := Summary.EvidenceIndex.build table root
+  let checkpoint := (Summary.EvidenceCache.empty index).withOn 0
+  let repeated := checkpoint.replay (List.replicate 2048 (129,false))
+  let alternate := checkpoint.withOff 1
   unless table.feasible root [1] [129] && !(table.feasible root [0] [129]) &&
       table.possibleCell root [0] [] (.bit 129 false) true &&
       !(table.possibleCell root [0] [] (.bit 129 false) false) do
     throw (IO.userError "failed joint evidence propagation across the wide root interface")
+  unless checkpoint.feasible && alternate.feasible && !repeated.feasible &&
+      (index.supporters.get 129).length == 1 && repeated.blocked.size == 1 && checkpoint.blocked.isEmpty do
+    throw (IO.userError "sparse update or rollback changed the evidence state")
   IO.println s!"Resolved joint evidence on an interface with {(2^128 : Nat)} feasible root assignments."
+  IO.println "Replayed 2048 negative observations through one indexed supporter and preserved a divergent branch."
 
 private def sparse : IO Unit := do
   let size := 2^128
