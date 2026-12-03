@@ -328,6 +328,7 @@ import CVLab.DelayedPeriodicEquality
 import CVLab.DelayedPeriodicTiles
 import CVLab.DelayedPeriodicPlacement
 import CVLab.HighLifeRowBlocks
+import CVLab.HighLifeRowSeams
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold
