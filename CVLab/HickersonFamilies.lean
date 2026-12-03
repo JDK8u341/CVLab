@@ -19,7 +19,7 @@ private theorem panel_bits_bound (s : Label) (y : Int) : (panel s).bits y < 2 ^ 
       omega
   · decide
 
-private theorem panel_living_inside (s : Label) (p : Point) (lit : (panel s).draw p = true) :
+theorem panel_living_inside (s : Label) (p : Point) (lit : (panel s).draw p = true) :
     inRect (-4, 0) 10 (panel s).height p := by
   change (-4 : Int) ≤ p.1 ∧ p.1 < -4 + 10 ∧ 0 ≤ p.2 ∧ p.2 < 0 + ((panel s).height : Int)
   by_cases lower : 0 ≤ p.1 + 8

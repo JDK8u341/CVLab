@@ -67,13 +67,12 @@ private theorem panel_first (a : Label) (start : starts a = true) :
     apply xEq ▸ rowCheck a start x
     simpa [xEq,sameY] using hp
 
-/-- A legal start gives a physical marker regardless of the choice of tail. -/
-theorem first_live (head : Label) (tail : List Label) (start : starts head = true) (origin : Point) :
-    IsFirst (alphabet.render origin (head::tail)) (add origin (offset head)) := by
-  have within : (offset head).2 < (alphabet.stride head).2 :=
-    (by decide +kernel : ∀ a : Label, starts a = true → (offset a).2 < (alphabet.stride a).2) head start
-  have top := panel_first head start
-  refine ⟨(alphabet.render_inside_head origin head tail (offset head) within).trans top.1,fun p lit => ?_⟩
+/-- The first live site of a panel is the first live site of every stack
+    that starts with it. The tail occupies strictly later rows. -/
+theorem render_first (head : Label) (tail : List Label) (origin localSite : Point)
+    (within : localSite.2 < (alphabet.stride head).2) (top : IsFirst (alphabet.draw head) localSite) :
+    IsFirst (alphabet.render origin (head::tail)) (add origin localSite) := by
+  refine ⟨(alphabet.render_inside_head origin head tail localSite within).trans top.1,fun p lit => ?_⟩
   by_cases inside : (sub p origin).2 < (alphabet.stride head).2
   · have pos : add origin (sub p origin) = p := by apply Prod.ext <;> simp [add,sub] <;> omega
     have localRead := alphabet.render_inside_head origin head tail (sub p origin) inside
@@ -84,6 +83,13 @@ theorem first_live (head : Label) (tail : List Label) (start : starts head = tru
   · apply Or.inl
     dsimp [add,sub] at inside ⊢
     omega
+
+/-- A legal start gives a physical marker regardless of the choice of tail. -/
+theorem first_live (head : Label) (tail : List Label) (start : starts head = true) (origin : Point) :
+    IsFirst (alphabet.render origin (head::tail)) (add origin (offset head)) :=
+  render_first head tail origin (offset head)
+    ((by decide +kernel : ∀ a : Label, starts a = true → (offset a).2 < (alphabet.stride a).2) head start)
+    (panel_first head start)
 
 /-- Equal physical planes have the same first live coordinate without
     supplying or assuming either original anchor. -/

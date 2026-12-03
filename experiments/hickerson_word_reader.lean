@@ -2,6 +2,7 @@ import CVLab.HickersonWordReader
 import CVLab.HickersonSignedWordReader
 import CVLab.HickersonMarkedReader
 import CVLab.HickersonRectangularCapacity
+import CVLab.HickersonOpenReader
 
 open CVLab CVLab.Hickerson
 
@@ -189,6 +190,37 @@ private def horizontal : IO Unit := do
   IO.println s!"At {huge} anchors queried {one.1.length} adjacent / {five.1.length} spaced sites on the first input."
   IO.println "Early rectangular recovery succeeded with both dimensions greater than 10^40."
 
+private def checkOpen (origin : Point) (head : Label) (tail : List Label) : IO Unit := do
+  let word := head::tail
+  let cells := physical origin word
+  let first := (cells.toList.mergeSort fun a b => a.2 < b.2 || (a.2 == b.2 && a.1 ≤ b.1)).head?
+  let some marker := first | throw (IO.userError "missing first cell of open fragment")
+  let probes := OpenReader.sites marker origin head tail
+  let sampled := Std.HashSet.ofList probes
+  let enough := word.length
+  unless probes.length == 17+11*enough &&
+      OpenReader.read marker enough cells.contains == some (origin,word) &&
+      OpenReader.read marker enough (fun p => sampled.contains p && cells.contains p) == some (origin,word) &&
+      (OpenReader.read marker (enough-1) cells.contains).isNone do
+    throw (IO.userError s!"open reader failed at {origin}, word {word}")
+
+private def openExperiments : IO Unit := do
+  let mut words := (List.finRange 63).map fun a => (a,[])
+  let mut total := 0
+  let mut counts := []
+  for _ in [:7] do
+    counts := words.length :: counts
+    for (head,tail) in words do
+      checkOpen (-17,36) head tail
+      total := total+1
+    words := words.flatMap fun (head,tail) =>
+      (followers (tail.getLastD head)).map fun next => (head,tail ++ [next])
+  unless counts.reverse == [63,132,246,474,897,1692,3201] && total == 6705 do
+    throw (IO.userError "unexpected open language cardinalities")
+  for (head,tail) in ([(4,[]),(10,[]),(10,[29]),(14,[55]),(51,[44,46,30])] : List (Label × List Label)) do
+    checkOpen (-10^50,10^50) head tail
+  IO.println s!"{total} open words recovered across all seven lengths, with exact fuel, insufficient fuel and masked replay; 5 additional enormous anchors."
+
 def main : IO Unit := do
   let words := shortWords
   unless words.length == 207 && words.eraseDups.length == 207 do throw (IO.userError "short legal language count")
@@ -219,3 +251,4 @@ def main : IO Unit := do
   longWord
   IO.println "828 placements matched independent panel supports and rectangular-prior recovery, including singleton origin priors."
   horizontal
+  openExperiments
