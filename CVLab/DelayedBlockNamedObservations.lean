@@ -133,6 +133,75 @@ theorem Problem.observationMasks_exact (problem : Problem n) (atlas : Atlas high
   | none => simp [selected]
   | some pins => simpa [selected,permits] using mergePins_exact pins pick
 
+private def pushMask (masks : Option (Vector Mask n)) (effect : Effect n) : Option (Vector Mask n) :=
+  match masks,effect with
+  | none,_ => none
+  | some _,.inl false => none
+  | some masks,.inl true => some masks
+  | some masks,.inr (i,mask) =>
+    some (masks.set i.val ((masks.get i).meet mask) i.isLt)
+
+private theorem collect_append (before after : List (Effect n)) :
+    collect (before ++ after) = (do
+      let head ← collect before
+      let tail ← collect after
+      pure (head ++ tail)) := by
+  induction before with
+  | nil =>
+    cases h : collect after <;> simp [collect,h]
+  | cons effect rest prior =>
+    rcases effect with valid|query
+    · cases valid
+      · rfl
+      · exact prior
+    · simp only [List.cons_append,collect,prior]
+      cases collect rest <;> cases collect after <;> rfl
+
+/-- Append one physical read to already compiled masks. -/
+def Problem.pushObservation (problem : Problem n) (atlas : Atlas high) (masks : Option (Vector Mask n))
+    (new : Observation) : Option (Vector Mask n) :=
+  pushMask masks (new.effect atlas problem)
+
+/-- Recognize reads of a particular logical name, including its repeated physical placements. -/
+def Observation.maskAt (obs : Observation) (atlas : Atlas high) (problem : Problem n) (name : Fin n) :
+    Option Mask :=
+  match obs.effect atlas problem with
+  | .inr (i,mask) => if i = name then some mask else none
+  | .inl _ => none
+
+theorem Observation.push_at (obs : Observation) (atlas : Atlas high) (problem : Problem n)
+    (base : Vector Mask n) (name : Fin n) (mask : Mask) (hit : obs.maskAt atlas problem name = some mask) :
+    problem.pushObservation atlas (some base) obs =
+      some (base.set name.val ((base.get name).meet mask) name.isLt) := by
+  unfold maskAt at hit
+  cases resolved : obs.effect atlas problem with
+  | inl ok => simp [resolved] at hit
+  | inr request =>
+    rcases request with ⟨i,value⟩
+    by_cases same : i = name
+    · subst i
+      have eq : value = mask := by simpa [resolved] using hit
+      subst value
+      simp [Problem.pushObservation,pushMask,resolved]
+    · simp [resolved,same] at hit
+
+theorem Problem.observationMasks_push (problem : Problem n) (atlas : Atlas high) (prior : List Observation)
+    (new : Observation) :
+    problem.observationMasks atlas (prior ++ [new]) =
+      problem.pushObservation atlas (problem.observationMasks atlas prior) new := by
+  unfold Problem.pushObservation
+  unfold Problem.observationMasks Problem.effects
+  rw [List.map_append,collect_append]
+  cases accepted : collect (List.map (fun obs => obs.effect atlas problem) prior)
+  · simp [pushMask]
+  · cases resolved : new.effect atlas problem with
+    | inl valid =>
+      cases valid <;> simp [resolved,collect,pushMask]
+    | inr request =>
+      obtain ⟨i,mask⟩ := request
+      simp [resolved,collect,pushMask,mergePins,List.foldl_append]
+      rfl
+
 def Program.Matches {problem : Problem n} {high : Bool} (program : Program problem high)
     (requests : List Observation) : Prop :=
   ∀ obs ∈ requests, evolve (rule high) obs.time program.decode obs.site = obs.value

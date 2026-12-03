@@ -292,8 +292,10 @@ import CVLab.DelayedBlockRingObserved
 import CVLab.NamedSeparatorGlue
 import CVLab.NamedSeparatorWidth
 import CVLab.NamedSeparatorRestrictions
+import CVLab.NamedSeparatorEdgePatch
 import CVLab.DelayedBlockSeparatorPrograms
 import CVLab.DelayedBlockSeparatorObserved
+import CVLab.DelayedBlockPersistentObservations
 import CVLab.DelayedBlockInputGraph
 import CVLab.DelayedBlockBookPrograms
 import CVLab.DelayedBlockBagPrograms

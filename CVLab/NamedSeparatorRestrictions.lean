@@ -913,7 +913,7 @@ def ConditionsHold {P : Piece d k r m} (outer : Pins d k) (inner : Pins d r)
     (test : TicketTest P) (a : ClosedWitness P) : Prop :=
   NamesAllowed outer inner a ∧ a.2.accepts test
 
-private def uniformWeights (e : Expression k r m) (w : Fin d → Fin d → Nat)
+def uniformWeights (e : Expression k r m) (w : Fin d → Fin d → Nat)
     (test : TicketTest (e.piece w)) : EdgeFactors d m :=
   fun i s t => acceptCount fun key : Fin (w s t) =>
     test i s t (Fin.cast (congrFun (congrFun (e.piece_weight w i) s) t).symm key)
@@ -1123,18 +1123,23 @@ private def ClosedAccess.recover {P : Piece d k r m} (test : TicketTest P)
       rfl
     exact step _ _ _ _ (pick_exact key _) (pick_exact key _) (a.mark_exact key _)⟩
 
-def restrictedAccess (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
-    (inner : Pins d r) (test : TicketTest (e.piece w)) :
+def restrictedAccessFrom (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
+    (inner : Pins d r) (test : TicketTest (e.piece w))
+    (compiled : VertexMasks.PathChart (P := e.pieceWith (uniformWeights e w test)) inner) :
     ClosedAccess (e.piece w) (ConditionsHold outer inner test) :=
-  let compiled := VertexMasks.PathChart.compile e (uniformWeights e w test) inner
   let filtered : VertexMasks.PathChart (P := withWeights (e.piece w) (filterWeights test)) inner :=
     restrictedPiece e w test ▸ compiled
   (filtered.close outer).recover test
 
+def restrictedAccess (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
+    (inner : Pins d r) (test : TicketTest (e.piece w)) :
+    ClosedAccess (e.piece w) (ConditionsHold outer inner test) :=
+  restrictedAccessFrom e w outer inner test (VertexMasks.PathChart.compile e (uniformWeights e w test) inner)
+
 theorem restrictedAccess_catalog (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
     (inner : Pins d r) (test : TicketTest (e.piece w)) :
     (restrictedAccess e w outer inner test).catalog = restricted e w outer inner test := by
-  unfold restrictedAccess restricted ClosedAccess.recover VertexMasks.PathChart.close
+  unfold restrictedAccess restrictedAccessFrom restricted ClosedAccess.recover VertexMasks.PathChart.close
   change recoverRestricted test (VertexMasks.Chart.close
     ((restrictedPiece e w test ▸ VertexMasks.PathChart.compile e (uniformWeights e w test) inner :
       VertexMasks.PathChart inner).chart) outer) = _

@@ -150,13 +150,26 @@ def highMaskAccess (e : Expression k r m) (masks : Vector Mask (k+r)) : MaskAcce
     fun key i => prepared.mark key (Fin.cast (edges_size e) i),
     fun key i => congrArg bitOf (prepared.state_exact key i),fun key i => prepared.mark_exact key (Fin.cast (edges_size e) i)⟩
 
+private def castMarks {capacity m l : Nat} (same : m = l) (read : Fin capacity → Fin m → Nat) :
+    Fin capacity → Fin l → Nat := same ▸ read
+
+private theorem castMarks_read {capacity m l : Nat} (same : m = l) (read : Fin capacity → Fin m → Nat)
+    (key : Fin capacity) (i : Fin l) : castMarks same read key i = read key (Fin.cast same.symm i) := by
+  cases same
+  rfl
+
+def lifeMaskAccessFrom (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size))
+    (prepared : ClosedAccess (e.piece (weight true)) (ConditionsHold (boundaryPins (lifePin e masks))
+      (privatePins (lifePin e masks)) (lifeTicket e masks))) :
+    MaskAccess (edges e) (LifeCondition e masks) :=
+  ⟨lifeMaskCatalogFrom e masks prepared.catalog,fun key i => bitOf (prepared.state key i),
+    castMarks (edges_size e).symm prepared.mark,
+    fun key i => congrArg bitOf (prepared.state_exact key i),fun key i => (castMarks_read _ _ key i).trans (prepared.mark_exact key (Fin.cast (edges_size e) i))⟩
+
 def lifeMaskAccess (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size)) :
     MaskAccess (edges e) (LifeCondition e masks) :=
-  let prepared := restrictedAccess e (weight true) (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks))
-    (lifeTicket e masks)
-  ⟨lifeMaskCatalogFrom e masks prepared.catalog,fun key i => bitOf (prepared.state key i),
-    fun key i => prepared.mark key (Fin.cast (edges_size e) i),
-    fun key i => congrArg bitOf (prepared.state_exact key i),fun key i => prepared.mark_exact key (Fin.cast (edges_size e) i)⟩
+  lifeMaskAccessFrom e masks (restrictedAccess e (weight true) (boundaryPins (lifePin e masks))
+    (privatePins (lifePin e masks)) (lifeTicket e masks))
 
 theorem highMaskAccess_catalog (e : Expression k r m) (masks : Vector Mask (k+r)) :
     (highMaskAccess e masks).catalog = highMaskCatalog e masks := by
@@ -164,7 +177,7 @@ theorem highMaskAccess_catalog (e : Expression k r m) (masks : Vector Mask (k+r)
 
 theorem lifeMaskAccess_catalog (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size)) :
     (lifeMaskAccess e masks).catalog = lifeMaskCatalog e masks := by
-  simp [lifeMaskAccess,lifeMaskCatalog,restrictedAccess_catalog]
+  simp [lifeMaskAccess,lifeMaskAccessFrom,lifeMaskCatalog,restrictedAccess_catalog]
 
 def highObserved (e : Expression k r m) (atlas : Atlas true) (requests : List Observation) :
     Counted {p : HighProgram e // p.Matches requests} :=
