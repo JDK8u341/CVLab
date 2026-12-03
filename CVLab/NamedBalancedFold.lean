@@ -143,6 +143,22 @@ theorem Tree.fold_map (tree : Tree A) (join : B → B → B) (onLeaf : A → B)
   | leaf x => rfl
   | fork left right hl hr => simp only [Tree.fold,compatible,hl,hr]
 
+/-- A parenthesization evaluates to the right fold of its ordered leaves. -/
+theorem Tree.fold_ordered (tree : Tree A) (op : B → B → B) (value : A → B) (unit : B)
+    (assoc : ∀ a b c, op (op a b) c = op a (op b c)) (rightId : ∀ a, op a unit = a) (leftId : ∀ a, op unit a = a) :
+    tree.fold op value = tree.flat.foldr (fun a r => op (value a) r) unit := by
+  have collect (items : List A) (rest : B) :
+      op (items.foldr (fun a r => op (value a) r) unit) rest =
+        items.foldr (fun a r => op (value a) r) rest := by
+    induction items with
+    | nil => exact leftId rest
+    | cons a items prior => rw [List.foldr_cons,assoc,prior,List.foldr_cons]
+  induction tree with
+  | leaf item => simp [Tree.fold,Tree.flat,rightId]
+  | fork left right hl hr =>
+    simp only [Tree.fold,Tree.flat,hl,hr,List.foldr_append]
+    exact collect _ _
+
 theorem Tree.fold_append (tree : Tree A) (value : A → List B) :
     tree.fold List.append value = tree.flat.flatMap value := by
   induction tree with

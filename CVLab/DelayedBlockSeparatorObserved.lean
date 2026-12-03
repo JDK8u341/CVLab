@@ -10,10 +10,10 @@ open NamedSeparatorGlue (Expression TicketTest NamesAllowed ConditionsHold Close
 open NamedTreeCounts (Counted)
 open TreeEncoding (weight image_capacity)
 
-private def boundaryPins (test : Fin (k+r) → Fin 2 → Bool) : Fin k → Fin 2 → Bool :=
+def boundaryPins (test : Fin (k+r) → Fin 2 → Bool) : Fin k → Fin 2 → Bool :=
   fun i => test (i.castAdd r)
 
-private def privatePins (test : Fin (k+r) → Fin 2 → Bool) : Fin r → Fin 2 → Bool :=
+def privatePins (test : Fin (k+r) → Fin 2 → Bool) : Fin r → Fin 2 → Bool :=
   fun i => test (i.natAdd k)
 
 private theorem names_exact (e : Expression k r m) (a : Closed (e.piece (weight full)))
@@ -29,12 +29,12 @@ private theorem names_exact (e : Expression k r m) (a : Closed (e.piece (weight 
     exact ⟨fun i => by simpa only [toGraph,Fin.addCases_left] using accepted (i.castAdd r),
       fun i => by simpa only [toGraph,Fin.addCases_right] using accepted (i.natAdd k)⟩
 
-private def highPin (masks : Vector Mask (k+r)) (i : Fin (k+r)) (s : Fin 2) : Bool :=
+def highPin (masks : Vector Mask n) (i : Fin n) (s : Fin 2) : Bool :=
   (masks.get i).allows (glyphOf (bitOf s))
 
-private def allTickets (e : Expression k r m) : TicketTest (e.piece (weight false)) := fun _ _ _ _ => true
+def allTickets (e : Expression k r m) : TicketTest (e.piece (weight false)) := fun _ _ _ _ => true
 
-private theorem high_exact (e : Expression k r m) (masks : Vector Mask (k+r))
+theorem high_exact (e : Expression k r m) (masks : Vector Mask (k+r))
     (a : Closed (e.piece (weight false))) :
     ConditionsHold (boundaryPins (highPin masks)) (privatePins (highPin masks)) (allTickets e) a ↔
       AllAllowed masks (GraphEncoding.highProgram (toGraph e a)).values.get := by
@@ -50,17 +50,17 @@ private theorem high_exact (e : Expression k r m) (masks : Vector Mask (k+r))
   · intro pass
     exact ⟨fun i => by unfold highPin; rw [← value i]; exact pass i,fun _ => rfl⟩
 
-private def lifePin (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size))
+def lifePin (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size))
     (i : Fin (k+r)) (s : Fin 2) : Bool :=
   (masks.get (LifeIndependent.vertex (edges e).size i)).allows (glyphOf (bitOf s))
 
-private def lifeTicket (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size)) :
+def lifeTicket (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size)) :
     TicketTest (e.piece (weight true)) :=
   fun i s t ticket =>
     (masks.get (LifeIndependent.auxiliary (k+r) (edgeIndex e i))).allows
       (LifeIndependent.auxiliaryGlyph (bitOf s) (bitOf t) (ticket.val == 1))
 
-private theorem life_exact (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size))
+theorem life_exact (e : Expression k r m) (masks : Vector Mask (k+r+(edges e).size))
     (a : Closed (e.piece (weight true))) :
     ConditionsHold (boundaryPins (lifePin e masks)) (privatePins (lifePin e masks)) (lifeTicket e masks) a ↔
       AllAllowed masks (GraphEncoding.lifeProgram (toGraph e a)).values.get := by

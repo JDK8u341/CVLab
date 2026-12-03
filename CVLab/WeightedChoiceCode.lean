@@ -36,6 +36,20 @@ def encode : {count : Nat} → (weight : Fin count → Nat) → (choice : Fin co
         let rest := encode (fun j : Fin n => weight j.succ) tag i
         ⟨weight 0+rest.val,by rw [total]; exact Nat.add_lt_add_left rest.isLt _⟩) choice index
 
+/-- The weight of all earlier groups in the ordered choice. -/
+def before : {n : Nat} → (Fin n → Nat) → Fin n → Nat
+  | 0,_,i => i.elim0
+  | n+1,weight,i => Fin.cases 0 (fun j => weight 0 + before (fun t : Fin n => weight t.succ) j) i
+
+theorem encode_val (weights : Fin n → Nat) (choice : Fin n) (index : Fin (weights choice)) :
+    (encode weights choice index).val = before weights choice + index.val := by
+  induction n with
+  | zero => exact choice.elim0
+  | succ n prior =>
+    cases choice using Fin.cases
+    · simp only [encode,before,Fin.cases_zero,Fin.val_mk,Nat.zero_add]
+    · simp only [encode,before,Fin.cases_succ,prior,Nat.add_assoc]
+
 def decode : {count : Nat} → (weight : Fin count → Nat) → Fin (total count weight) →
     (choice : Fin count) × Fin (weight choice)
   | 0, _, i => Fin.elim0 i

@@ -205,6 +205,26 @@ private def checkScale (pages : Nat) (atlas : Atlas false) : IO Unit := do
     IO.println s!"{pages} pages, depth {plan.expression.depth}, count bits {ready.catalog.count.log2+1}"
   else throw (IO.userError "the scale fixture should have a witness")
 
+private def checkNested : IO Unit := do
+  let tree : BagTree 5 6 :=
+    .node #[] [] (.cons (.node #[4,0,3] [] (.cons decomposition .nil)) .nil)
+  let some balanced := compileBags target tree
+    | throw (IO.userError "the nested decomposition failed balanced compilation")
+  let some linear := compileBagsLinear target tree
+    | throw (IO.userError "the nested decomposition failed linear compilation")
+  let highWanted : List Observation := [⟨2,outputSite true (IndependentEncoding.address target.toList 4),true⟩]
+  let lifeWanted : List Observation := [⟨late,(0,36*5+2),true⟩,⟨0,(0,36*(6+1)+10),true⟩]
+  let compare {W : Type} (first second : Counted W) : IO Unit := do
+    unless first.count == second.count && first.count > 0 do
+      throw (IO.userError "nested decomposition changed or lost all solutions")
+    for ordinal in List.finRange first.count do
+      unless (second.code.rank (first.code.unrank ordinal)).val == ordinal.val do
+        throw (IO.userError "nested decomposition changed an existing ordinal")
+  let high := Atlas.build true
+  let life := Atlas.build false
+  compare (balanced.highObserved high highWanted) (linear.highObserved high highWanted)
+  compare (balanced.lifeObserved life lifeWanted) (linear.lifeObserved life lifeWanted)
+
 def main (args : List String) : IO Unit := do
   let life := Atlas.build false
   if args == ["scale"] then
@@ -214,8 +234,9 @@ def main (args : List String) : IO Unit := do
     checkMany 512 life true
     return
   rejectionChecks
+  checkNested
   for invalid in malformed do
-    unless (compileBags target invalid).isNone do
+    unless (compileBags target invalid).isNone && (compileBagsLinear target invalid).isNone do
       throw (IO.userError "invalid named bag data accepted")
   unless (compileBags target (.node #[] [] (.cons decomposition .nil))).isSome do
     throw (IO.userError "the compiler could not close all names below an empty root bag")

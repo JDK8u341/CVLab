@@ -87,6 +87,49 @@ private theorem expand_contract {P : Piece d k r m} (test : TicketTest P) {b : F
     ((localCode (test i (w.val.ports (P i).source) (w.val.ports (P i).target))).left_inv
       ⟨⟨w.val.tickets i,w.val.valid i⟩,w.property i⟩)
 
+open NamedBalancedFold (Radix)
+
+/-- Numeric chart semantics given a proposed assignment. Capacity is defined
+    for every row, including rows with no admissible assignment. -/
+def Expression.scalar {d : Nat} : Expression k r m → EdgeFactors d m → (Fin r → Fin d → Bool) →
+    (Fin k → Fin d) → (Fin r → Fin d) → (Fin m → Nat) → Radix
+  | .empty,_,_,_,_,_ => Radix.unit
+  | .edge s t,weights,_,boundary,_,tickets => ⟨weights 0 (boundary s) (boundary t),tickets 0⟩
+  | .combine a b,w,p,s,states,tickets =>
+    (a.scalar (fun i => w (i.castAdd _)) (fun i v => p (i.castAdd _) v) s
+      (fun i => states (i.castAdd _)) (fun i => tickets (i.castAdd _))).join
+      (b.scalar (fun i => w (i.natAdd _)) (fun i v => p (i.natAdd _) v) s
+        (fun i => states (i.natAdd _)) (fun i => tickets (i.natAdd _)))
+  | .introduce e,w,p,s,states,tickets =>
+    e.scalar w p (fun i => s i.castSucc) states tickets
+  | .reindex e names,w,p,s,states,tickets =>
+    e.scalar w p (s ∘ names) states tickets
+  | .hide e,w,p,s,states,tickets =>
+    let child next := e.scalar w (fun i v => p i.succ v) (Fin.lastCases next s) (fun i => states i.succ) tickets
+    let weights (next : Fin d) := if p 0 next then (child next).capacity else 0
+    ⟨WeightedChoiceCode.total d weights,WeightedChoiceCode.before weights (states 0) + (child (states 0)).rank⟩
+
+theorem Expression.scalar_capacity_irrelevant (e : Expression k r m) (weights : EdgeFactors d m)
+    (pins : (Fin r → Fin d → Bool)) (b : Fin k → Fin d) (a a' : Fin r → Fin d) (t t' : Fin m → Nat) :
+    (e.scalar weights pins b a t).capacity = (e.scalar weights pins b a' t').capacity := by
+  induction e with
+  | empty => rfl
+  | edge => rfl
+  | combine p q hp hq =>
+    simp only [scalar,Radix.join]
+    congr 1
+    · exact hp _ _ _ _ _ _ _
+    · exact hq _ _ _ _ _ _ _
+  | introduce p hp => exact hp _ _ _ _ _ _ _
+  | reindex p names hp => exact hp _ _ _ _ _ _ _
+  | hide p hp =>
+    simp only [scalar]
+    congr 1
+    funext next
+    split
+    · exact hp _ _ _ _ _ _ _
+    · rfl
+
 end CVLab.NamedSeparatorGlue
 
 namespace CVLab.NamedSeparatorGlue.VertexMasks
@@ -119,7 +162,7 @@ private def acceptIf (test : Bool) (count : Nat) (code : Unit → Code A count) 
       fun a => Subtype.ext ((code ()).left_inv a.val),fun i => (code ()).right_inv i⟩⟩
   else Counted.empty (fun a => h a.property)
 
-private def Chart.countAtBoundary {P : Piece d k r m} {pins : Pins d r}
+def Chart.countAtBoundary {P : Piece d k r m} {pins : Pins d r}
     (c : Chart P pins) (b : Fin k → Fin d) : Nat :=
   c.row.get ((boundaryCode d k).rank b)
 
@@ -315,6 +358,267 @@ def compile : (e : Expression k r m) → (weights : EdgeFactors d m) → (pins :
   | .introduce e,weights,pins => (compile e weights pins).introduce
   | .reindex e names,weights,pins => (compile e weights pins).reindex names
   | .hide e,weights,pins => (compile e weights (trail pins)).hide pins
+
+
+def Chart.scoreAt {P : Piece d k r m} {pins : Pins d r} (chart : Chart P pins) (b : Fin k → Fin d)
+    (witness : {w : Witness P b // Satisfies pins w}) : NamedBalancedFold.Radix :=
+  let row := chart.atBoundary b
+  ⟨row.count,(row.code.rank witness).val⟩
+
+private theorem code_rank_boundary {P : Piece d k r m} {pins : Pins d r} {b₁ b₂ : Fin k → Fin d}
+    (same : b₁ = b₂) (code : Code {w : Witness P b₁ // Satisfies pins w} c)
+    (w : {w : Witness P b₂ // Satisfies pins w}) :
+    ((same ▸ code : Code {w : Witness P b₂ // Satisfies pins w} c).rank w).val =
+      (code.rank (same.symm ▸ w)).val := by
+  cases same
+  rfl
+
+private theorem Chart.scoreAt_boundary {P : Piece d k r m} {pins : Pins d r} (c : Chart P pins)
+    (b : Fin k → Fin d) (i : Fin (d^k)) (same : (boundaryCode d k).unrank i = b)
+    (w : {w : Witness P ((boundaryCode d k).unrank i) // Satisfies pins w}) :
+    c.scoreAt b (same ▸ w) = c.score i w := by
+  have index : (boundaryCode d k).rank b = i := by rw [← same,Code.right_inv]
+  unfold scoreAt Chart.atBoundary score
+  dsimp only
+  simp only [code_rank_boundary]
+  have compare (j : Fin (d^k)) (sameKey : j = i) (pr : (boundaryCode d k).unrank j = b) :
+      (NamedBalancedFold.Radix.mk (c.row.get j) ((c.code j).rank (pr.symm ▸ same ▸ w)).val) =
+      (NamedBalancedFold.Radix.mk (c.row.get i) ((c.code i).rank w).val) := by
+    subst j
+    have back : (pr.symm ▸ same ▸ w :
+        {w : Witness P ((boundaryCode d k).unrank i) // Satisfies pins w}) = w := by
+      cases same
+      rfl
+    rw [back]
+  exact compare _ index ((boundaryCode d k).left_inv b)
+
+private theorem cast_back {A : Type} {F : A → Sort _} {a b : A} (h : a = b) (w : F b) :
+    (h ▸ h.symm ▸ w : F b) = w := by
+  cases h
+  rfl
+
+private theorem splitMasked_cast_left {A : Piece d k r m} {B : Piece d k s l}
+    (pins : Pins d (r+s)) {a b : Fin k → Fin d} (h : a = b)
+    (w : {w : Witness (NamedSeparatorGlue.combine A B) a // Satisfies pins w}) :
+    (splitMasked pins (h ▸ w : {w : Witness (NamedSeparatorGlue.combine A B) b // Satisfies pins w})).1 =
+      (h ▸ (splitMasked pins w).1 : {w : Witness A b // Satisfies (leftPins s pins) w}) := by
+  cases h
+  rfl
+
+private theorem splitMasked_cast_right {A : Piece d k r m} {B : Piece d k s l}
+    (pins : Pins d (r+s)) {a b : Fin k → Fin d} (h : a = b)
+    (w : {w : Witness (NamedSeparatorGlue.combine A B) a // Satisfies pins w}) :
+    (splitMasked pins (h ▸ w : {w : Witness (NamedSeparatorGlue.combine A B) b // Satisfies pins w})).2 =
+      (h ▸ (splitMasked pins w).2 : {w : Witness B b // Satisfies (rightPins r pins) w}) := by
+  cases h
+  rfl
+
+private theorem Chart.scoreAt_combine {A : Piece d k r m} {B : Piece d k s l}
+    (pins : Pins d (r+s)) (p : Chart A (leftPins s pins)) (q : Chart B (rightPins r pins))
+    (b : Fin k → Fin d) (w : {w : Witness (NamedSeparatorGlue.combine A B) b // Satisfies pins w}) :
+    (p.combine pins q).scoreAt b w =
+      (p.scoreAt b (splitMasked pins w).1).join (q.scoreAt b (splitMasked pins w).2) := by
+  let key := (boundaryCode d k).rank b
+  have h := (boundaryCode d k).left_inv b
+  let original : {w : Witness (NamedSeparatorGlue.combine A B) ((boundaryCode d k).unrank key) //
+      Satisfies pins w} := h.symm ▸ w
+  have back : (h ▸ original : {w : Witness (NamedSeparatorGlue.combine A B) b // Satisfies pins w}) = w :=
+    cast_back (F := fun boundary => {z : Witness (NamedSeparatorGlue.combine A B) boundary // Satisfies pins z}) h w
+  calc
+    _ = (p.combine pins q).scoreAt b (h ▸ original) := by rw [back]
+    _ = _ := by
+      rw [← back,splitMasked_cast_left,splitMasked_cast_right,scoreAt_boundary _ _ _ h,
+        scoreAt_boundary _ _ _ h,scoreAt_boundary _ _ _ h,Chart.combine_score]
+
+private def Chart.fromEntries {P : Piece d k r m} {pins : Pins d r}
+    (entries : (b : Fin k → Fin d) → Counted {w : Witness P b // Satisfies pins w}) : Chart P pins :=
+  let entry (i : Fin (d^k)) := entries ((boundaryCode d k).unrank i)
+  let row := Vector.ofFn fun i => (entry i).count
+  ⟨row,fun i => (rowGet _ i).symm ▸ (entry i).code⟩
+
+private theorem Chart.fromEntries_score {P : Piece d k r m} {pins : Pins d r}
+    (entries : (b : Fin k → Fin d) → Counted {w : Witness P b // Satisfies pins w}) (b : Fin k → Fin d)
+    (w : {w : Witness P b // Satisfies pins w}) :
+    (Chart.fromEntries entries).scoreAt b w = ⟨(entries b).count,((entries b).code.rank w).val⟩ := by
+  let i := (boundaryCode d k).rank b
+  have h := (boundaryCode d k).left_inv b
+  let prior : {w : Witness P ((boundaryCode d k).unrank i) // Satisfies pins w} := h.symm ▸ w
+  have back : (h ▸ prior : {w : Witness P b // Satisfies pins w}) = w :=
+    cast_back (F := fun boundary => {z : Witness P boundary // Satisfies pins z}) h w
+  have changeEntry (a b : Fin k → Fin d) (same : a = b) (w : {w : Witness P b // Satisfies pins w}) :
+      (NamedBalancedFold.Radix.mk (entries a).count ((entries a).code.rank (same.symm ▸ w)).val) =
+        ⟨(entries b).count,((entries b).code.rank w).val⟩ := by
+    cases same
+    rfl
+  calc
+    _ = (Chart.fromEntries entries).scoreAt b (h ▸ prior) := by rw [back]
+    _ = (Chart.fromEntries entries).score i prior := scoreAt_boundary _ _ _ h _
+    _ = _ := by
+      simp only [Chart.fromEntries,Chart.score,NamedTreeCounts.rank_cast,Fin.cast,rowGet]
+      exact changeEntry _ _ h w
+
+theorem acceptIf_count (test : Bool) (n : Nat) (code : Unit → Code A n) :
+    (acceptIf test n code).count = if test then n else 0 := by cases test <;> rfl
+
+theorem acceptIf_rank (test : Bool) (n : Nat) (code : Unit → Code A n)
+    (a : {_a : A // test = true}) :
+    ((acceptIf test n code).code.rank a).val = ((code ()).rank a.val).val := by
+  cases test with
+  | false => exact False.elim (Bool.noConfusion a.property)
+  | true => rfl
+
+theorem Chart.countAt_hide {P : Piece d (k+1) r m} (pins : Pins d (r+1)) (c : Chart P (trail pins))
+    (b : Fin k → Fin d) :
+    (c.hide pins).countAtBoundary b = WeightedChoiceCode.total d
+      (fun s => if pins 0 s then c.countAtBoundary (Fin.lastCases s b) else 0) := by
+  unfold Chart.hide Chart.countAtBoundary
+  rw [rowGet]
+  simp only [hideStates,Chart.maskedAtBoundary,acceptIf_count,Chart.countAtBoundary,Code.left_inv]
+
+private theorem Chart.scoreAt_hide {P : Piece d (k+1) r m} (pins : Pins d (r+1)) (c : Chart P (trail pins))
+    (b : Fin k → Fin d) (w : {w : Witness (retain P) b // Satisfies pins w}) :
+    (c.hide pins).scoreAt b w =
+      let chosen := expose P w.val
+      let counts := fun s => if pins 0 s then c.countAtBoundary (Fin.lastCases s b) else 0
+      let localScore := c.scoreAt (Fin.lastCases chosen.1 b) ⟨chosen.2,by
+        intro j
+        change pins j.succ (w.val.states j.succ) = true
+        exact w.property j.succ⟩
+      ⟨WeightedChoiceCode.total d counts,WeightedChoiceCode.before counts chosen.1 + localScore.rank⟩ := by
+  change (Chart.fromEntries (fun _ => hideStates pins c)).scoreAt b w = _
+  rw [Chart.fromEntries_score]
+  simp only [hideStates,Code.transport,Code.choice,WeightedChoiceCode.encode_val,Chart.maskedAtBoundary,acceptIf_count,
+    acceptIf_rank,Chart.scoreAt]
+
+private theorem Chart.scoreAt_reindex {P : Piece d k r m} {pins : Pins d r} (c : Chart P pins) (names : Fin k → Fin l)
+    (b : Fin l → Fin d) (w : {w : Witness (NamedSeparatorGlue.reindex P names) b // Satisfies pins w}) :
+    (c.reindex names).scoreAt b w = c.scoreAt (b ∘ names) ⟨unmapWitness names w.val,w.property⟩ := by
+  let entries (b : Fin l → Fin d) :=
+    (c.atBoundary (b ∘ names)).transport
+      (fun w => ⟨mapWitness names w.val,w.property⟩)
+      (fun (w : {w : Witness (NamedSeparatorGlue.reindex P names) b // Satisfies pins w}) =>
+        ⟨unmapWitness names w.val,w.property⟩) (fun _ => rfl) (fun _ => rfl)
+  change (Chart.fromEntries entries).scoreAt b w = _
+  rw [Chart.fromEntries_score]
+  rfl
+
+
+private theorem Chart.countAt_combine {A : Piece d k r m} {B : Piece d k s l}
+    (pins : Pins d (r+s)) (a : Chart A (leftPins s pins)) (b : Chart B (rightPins r pins))
+    (outer : Fin k → Fin d) :
+    (a.combine pins b).countAtBoundary outer = a.countAtBoundary outer * b.countAtBoundary outer :=
+  Vector.getElem_ofFn ((boundaryCode d k).rank outer).isLt
+
+private theorem Chart.countAt_reindex {P : Piece d k r m} {pins : Pins d r} (c : Chart P pins)
+    (names : Fin k → Fin l) (b : Fin l → Fin d) :
+    (c.reindex names).countAtBoundary b = c.countAtBoundary (b ∘ names) := by
+  unfold Chart.countAtBoundary Chart.reindex
+  rw [rowGet]
+  dsimp only
+  rw [Code.left_inv]
+  rfl
+
+private theorem scoreAt_empty (pins : Pins d 0) (b : Fin k → Fin d)
+    (w : {w : Witness (empty d k) b // Satisfies pins w}) :
+    (vacuous pins (Catalog.empty d k)).scoreAt b w = NamedBalancedFold.Radix.unit := by
+  let i := (boundaryCode d k).rank b
+  have cap : (vacuous pins (Catalog.empty d k)).row.get i = 1 :=
+    Vector.getElem_replicate i.isLt
+  let rank := ((vacuous pins (Catalog.empty d k)).atBoundary b).code.rank w
+  have total : ((vacuous pins (Catalog.empty d k)).atBoundary b).count = 1 := cap
+  have bound := rank.isLt
+  have zero : rank.val = 0 := by omega
+  change NamedBalancedFold.Radix.mk ((vacuous pins (Catalog.empty d k)).atBoundary b).count rank.val = _
+  exact congrArg (fun pair : Nat × Nat => NamedBalancedFold.Radix.mk pair.1 pair.2)
+    (Prod.ext (x := (_,rank.val)) (y := (1,0)) total zero)
+
+private theorem scoreAt_edge (s t : Fin k) (w : Fin d → Fin d → Nat) (pins : Pins d 0) (b : Fin k → Fin d)
+    (a : {z : Witness (edge s t w) b // Satisfies pins z}) :
+    (vacuous pins (Catalog.edge s t w)).scoreAt b a = ⟨w (b s) (b t),a.val.tickets 0⟩ := by
+  let i := (boundaryCode d k).rank b
+  have h := (boundaryCode d k).left_inv b
+  let prior : {z : Witness (edge s t w) ((boundaryCode d k).unrank i) // Satisfies pins z} := h.symm ▸ a
+  have back : (h ▸ prior : {z : Witness (edge s t w) b // Satisfies pins z}) = a :=
+    cast_back (F := fun boundary => {z : Witness (edge s t w) boundary // Satisfies pins z}) h a
+  have ticket (x y : Fin k → Fin d) (eq : x = y) (z : {a : Witness (edge s t w) y // Satisfies pins a}) :
+      ((eq.symm ▸ z : {a : Witness (edge s t w) x // Satisfies pins a}).val.tickets 0) = z.val.tickets 0 := by
+    cases eq
+    rfl
+  calc
+    _ = (vacuous pins (Catalog.edge s t w)).scoreAt b (h ▸ prior) := by rw [back]
+    _ = (vacuous pins (Catalog.edge s t w)).score i prior := Chart.scoreAt_boundary _ _ _ h _
+    _ = _ := by
+      unfold Chart.score vacuous Catalog.edge
+      dsimp only
+      simp only [NamedTreeCounts.rank_cast,Code.transport,Fin.cast,rowGet]
+      change NamedBalancedFold.Radix.mk (w ((boundaryCode d k).unrank i s) ((boundaryCode d k).unrank i t))
+        (prior.val.tickets 0) = _
+      have capacity := congrArg (fun b => w (b s) (b t)) h
+      exact congrArg (fun pair : Nat × Nat => NamedBalancedFold.Radix.mk pair.1 pair.2)
+        (Prod.ext (x := (_,prior.val.tickets 0)) (y := (_,a.val.tickets 0)) capacity (ticket _ _ h a))
+
+theorem compile_scalar_capacity (e : Expression k r m) (weights : EdgeFactors d m)
+    (pins : Pins d r) (b : Fin k → Fin d) (states : Fin r → Fin d) (tickets : Fin m → Nat) :
+    (e.scalar weights pins b states tickets).capacity = (compile e weights pins).countAtBoundary b := by
+  induction e with
+  | empty => exact (Vector.getElem_replicate ((boundaryCode d _).rank b).isLt).symm
+  | edge s t =>
+    simp only [Expression.scalar,compile,Chart.countAtBoundary,vacuous,Catalog.edge,rowGet,Code.left_inv]
+  | combine a b ha hb =>
+    simp only [Expression.scalar,NamedBalancedFold.Radix.join,compile,Chart.countAt_combine,ha,hb,leftPins,rightPins]
+    rfl
+  | introduce e he =>
+    simp only [Expression.scalar,compile,Chart.introduce,Chart.countAt_reindex]
+    apply he
+  | reindex e names he =>
+    simp only [Expression.scalar,compile,Chart.countAt_reindex]
+    apply he
+  | hide e he =>
+    simp only [Expression.scalar,compile,Chart.countAt_hide]
+    congr 1
+    funext x
+    split
+    · apply he
+    · rfl
+
+theorem compile_scalar (e : Expression k r m) (weights : EdgeFactors d m)
+    (pins : Pins d r) (b : Fin k → Fin d) (w : {w : Witness (e.pieceWith weights) b // Satisfies pins w}) :
+    e.scalar weights pins b w.val.states w.val.tickets = (compile e weights pins).scoreAt b w := by
+  induction e with
+  | empty => exact (scoreAt_empty pins b w).symm
+  | edge s t => exact (scoreAt_edge s t (weights 0) pins b w).symm
+  | combine a b ha hb =>
+    rw [compile,Chart.scoreAt_combine]
+    dsimp only [Expression.scalar]
+    congr 1
+    · exact ha _ _ _ (splitMasked pins w).1
+    · exact hb _ _ _ (splitMasked pins w).2
+  | introduce e he =>
+    exact (he _ _ _ ⟨unmapWitness Fin.castSucc w.val,w.property⟩).trans
+      (Chart.scoreAt_reindex (compile e weights pins) Fin.castSucc b w).symm
+  | reindex e names he =>
+    exact (he _ _ _ ⟨unmapWitness names w.val,w.property⟩).trans
+      (Chart.scoreAt_reindex (compile e weights pins) names b w).symm
+  | hide e he =>
+    rw [compile,Chart.scoreAt_hide]
+    let choice := expose (e.pieceWith weights) w.val
+    let child (next : Fin d) := e.scalar weights (trail pins) (Fin.lastCases next b)
+      (fun i => w.val.states i.succ) w.val.tickets
+    have equalCounts : (fun next => if pins 0 next then (child next).capacity else 0) =
+        fun next => if pins 0 next then (compile e weights (trail pins)).countAtBoundary (Fin.lastCases next b) else 0 := by
+      funext next
+      rw [compile_scalar_capacity]
+    have allowed : Satisfies (trail pins) choice.2 := by
+      intro j
+      exact w.property j.succ
+    have equalRank := congrArg NamedBalancedFold.Radix.rank
+      (he weights (trail pins) (Fin.lastCases choice.1 b) ⟨choice.2,allowed⟩)
+    change (⟨WeightedChoiceCode.total d (fun next => if pins 0 next then (child next).capacity else 0),
+      WeightedChoiceCode.before (fun next => if pins 0 next then (child next).capacity else 0) choice.1 +
+      (child choice.1).rank⟩ : NamedBalancedFold.Radix) = _
+    rw [equalCounts]
+    have rank : (child choice.1).rank = _ := equalRank
+    rw [rank]
 
 private theorem unrank_cast {n m : Nat} (codec : Code A n) (same : n = m) (i : Fin m) :
     (same ▸ codec : Code A m).unrank i = codec.unrank (Fin.cast same.symm i) := by
@@ -544,6 +848,67 @@ private def VertexMasks.Chart.close {P : Piece d k r m} {inner : Pins d r}
     (fun a => ⟨a.val.1,⟨⟨a.val.2,a.property.2⟩,(checkBoundary_exact _ _).mpr a.property.1⟩⟩)
     (fun _ => rfl) (fun _ => rfl)
 
+
+/-- Closing an interface selects a boundary row before selecting a witness in that row. -/
+def closeScores (outer : Pins d k) (boundary : Fin k → Fin d)
+    (score : (Fin k → Fin d) → NamedBalancedFold.Radix) : NamedBalancedFold.Radix :=
+  let codec := boundaryCode d k
+  let counts := fun key =>
+    let values := codec.unrank key
+    if checkBoundary outer values then (score values).capacity else 0
+  ⟨WeightedChoiceCode.total (d^k) counts,
+    WeightedChoiceCode.before counts (codec.rank boundary) + (score boundary).rank⟩
+
+def Expression.closedScalar (e : Expression k r m) (weights : EdgeFactors d m)
+    (outer : Pins d k) (inner : Pins d r) (boundary : Fin k → Fin d)
+    (states : Fin r → Fin d) (tickets : Fin m → Nat) : NamedBalancedFold.Radix :=
+  closeScores outer boundary (fun b => e.scalar weights inner b states tickets)
+
+private theorem across_cast_subtype {α : Type} {F : α → Type} {p : ∀ a, F a → Prop}
+    {a b : α} (same : a = b) (w : {w : F a // p a w}) :
+    (same ▸ w : {w : F b // p b w}).val = (same ▸ w.val : F b) := by
+  cases same
+  rfl
+
+private theorem closeScalar_exact (e : Expression k r m) (weights : EdgeFactors d m)
+    (outer : Pins d k) (inner : Pins d r)
+    (w : {a : ClosedWitness (e.pieceWith weights) // NamesAllowed outer inner a}) :
+    let catalog := (VertexMasks.compile e weights inner).close outer
+    e.closedScalar weights outer inner w.val.1 w.val.2.states w.val.2.tickets =
+      ⟨catalog.count,(catalog.code.rank w).val⟩ := by
+  let chart := VertexMasks.compile e weights inner
+  let counts := fun (key : Fin (d^k)) =>
+    let values := (boundaryCode d k).unrank key
+    if checkBoundary outer values then chart.countAtBoundary values else 0
+  have counts_eq : counts = (fun key =>
+      if checkBoundary outer ((boundaryCode d k).unrank key) then chart.row.get key else 0) := by
+    funext key
+    simp only [counts,VertexMasks.Chart.countAtBoundary,Code.right_inv]
+  have localRank := congrArg NamedBalancedFold.Radix.rank
+    (VertexMasks.compile_scalar e weights inner w.val.1 ⟨w.val.2,w.property.2⟩)
+  simp only [Expression.closedScalar,closeScores,VertexMasks.compile_scalar_capacity,VertexMasks.Chart.close,
+    Counted.transport,Code.transport,Code.choice,WeightedChoiceCode.encode_val,
+    VertexMasks.acceptIf_count,VertexMasks.acceptIf_rank]
+  dsimp only at localRank ⊢
+  rw [show (fun key => if checkBoundary outer ((boundaryCode d k).unrank key) then
+    (VertexMasks.compile e weights inner).countAtBoundary ((boundaryCode d k).unrank key) else 0) = counts from rfl,
+    counts_eq,localRank]
+  simp only [VertexMasks.Chart.scoreAt,VertexMasks.Chart.atBoundary,VertexMasks.code_rank_boundary]
+  let start := w.val.1
+  let old := (boundaryCode d k).unrank ((boundaryCode d k).rank start)
+  let same : start = old := ((boundaryCode d k).left_inv start).symm
+  let proof := (checkBoundary_exact outer start).mpr w.property.1
+  have carried := across_cast_subtype
+    (F := fun b => {v : Witness (e.pieceWith weights) b // VertexMasks.Satisfies inner v})
+    (p := fun b _ => checkBoundary outer b = true)
+    same ⟨⟨w.val.2,w.property.2⟩,proof⟩
+  rw [show (same ▸ (⟨⟨w.val.2,w.property.2⟩,proof⟩ :
+    {_v : {v : Witness (e.pieceWith weights) start // VertexMasks.Satisfies inner v} //
+      checkBoundary outer start = true}) :
+    {_v : {v : Witness (e.pieceWith weights) old // VertexMasks.Satisfies inner v} //
+      checkBoundary outer old = true}).val = _ from carried]
+
+
 def ConditionsHold {P : Piece d k r m} (outer : Pins d k) (inner : Pins d r)
     (test : TicketTest P) (a : ClosedWitness P) : Prop :=
   NamesAllowed outer inner a ∧ a.2.accepts test
@@ -639,6 +1004,93 @@ def restricted (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pin
     Counted {a : ClosedWitness (e.piece w) // ConditionsHold outer inner test a} :=
   let compiled := VertexMasks.compile e (uniformWeights e w test) inner
   recoverRestricted test (VertexMasks.Chart.close (restrictedPiece e w test ▸ compiled) outer)
+
+
+private theorem closed_rank_cast {P Q : Piece d k r m} (same : P = Q) (chart : VertexMasks.Chart P inner)
+    (outer : Pins d k) (w : {a : ClosedWitness Q // NamesAllowed outer inner a}) :
+    let casted := (same ▸ chart : VertexMasks.Chart Q inner).close outer
+    let old := chart.close outer
+    (NamedBalancedFold.Radix.mk casted.count (casted.code.rank w).val) =
+      ⟨old.count,(old.code.rank (same.symm ▸ w)).val⟩ := by
+  cases same
+  rfl
+
+private theorem closed_witness_cast {P Q : Piece d k r m} (same : P = Q)
+    (w : {a : ClosedWitness P // NamesAllowed outer inner a}) :
+    let target : {a : ClosedWitness Q // NamesAllowed outer inner a} := same ▸ w
+    target.val.1 = w.val.1 ∧ target.val.2.states = w.val.2.states ∧ target.val.2.tickets = w.val.2.tickets := by
+  cases same
+  exact ⟨rfl,rfl,rfl⟩
+
+/-- Recover the filtered edge index from the corresponding original ticket. -/
+def ticketOffset {n : Nat} (test : Fin n → Bool) (ticket : Fin n) : Nat :=
+  WeightedChoiceCode.before (fun i => NamedTreeCounts.indicator (test i)) ticket
+
+private theorem contractTicket_scalar {P : Piece d k r m} (test : TicketTest P) {b : Fin k → Fin d}
+    (w : {w : Witness P b // w.accepts test}) (i : Fin m) :
+    (contractTicket test w i).val =
+      ticketOffset (test i (w.val.ports (P i).source) (w.val.ports (P i).target)) ⟨w.val.tickets i,w.val.valid i⟩ := by
+  simp only [contractTicket,ticketOffset,localCode,Code.transport,Code.choice,Code.identity,WeightedChoiceCode.encode_val,
+    id_eq,Fin.val_mk,Nat.add_zero]
+
+theorem restricted_scalar (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
+    (inner : Pins d r) (test : TicketTest (e.piece w))
+    (value : {a : ClosedWitness (e.piece w) // ConditionsHold outer inner test a}) :
+    let catalog := restricted e w outer inner test
+    let filtered := fun i =>
+      let p := e.piece w i
+      ticketOffset (test i (value.val.2.ports p.source) (value.val.2.ports p.target))
+        ⟨value.val.2.tickets i,value.val.2.valid i⟩
+    e.closedScalar (fun i s t => acceptCount (test i s t)) outer inner value.val.1 value.val.2.states filtered =
+      ⟨catalog.count,(catalog.code.rank value).val⟩ := by
+  let right := withWeights (e.piece w) (filterWeights test)
+  let weights := uniformWeights e w test
+  let same := restrictedPiece e w test
+  let chart := VertexMasks.compile e weights inner
+  let mapped : {a : ClosedWitness right // NamesAllowed outer inner a} :=
+    ⟨⟨value.val.1,contract test ⟨value.val.2,value.property.2⟩⟩,value.property.1⟩
+  let original : {a : ClosedWitness (e.pieceWith weights) // NamesAllowed outer inner a} := same.symm ▸ mapped
+  have ⟨boundary,states,tickets⟩ := closed_witness_cast same.symm mapped
+  have index : original.val.2.tickets = fun i =>
+      let p := e.piece w i
+      ticketOffset (test i (value.val.2.ports p.source) (value.val.2.ports p.target))
+        ⟨value.val.2.tickets i,value.val.2.valid i⟩ := by
+    funext i
+    exact (congrFun tickets i).trans (contractTicket_scalar test ⟨value.val.2,value.property.2⟩ i)
+  have scores := closeScalar_exact e weights outer inner original
+  change e.closedScalar weights outer inner original.val.1 original.val.2.states original.val.2.tickets =
+    ⟨(chart.close outer).count,((chart.close outer).code.rank original).val⟩ at scores
+  let desired := fun i =>
+    let p := e.piece w i
+    ticketOffset (test i (value.val.2.ports p.source) (value.val.2.ports p.target))
+      ⟨value.val.2.tickets i,value.val.2.valid i⟩
+  have sameData :
+      ((fun i s t => acceptCount (test i s t)),value.val.1,value.val.2.states,desired) =
+        (weights,original.val.1,original.val.2.states,original.val.2.tickets) :=
+    Prod.ext (uniformWeights_exact e w test).symm
+      (Prod.ext boundary.symm (Prod.ext states.symm index.symm))
+  exact (congrArg (fun data : EdgeFactors d m × (Fin k → Fin d) × (Fin r → Fin d) × (Fin m → Nat) =>
+    e.closedScalar data.1 outer inner data.2.1 data.2.2.1 data.2.2.2) sameData).trans
+      (scores.trans (closed_rank_cast same chart outer mapped).symm)
+
+private theorem closedScalar_capacity (e : Expression k r m) (weights : EdgeFactors d m)
+    (outer : Pins d k) (inner : Pins d r) (boundary : Fin k → Fin d) (states : Fin r → Fin d) (tickets : Fin m → Nat) :
+    (e.closedScalar weights outer inner boundary states tickets).capacity =
+      ((VertexMasks.compile e weights inner).close outer).count := by
+  simp only [Expression.closedScalar,closeScores,VertexMasks.compile_scalar_capacity,VertexMasks.Chart.close,
+    Counted.transport,VertexMasks.acceptIf_count,VertexMasks.Chart.countAtBoundary,Code.right_inv]
+
+theorem restricted_scalar_capacity (e : Expression k r m) (w : Fin d → Fin d → Nat) (outer : Pins d k)
+    (inner : Pins d r) (test : TicketTest (e.piece w)) (b : Fin k → Fin d) (s : Fin r → Fin d) (t : Fin m → Nat) :
+    (e.closedScalar (fun i s t => acceptCount (test i s t)) outer inner b s t).capacity =
+      (restricted e w outer inner test).count := by
+  rw [show (fun i s t => acceptCount (test i s t)) = uniformWeights e w test from (uniformWeights_exact e w test).symm,
+    closedScalar_capacity]
+  unfold restricted recoverRestricted
+  have move {P Q : Piece d k r m} (h : P = Q) (chart : VertexMasks.Chart P inner) :
+      (VertexMasks.Chart.close (h ▸ chart : VertexMasks.Chart Q inner) outer).count =
+        (chart.close outer).count := by cases h; rfl
+  exact (move _ _).symm
 
 private def ClosedAccess.recover {P : Piece d k r m} (test : TicketTest P)
     (a : ClosedAccess (withWeights P (filterWeights test)) (NamesAllowed outer inner)) :

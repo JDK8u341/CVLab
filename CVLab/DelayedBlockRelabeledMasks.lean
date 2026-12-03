@@ -51,6 +51,14 @@ def Relabeling.lifeMasks (mapping : Relabeling A B) (masks : Vector Mask (n'+B.s
     Vector Mask (n+A.size) :=
   pullMasks mapping.lifeNames masks
 
+@[simp] theorem Relabeling.highMasks_get (mapping : Relabeling A B) (masks : Vector Mask n')
+    (i : Fin n) : (mapping.highMasks masks).get i = masks.get (mapping.vertex.rank i) :=
+  Vector.getElem_ofFn i.isLt
+
+@[simp] theorem Relabeling.lifeMasks_get (mapping : Relabeling A B) (masks : Vector Mask (n'+B.size))
+    (i : Fin (n+A.size)) : (mapping.lifeMasks masks).get i = masks.get (mapping.lifeNames.rank i) :=
+  Vector.getElem_ofFn i.isLt
+
 private theorem highProgram_read (a : State false A) (i : Fin n) :
     (highProgram a).values.get i = glyphOf (a.bits i) :=
   Vector.getElem_ofFn i.isLt

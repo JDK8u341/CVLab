@@ -73,7 +73,7 @@ def main():
     assert next(rows, None) is None
     assert "512 pages, depths 17 and 519" in result.stderr
     print("Rejected a merged isolated vertex, merged parallel edges, and wrong edge orientation")
-    print("Rejected six malformed named decompositions")
+    print("Both compilers rejected six malformed decompositions and agreed on ordinals for nested bags")
     print("Swapping two hidden binders preserves capacity but exchanges the ordinal-one witness")
     print(f"{catalogs} direct-window catalogs ({empty} empty), {witnesses} witnesses, and {cells} cells agree")
     print("The balanced 512-page expression has depth 17, down from 519, with counts 5^512 and zero")
