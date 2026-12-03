@@ -7,6 +7,7 @@ open WeightedChainDecomposition (Order WeightedPath)
 open WeightedMatchingResidual (initial source sink picked)
 open WeightedPosetCut (total mask)
 open FiniteCapacityFlow (Network Result)
+open WeightedMatchingRepair (volume)
 
 variable {n : Nat}
 
@@ -96,46 +97,63 @@ structure Optimum (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) w
 theorem Optimum.value_eq {before : Fin n → Fin n → Bool} {weight : Fin n → Nat}
     (a b : Optimum before weight) : value weight a.keep = value weight b.keep :=
   Nat.le_antisymm (b.greatest _ a.compatible) (a.greatest _ b.compatible)
-private def optimumFromCut (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
-    (result : Result) (rounds : result.augmentations ≤ (2*n+2)^3)
-    (coherent : WeightedMatchingResidual.Consistent result.residual before weight)
-    (closed : WeightedMatchingResidual.ClosedCut n result.residual result.cut.reached) :
-    Optimum before weight := by
-  have cert := coherent.cutWitness order closed
-  refine ⟨picked result.cut.reached,result.augmentations,rounds,cert.1,?_⟩
-  intro other compatible
-  have coverage := cert.2
-  let decomp := WeightedChainDecomposition.decompose order
-    (WeightedChainDecomposition.Flow.ofMatching weight (WeightedMatchingResidual.matching result.residual n))
-    coherent.valid.flow_valid
-  change (∀ i, (decomp.chains.map (fun c => c.coverage i)).sum = weight i) ∧
-    (decomp.chains.map WeightedPath.copies).sum = value weight (picked result.cut.reached) at coverage
-  rw [← coverage.2]
-  calc
-    value weight other =
-        (decomp.chains.map (fun c => value c.coverage other)).sum := by
+
+/-- Any feasible matching gives an upper bound on every antichain. -/
+theorem matching_bound {before : Fin n → Fin n → Bool} {weight : Fin n → Nat} (order : Order before)
+    {flow : WeightedPosetCut.Matrix n}
+    (valid : WeightedChainDecomposition.MatchingValid before weight flow)
+    {keep : Fin n → Bool} (compatible : IsAntichain before keep) :
+    value weight keep + volume flow ≤ total weight := by
+  let decomposition := WeightedChainDecomposition.decompose order
+    (WeightedChainDecomposition.Flow.ofMatching weight flow) valid.flow_valid
+  have coverage (i : Fin n) : (decomposition.chains.map (fun c => c.coverage i)).sum = weight i :=
+    valid.cover_exact order i
+  have charge :
+      value weight keep ≤ (decomposition.chains.map WeightedPath.copies).sum := calc
+    value weight keep = (decomposition.chains.map (fun c => value c.coverage keep)).sum := by
       simp only [value,total]
       rw [← sum_swap]
       apply congrArg List.sum
       apply List.map_congr_left
       intro i _
-      cases hit : other i
+      cases hit : keep i
       · simp [mask,hit,sum_zero]
-      · simpa [mask,hit] using (coverage.1 i).symm
-    _ ≤ (decomp.chains.map WeightedPath.copies).sum := by
-      have compare (c : WeightedPath n) (used : c ∈ decomp.chains) :=
-        chain_charge before other compatible c (decomp.ordered c used)
-      generalize decomp.chains = cs at compare
+      · simpa [mask,hit] using (coverage i).symm
+    _ ≤ (decomposition.chains.map WeightedPath.copies).sum := by
+      have compare (c : WeightedPath n) (used : c ∈ decomposition.chains) :=
+        chain_charge before keep compatible c (decomposition.ordered c used)
+      generalize decomposition.chains = cs at compare
       induction cs with
       | nil => exact Nat.le_refl 0
       | cons c rest ih =>
         exact Nat.add_le_add (compare c List.mem_cons_self)
           (ih (fun d used => compare d (List.mem_cons_of_mem _ used)))
+  rw [decomposition.entries] at charge
+  simp only [WeightedChainDecomposition.Flow.read_ofMatching] at charge
+  have sum : total (fun i => weight i-WeightedPosetCut.incoming flow i) + volume flow = total weight := by
+    rw [volume,WeightedPosetCut.total_outgoing_eq_incoming,← WeightedPosetCut.totalAdd]
+    exact congrArg total (funext fun i => Nat.sub_add_cancel (valid.1 i).1)
+  omega
+private def optimumFromCut (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
+    (result : Result) (rounds : result.augmentations ≤ (2*n+2)^3)
+    (coherent : WeightedMatchingResidual.Consistent result.residual before weight)
+    (closed : WeightedMatchingResidual.ClosedCut n result.residual result.cut.reached) :
+    Optimum before weight := by
+  let cut := coherent.toCut order closed
+  have balance := cut.weight_balance
+  change value weight (picked result.cut.reached) + volume (WeightedMatchingResidual.matching result.residual n) =
+    total weight at balance
+  refine ⟨picked result.cut.reached,result.augmentations,rounds,fun _ _ => cut.antichain,?_⟩
+  intro other compatible
+  have le := matching_bound order coherent.valid compatible
+  rw [← balance] at le
+  exact Nat.le_of_add_le_add_right le
 
 structure State (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) where
   optimum : Optimum before weight
   flow : WeightedPosetCut.Matrix n
   valid : WeightedChainDecomposition.MatchingValid before weight flow
+  balance : value weight optimum.keep + volume flow = total weight
 
 private def stateFromCut (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
     (result : Result) (rounds : result.augmentations ≤ (2*n+2)^3)
@@ -144,12 +162,16 @@ private def stateFromCut (before : Fin n → Fin n → Bool) (weight : Fin n →
     State before weight :=
   let coherent := WeightedMatchingResidual.consistent_of_conserved kept
   ⟨optimumFromCut before weight order result rounds coherent closed,
-    WeightedMatchingResidual.matching result.residual n,coherent.valid⟩
+    WeightedMatchingResidual.matching result.residual n,coherent.valid,(coherent.toCut order closed).weight_balance⟩
+
+private structure Completion (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (net : Network) where
+  state : State before weight
+  volumeProgress : volume (WeightedMatchingResidual.matching net n) + state.optimum.augmentations ≤ volume state.flow
 
 private def finish (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
     (net : Network) (square : net.Square)
     (seeded : FiniteCapacityFlow.Conserved (initial before weight) net (source n) (sink n)) :
-    State before weight := by
+    Completion before weight net := by
   have size : net.size = sink n+1 := seeded.size.trans (WeightedMatchingResidual.initial_size ..)
   have startIn : source n < net.size := by rw [size,sink]; omega
   have endIn : sink n < net.size := by rw [size]; omega
@@ -162,12 +184,20 @@ private def finish (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) 
   have closed := net.saturate_closed square startIn found
   have rounds := net.saturate_rounds_le found
   rw [size,show sink n+1 = 2*n+2 by simp [sink,source,Nat.add_assoc]] at rounds
-  exact stateFromCut before weight order result rounds kept ⟨closed.1,closed.2.1,closed.2.2⟩
+  let state := stateFromCut before weight order result rounds kept ⟨closed.1,closed.2.1,closed.2.2⟩
+  refine ⟨state,?_⟩
+  have spent := net.saturate_source_drop square startIn endIn different found
+  have sourceBefore := WeightedMatchingResidual.source_balance seeded
+  have sourceAfter := WeightedMatchingResidual.source_balance kept
+  change net.rowTotal (source n) + volume (WeightedMatchingResidual.matching net n) = total weight at sourceBefore
+  change result.residual.rowTotal (source n) + volume state.flow = total weight at sourceAfter
+  change volume (WeightedMatchingResidual.matching net n) + result.augmentations ≤ volume state.flow
+  omega
 
 /-- Start with zero matching and cache the final matching along with its optimum. -/
 def start (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before) : State before weight :=
-  finish before weight order (initial before weight) (@WeightedMatchingResidual.initial_square n before weight)
-    ⟨rfl,fun _ _ => rfl,fun _ _ _ => rfl⟩
+  (finish before weight order (initial before weight) (@WeightedMatchingResidual.initial_square n before weight)
+    ⟨rfl,fun _ _ => rfl,fun _ _ _ => rfl⟩).state
 
 /-- Read a maximum-weight antichain. The chain decomposition proving optimality is erased. -/
 def maximize (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before) :
@@ -179,10 +209,10 @@ def reweight {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (or
     (previous : State before oldWeight) (weight : Fin n → Nat) : State before weight :=
   let flow := WeightedMatchingRepair.repair previous.flow weight
   let net := WeightedMatchingResidual.seed before weight flow
-  finish before weight order net
+  (finish before weight order net
     (@WeightedMatchingResidual.seed_square n before weight flow)
     (WeightedMatchingResidual.seed_conserved before weight flow
-      (WeightedMatchingRepair.repair_valid before weight previous.valid))
+      (WeightedMatchingRepair.repair_valid before weight previous.valid))).state
 
 theorem reweight_value {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
     (previous : State before oldWeight) (weight : Fin n → Nat) :
@@ -259,5 +289,194 @@ theorem reweightBounded_work {before : Fin n → Fin n → Bool} {oldWeight : Fi
       (@WeightedMatchingResidual.seed_square n before weight flow)
       (WeightedMatchingResidual.seed_conserved before weight flow
         (WeightedMatchingRepair.repair_valid before weight previous.valid))
+
+/-- The old antichain and the repaired matching enclose the new optimum. -/
+def gap (weight : Fin n → Nat) (keep : Fin n → Bool) (flow : WeightedPosetCut.Matrix n) : Nat :=
+  total weight - (value weight keep + volume flow)
+
+theorem remaining_le_gap {before : Fin n → Fin n → Bool} {weight : Fin n → Nat}
+    (finished : State before weight) {keep : Fin n → Bool} (compatible : IsAntichain before keep)
+    (seedFlow : WeightedPosetCut.Matrix n) :
+    volume finished.flow - volume seedFlow ≤ gap weight keep seedFlow := by
+  have le := finished.optimum.greatest keep compatible
+  have balance := finished.balance
+  unfold gap
+  omega
+
+theorem remaining_exact {before : Fin n → Fin n → Bool} {weight : Fin n → Nat}
+    (finished : State before weight) (seedFlow : WeightedPosetCut.Matrix n) :
+    volume finished.flow-volume seedFlow = gap weight finished.optimum.keep seedFlow := by
+  have balance := finished.balance
+  unfold gap
+  omega
+
+private theorem complement (weight : Fin n → Nat) (keep : Fin n → Bool) :
+    value weight keep + value weight (fun i => !keep i) = total weight := by
+  unfold value
+  rw [← WeightedPosetCut.totalAdd]
+  apply congrArg total
+  funext i
+  cases hit : keep i <;> simp [hit,mask]
+
+private theorem complement_grows (old new : Fin n → Nat) (keep : Fin n → Bool) :
+    value new (fun i => !keep i) ≤
+      value old (fun i => !keep i) + value (fun i => new i-old i) (fun i => !keep i) := by
+  unfold value
+  rw [← WeightedPosetCut.totalAdd]
+  have point (i : Fin n) : mask (!keep i) (new i) ≤ mask (!keep i) (old i) + mask (!keep i) (new i-old i) := by
+    cases hit : keep i <;> simp [mask,hit] <;> omega
+  unfold total
+  induction List.finRange n with
+  | nil => exact Nat.le_refl 0
+  | cons i _ ih => exact Nat.add_le_add (point i) ih
+
+/-- Increasing a capacity can increase the optimum matching volume only through the complement
+    of a previous optimum antichain. Swapping the arguments gives the corresponding decrease bound. -/
+theorem volume_increase_le {before : Fin n → Fin n → Bool} {oldWeight weight : Fin n → Nat}
+    (order : Order before) (old : State before oldWeight) (new : State before weight) :
+    volume new.flow ≤ volume old.flow +
+      value (fun i => weight i-oldWeight i) (fun i => !old.optimum.keep i) := by
+  have balance := old.balance
+  have feasible := matching_bound order new.valid old.optimum.compatible
+  have oldC := complement oldWeight old.optimum.keep
+  have newC := complement weight old.optimum.keep
+  have grows := complement_grows oldWeight weight old.optimum.keep
+  omega
+
+/-- Increases on the old antichain do not appear in this upper bound. -/
+theorem repaired_gap_le_loss {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat}
+    (old : State before oldWeight) (weight : Fin n → Nat) :
+    gap weight old.optimum.keep (WeightedMatchingRepair.repair old.flow weight) ≤
+      2*total (fun i => oldWeight i-weight i) +
+        value (fun i => weight i-oldWeight i) (fun i => !old.optimum.keep i) := by
+  have oldC := complement oldWeight old.optimum.keep
+  have newC := complement weight old.optimum.keep
+  have bound := complement_grows oldWeight weight old.optimum.keep
+  have loss := WeightedMatchingRepair.repair_loss_of_change before oldWeight weight old.flow old.valid
+  have balance := old.balance
+  unfold gap
+  omega
+
+private def certifiedState {before : Fin n → Fin n → Bool} (weight : Fin n → Nat) (order : Order before)
+    (keep : Fin n → Bool) (compatible : IsAntichain before keep) (flow : WeightedPosetCut.Matrix n)
+    (valid : WeightedChainDecomposition.MatchingValid before weight flow)
+    (equal : value weight keep + volume flow = total weight) :
+    State before weight :=
+  ⟨⟨keep,0,Nat.zero_le _,compatible,by
+    intro other antichain
+    have le := matching_bound order valid antichain
+    rw [← equal] at le
+    exact Nat.le_of_add_le_add_right le⟩,flow,valid,equal⟩
+
+private def confined (old weight : Fin n → Nat) (keep : Fin n → Bool) : Bool :=
+  (List.finRange n).all (fun i => if keep i then decide (old i ≤ weight i) else weight i == old i)
+
+private theorem confined_exact (old weight : Fin n → Nat) (keep : Fin n → Bool) :
+    confined old weight keep = true ↔
+      (∀ i, old i ≤ weight i) ∧ (∀ i, keep i = false → weight i = old i) := by
+  rw [confined,List.all_eq_true]
+  constructor
+  · intro all
+    refine ⟨fun i => ?_,fun i outside => ?_⟩
+    · have hit := all i (mem_finRange i)
+      cases atI : keep i <;> simp [atI,beq_iff_eq] at hit
+      · simp [hit]
+      · exact hit
+    · simpa [outside,beq_iff_eq] using all i (mem_finRange i)
+  · rintro ⟨increases,unchanged⟩ i _
+    cases atI : keep i
+    · simp [atI,unchanged i atI]
+    · simp [atI,increases i]
+
+private theorem fitting_increase {before : Fin n → Fin n → Bool} {oldWeight weight : Fin n → Nat}
+    (old : State before oldWeight) (increases : ∀ i, oldWeight i ≤ weight i) :
+    WeightedChainDecomposition.MatchingValid before weight old.flow :=
+  ⟨fun i => ⟨Nat.le_trans (old.valid.1 i).1 (increases i),Nat.le_trans (old.valid.1 i).2 (increases i)⟩,old.valid.2⟩
+
+private theorem confined_balance {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat}
+    (old : State before oldWeight) (weight : Fin n → Nat)
+    (unchanged : ∀ i, old.optimum.keep i = false → weight i = oldWeight i) :
+    value weight old.optimum.keep + volume old.flow = total weight := by
+  have equal : value weight (fun i => !old.optimum.keep i) = value oldWeight (fun i => !old.optimum.keep i) := by
+    unfold value
+    apply congrArg total
+    funext i
+    cases hit : old.optimum.keep i <;> simp [hit,mask,unchanged]
+  have oldC := complement oldWeight old.optimum.keep
+  have newC := complement weight old.optimum.keep
+  have balance := old.balance
+  omega
+
+structure Checked (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) where
+  state : State before weight
+  remainingBound : Nat
+  reused : Bool
+  repairSkipped : Bool
+  rounds_le : state.optimum.augmentations ≤ remainingBound
+  reuse_exact : reused = true ↔ remainingBound = 0
+
+/-- If the old antichain and the repaired matching meet, no residual network is needed. -/
+def reweightChecked {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (previous : State before oldWeight) (weight : Fin n → Nat) : Checked before weight :=
+  if within : confined oldWeight weight previous.optimum.keep = true then
+    let evidence := (confined_exact oldWeight weight previous.optimum.keep).mp within
+    ⟨certifiedState weight order previous.optimum.keep previous.optimum.compatible previous.flow
+      (fitting_increase previous evidence.1) (confined_balance previous weight evidence.2),0,true,true,
+      Nat.le_refl 0,⟨fun _ => rfl,fun _ => rfl⟩⟩
+  else
+    let flow := WeightedMatchingRepair.repair previous.flow weight
+    let valid := WeightedMatchingRepair.repair_valid before weight previous.valid
+    let used := value weight previous.optimum.keep + volume flow
+    let capacity := total weight
+    let bound := capacity-used
+    if equal : used = capacity then
+      ⟨certifiedState weight order previous.optimum.keep previous.optimum.compatible flow valid equal,bound,true,false,
+        Nat.zero_le _,by simp [bound,equal]⟩
+    else
+      let net := WeightedMatchingResidual.seed before weight flow
+      let run := finish before weight order net (@WeightedMatchingResidual.seed_square n before weight flow)
+        (WeightedMatchingResidual.seed_conserved before weight flow valid)
+      ⟨run.state,bound,false,false,by
+        have progress := run.volumeProgress
+        rw [show WeightedMatchingResidual.matching net n = flow from WeightedMatchingResidual.seed_matching ..] at progress
+        have estimate := remaining_le_gap run.state previous.optimum.compatible flow
+        have step : run.state.optimum.augmentations ≤ volume run.state.flow-volume flow := by omega
+        exact Nat.le_trans step estimate,by
+        have le := matching_bound order valid previous.optimum.compatible
+        change used ≤ capacity at le
+        simp only [Bool.false_eq_true,false_iff,bound]
+        omega⟩
+
+theorem reweightChecked_value {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (previous : State before oldWeight) (weight : Fin n → Nat) :
+    value weight (reweightChecked order previous weight).state.optimum.keep =
+      value weight (maximize before weight order).keep :=
+  Optimum.value_eq ..
+
+theorem reweightChecked_bound {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (previous : State before oldWeight) (weight : Fin n → Nat) :
+    (reweightChecked order previous weight).remainingBound =
+      gap weight previous.optimum.keep (WeightedMatchingRepair.repair previous.flow weight) := by
+  unfold reweightChecked
+  dsimp only
+  by_cases hit : confined oldWeight weight previous.optimum.keep = true
+  · rw [dif_pos hit]
+    have evidence := (confined_exact oldWeight weight previous.optimum.keep).mp hit
+    rw [WeightedMatchingRepair.repair_exact before weight _ (fitting_increase previous evidence.1),
+      gap,confined_balance previous weight evidence.2,Nat.sub_self]
+  · rw [dif_neg hit]
+    split <;> rfl
+
+/-- Additions to the old antichain alone always admit the certified shortcut. -/
+theorem reweightChecked_reuses_of_increase {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat}
+    (order : Order before) (previous : State before oldWeight) (weight : Fin n → Nat)
+    (increases : ∀ i, oldWeight i ≤ weight i)
+    (unchanged : ∀ i, previous.optimum.keep i = false → weight i = oldWeight i) :
+    (reweightChecked order previous weight).reused = true ∧
+      (reweightChecked order previous weight).repairSkipped = true ∧
+      (reweightChecked order previous weight).state.flow = previous.flow := by
+  unfold reweightChecked
+  rw [dif_pos ((confined_exact oldWeight weight previous.optimum.keep).mpr ⟨increases,unchanged⟩)]
+  exact ⟨rfl,rfl,rfl⟩
 
 end CVLab.WeightedAntichain

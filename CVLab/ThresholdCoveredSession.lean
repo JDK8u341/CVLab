@@ -218,6 +218,51 @@ theorem Trial.update_work {p : Prepared seams items outer} (old : Trial p) (qs :
     obtain rfl := Option.some.inj changed
     exact WeightedAntichain.reweightBounded_work p.order old.state _ attempts
 
+structure CheckedTrial (p : Prepared seams items outer) where
+  trial : Trial p
+  remainingBound : Nat
+  repairSkipped : Bool
+  rounds_le : trial.searched.getD 0 ≤ remainingBound
+  reuse_exact : trial.searched = none ↔ remainingBound = 0
+
+/-- Try an exact matching and antichain certificate before building a new residual network. -/
+def Trial.updateChecked {p : Prepared seams items outer} (previous : Trial p) (qs : List Nat) :
+    Option (CheckedTrial p) :=
+  letI := decideContains (SharedQuota.box items) qs
+  if fits : Contains (SharedQuota.box items) qs then
+    let w := weightsFor items qs fits
+    if same : previous.weights = w then
+      some ⟨⟨qs,fits,w,weightsFor_exact items qs fits,same ▸ previous.state,none,0⟩,0,true,Nat.le_refl 0,
+        ⟨fun _ => rfl,fun _ => rfl⟩⟩
+    else
+      let run := WeightedAntichain.reweightChecked p.order previous.state w.get
+      let searched := if run.reused then none else some run.state.optimum.augmentations
+      some ⟨⟨qs,fits,w,weightsFor_exact items qs fits,run.state,searched,0⟩,run.remainingBound,run.repairSkipped,by
+        change searched.getD 0 ≤ run.remainingBound
+        unfold searched
+        split
+        · exact Nat.zero_le _
+        · exact run.rounds_le,by
+        change searched = none ↔ run.remainingBound = 0
+        rw [← run.reuse_exact]
+        unfold searched
+        cases run.reused <;> simp⟩
+  else none
+
+theorem Trial.updateChecked_exact {p : Prepared seams items outer} (old : Trial p) (qs : List Nat) :
+    match old.updateChecked qs with
+    | none => ¬ Contains (SharedQuota.box items) qs
+    | some r => r.trial.quotas = qs := by
+  unfold Trial.updateChecked
+  dsimp only
+  by_cases fit : Contains (SharedQuota.box items) qs
+  · rw [dif_pos fit]
+    by_cases same : old.weights = weightsFor items qs fit
+    · rw [dif_pos same]
+    · rw [dif_neg same]
+  · rw [dif_neg fit]
+    exact fit
+
 theorem Trial.width_physical {p : Prepared seams items outer} (trial : Trial p) (layout : Layout widths)
     (source : List (Fin layout.size)) (addresses : source.map layout.port =
       (SharedQuota.groups items trial.quotas).flatMap Group.markers ++ outer)

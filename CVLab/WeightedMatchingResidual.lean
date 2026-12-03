@@ -460,6 +460,74 @@ theorem seed_conserved (before : Fin n → Fin n → Bool) (weight : Fin n → N
   rw [initial_size]
   exact sent_balanced before weight flow valid i hs ht
 
+theorem seed_matching (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (flow : Matrix n) :
+    matching (seed before weight flow) n = flow := by
+  funext a b
+  have ha := a.isLt
+  have hb := b.isLt
+  let used := sent flow (Vector.ofFn (outgoing flow)) (Vector.ofFn (incoming flow))
+  change (Network.ofFn (sink n+1) (fun i j =>
+    initialCapacity before weight (1+total weight) i j-used i j+used j i)).capacity (right b) a.val = flow a b
+  rw [Network.capacity_ofFn _ _ (by unfold right sink source; omega) (by unfold sink source; omega)]
+  have reverse := initial_reverse before weight a b
+  change (initial before weight).capacity (right b) a.val = 0 at reverse
+  rw [initialShape before weight (by unfold right sink source; omega) (by unfold sink source; omega)] at reverse
+  rw [reverse,Nat.zero_sub,Nat.zero_add]
+  simp [used,sent,source,right,ha,show a.val ≠ 2*n by omega,show ¬ n ≤ a.val by omega,
+    show n+b.val < 2*n by omega,show n+b.val-n = b.val by omega]
+
+/-- The unused source capacity and the matching volume partition the original weight. -/
+theorem source_balance {before : Fin n → Fin n → Bool} {weight : Fin n → Nat} {net : Network}
+    (conserved : FiniteCapacityFlow.Conserved (initial before weight) net (source n) (sink n)) :
+    net.rowTotal (source n) + total (outgoing (matching net n)) = total weight := by
+  let start := initial before weight
+  let s := source n
+  let t := sink n
+  have size : net.size = t+1 := conserved.size.trans (initial_size before weight)
+  have other (j : Nat) (inside : j < net.size) (notLeft : ¬ j < n) : net.capacity s j = 0 := by
+    have js : j < sink n+1 := by simpa only [size,t] using inside
+    have inSource : s < sink n+1 := by unfold s sink; omega
+    have forward : start.capacity s j = 0 := by
+      rw [initialShape before weight inSource js]
+      have notSmall : ¬ source n < n := by unfold source; omega
+      simp [initialCapacity,s,notLeft,notSmall]
+    have reverse : start.capacity j s = 0 := by
+      rw [initialShape before weight js inSource]
+      have bad : ¬ source n < n := by unfold source; omega
+      have notSink : source n ≠ sink n := by unfold sink; omega
+      simp [initialCapacity,s,bad,notSink]
+    have sum := conserved.pairs s j
+    change net.capacity s j + net.capacity j s = start.capacity s j+start.capacity j s at sum
+    rw [forward,reverse] at sum
+    omega
+  have rightZero (i : Fin n) : net.capacity s (right i) = 0 := by
+    apply other
+    · have := i.isLt
+      rw [size]
+      unfold t sink source right
+      omega
+    · unfold right
+      omega
+  have selfZero : net.capacity s s = 0 := by
+    apply other
+    · rw [size]
+      unfold s t sink
+      omega
+    · unfold s source
+      omega
+  have sinkZero : net.capacity s t = 0 := by
+    apply other
+    · rw [size]
+      omega
+    · unfold t sink source
+      omega
+  have balance := (consistent_of_conserved conserved).sourceCapacity
+  change net.capacity s (source n) = 0 at selfZero
+  change net.capacity s (sink n) = 0 at sinkZero
+  rw [row_partition net size s]
+  simp only [rightZero,total_zero (fun i => rightZero i),selfZero,sinkZero,Nat.add_zero,← WeightedPosetCut.totalAdd]
+  exact congrArg total (funext balance)
+
 /-- Keep every comparison entry whose two incident vertices still have room for their old totals. -/
 def trim (flow : Matrix n) (weight : Fin n → Nat) : Matrix n :=
   let rows := Vector.ofFn (fun i => decide (outgoing flow i ≤ weight i))

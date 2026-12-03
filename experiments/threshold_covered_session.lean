@@ -47,6 +47,10 @@ private def small : IO Unit := do
   let mut cacheHits := 0
   let mut limitedRounds := 0
   let mut abandonedRounds := 0
+  let mut certifiedHits := 0
+  let mut staleHits := 0
+  let mut checkedRounds := 0
+  let mut repairSkipped := 0
   for a in [1,2,3,4] do
     for b in [1,2,3,4] do
       for c in [1,2,3,4] do
@@ -57,6 +61,11 @@ private def small : IO Unit := do
           let allowance := (a+b+c+e)%4
           let some limited := current.update qs (some allowance)
             | throw (IO.userError "failed to update within an allowance")
+          let some certified := current.updateChecked qs
+            | throw (IO.userError "failed to update with a dual certificate")
+          let repair := WeightedMatchingRepair.repair current.state.flow certified.trial.weights.get
+          let added := WeightedMatchingRepair.volume certified.trial.state.flow-WeightedMatchingRepair.volume repair
+          let unchanged := current.weights == certified.trial.weights
           let read := (SharedQuota.groups shape qs).flatMap Group.markers ++ observed
           let addresses := read.filterMap fun port => ports.find? fun j => layout.name j == portName port
           unless addresses.length == read.length do throw (IO.userError "missing dense port")
@@ -64,6 +73,9 @@ private def small : IO Unit := do
           unless changed.width == expected d a b c e && changed.width == reference &&
               changed.width == cold.width && changed.quotas == qs &&
               limited.width == reference && limited.quotas == qs &&
+              certified.trial.width == reference && certified.trial.quotas == qs &&
+              certified.trial.searched.getD 0 ≤ added && added ≤ certified.remainingBound &&
+              (certified.trial.searched.isNone == (certified.remainingBound == 0)) &&
               limited.abandoned+limited.searched.getD 0 ≤ allowance+cold.searched.getD 0 do
             throw (IO.userError s!"wrong covered width at quotas {qs}")
           current := changed
@@ -72,16 +84,24 @@ private def small : IO Unit := do
           limitedRounds := limitedRounds+limited.abandoned+limited.searched.getD 0
           abandonedRounds := abandonedRounds+limited.abandoned
           if changed.searched.isNone then cacheHits := cacheHits+1
+          if !unchanged && certified.trial.searched.isNone then certifiedHits := certifiedHits+1
+          if !unchanged && certified.repairSkipped then repairSkipped := repairSkipped+1
+          if certified.remainingBound > 0 && certified.trial.searched == some 0 then staleHits := staleHits+1
+          checkedRounds := checkedRounds+certified.trial.searched.getD 0
   unless (start.update [1,0,1,1]).isNone && (start.update [1,1,1]).isNone &&
       (start.update [1,1,1,5]).isNone && (p.start [1,0,1,1]).isNone &&
+      (start.updateChecked [1,0,1,1]).isNone && (start.updateChecked [1,1,1]).isNone &&
       (CoveredWidth.prepare constraints shape observed.tail).isNone do
     throw (IO.userError "an invalid update or uncovered context was admitted")
   let some branch := start.update [1,2,1,3] | throw (IO.userError "could not fork the saved state")
   unless start.quotas == [1,1,1,1] && start.width == 6 && branch.width == expected d 1 2 1 3 do
     throw (IO.userError "a branch changed the original state")
-  unless cacheHits > 0 && resumedRounds < coldRounds do throw (IO.userError "expected work savings were absent")
+  unless cacheHits > 0 && resumedRounds < coldRounds && certifiedHits > 0 && staleHits > 0 do
+    throw (IO.userError "expected work savings or the positive-gap counterexample were absent")
   IO.println s!"256 dense comparisons. Fresh {coldRounds} augmentations, resumed {resumedRounds}, reused {cacheHits} equal-weight results."
   IO.println s!"Mixed allowances used {limitedRounds} total augmentations, including {abandonedRounds} discarded ones."
+  IO.println s!"New weights skipped {certifiedHits} residual searches using the certificate. Positive gaps still took zero augmentations in {staleHits} cases. Total certified augmentations: {checkedRounds}."
+  IO.println s!"Of the changed weights, {repairSkipped} also skipped matching repair."
 
 private def wide : IO Unit := do
   let d := 2^128
@@ -101,6 +121,17 @@ private def wide : IO Unit := do
       larger.width == expected d 1 q 1 1 && smaller.width == expected d 1 q 1 d do
     throw (IO.userError "wide reweighting disagreed with the cold score")
   IO.println s!"Three 128-bit updates: unchanged {same.searched}, larger {larger.searched} (fresh {freshLarge.searched}), smaller {smaller.searched} (fresh {freshSmall.searched})."
+  let some certified := first.updateChecked [1,q,1,d]
+    | throw (IO.userError "failed to certify a 128-bit change")
+  unless certified.trial.width == expected d 1 q 1 d && certified.trial.searched.isNone &&
+      certified.remainingBound == 0 && !certified.repairSkipped do
+    throw (IO.userError "a width certificate with different weights still started a search")
+  let some weaker := p.start [2,q,1,q] | throw (IO.userError "failed to start the monotone example")
+  let some stronger := weaker.updateChecked [1,q,1,q] | throw (IO.userError "failed to extend the old antichain")
+  unless stronger.trial.width == expected d 1 q 1 q && stronger.trial.searched.isNone &&
+      stronger.remainingBound == 0 && stronger.repairSkipped do
+    throw (IO.userError "increasing only old antichain weights rebuilt the matching")
+  IO.println "On the same 128-bit spans, one changed quotient vector skipped residual search, and another skipped both repair and search."
 
 private abbrev oneWidth : Fin 1 → Nat := fun _ => 20
 
@@ -128,6 +159,17 @@ private theorem chain_order {n : Nat} : WeightedChainDecomposition.Order (chain 
   have first : i.val < j.val := of_decide_eq_true ij
   have second : j.val < k.val := of_decide_eq_true jk
   exact decide_eq_true (Nat.lt_trans first second)
+
+private def gapCases : (Nat × Nat × Nat × Bool) × (Nat × Nat × Nat × Bool) :=
+  let old := WeightedAntichain.start chain (fun i : Fin 2 => [0,2][i.val]) chain_order
+  let summarize (weights : Fin 2 → Nat) :=
+    let run := WeightedAntichain.reweightChecked chain_order old weights
+    (run.remainingBound,run.state.optimum.augmentations,
+      WeightedAntichain.value weights run.state.optimum.keep,run.reused)
+  (summarize (fun i => [1,2][i.val]),summarize (fun i => [1,0][i.val]))
+
+set_option maxRecDepth 4096 in
+private theorem gapCases_exact : gapCases = ((1,1,2,false),(1,0,1,false)) := by decide +kernel
 
 private def firstChainWeight (i : Fin 3) : Nat := if i.val = 0 then 4 else if i.val = 1 then 0 else 2
 

@@ -766,6 +766,46 @@ theorem Network.saturate_conserved {net : Network} (square : net.Square) {source
     Conserved net result.residual source sink :=
   saturateFrom_conserved _ _ square fromBound toBound distinct success
 
+private theorem saturateFrom_source_drop {net : Network} {source sink : Nat} (fuel round : Nat)
+    (square : net.Square) (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink)
+    {result : Result} (found : saturateFrom source sink fuel round net = some result) :
+    result.residual.rowTotal source + result.augmentations ≤ net.rowTotal source + round := by
+  induction fuel generalizing net round with
+  | zero => contradiction
+  | succ fuel ih =>
+    cases reached : (net.search source sink).reached sink with
+    | false =>
+      simp only [saturateFrom,reached,Bool.not_false,if_true] at found
+      obtain rfl := Option.some.inj found
+      exact Nat.le_refl _
+    | true =>
+      obtain ⟨arcs,chosen,walk⟩ := net.search_path_witness fromBound toBound reached
+      obtain ⟨path,accepted,good⟩ := net.search_augmenting_path fromBound toBound distinct reached
+      obtain rfl := Option.some.inj (accepted.symm.trans chosen)
+      let amount := net.bottleneck (arcs.map rawArc)
+      let next := net.augment amount (arcs.map rawArc)
+      have positive : 0 < amount := good.bottleneck_pos
+      have fits (arc : FiniteReachability.Arc net.size) (used : arc ∈ arcs) :
+          amount ≤ net.capacity arc.1.val arc.2.val :=
+        (net.bottleneck_exact _ good.nonempty amount).mp (Nat.le_refl _) (rawArc arc) (List.mem_map_of_mem used)
+      have decreases : (next.rowTotal source : Int) = (net.rowTotal source : Int) - amount := by
+        simpa [distinct] using Network.augment_row walk rfl square amount fits source
+      have recurses : saturateFrom source sink fuel (round+1) next = some result := by
+        simpa only [saturateFrom,reached,Bool.not_true,Bool.false_eq_true,if_false,chosen,
+          beq_iff_eq,if_neg (Nat.ne_of_gt positive),next,amount] using found
+      have size : next.size = net.size := net.size_augment _ _
+      have rest := ih (round+1) (Network.square_augment square _ _)
+        (size.symm ▸ fromBound) (size.symm ▸ toBound) recurses
+      change result.residual.rowTotal source + result.augmentations ≤ next.rowTotal source + (round+1) at rest
+      omega
+
+/-- Every counted augmentation consumes at least one unit of the remaining source capacity. -/
+theorem Network.saturate_source_drop {net : Network} (square : net.Square) {source sink : Nat}
+    (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink)
+    {result : Result} (found : net.saturate source sink = some result) :
+    result.residual.rowTotal source + result.augmentations ≤ net.rowTotal source := by
+  simpa only [Nat.add_zero] using saturateFrom_source_drop _ 0 square fromBound toBound distinct found
+
 /-- Each attempt is one residual search followed by an augmentation if the sink is found. -/
 def Network.saturateBudget (net : Network) (source sink attempts : Nat) : Option Result :=
   saturateFrom source sink (min attempts (net.size^3+1)) 0 net
