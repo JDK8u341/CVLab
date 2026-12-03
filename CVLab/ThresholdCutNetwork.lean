@@ -639,70 +639,64 @@ private theorem edit_paint {seams : List (Seam widths)} {prizes : List (Prize wi
   exact old
 
 private def editRead {seams : List (Seam widths)} {prizes : List (Prize widths)} {added : List (Seam widths)}
-    (session : SeamSession seams prizes) (retained : RetainsSeams seams prizes added)
-    (side : Nat → Bool) (sourceSide : FiniteCapacityFlow.CutReuse.SourceSide 0 1 side)
-    (cost : (Network.ofArcs (compile seams prizes).vertexCount ((compile seams prizes).arcs++editArcs seams prizes added)).cutCost
-      side = session.minimum) : {t : Thresholds widths // Legal (seams++added) t ∧ reward prizes t = session.score} := by
+    (retained : RetainsSeams seams prizes added) (side : Nat → Bool)
+    (sourceSide : FiniteCapacityFlow.CutReuse.SourceSide 0 1 side) {cost : Nat}
+    (known : (Network.ofArcs (compile seams prizes).vertexCount ((compile seams prizes).arcs++editArcs seams prizes added)).cutCost
+      side = cost) (upper : cost ≤ totalPrize prizes) :
+    {t : Thresholds widths // Legal (seams++added) t ∧ cost+reward prizes t = totalPrize prizes} := by
   let graph := compile seams prizes
   let vertices := names seams prizes
   let additions := editArcs seams prizes added
   have bounded := editArcs_bounded seams prizes added retained
-  have upper : session.minimum ≤ totalPrize prizes := by
-    let t := EndpointSignatures.zeros widths
-    have balanced := edit_paint retained t (EndpointSignatures.zeros_legal (seams++added))
-    have top := session.minimum_le additions bounded (unpack vertices (paint t)) ⟨rfl,rfl⟩
-    dsimp only at balanced
-    change session.minimum ≤ (Network.ofArcs graph.vertexCount (graph.arcs++additions)).cutCost (unpack vertices (paint t)) at top
-    change (Network.ofArcs graph.vertexCount (graph.arcs++additions)).cutCost (unpack vertices (paint t)) + reward prizes t =
-      totalPrize prizes at balanced
-    omega
-  have old : graph.capacity side ≤ session.minimum := by
-    have costs := Network.cutCost_append graph.vertexCount graph.arcs additions (compile_bounded seams prizes) bounded side
-    rw [Network.cutCost_ofArcs _ _ (compile_bounded seams prizes),cost] at costs
-    change session.minimum = graph.capacity side + _ at costs
-    omega
-  have hard := respects_of_small seams prizes side (Nat.le_trans old upper)
+  let addedCost := (additions.map (fun a => a.crossing side)).sum
+  have costs : cost = graph.capacity side+addedCost := by
+    have parts := Network.cutCost_append graph.vertexCount graph.arcs additions (compile_bounded seams prizes) bounded side
+    rw [known,Network.cutCost_ofArcs _ _ (compile_bounded seams prizes),Network.cutCost_ofArcs _ _ bounded] at parts
+    exact parts
+  have oldBound : graph.capacity side ≤ totalPrize prizes := by omega
+  have hard := respects_of_small seams prizes side oldBound
   let model := readProjection seams prizes (interpretation vertices side) sourceSide.1 sourceSide.2 hard
-  have remaining : (Network.ofArcs graph.vertexCount additions).cutCost side = 0 := by
-    have oldExcess := session.minimum_le [] (by simp) side sourceSide
-    have pieces := Network.cutCost_append graph.vertexCount graph.arcs additions (compile_bounded seams prizes) bounded side
-    rw [cost] at pieces
-    simp only [List.append_nil] at oldExcess
-    change session.minimum ≤ (Network.ofArcs graph.vertexCount graph.arcs).cutCost side at oldExcess
-    omega
   have obey (e : Seam widths) (used : e ∈ added) :
       interpretation vertices side (.cut (e.src,e.trigger.val+1)) = true →
         interpretation vertices side (.cut (e.dst,e.target.val+1)) = true := by
     intro on
-    have clear : ((additions.map (fun a => a.crossing side)).sum) = 0 := by
-      rw [← Network.cutCost_ofArcs _ _ bounded,remaining]
     let arc := Arrow.arc vertices (totalPrize prizes+1) (.cut (e.src,e.trigger.val+1),.cut (e.dst,e.target.val+1))
-    have appears : arc ∈ additions := by
-      exact List.mem_map_of_mem (List.mem_map_of_mem used)
-    have free : arc.crossing side = 0 := by
-      have part : arc.crossing side ≤ (additions.map (fun a => a.crossing side)).sum := by
-        generalize additions = xs at appears ⊢
-        induction xs with
-        | nil => contradiction
-        | cons a rest ih =>
-          rcases List.mem_cons.mp appears with rfl | later
-          · exact Nat.le_add_right ..
-          · exact Nat.le_trans (ih later) (Nat.le_add_left ..)
-      omega
+    have appears : arc ∈ additions := List.mem_map_of_mem (List.mem_map_of_mem used)
+    have part : arc.crossing side ≤ addedCost := by
+      unfold addedCost
+      generalize additions = xs at appears ⊢
+      induction xs with
+      | nil => contradiction
+      | cons a rest ih =>
+        rcases List.mem_cons.mp appears with rfl | later
+        · exact Nat.le_add_right ..
+        · exact Nat.le_trans (ih later) (Nat.le_add_left ..)
     cases off : interpretation vertices side (.cut (e.dst,e.target.val+1))
     · change side ((Node.cut (e.src,e.trigger.val+1)).index vertices) = true at on
       change side ((Node.cut (e.dst,e.target.val+1)).index vertices) = false at off
-      simp [arc,WeightedArc.crossing,Arrow.arc,on,off] at free
+      have charged : arc.crossing side = totalPrize prizes+1 := by simp [arc,WeightedArc.crossing,Arrow.arc,on,off]
+      rw [charged] at part
+      omega
     · rfl
-  have score : reward prizes model.t = session.score := by
-    have balanced := capacity_model seams prizes side sourceSide.1 sourceSide.2 hard model
-    have costParts := Network.cutCost_append graph.vertexCount graph.arcs additions (compile_bounded seams prizes) bounded side
-    rw [cost,remaining,Nat.add_zero,Network.cutCost_ofArcs _ _ (compile_bounded seams prizes)] at costParts
-    change session.minimum = graph.capacity side at costParts
-    change graph.capacity side + reward prizes model.t = totalPrize prizes at balanced
-    unfold SeamSession.score
-    omega
-  refine ⟨model.t,?_,score⟩
+  have noCross (a : WeightedArc) (used : a ∈ additions) : a.crossing side = 0 := by
+    simp only [additions,editArcs,seamArrows,List.map_map,List.mem_map] at used
+    obtain ⟨e,present,rfl⟩ := used
+    cases hit : side ((Node.cut (e.src,e.trigger.val+1)).index vertices)
+    · simp only [vertices] at hit
+      simp [WeightedArc.crossing,Arrow.arc,hit]
+    · have last := obey e present hit
+      change side ((Node.cut (e.dst,e.target.val+1)).index vertices) = true at last
+      simp only [vertices] at hit last
+      simp [WeightedArc.crossing,Arrow.arc,hit,last]
+  have noAddedCost : addedCost = 0 := by
+    unfold addedCost
+    rw [List.map_congr_left noCross]
+    induction additions with
+    | nil => rfl
+    | cons a rest ih => simpa [List.sum_cons] using ih
+  have balanced := capacity_model seams prizes side sourceSide.1 sourceSide.2 hard model
+  change graph.capacity side+reward prizes model.t = totalPrize prizes at balanced
+  refine ⟨model.t,?_,by omega⟩
   intro e used fromOn
   rcases List.mem_append.mp used with previous | new
   · exact model.valid e previous fromOn
@@ -742,11 +736,21 @@ def SeamSession.checkAppend {seams : List (Seam widths)} {prizes : List (Prize w
       omega
     · have missed : search.reached 1 = false := Bool.eq_false_iff.mpr hit
       have replay := session.afterAdding_witness additions bounded (replaySearch ▸ missed)
-      let model := editRead session supported search.reached replay.1 replay.2
-      refine SeamEdit.keeps model.val model.property.1 model.property.2 ?_
+      let zeros := EndpointSignatures.zeros widths
+      have zeroCost := edit_paint supported zeros (EndpointSignatures.zeros_legal (seams++added))
+      have minBound := session.minimum_le additions bounded (unpack (names seams prizes) (paint zeros)) ⟨rfl,rfl⟩
+      dsimp only [additions] at minBound
+      dsimp only at zeroCost
+      have upper : session.minimum ≤ totalPrize prizes := by omega
+      let model := editRead supported search.reached replay.1 replay.2 upper
+      have equality : reward prizes model.val = session.score := by
+        have h := model.property.2
+        unfold SeamSession.score
+        omega
+      refine SeamEdit.keeps model.val model.property.1 equality ?_
       let fresh := solve (seams++added) prizes
       have lower := fresh.greatest model.val model.property.1
-      have old := model.property.2
+      have old := equality
       have balance := edit_paint supported fresh.threshold fresh.legal
       have minimum := session.minimum_le additions bounded (unpack (names seams prizes) (paint fresh.threshold)) ⟨rfl,rfl⟩
       change fresh.value = session.score
@@ -756,6 +760,115 @@ def SeamSession.checkAppend {seams : List (Seam widths)} {prizes : List (Prize w
       rw [← fresh.value_exact] at balance lower
       omega
   · exact SeamEdit.missingCuts (fun supported => retained ((retainsSeams_exact ..).mpr supported))
+
+private theorem editArcs_append (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (previous added : List (Seam widths)) :
+    editArcs seams prizes (previous++added) = editArcs seams prizes previous++editArcs seams prizes added := by
+  simp [editArcs,seamArrows,List.map_append]
+
+/-- A branch of added seams with the original cut names and numbering held fixed. -/
+structure SeamHistory (seams : List (Seam widths)) (prizes : List (Prize widths)) (previous : List (Seam widths)) where
+  graph : CutGraph
+  graph_eq : graph = compile seams prizes
+  vertices : List (CutName m)
+  vertices_eq : vertices = names seams prizes
+  prizeTotal : Nat
+  prizeTotal_eq : prizeTotal = totalPrize prizes
+  retained : RetainsSeams seams prizes previous
+  flow : Session graph.vertexCount (graph.arcs++editArcs seams prizes previous) 0 1
+
+def prepareHistory (seams : List (Seam widths)) (prizes : List (Prize widths)) : SeamHistory seams prizes [] := by
+  let graph := compile seams prizes
+  let flow := prepareSeams seams prizes
+  have shape : graph.arcs = graph.arcs++editArcs seams prizes [] := by simp [editArcs,seamArrows]
+  exact ⟨graph,rfl,names seams prizes,rfl,totalPrize prizes,rfl,by simp [RetainsSeams],shape ▸ flow⟩
+
+variable {seams : List (Seam widths)} {prizes : List (Prize widths)} {previous : List (Seam widths)}
+
+/-- Read the exact value without materializing the threshold vector or any point array. -/
+def SeamHistory.value (history : SeamHistory seams prizes previous) : Nat := history.prizeTotal-history.flow.minimum
+
+def SeamHistory.augmentations (history : SeamHistory seams prizes previous) : Nat := history.flow.run.augmentations
+
+private theorem SeamHistory.top (history : SeamHistory seams prizes previous) : history.flow.minimum ≤ totalPrize prizes := by
+  let zeros := EndpointSignatures.zeros widths
+  have balanced := edit_paint history.retained zeros (EndpointSignatures.zeros_legal (seams++previous))
+  rw [← history.graph_eq] at balanced
+  dsimp only at balanced
+  have bound := history.flow.optimal (unpack (names seams prizes) (paint zeros)) ⟨rfl,rfl⟩
+  omega
+
+/-- Recover one joint witness for the complete accumulated seam list. -/
+def SeamHistory.threshold (history : SeamHistory seams prizes previous) :
+    {t : Thresholds widths // Legal (seams++previous) t ∧ reward prizes t = history.value} := by
+  let side := history.flow.run.cut.reached
+  have cut : (Network.ofArcs (compile seams prizes).vertexCount ((compile seams prizes).arcs++editArcs seams prizes previous)).cutCost
+      side = history.flow.minimum := by
+    rw [← history.graph_eq]
+    exact history.flow.minimum_exact.symm
+  let model := editRead history.retained side history.flow.terminal cut history.top
+  refine ⟨model.val,model.property.1,?_⟩
+  have balanced := model.property.2
+  unfold SeamHistory.value
+  rw [history.prizeTotal_eq]
+  omega
+
+theorem SeamHistory.value_exact (history : SeamHistory seams prizes previous) :
+    history.value = (solve (seams++previous) prizes).value := by
+  let model := history.threshold
+  let fresh := solve (seams++previous) prizes
+  have lower := fresh.greatest model.val model.property.1
+  rw [model.property.2,← fresh.value_exact] at lower
+  have upperCost := history.flow.optimal (unpack (names seams prizes) (paint fresh.threshold)) ⟨rfl,rfl⟩
+  have balanced := edit_paint history.retained fresh.threshold fresh.legal
+  rw [← history.graph_eq] at balanced
+  dsimp only at balanced
+  rw [← fresh.value_exact] at balanced
+  apply Nat.le_antisymm lower
+  unfold SeamHistory.value
+  rw [history.prizeTotal_eq]
+  omega
+
+/-- Append new named seams, retaining the original residual and adjacency on a separate branch. -/
+def SeamHistory.append (history : SeamHistory seams prizes previous) (added : List (Seam widths)) :
+    Option (SeamHistory seams prizes (previous++added)) := by
+  let fits := added.all fun e => history.vertices.contains (e.src,e.trigger.val+1) &&
+    history.vertices.contains (e.dst,e.target.val+1)
+  if supported : fits = true then
+    have retained : RetainsSeams seams prizes added := (retainsSeams_exact ..).mp (by
+      unfold retainsSeams
+      rw [← history.vertices_eq]
+      exact supported)
+    let more := (seamArrows added).map (Arrow.arc history.vertices (history.prizeTotal+1))
+    have more_eq : more = editArcs seams prizes added := by simp [more,editArcs,history.vertices_eq,history.prizeTotal_eq]
+    have bounded : ∀ a ∈ more, a.bounded history.graph.vertexCount := by
+      rw [more_eq,history.graph_eq]
+      exact editArcs_bounded seams prizes added retained
+    let next := (history.flow.appendSolve more bounded).next
+    have shape : (history.graph.arcs++editArcs seams prizes previous)++more =
+        history.graph.arcs++editArcs seams prizes (previous++added) := by
+      rw [more_eq,editArcs_append,List.append_assoc]
+    exact some ⟨history.graph,history.graph_eq,history.vertices,history.vertices_eq,history.prizeTotal,history.prizeTotal_eq,
+      fun e used => (List.mem_append.mp used).elim (history.retained e) (retained e),shape ▸ next⟩
+  else
+    exact none
+
+theorem SeamHistory.append_isSome (history : SeamHistory seams prizes previous) (added : List (Seam widths)) :
+    (history.append added).isSome = true ↔ RetainsSeams seams prizes added := by
+  unfold SeamHistory.append
+  dsimp only
+  have eq : (added.all fun e => history.vertices.contains (e.src,e.trigger.val+1) &&
+    history.vertices.contains (e.dst,e.target.val+1)) = retainsSeams seams prizes added := by
+    simp [retainsSeams,history.vertices_eq]
+  split
+  · rename_i yes
+    exact ⟨fun _ => (retainsSeams_exact ..).mp (eq ▸ yes),fun _ => rfl⟩
+  · rename_i no
+    constructor
+    · intro bad
+      cases bad
+    · intro legal
+      exact (no (eq.symm ▸ (retainsSeams_exact ..).mpr legal)).elim
 
 open ThresholdSeamClosure.GroupBudget
 open IndependentChainConditionalBudget (Layout Port)
@@ -847,5 +960,19 @@ theorem quotaWidth_physical (seams : List (Seam widths)) (layout : Layout widths
     PhysicalSecondBatchBudget seams layout rule clock source budget ↔ quotaWidth seams items qs fits ≤ budget := by
   rw [quotaWidth,Optimum.value_exact,quotaWidth_interior seams items outer qs fits good]
   exact PieceAntichain.interiorWidth_physical seams layout items outer qs fits good cover source addresses rule rules clock budget
+
+/-- A retained-name edit history gives the exact second-batch budget when coverage is re-established. -/
+theorem SeamHistory.quotaWidth_physical (seams previous : List (Seam widths)) (layout : Layout widths)
+    (items : List (FixedEnds widths)) (outer : List (Port widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs)
+    (history : SeamHistory seams (quotaPrizes items qs fits) previous)
+    (good : SharedQuota.valid (seams++previous) items outer = true)
+    (cover : JointGap.Covers (SharedQuota.groups items qs) outer)
+    (source : List (Fin layout.size)) (addresses : source.map layout.port =
+      (SharedQuota.groups items qs).flatMap Group.markers ++ outer)
+    (rule : Rule) (rules : rule = life ∨ rule = highLife) (clock budget : Nat) :
+    PhysicalSecondBatchBudget (seams++previous) layout rule clock source budget ↔ history.value ≤ budget := by
+  rw [history.value_exact]
+  exact CVLab.ThresholdCuts.quotaWidth_physical (seams++previous) layout items outer qs fits good cover source addresses rule rules clock budget
 
 end CVLab.ThresholdCuts

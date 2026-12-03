@@ -177,6 +177,18 @@ private def wide : IO Unit := do
     throw (IO.userError "128-bit endpoint cut disagreed with the verified probe width")
   IO.println s!"The 128-bit covered instance used {graph.vertexCount} vertex slots, {graph.arcs.length} arcs and {cut.augmentations} augmentations."
   IO.println "On the same 128-bit spans, one changed quotient vector skipped residual search, and another skipped both repair and search."
+  let opposite : List (Seam (widths d)) := [⟨1,boundary d 1,0,boundary d 0⟩]
+  let some qState := p.start [d,1,1,d] | throw (IO.userError "failed to prepare asymmetric quotas")
+  let editPrizes := ThresholdCuts.quotaPrizes shape qState.quotas qState.fits
+  let history := ThresholdCuts.prepareHistory (seams d) editPrizes
+  let some balanced := history.append opposite | throw (IO.userError "the two seam cutoffs should be retained")
+  let some cold := CoveredWidth.prepare (seams d++opposite) shape (outer d)
+    | throw (IO.userError "the edited layout should still admit all fixed endpoint groups")
+  let some coldScore := cold.start qState.quotas | throw (IO.userError "the edited quotas failed cold admission")
+  unless history.value == 2*(d-1) && balanced.value == d-1 && balanced.value == coldScore.width &&
+      ThresholdCuts.reward editPrizes balanced.threshold.val == balanced.value && balanced.augmentations > 0 do
+    throw (IO.userError "the opposing seam did not produce the verified covered width")
+  IO.println s!"An added opposing seam on the 128-bit spans cut the covered budget in half with {balanced.augmentations} warm augmentation(s)."
 
 private abbrev oneWidth : Fin 1 → Nat := fun _ => 20
 

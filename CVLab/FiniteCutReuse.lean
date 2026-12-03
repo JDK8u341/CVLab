@@ -320,7 +320,7 @@ structure Addition (session : Session n base source sink) (added : List Weighted
     next.run.augmentations = 0 ↔ (session.afterAdding added bounded).reached sink = false
 
 /-- Keep the old feasible flow, insert the new capacities, and return a new terminal checkpoint. -/
-def Session.appendSolve (session : Session n base source sink) (added : List WeightedArc)
+@[inline] def Session.appendSolve (session : Session n base source sink) (added : List WeightedArc)
     (bounded : ∀ a ∈ added, a.bounded n) : Addition session added := by
   let seed := session.seed added
   let original := Network.ofArcs n (base++added)
@@ -401,6 +401,48 @@ theorem Addition.gain_le {session : Session n base source sink} {added : List We
   have best := update.next.optimal session.run.cut.reached session.terminal
   rw [session.closed,Nat.add_zero,Network.cutCost_ofArcs n added bounded] at candidate
   rw [update.minimum_eq,candidate] at best
+  omega
+
+
+/-- A history along one branch, recording real augmentations and capacity across the starting cut. -/
+inductive AppendTrace (initial : Session n base source sink) :
+    {arcs : List WeightedArc} → Session n arcs source sink → Nat → Nat → Prop where
+  | empty : AppendTrace initial initial 0 0
+  | snoc {arcs added : List WeightedArc} {mid : Session n arcs source sink} {rounds capacity : Nat}
+      (trace : AppendTrace initial mid rounds capacity) (update : Addition mid added) :
+      AppendTrace initial update.next (rounds+update.next.run.augmentations)
+        (capacity+(added.map (fun a => a.crossing initial.run.cut.reached)).sum)
+
+private theorem AppendTrace.progress {initial : Session n base source sink} {arcs : List WeightedArc}
+    {current : Session n arcs source sink} {rounds capacity : Nat}
+    (trace : AppendTrace initial current rounds capacity) : initial.minimum+rounds ≤ current.minimum := by
+  induction trace with
+  | empty => simp
+  | snoc _ update ih =>
+    rw [update.minimum_eq]
+    have step := update.rounds_le
+    omega
+
+private theorem AppendTrace.oldCut {initial : Session n base source sink} {arcs : List WeightedArc}
+    {current : Session n arcs source sink} {rounds capacity : Nat}
+    (trace : AppendTrace initial current rounds capacity) :
+    (Network.ofArcs n arcs).cutCost initial.run.cut.reached = initial.minimum+capacity := by
+  induction trace with
+  | empty => simpa using initial.minimum_exact.symm
+  | snoc trace update ih =>
+    rename_i old added mid _ _
+    have bounded (a : WeightedArc) (used : a ∈ added) : a.bounded n :=
+      update.next.bounded a (List.mem_append.mpr (.inr used))
+    rw [Network.cutCost_append n old added mid.bounded bounded,Network.cutCost_ofArcs n added bounded,ih,Nat.add_assoc]
+
+/-- The work over a branch is bounded by the total gain, and by additions crossing its initial cut. -/
+theorem AppendTrace.bounds {initial : Session n base source sink} {arcs : List WeightedArc}
+    {current : Session n arcs source sink} {rounds capacity : Nat}
+    (trace : AppendTrace initial current rounds capacity) :
+    rounds ≤ current.minimum-initial.minimum ∧ current.minimum-initial.minimum ≤ capacity := by
+  have lower := trace.progress
+  have upper := current.optimal initial.run.cut.reached initial.terminal
+  rw [trace.oldCut] at upper
   omega
 
 end CVLab.FiniteCapacityFlow.CutReuse

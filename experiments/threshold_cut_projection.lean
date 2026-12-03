@@ -237,6 +237,29 @@ private def seamChanges : IO Unit := do
   | _ => throw (IO.userError "a retained seam with strict change should be rejected for reuse")
   IO.println "Seam edits preserved a tie with a new threshold, detected strict loss, and reported an unretained cut name."
 
+private def sequencePrizes : List (Prize shortWidths) :=
+  [tiedPrize,⟨0,1,2,by decide,by decide,2⟩,⟨0,2,3,by decide,by decide,2⟩]
+
+private def firstSeam : Seam shortWidths := ⟨0,2,0,1⟩
+private def unstoredSeam : Seam shortWidths := ⟨1,1,0,0⟩
+
+private def historyChanges : IO Unit := do
+  let initial := prepareHistory [] sequencePrizes
+  let some first := initial.append [firstSeam] | throw (IO.userError "the first seam has retained cutoffs")
+  let some second := first.append [localEdit] | throw (IO.userError "the second seam has retained cutoffs")
+  let some fork := initial.append [localEdit] | throw (IO.userError "the branch has retained cutoffs")
+  let firstModel := first.threshold.val
+  let finalModel := second.threshold.val
+  let forkModel := fork.threshold.val
+  unless initial.value == 2 && first.value == 2 && second.value == 1 && fork.value == 2 &&
+      first.augmentations == 0 && second.augmentations > 0 &&
+      (firstModel 0).val == 1 && (finalModel 0).val == 0 && (forkModel 0).val == 2 &&
+      fits [firstSeam,localEdit] finalModel && reward sequencePrizes finalModel == second.value &&
+      second.value == (solve [firstSeam,localEdit] sequencePrizes).value &&
+      fork.value == (solve [localEdit] sequencePrizes).value && (first.append [unstoredSeam]).isNone do
+    throw (IO.userError "the retained-name history disagreed with a fresh seam solve")
+  IO.println s!"Two retained-name edits gave widths 2 then 1, using {first.augmentations} then {second.augmentations} warm augmentations. The independent branch kept width 2."
+
 end CVLab.ThresholdCuts
 
 open CVLab.ThresholdCuts
@@ -253,3 +276,4 @@ def main : IO Unit := do
   capacityChanges
   reusableBranch
   seamChanges
+  historyChanges
