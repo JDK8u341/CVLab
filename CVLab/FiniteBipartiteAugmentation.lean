@@ -277,15 +277,34 @@ decreasing_by
   have within := next.val.length_le
   omega
 
-/-- Certified search until alternating expansion closes with no free right endpoint. -/
-def Matching.saturate {g : Graph n} (m : Matching g) : Σ next : Matching g, Saturated next :=
+structure Completion {g : Graph n} (initial : Matching g) where
+  matching : Matching g
+  saturation : Saturated matching
+  rounds : Nat
+  count_exact : initial.used + rounds = matching.used
+
+private def Completion.prepend {g : Graph n} {m : Matching g}
+    (more : { more : Matching g // more.used = m.used+1 }) (completed : Completion more.val) :
+    Completion m :=
+  ⟨completed.matching,completed.saturation,completed.rounds+1,by
+    have grows := more.property
+    have exactSize := completed.count_exact
+    omega⟩
+
+/-- Each recursive round increases the matching by one edge. The final failed search is separate. -/
+def Matching.complete {g : Graph n} (m : Matching g) : Completion m :=
   match (SearchState.start m).finish with
-  | .inl done => ⟨m,done⟩
-  | .inr more => more.val.saturate
+  | .inl done => ⟨m,done,0,Nat.add_zero _⟩
+  | .inr more => Completion.prepend more more.val.complete
 termination_by g.vertices.length-m.used
 decreasing_by
   have nextBound := more.val.used_le
   omega
+
+/-- Certified search until alternating expansion closes with no free right endpoint. -/
+def Matching.saturate {g : Graph n} (m : Matching g) : Σ next : Matching g, Saturated next :=
+  let done := m.complete
+  ⟨done.matching,done.saturation⟩
 
 def maximum (g : Graph n) : Σ m : Matching g, Saturated m := (Matching.empty g).saturate
 
