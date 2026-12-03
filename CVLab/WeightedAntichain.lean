@@ -1,4 +1,4 @@
-import CVLab.WeightedMatchingResidual
+import CVLab.WeightedMatchingRepair
 import CVLab.InteractionExamples
 
 namespace CVLab.WeightedAntichain
@@ -137,6 +137,15 @@ structure State (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) whe
   flow : WeightedPosetCut.Matrix n
   valid : WeightedChainDecomposition.MatchingValid before weight flow
 
+private def stateFromCut (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
+    (result : Result) (rounds : result.augmentations ≤ (2*n+2)^3)
+    (kept : FiniteCapacityFlow.Conserved (initial before weight) result.residual (source n) (sink n))
+    (closed : WeightedMatchingResidual.ClosedCut n result.residual result.cut.reached) :
+    State before weight :=
+  let coherent := WeightedMatchingResidual.consistent_of_conserved kept
+  ⟨optimumFromCut before weight order result rounds coherent closed,
+    WeightedMatchingResidual.matching result.residual n,coherent.valid⟩
+
 private def finish (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
     (net : Network) (square : net.Square)
     (seeded : FiniteCapacityFlow.Conserved (initial before weight) net (source n) (sink n)) :
@@ -150,12 +159,10 @@ private def finish (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) 
   let result := run.get returned
   have found : run = some result := (Option.some_get returned).symm
   have kept := seeded.trans (net.saturate_conserved square startIn endIn different found)
-  have coherent := WeightedMatchingResidual.consistent_of_conserved kept
   have closed := net.saturate_closed square startIn found
   have rounds := net.saturate_rounds_le found
   rw [size,show sink n+1 = 2*n+2 by simp [sink,source,Nat.add_assoc]] at rounds
-  exact ⟨optimumFromCut before weight order result rounds coherent ⟨closed.1,closed.2.1,closed.2.2⟩,
-    WeightedMatchingResidual.matching result.residual n,coherent.valid⟩
+  exact stateFromCut before weight order result rounds kept ⟨closed.1,closed.2.1,closed.2.2⟩
 
 /-- Start with zero matching and cache the final matching along with its optimum. -/
 def start (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before) : State before weight :=
@@ -170,16 +177,87 @@ def maximize (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order
 /-- Reuse the feasible portion of the old matching and resume ordinary residual augmentation. -/
 def reweight {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
     (previous : State before oldWeight) (weight : Fin n → Nat) : State before weight :=
-  let flow := WeightedMatchingResidual.trim previous.flow weight
+  let flow := WeightedMatchingRepair.repair previous.flow weight
   let net := WeightedMatchingResidual.seed before weight flow
   finish before weight order net
     (@WeightedMatchingResidual.seed_square n before weight flow)
     (WeightedMatchingResidual.seed_conserved before weight flow
-      (WeightedMatchingResidual.trim_valid before weight previous.valid))
+      (WeightedMatchingRepair.repair_valid before weight previous.valid))
 
 theorem reweight_value {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
     (previous : State before oldWeight) (weight : Fin n → Nat) :
     value weight (reweight order previous weight).optimum.keep = value weight (maximize before weight order).keep := by
   exact Optimum.value_eq ..
+
+structure Restart (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) where
+  state : State before weight
+  abandoned : Nat
+
+private def finishOrRestart (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (order : Order before)
+    (attempts : Nat) (net : Network) (square : net.Square)
+    (seeded : FiniteCapacityFlow.Conserved (initial before weight) net (source n) (sink n)) : Restart before weight :=
+  match found : net.saturateBudget (source n) (sink n) attempts with
+  | none => ⟨start before weight order,min attempts (net.size^3+1)⟩
+  | some result =>
+    have size : net.size = sink n+1 := seeded.size.trans (WeightedMatchingResidual.initial_size ..)
+    have startIn : source n < net.size := by rw [size,sink]; omega
+    have endIn : sink n < net.size := by rw [size]; omega
+    have different : source n ≠ sink n := by unfold sink; omega
+    have kept := seeded.trans (net.saturateBudget_conserved square startIn endIn different found)
+    have closed := net.saturateBudget_closed square startIn found
+    have rounds := (net.saturateBudget_rounds found).2
+    have bounded : result.augmentations ≤ (2*n+2)^3 := by
+      simpa only [size,sink,source,Nat.add_assoc] using rounds
+    ⟨stateFromCut before weight order result bounded kept ⟨closed.1,closed.2.1,closed.2.2⟩,0⟩
+
+/-- Give the repaired matching a bounded number of residual searches before restarting cold. -/
+def reweightBounded {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (previous : State before oldWeight) (weight : Fin n → Nat) (attempts : Nat) : Restart before weight :=
+  if attempts = 0 then ⟨start before weight order,0⟩
+  else
+    let flow := WeightedMatchingRepair.repair previous.flow weight
+    let net := WeightedMatchingResidual.seed before weight flow
+    finishOrRestart before weight order attempts net
+      (@WeightedMatchingResidual.seed_square n before weight flow)
+      (WeightedMatchingResidual.seed_conserved before weight flow
+        (WeightedMatchingRepair.repair_valid before weight previous.valid))
+
+theorem reweightBounded_value {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (previous : State before oldWeight) (weight : Fin n → Nat) (attempts : Nat) :
+    value weight (reweightBounded order previous weight attempts).state.optimum.keep =
+      value weight (maximize before weight order).keep :=
+  Optimum.value_eq ..
+
+private theorem finishOrRestart_work (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
+    (order : Order before) (attempts : Nat) (net : Network) (square : net.Square)
+    (seeded : FiniteCapacityFlow.Conserved (initial before weight) net (source n) (sink n)) :
+    let run := finishOrRestart before weight order attempts net square seeded
+    run.abandoned + run.state.optimum.augmentations ≤ attempts + (maximize before weight order).augmentations := by
+  unfold finishOrRestart
+  dsimp only
+  split
+  · exact Nat.add_le_add_right (Nat.min_le_left ..) _
+  · rename_i result found
+    have rounds := (Network.saturateBudget_rounds found).1
+    change 0+result.augmentations ≤ attempts + (maximize before weight order).augmentations
+    rw [Nat.zero_add]
+    exact Nat.le_trans (Nat.le_of_lt rounds) (Nat.le_add_right ..)
+
+/-- A restart costs at most the cold augmentation count plus the supplied speculative allowance. -/
+theorem reweightBounded_work {before : Fin n → Fin n → Bool} {oldWeight : Fin n → Nat} (order : Order before)
+    (previous : State before oldWeight) (weight : Fin n → Nat) (attempts : Nat) :
+    let run := reweightBounded order previous weight attempts
+    run.abandoned + run.state.optimum.augmentations ≤ attempts + (maximize before weight order).augmentations := by
+  unfold reweightBounded
+  dsimp only
+  by_cases empty : attempts = 0
+  · rw [if_pos empty]
+    exact Nat.add_le_add_right (Nat.zero_le attempts) _
+  · rw [if_neg empty]
+    let flow := WeightedMatchingRepair.repair previous.flow weight
+    exact finishOrRestart_work before weight order attempts (WeightedMatchingResidual.seed before weight flow)
+      (@WeightedMatchingResidual.seed_square n before weight flow)
+      (WeightedMatchingResidual.seed_conserved before weight flow
+        (WeightedMatchingRepair.repair_valid before weight previous.valid))
 
 end CVLab.WeightedAntichain

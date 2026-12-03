@@ -101,25 +101,31 @@ structure Trial (p : Prepared seams items outer) where
   state : WeightedAntichain.State p.relation weights.get
   /-- An absent count means the optimum was reused without starting a flow search. -/
   searched : Option Nat
+  /-- Augmentations in a trial which ran out of allowance before the cold restart. -/
+  abandoned : Nat
 
 def Prepared.start (p : Prepared seams items outer) (qs : List Nat) : Option (Trial p) :=
   letI := decideContains (SharedQuota.box items) qs
   if fits : Contains (SharedQuota.box items) qs then
     let w := weightsFor items qs fits
     let state := WeightedAntichain.start p.relation w.get p.order
-    some ⟨qs,fits,w,weightsFor_exact items qs fits,state,some state.optimum.augmentations⟩
+    some ⟨qs,fits,w,weightsFor_exact items qs fits,state,some state.optimum.augmentations,0⟩
   else none
 
-/-- Change arbitrary quotas, retaining both the fixed comparison matrix and a feasible old matching. -/
-def Trial.update {p : Prepared seams items outer} (previous : Trial p) (qs : List Nat) : Option (Trial p) :=
+/-- Change quotas with an optional allowance for trying the old matching before a cold restart. -/
+def Trial.update {p : Prepared seams items outer} (previous : Trial p) (qs : List Nat)
+    (attempts : Option Nat := none) : Option (Trial p) :=
   letI := decideContains (SharedQuota.box items) qs
   if fits : Contains (SharedQuota.box items) qs then
     let w := weightsFor items qs fits
     if same : previous.weights = w then
-      some ⟨qs,fits,w,weightsFor_exact items qs fits,same ▸ previous.state,none⟩
+      some ⟨qs,fits,w,weightsFor_exact items qs fits,same ▸ previous.state,none,0⟩
     else
-      let state := WeightedAntichain.reweight p.order previous.state w.get
-      some ⟨qs,fits,w,weightsFor_exact items qs fits,state,some state.optimum.augmentations⟩
+      let run : WeightedAntichain.Restart p.relation w.get :=
+        match attempts with
+        | none => ⟨WeightedAntichain.reweight p.order previous.state w.get,0⟩
+        | some limit => WeightedAntichain.reweightBounded p.order previous.state w.get limit
+      some ⟨qs,fits,w,weightsFor_exact items qs fits,run.state,some run.state.optimum.augmentations,run.abandoned⟩
   else none
 
 def Trial.width {p : Prepared seams items outer} (state : Trial p) : Nat :=
@@ -157,8 +163,9 @@ theorem Prepared.start_exact (p : Prepared seams items outer) (qs : List Nat) :
   · rw [dif_neg fit]
     exact fit
 
-theorem Trial.update_exact {p : Prepared seams items outer} (old : Trial p) (qs : List Nat) :
-    match old.update qs with
+theorem Trial.update_exact {p : Prepared seams items outer} (old : Trial p) (qs : List Nat)
+    (attempts : Option Nat := none) :
+    match old.update qs attempts with
     | none => ¬ Contains (SharedQuota.box items) qs
     | some r => r.quotas = qs := by
   unfold Trial.update
@@ -173,8 +180,8 @@ theorem Trial.update_exact {p : Prepared seams items outer} (old : Trial p) (qs 
 
 theorem Trial.update_reuses {p : Prepared seams items outer} (old : Trial p) (qs : List Nat)
     (fits : Contains (SharedQuota.box items) qs)
-    (sameWeights : gapWeight items qs fits = gapWeight items old.quotas old.fits) :
-    ∃ next, old.update qs = some next ∧ next.searched = none ∧ next.width = old.width := by
+    (sameWeights : gapWeight items qs fits = gapWeight items old.quotas old.fits) (attempts : Option Nat := none) :
+    ∃ next, old.update qs attempts = some next ∧ next.searched = none ∧ next.width = old.width := by
   have same : old.weights = weightsFor items qs fits := by
     apply Vector.ext
     intro i hi
@@ -190,6 +197,26 @@ theorem Trial.update_reuses {p : Prepared seams items outer} (old : Trial p) (qs
     cases h
     rfl
   exact preserve _ same
+
+theorem Trial.update_work {p : Prepared seams items outer} (old : Trial p) (qs : List Nat) (attempts : Nat)
+    {next fresh : Trial p} (changed : old.update qs (some attempts) = some next)
+    (started : p.start qs = some fresh) :
+    next.abandoned+next.searched.getD 0 ≤ attempts+fresh.searched.getD 0 := by
+  have sameQuota := old.update_exact qs (some attempts)
+  rw [changed] at sameQuota
+  have fits : Contains (SharedQuota.box items) qs := sameQuota ▸ next.fits
+  unfold Trial.update at changed
+  unfold Prepared.start at started
+  dsimp only at changed started
+  rw [dif_pos fits] at changed started
+  obtain rfl := Option.some.inj started
+  by_cases same : old.weights = weightsFor items qs fits
+  · rw [dif_pos same] at changed
+    obtain rfl := Option.some.inj changed
+    exact Nat.zero_le _
+  · rw [dif_neg same] at changed
+    obtain rfl := Option.some.inj changed
+    exact WeightedAntichain.reweightBounded_work p.order old.state _ attempts
 
 theorem Trial.width_physical {p : Prepared seams items outer} (trial : Trial p) (layout : Layout widths)
     (source : List (Fin layout.size)) (addresses : source.map layout.port =

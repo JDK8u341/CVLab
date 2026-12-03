@@ -689,9 +689,8 @@ private theorem saturateFrom_found {net : Network} (source sink fuel round : Nat
         · have good := ih _ (Network.square_augment square (net.bottleneck path) path) success
           simpa [Network.size_augment] using good
 
-/-- When the bounded search returns, its labels really are the closed source side of a residual cut. -/
-theorem Network.saturate_closed {net : Network} (square : net.Square) {source sink : Nat}
-    (sourceBound : source < net.size) {result : Result} (success : net.saturate source sink = some result) :
+private theorem saturateFrom_closed {net : Network} (square : net.Square) {source sink fuel round : Nat}
+    (sourceBound : source < net.size) {result : Result} (success : saturateFrom source sink fuel round net = some result) :
     result.cut.reached source = true ∧ result.cut.reached sink = false ∧
       ∀ {i j}, result.cut.reached i = true → 0 < result.residual.capacity i j → result.cut.reached j = true := by
   obtain ⟨size,shape,cut,missed⟩ := saturateFrom_found source sink _ _ square success
@@ -700,6 +699,13 @@ theorem Network.saturate_closed {net : Network} (square : net.Square) {source si
   refine ⟨cut ▸ result.residual.search_source bounded,missed,fun {i j} reached adjacent => ?_⟩
   obtain ⟨fromBound,toBound⟩ := Network.capacity_bounds shape adjacent
   exact cut ▸ result.residual.search_closed bounded unseen (cut ▸ reached) fromBound toBound adjacent
+
+/-- When the bounded search returns, its labels really are the closed source side of a residual cut. -/
+theorem Network.saturate_closed {net : Network} (square : net.Square) {source sink : Nat}
+    (sourceBound : source < net.size) {result : Result} (success : net.saturate source sink = some result) :
+    result.cut.reached source = true ∧ result.cut.reached sink = false ∧
+      ∀ {i j}, result.cut.reached i = true → 0 < result.residual.capacity i j → result.cut.reached j = true :=
+  saturateFrom_closed square sourceBound success
 
 structure Conserved (before after : Network) (source sink : Nat) : Prop where
   size : after.size = before.size
@@ -759,5 +765,34 @@ theorem Network.saturate_conserved {net : Network} (square : net.Square) {source
     {result : Result} (success : net.saturate source sink = some result) :
     Conserved net result.residual source sink :=
   saturateFrom_conserved _ _ square fromBound toBound distinct success
+
+/-- Each attempt is one residual search followed by an augmentation if the sink is found. -/
+def Network.saturateBudget (net : Network) (source sink attempts : Nat) : Option Result :=
+  saturateFrom source sink (min attempts (net.size^3+1)) 0 net
+
+theorem Network.saturateBudget_rounds {net : Network} {source sink attempts : Nat} {result : Result}
+    (found : net.saturateBudget source sink attempts = some result) :
+    result.augmentations < attempts ∧ result.augmentations ≤ net.size^3 := by
+  have used := saturateFrom_rounds _ 0 net found
+  exact ⟨Nat.lt_of_lt_of_le (by simpa using used) (Nat.min_le_left ..),
+    Nat.le_of_lt_succ (Nat.lt_of_lt_of_le (by simpa using used) (Nat.min_le_right ..))⟩
+
+theorem Network.saturateBudget_none {net : Network} {source sink attempts : Nat}
+    (sourceBound : source < net.size) (sinkBound : sink < net.size) (distinct : source ≠ sink) :
+    net.saturateBudget source sink attempts = none ↔ Exhausted source sink (min attempts (net.size^3+1)) net :=
+  saturateFrom_none _ 0 sourceBound sinkBound distinct
+
+theorem Network.saturateBudget_closed {net : Network} (square : net.Square) {source sink attempts : Nat}
+    (sourceBound : source < net.size) {result : Result}
+    (found : net.saturateBudget source sink attempts = some result) :
+    result.cut.reached source = true ∧ result.cut.reached sink = false ∧
+      ∀ {i j}, result.cut.reached i = true → 0 < result.residual.capacity i j → result.cut.reached j = true :=
+  saturateFrom_closed square sourceBound found
+
+theorem Network.saturateBudget_conserved {net : Network} (square : net.Square) {source sink attempts : Nat}
+    (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink) {result : Result}
+    (found : net.saturateBudget source sink attempts = some result) :
+    Conserved net result.residual source sink :=
+  saturateFrom_conserved _ _ square fromBound toBound distinct found
 
 end CVLab.FiniteCapacityFlow

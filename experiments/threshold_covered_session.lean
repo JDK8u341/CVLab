@@ -45,6 +45,8 @@ private def small : IO Unit := do
   let mut coldRounds := 0
   let mut resumedRounds := 0
   let mut cacheHits := 0
+  let mut limitedRounds := 0
+  let mut abandonedRounds := 0
   for a in [1,2,3,4] do
     for b in [1,2,3,4] do
       for c in [1,2,3,4] do
@@ -52,16 +54,23 @@ private def small : IO Unit := do
           let qs := [a,b,c,e]
           let some changed := current.update qs | throw (IO.userError "failed to update legal quotas")
           let some cold := p.start qs | throw (IO.userError "failed to solve the cold reference")
+          let allowance := (a+b+c+e)%4
+          let some limited := current.update qs (some allowance)
+            | throw (IO.userError "failed to update within an allowance")
           let read := (SharedQuota.groups shape qs).flatMap Group.markers ++ observed
           let addresses := read.filterMap fun port => ports.find? fun j => layout.name j == portName port
           unless addresses.length == read.length do throw (IO.userError "missing dense port")
           let reference := (root.widthCertificate (denseRoot_closed constraints layout) addresses).val.chains.length
           unless changed.width == expected d a b c e && changed.width == reference &&
-              changed.width == cold.width && changed.quotas == qs do
+              changed.width == cold.width && changed.quotas == qs &&
+              limited.width == reference && limited.quotas == qs &&
+              limited.abandoned+limited.searched.getD 0 ≤ allowance+cold.searched.getD 0 do
             throw (IO.userError s!"wrong covered width at quotas {qs}")
           current := changed
           coldRounds := coldRounds+cold.searched.getD 0
           resumedRounds := resumedRounds+changed.searched.getD 0
+          limitedRounds := limitedRounds+limited.abandoned+limited.searched.getD 0
+          abandonedRounds := abandonedRounds+limited.abandoned
           if changed.searched.isNone then cacheHits := cacheHits+1
   unless (start.update [1,0,1,1]).isNone && (start.update [1,1,1]).isNone &&
       (start.update [1,1,1,5]).isNone && (p.start [1,0,1,1]).isNone &&
@@ -72,6 +81,7 @@ private def small : IO Unit := do
     throw (IO.userError "a branch changed the original state")
   unless cacheHits > 0 && resumedRounds < coldRounds do throw (IO.userError "expected work savings were absent")
   IO.println s!"256 dense comparisons. Fresh {coldRounds} augmentations, resumed {resumedRounds}, reused {cacheHits} equal-weight results."
+  IO.println s!"Mixed allowances used {limitedRounds} total augmentations, including {abandonedRounds} discarded ones."
 
 private def wide : IO Unit := do
   let d := 2^128
@@ -110,9 +120,9 @@ private def threePieceCounts : Option (Nat × Nat × Option Nat × Option Nat) :
   let fresh ← p.start [1,1,1]
   return (resumed.width,fresh.width,resumed.searched,fresh.searched)
 
-private def chain (a b : Fin 3) : Bool := decide (a.val < b.val)
+private def chain {n : Nat} (a b : Fin n) : Bool := decide (a.val < b.val)
 
-private theorem chain_order : WeightedChainDecomposition.Order chain := by
+private theorem chain_order {n : Nat} : WeightedChainDecomposition.Order (chain (n := n)) := by
   refine ⟨fun i => decide_eq_false (Nat.lt_irrefl i.val),?_⟩
   intro i j k ij jk
   have first : i.val < j.val := of_decide_eq_true ij
@@ -125,7 +135,7 @@ set_option maxRecDepth 4096 in
 private theorem chain_rounds :
     let old := WeightedAntichain.start chain firstChainWeight chain_order
     (WeightedAntichain.reweight chain_order old (fun _ => 4)).optimum.augmentations = 3 ∧
-      (WeightedAntichain.start chain (fun _ => 4) chain_order).optimum.augmentations = 2 := by
+      (WeightedAntichain.start (chain (n := 3)) (fun _ => 4) chain_order).optimum.augmentations = 2 := by
   decide +kernel
 
 private def moreRounds : IO Unit := do
@@ -133,7 +143,77 @@ private def moreRounds : IO Unit := do
     throw (IO.userError "the extra-augmentation counterexample changed")
   IO.println "On three consecutive pieces, retaining the prior feasible match took 3 augmentations versus 2 fresh."
 
+private def adjacentFlow (i j : Fin 3) : Nat := if i.val+1 = j.val then 2 else 0
+
+private def middleCap (i : Fin 3) : Nat := if i.val = 1 then 1 else 2
+
+private theorem adjacentFlow_valid :
+    WeightedChainDecomposition.MatchingValid chain (fun _ => 2) adjacentFlow := by decide +kernel
+
+private theorem repair_tight :
+    WeightedMatchingRepair.volume adjacentFlow = 4 ∧
+      WeightedPosetCut.total (fun i => 2-middleCap i) = 1 ∧
+      WeightedMatchingRepair.volume (WeightedMatchingRepair.repair adjacentFlow middleCap) = 2 ∧
+      WeightedMatchingRepair.volume (WeightedMatchingResidual.trim adjacentFlow middleCap) = 0 := by
+  decide +kernel
+
+private def forkedFlow (i j : Fin 3) : Nat := if i.val = 0 && 0 < j.val then 1 else 0
+
+private def remainingFlow (i j : Fin 3) : Nat := if i.val = 0 && j.val = 2 then 1 else 0
+
+private def forkedCap (i : Fin 3) : Nat := if i.val = 1 then 0 else 1
+
+private theorem repair_order_limit :
+    WeightedMatchingRepair.volume (WeightedMatchingRepair.repair forkedFlow forkedCap) = 0 ∧
+      WeightedChainDecomposition.MatchingValid chain forkedCap remainingFlow ∧
+      WeightedMatchingRepair.volume remainingFlow = 1 ∧
+      (∀ i j, remainingFlow i j ≤ forkedFlow i j) := by
+  decide +kernel
+
+private def restartOldWeight (i : Fin 4) : Nat := [3,2,0,6][i.val]
+private def restartNewWeight (i : Fin 4) : Nat := [5,6,8,6][i.val]
+
+private def restartCounts : Nat × Nat × Nat × Nat :=
+  let old := WeightedAntichain.start chain restartOldWeight chain_order
+  let warm := WeightedAntichain.reweight chain_order old restartNewWeight
+  let limited := WeightedAntichain.reweightBounded chain_order old restartNewWeight 1
+  let fresh := WeightedAntichain.start chain restartNewWeight chain_order
+  (warm.optimum.augmentations,limited.abandoned,limited.state.optimum.augmentations,fresh.optimum.augmentations)
+
+set_option maxRecDepth 4096 in
+private theorem restartCounts_exact : restartCounts = (5,1,3,3) := by decide +kernel
+
+private abbrev restartWidth : Fin 1 → Nat := fun _ => 41
+
+private def restartItems : List (FixedEnds restartWidth) :=
+  [⟨0,⟨0,13⟩,by decide,0,11,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩,
+   ⟨0,⟨13,22⟩,by decide,13,20,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩,
+   ⟨0,⟨22,33⟩,by decide,22,31,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩,
+   ⟨0,⟨33,42⟩,by decide,33,40,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩]
+
+private def repairAndRestart : IO Unit := do
+  unless WeightedMatchingRepair.volume (WeightedMatchingRepair.repair adjacentFlow middleCap) == 2 &&
+      WeightedMatchingRepair.volume (WeightedMatchingResidual.trim adjacentFlow middleCap) == 0 do
+    throw (IO.userError "the two-sided loss example changed")
+  let edges : List (Seam restartWidth) := [⟨0,12,0,12⟩,⟨0,21,0,21⟩,⟨0,32,0,32⟩]
+  let seen : List (Port restartWidth) := [⟨0,12⟩,⟨0,21⟩,⟨0,32⟩]
+  let qs := [2,1,1,1]
+  let some p := CoveredWidth.prepare edges restartItems seen
+    | throw (IO.userError "rejected four covered pieces")
+  let some old := p.start [3,3,9,1] | throw (IO.userError "rejected the initial four-piece state")
+  let some warm := old.update qs | throw (IO.userError "ordinary repair failed")
+  let some limited := old.update qs (some 1) | throw (IO.userError "limited repair failed")
+  let some cold := old.update qs (some 0) | throw (IO.userError "cold restart failed")
+  let some repeated := limited.update qs (some 1) | throw (IO.userError "equal-weight reuse failed")
+  unless warm.width == 8 && limited.width == 8 && cold.width == 8 && repeated.width == 8 &&
+      warm.searched == some 5 && limited.abandoned == 1 && limited.searched == some 3 &&
+      cold.abandoned == 0 && cold.searched == some 3 && repeated.abandoned == 0 && repeated.searched.isNone do
+    throw (IO.userError "the physical restart sequence did not match its certified comparison chain")
+  IO.println "Two-sided capacity reduction kept 2 of 4 old units, while clearing overloaded rows and columns kept 0."
+  IO.println "A four-piece update took 5 augmentations with unlimited reuse, or 4 with one speculative attempt and a restart."
+
 def main : IO Unit := do
   small
   wide
   moreRounds
+  repairAndRestart
