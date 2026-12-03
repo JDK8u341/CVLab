@@ -102,7 +102,7 @@ private theorem Matrix.fold_contains (m : Matrix n) (pivots : List (Fin n)) (i j
   | nil => exact prior
   | cons p rest ih => exact ih _ ((m.pivot_entry p i j).mpr (Or.inl prior))
 
-private theorem Between.trans {clauses : List (Clause Name)} {i j k : Name}
+theorem Between.trans {clauses : List (Clause Name)} {i j k : Name}
     (ij : Between clauses i j) (jk : Between clauses j k) : Between clauses i k := by
   induction jk with
   | refl => exact ij
@@ -258,7 +258,30 @@ theorem asClauses_exact (s : Summary k) (v : Fin k → Bool) :
     · rintro ⟨positive,negative,paths⟩ c ⟨i,_,selected⟩
       exact List.all_eq_true.mp ((portClauses_exact s i v).mpr ⟨positive i,negative i,paths i⟩) c selected
 
+/-- Whether the interface records an implication path between two slots. -/
+def reaches (s : Summary k) (i j : Fin k) : Bool := s.paths.entry i j
+
+theorem Accepts.follow {s : Summary k} {v : Fin k → Bool} (fit : s.Accepts v)
+    {i j : Fin k} (path : s.reaches i j = true) (on : v i = true) : v j = true :=
+  fit.2.2.2 i j path on
+
 end Summary
+
+theorem summarize_positive (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) (i : Fin k) :
+    (summarize clauses expose).positive.get i = true ↔
+      ∃ a, .pin a true ∈ clauses ∧ Between clauses a (expose i) := by
+  simp [summarize,Vector.get,List.any_eq_true,mem_pinNames,closure_exact]
+
+theorem summarize_negative (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) (i : Fin k) :
+    (summarize clauses expose).negative.get i = true ↔
+      ∃ b, .pin b false ∈ clauses ∧ Between clauses (expose i) b := by
+  simp [summarize,Vector.get,List.any_eq_true,mem_pinNames,closure_exact]
+
+theorem summarize_reaches (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) (i j : Fin k) :
+    (summarize clauses expose).reaches i j = true ↔ Between clauses (expose i) (expose j) := by
+  have eq : (summarize clauses expose).reaches i j = (closure clauses).entry (expose i) (expose j) := by
+    simp [Summary.reaches,summarize,copyEdges,Matrix.entry,Vector.get]
+  rw [eq,closure_exact]
 
 theorem summarize_exact (clauses : List (Clause (Fin n))) (expose : Fin k → Fin n) (v : Fin k → Bool) :
     (summarize clauses expose).Accepts v ↔ BoundaryCondition clauses expose v := by
@@ -282,18 +305,9 @@ theorem summarize_exact (clauses : List (Clause (Fin n))) (expose : Fin k → Fi
       obtain ⟨b,off,path⟩ := List.any_eq_true.mp more
       exact impossible a b ((mem_pinNames true clauses a).mp on) ((mem_pinNames false clauses b).mp off)
         ((closure_exact clauses a b).mp path)
-  have pos (i : Fin k) : (summarize clauses expose).positive.get i = true ↔
-      ∃ a, .pin a true ∈ clauses ∧ Between clauses a (expose i) := by
-    simp [summarize,Vector.get,List.any_eq_true,mem_pinNames,closure_exact]
-  have neg (i : Fin k) : (summarize clauses expose).negative.get i = true ↔
-      ∃ b, .pin b false ∈ clauses ∧ Between clauses (expose i) b := by
-    simp [summarize,Vector.get,List.any_eq_true,mem_pinNames,closure_exact]
   have edges (i j : Fin k) : (summarize clauses expose).paths.entry i j = true ↔
-      Between clauses (expose i) (expose j) := by
-    have eq : (summarize clauses expose).paths.entry i j = (closure clauses).entry (expose i) (expose j) := by
-      simp [summarize,copyEdges,Matrix.entry,Vector.get]
-    rw [eq,closure_exact]
-  simp only [Summary.Accepts,inconsistent,pos,neg,edges]
+      Between clauses (expose i) (expose j) := summarize_reaches clauses expose i j
+  simp only [Summary.Accepts,inconsistent,summarize_positive,summarize_negative,edges]
   constructor
   · rintro ⟨⟨no,consistent⟩,on,off,links⟩
     exact ⟨no,consistent,fun i a pin reach => on i ⟨a,pin,reach⟩,

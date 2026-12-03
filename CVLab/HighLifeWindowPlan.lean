@@ -111,15 +111,18 @@ private def Pixel.row (p : Pixel) : Fin 4 :=
     have bound := Int.emod_lt_of_pos p.point.2 (by decide : (0 : Int) < 4)
     omega⟩
 
-private theorem pixelRecipe_read (p : Pixel) (wire : Int → Source) (value : Source → Bool) :
-    (pixelRecipe (phase p.clock) p.row (fun _ => wire (p.point.2/4-1)) (fun _ => wire (p.point.2/4))).eval value =
+def Pixel.recipe (p : Pixel) (wire : Int → Source) : CellRecipe Source :=
+  pixelRecipe (phase p.clock) p.row (fun _ => wire (p.point.2/4-1)) (fun _ => wire (p.point.2/4))
+
+theorem Pixel.recipe_read (p : Pixel) (wire : Int → Source) (value : Source → Bool) :
+    (p.recipe wire).eval value =
       read (value ∘ wire) p.clock p.point := by
   have mapped (t r : Fin 4) (a b : Source) :
       (pixelRecipe t r (fun _ => a) (fun _ => b)).eval value =
         (pixelRecipe t r (fun _ => value a) (fun _ => value b)).eval id := by
     unfold pixelRecipe
     split <;> (try split) <;> (try split) <;> rfl
-  rw [mapped,pixelRecipe_exact]
+  rw [recipe,mapped,pixelRecipe_exact]
   rfl
 
 /-- A trie annotated with the global name at each terminal. The tags are
@@ -266,8 +269,7 @@ private theorem names_subset (requests : List (Fin n × Address n)) (key : Fin n
 
 private def sourceRecipe {net : NamedNetwork n k} {expose : Fin k → Fin n}
     (wire : Int → ReadName net expose clauses) (p : Pixel) : CellRecipe (ReadName net expose clauses) :=
-  (pixelRecipe (phase p.clock) p.row (fun _ => wire (p.point.2/4-1))
-    (fun _ => wire (p.point.2/4))).simplify ReadName.key
+  (p.recipe wire).simplify ReadName.key
 
 private def sourcePair {net : NamedNetwork n k} {expose : Fin k → Fin n}
     (name : ReadName net expose clauses) : Fin n × Address n :=
@@ -301,21 +303,24 @@ structure WindowPlan (n : Nat) where
   keys : List (Fin n)
   cells : List (CellRecipe (Fin n))
 
-def WindowPlan.compile {net : NamedNetwork n k} {expose : Fin k → Fin n}
-    (wire : Int → ReadName net expose clauses) (pixels : List Pixel) : WindowPlan n :=
-  let recipes := pixels.map (sourceRecipe wire)
+def WindowPlan.ofRecipes {net : NamedNetwork n k} {expose : Fin k → Fin n}
+    (recipes : List (CellRecipe (ReadName net expose clauses))) : WindowPlan n :=
   let schedule := scheduleOf recipes
   ⟨schedule.batch,schedule.keys,recipes.map (fun recipe => recipe.map ReadName.key)⟩
+
+def WindowPlan.compile {net : NamedNetwork n k} {expose : Fin k → Fin n}
+    (wire : Int → ReadName net expose clauses) (pixels : List Pixel) : WindowPlan n :=
+  ofRecipes (pixels.map (sourceRecipe wire))
 
 theorem WindowPlan.recipes_exact {net : NamedNetwork n k} {expose : Fin k → Fin n}
     (wire : Int → ReadName net expose clauses) (pixels : List Pixel) (value : Fin n → Bool) :
     (WindowPlan.compile wire pixels).cells.map (CellRecipe.eval value) =
       pixels.map (fun p => read (fun i => value (wire i).key) p.clock p.point) := by
-  simp only [WindowPlan.compile,List.map_map]
+  simp only [WindowPlan.compile,WindowPlan.ofRecipes,List.map_map]
   apply List.map_congr_left
   intro p _
   simp only [Function.comp_apply,CellRecipe.eval_map,sourceRecipe,CellRecipe.simplify_exact]
-  exact pixelRecipe_read p wire (value ∘ ReadName.key)
+  exact p.recipe_read wire (value ∘ ReadName.key)
 
 def WindowPlan.sample (plan : WindowPlan n) (view : WitnessView n k) (boundary : Fin k → Bool) : List Bool :=
   (view.batch boundary plan.batch).map (fun bit => bit.getD false)
@@ -331,10 +336,10 @@ def Session.window {net : NamedNetwork n k} {expose : Fin k → Fin n} (session 
     (wire : Int → ReadName net expose clauses) (pixels : List Pixel) : List Bool :=
   (WindowPlan.compile wire pixels).read net.withWitness session.requested
 
-theorem WindowPlan.unique_keys {net : NamedNetwork n k} {expose : Fin k → Fin n}
-    (wire : Int → ReadName net expose clauses) (pixels : List Pixel) :
-    (WindowPlan.compile wire pixels).keys.Nodup := by
-  let chosen := namesFrom (requestsOf (pixels.map (sourceRecipe wire)))
+theorem WindowPlan.ofRecipes_unique {net : NamedNetwork n k} {expose : Fin k → Fin n}
+    (recipes : List (CellRecipe (ReadName net expose clauses))) :
+    (WindowPlan.ofRecipes recipes).keys.Nodup := by
+  let chosen := namesFrom (requestsOf recipes)
   change (Schedule.compile chosen.toList).keys.Nodup
   rw [Schedule.keys_exact]
   apply ((Schedule.compile_exact chosen.toList).map Prod.fst).symm.nodup_iff.mp
@@ -342,11 +347,14 @@ theorem WindowPlan.unique_keys {net : NamedNetwork n k} {expose : Fin k → Fin 
   simp only [List.Nodup,List.pairwise_map,Std.compare_eq_iff_eq] at unique ⊢
   exact unique
 
-theorem WindowPlan.key_exact {net : NamedNetwork n k} {expose : Fin k → Fin n}
-    (wire : Int → ReadName net expose clauses) (pixels : List Pixel) (key : Fin n) :
-    let plan := WindowPlan.compile wire pixels
+theorem WindowPlan.unique_keys {net : NamedNetwork n k} {expose : Fin k → Fin n}
+    (wire : Int → ReadName net expose clauses) (pixels : List Pixel) :
+    (WindowPlan.compile wire pixels).keys.Nodup := ofRecipes_unique _
+
+theorem WindowPlan.ofRecipes_keys {net : NamedNetwork n k} {expose : Fin k → Fin n}
+    (recipes : List (CellRecipe (ReadName net expose clauses))) (key : Fin n) :
+    let plan := WindowPlan.ofRecipes recipes
     key ∈ plan.keys ↔ key ∈ plan.cells.flatMap CellRecipe.sources := by
-  let recipes := pixels.map (sourceRecipe wire)
   let requests := requestsOf recipes
   let chosen := namesFrom requests
   have recipeNames : (recipes.map (fun r => r.map ReadName.key)).flatMap CellRecipe.sources =
@@ -366,6 +374,12 @@ theorem WindowPlan.key_exact {net : NamedNetwork n k} {expose : Fin k → Fin n}
     obtain ⟨route,found⟩ := names_present requests key hit
     exact List.mem_map_of_mem found
 
+theorem WindowPlan.key_exact {net : NamedNetwork n k} {expose : Fin k → Fin n}
+    (wire : Int → ReadName net expose clauses) (pixels : List Pixel) (key : Fin n) :
+    let plan := WindowPlan.compile wire pixels
+    key ∈ plan.keys ↔ key ∈ plan.cells.flatMap CellRecipe.sources :=
+  WindowPlan.ofRecipes_keys _ key
+
 /-- A fixed observation set determines all outputs for arbitrary source
     valuations precisely when it contains the compiler's distinct names. -/
 theorem WindowPlan.fixed_probe_exact {net : NamedNetwork n k} {expose : Fin k → Fin n}
@@ -382,11 +396,10 @@ theorem WindowPlan.fixed_probe_exact {net : NamedNetwork n k} {expose : Fin k �
     have belongs := (WindowPlan.key_exact wire pixels key).mp needed
     obtain ⟨cell,fromPlan,mentions⟩ := List.mem_flatMap.mp belongs
     have listed : ∃ p ∈ pixels, cell = (sourceRecipe wire p).map ReadName.key := by
-      simp only [plan,WindowPlan.compile,List.map_map,List.mem_map] at fromPlan
+      simp only [plan,WindowPlan.compile,WindowPlan.ofRecipes,List.map_map,List.mem_map] at fromPlan
       exact ⟨_,fromPlan.choose_spec.1,fromPlan.choose_spec.2.symm⟩
     obtain ⟨p,_,atPixel⟩ := listed
-    have normal : cell = ((pixelRecipe (phase p.clock) p.row (fun _ => wire (p.point.2/4-1))
-        (fun _ => wire (p.point.2/4))).map ReadName.key).simplify id := by
+    have normal : cell = ((p.recipe wire).map ReadName.key).simplify id := by
       rw [atPixel,sourceRecipe,CellRecipe.simplify_map]
     rw [normal] at mentions
     obtain ⟨a,b,same,diff⟩ := CellRecipe.essential _ key mentions
@@ -417,17 +430,17 @@ private theorem WindowPlan.table_exact {net : NamedNetwork n k}
   rw [reads,List.zip_map',List.map_map]
   rfl
 
-theorem Session.window_exact {net : NamedNetwork n k} {expose : Fin k → Fin n}
-    (session : Session net.withWitness) (wire : Int → ReadName net expose clauses) (pixels : List Pixel)
-    (rep : NamedNetwork.Represents n net expose clauses) :
-    session.window wire pixels = pixels.map (fun p => session.decode wire p.clock p.point) := by
-  obtain ⟨full,_,_,_,readAt⟩ := At.global_least rep session.requested session.valid
-  let recipes := pixels.map (sourceRecipe wire)
+theorem WindowPlan.read_recipes {net : NamedNetwork n k} {expose : Fin k → Fin n}
+    (recipes : List (CellRecipe (ReadName net expose clauses))) (boundary : Fin k → Bool)
+    (full : Fin n → Bool)
+    (readAt : ∀ address key, At n net expose clauses address key →
+      net.withWitness.query boundary address = some (full key)) :
+    (ofRecipes recipes).read net.withWitness boundary = recipes.map (CellRecipe.eval (full ∘ ReadName.key)) := by
   let requests := requestsOf recipes
   let chosen := namesFrom requests
   let s := scheduleOf recipes
   have valid (key : Fin n) (path : Address n) (found : (key,path) ∈ s.entries) :
-      net.withWitness.query session.requested path = some (full key) := by
+      net.withWitness.query boundary path = some (full key) := by
     exact readAt _ _ (schedule_located recipes key path found)
   let table := Std.TreeMap.ofList (s.keys.map (fun key => (key,full key))) compare
   have stores (route : ReadName net expose clauses) (present : route ∈ recipes.flatMap CellRecipe.sources) :
@@ -443,31 +456,41 @@ theorem Session.window_exact {net : NamedNetwork n k} {expose : Fin k → Fin n}
       List.mem_map_of_mem atKey
     have distinct : (s.keys.map (fun key => (key,full key))).Pairwise
         (fun a b => ¬ compare a.1 b.1 = .eq) := by
-      have noDup := WindowPlan.unique_keys wire pixels
+      have noDup := WindowPlan.ofRecipes_unique recipes
       simpa only [List.pairwise_map,Std.compare_eq_iff_eq] using noDup
     have read := Std.TreeMap.getElem?_ofList_of_mem (by simp : compare route.key route.key = .eq) distinct asPair
     change ((Std.TreeMap.ofList _ compare)[route.key]?).getD false = _
     rw [read]
     rfl
+  change (recipes.map (fun r => r.map ReadName.key)).map (fun c => c.eval (fun key =>
+    ((Std.TreeMap.ofList
+      (s.keys.zip ((net.withWitness.batch boundary s.batch).map (fun bit => bit.getD false))) compare)[key]?).getD false)) = _
+  rw [WindowPlan.table_exact s boundary full valid]
+  change (recipes.map (fun r => r.map ReadName.key)).map
+    (fun c => c.eval (fun key => (table[key]?).getD false)) = _
+  simp only [List.map_map]
+  apply List.map_congr_left
+  intro recipe used
+  simp only [Function.comp_apply,CellRecipe.eval_map]
+  exact CellRecipe.eval_congr recipe (fun route => (table[route.key]?).getD false)
+    (full ∘ ReadName.key) (fun route need => stores route (List.mem_flatMap.mpr ⟨_,used,need⟩))
+
+theorem Session.window_exact {net : NamedNetwork n k} {expose : Fin k → Fin n}
+    (session : Session net.withWitness) (wire : Int → ReadName net expose clauses) (pixels : List Pixel)
+    (rep : NamedNetwork.Represents n net expose clauses) :
+    session.window wire pixels = pixels.map (fun p => session.decode wire p.clock p.point) := by
+  obtain ⟨full,_,_,_,readAt⟩ := At.global_least rep session.requested session.valid
+  change (WindowPlan.ofRecipes _).read net.withWitness session.requested = _
+  rw [WindowPlan.read_recipes _ _ full readAt]
   have scalar (i : Int) : session.read (wire i).address (wire i).valid = full (wire i).key := by
     unfold Session.read
     exact Option.some.inj ((Option.some_get _).trans (readAt _ _ (wire i).valid))
-  change (recipes.map (fun r => r.map ReadName.key)).map (fun c => c.eval (fun key =>
-    ((Std.TreeMap.ofList
-      (s.keys.zip ((net.withWitness.batch session.requested s.batch).map (fun bit => bit.getD false))) compare)[key]?).getD false)) = _
-  rw [WindowPlan.table_exact s session.requested full valid]
-  change (recipes.map (fun r => r.map ReadName.key)).map
-    (fun c => c.eval (fun key => (table[key]?).getD false)) = _
-  simp only [recipes,List.map_map,Function.comp_apply,CellRecipe.eval_map]
+  rw [List.map_map]
   apply List.map_congr_left
-  intro p included
-  simp only [Function.comp_apply,CellRecipe.eval_map]
-  change (sourceRecipe wire p).eval (fun route => (table[route.key]?).getD false) = _
-  have used : sourceRecipe wire p ∈ recipes := List.mem_map_of_mem included
-  rw [CellRecipe.eval_congr _ (fun route => (table[route.key]?).getD false)
-    (full ∘ ReadName.key) (fun route need => stores route (List.mem_flatMap.mpr ⟨_,used,need⟩))]
+  intro p _
+  simp only [Function.comp_apply]
   unfold sourceRecipe
-  rw [CellRecipe.simplify_exact,pixelRecipe_read]
+  rw [CellRecipe.simplify_exact,p.recipe_read]
   exact congrArg (fun word => HighLifeRowBlocks.read word p.clock p.point) (funext fun i => (scalar i).symm)
 
 /-- Keep the sampled source bits, rather than the evaluated pixels, to
