@@ -38,16 +38,16 @@ theorem tight_factor (g : Edges n) (p : Word n g.size) :
     (fun h => congrArg (fun v => p (.inl v)) (beq_iff_eq.mp h))
   simpa only [room,Row,system,localRow,beq_iff_eq] using eq
 
-private def flat : Name n m → Fin (n+m) := Sum.elim (Fin.castAdd m) (Fin.natAdd n)
+def flat : Name n m → Fin (n+m) := Sum.elim (Fin.castAdd m) (Fin.natAdd n)
 
 private def sideGlyph (b : Bool) := if b then up else low
 
-private def glyph : Name n m → Bool → Glyph :=
+def glyph : Name n m → Bool → Glyph :=
   Sum.elim (fun _ => IndependentEncoding.glyphOf) (fun _ => sideGlyph)
 
 def reading {g : Edges n} (p : LifeProgram g) (i : Name n g.size) := (p.values.get (flat i)).above
 
-private theorem glyph_reading {g : Edges n} (p : LifeProgram g) (i : Name n g.size) :
+theorem glyph_reading {g : Edges n} (p : LifeProgram g) (i : Name n g.size) :
     glyph i (reading p i) = p.values.get (flat i) := by
   obtain ⟨v,a⟩ := (LifeIndependent.pins_exact _ _).mp p.pins
   cases i with
@@ -276,6 +276,25 @@ theorem residual_ext {g : Edges n} (i₀ : Name n g.size) {a b : Residual (syste
     exact eq ▸ h p (eq.symm ▸ hit)
   exact exists_congr fun _ => and_congr (Iff.intro (transfer a b (fun p => (same p).mp))
     (transfer b a (fun p => (same p).mpr))) Iff.rfl
+
+/-- On an empty layout the unique empty program still distinguishes acceptance
+    from failure, even though there is no named probe. -/
+theorem residual_ext_programs {g : Edges n} {a b : Residual (system g)}
+    (same : ∀ w : LifeProgram g, Fits _ (reading w) a ↔ Fits _ (reading w) b) : a = b := by
+  classical
+  by_cases has : Nonempty (Name n g.size)
+  · exact has.elim (fun i => residual_ext i same)
+  have empty (i : Name n g.size) : False := has ⟨i⟩
+  let p := realize g (fun _ => false) (fun j => (empty (.inr j)).elim)
+  have accepts (q : Normal (system g)) : Fits _ (reading p) (some q) :=
+    ⟨fun i => (empty i).elim,fun j => (empty (.inr j)).elim⟩
+  cases a with
+  | none => cases b with
+    | none => rfl
+    | some q => exact ((same p).mpr (accepts q)).elim
+  | some t => cases b with
+    | none => exact ((same p).mp (accepts t)).elim
+    | some q => exact congrArg some (Subtype.ext (funext fun i => (empty i).elim))
 
 theorem summary_append {g : Edges n} (i₀ : Name n g.size) (atlas : Atlas false) (xs ys : List Observation) :
     summary g atlas (xs ++ ys) = meet (summary g atlas xs) (summary g atlas ys) := by

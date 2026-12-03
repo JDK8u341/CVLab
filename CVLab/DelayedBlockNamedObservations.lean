@@ -23,7 +23,7 @@ private theorem Mask.ofTest_exact (permits : Glyph → Bool) (g : Glyph) :
     with the requested bit or makes construction fail immediately. -/
 abbrev Effect (n : Nat) := Sum Bool (Fin n × Mask)
 
-private def Effect.Holds (pick : Fin n → Glyph) : Effect n → Prop
+def Effect.Holds (pick : Fin n → Glyph) : Effect n → Prop
   | .inl accepted => accepted = true
   | .inr request => request.2.allows (pick request.1) = true
 
@@ -41,7 +41,7 @@ def Problem.Observes (problem : Problem n) (high : Bool) (pick : Fin n → Glyph
     (requests : List Observation) : Prop :=
   ∀ obs ∈ requests, forecast high (problem.glyphs pick) obs.time obs.site = obs.value
 
-private theorem Observation.effect_exact {high : Bool} (obs : Observation) (atlas : Atlas high)
+theorem Observation.effect_exact {high : Bool} (obs : Observation) (atlas : Atlas high)
     (problem : Problem n) (pick : Fin n → Glyph) :
     (obs.effect atlas problem).Holds pick ↔ forecast high (problem.glyphs pick) obs.time obs.site = obs.value := by
   let localFrame := atlas.atTime obs.time
