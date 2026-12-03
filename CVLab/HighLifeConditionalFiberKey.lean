@@ -9,7 +9,23 @@ variable {k h : Nat}
   let (lo, hi) := s.keyBounds key v
   {s with positive := Vector.ofFn lo, negative := Vector.ofFn fun i => !hi i}
 
-private theorem Summary.fiber_pins (s : Summary k) (key : List (Fin k)) (v : Fin k → Bool) (i : Fin k) :
+theorem Summary.fiberSummary_congr (s : Summary k) (key : List (Fin k)) {a b : Fin k → Bool}
+    (same : key.map a = key.map b) : s.fiberSummary key a = s.fiberSummary key b := by
+  let ports : Vector (Fin k) key.length := ⟨key.toArray, List.size_toArray⟩
+  have agree := List.map_inj_left.mp same
+  have on : a ∘ ports.get = b ∘ ports.get := by
+    funext i
+    apply agree
+    exact key.get_mem i
+  have off : key.filter (fun i => !a i) = key.filter (fun i => !b i) :=
+    List.filter_congr fun p member => congrArg Bool.not (agree p member)
+  have bounds : s.keyBounds key a = s.keyBounds key b := by
+    change (s.choose ports.get (Vector.ofFn (a ∘ ports.get)).get, s.available (key.filter fun i => !a i)) =
+      (s.choose ports.get (Vector.ofFn (b ∘ ports.get)).get, s.available (key.filter fun i => !b i))
+    rw [on, off]
+  simp only [fiberSummary, bounds]
+
+theorem Summary.fiber_pins (s : Summary k) (key : List (Fin k)) (v : Fin k → Bool) (i : Fin k) :
     (s.fiberSummary key v).positive.get i = (s.keyBounds key v).1 i ∧
       (s.fiberSummary key v).negative.get i = !(s.keyBounds key v).2 i := by
   exact ⟨Vector.getElem_ofFn i.isLt,Vector.getElem_ofFn i.isLt⟩

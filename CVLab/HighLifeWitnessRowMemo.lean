@@ -38,6 +38,13 @@ theorem WitnessMemo.readMasked_plan (cache : WitnessMemo k) (v : Fin k → Bool)
     (sound : mask.Fits (cache.plan.read (cache.plan.input v))) :
     (cache.readMasked v mask sound).cache.plan = cache.plan := by unfold readMasked; dsimp only; split <;> rfl
 
+theorem WitnessMemo.readMasked_hit (cache : WitnessMemo k) (v : Fin k → Bool) (mask : WitnessRowMask)
+    (sound : mask.Fits (cache.plan.read (cache.plan.input v))) :
+    (cache.readMasked v mask sound).hit = (cache.trie.lookup (cache.key.map v)).isSome := by
+  unfold readMasked
+  dsimp only
+  split <;> rename_i found <;> simp [found]
+
 theorem WitnessMemo.readMasked_cost (cache : WitnessMemo k) (v : Fin k → Bool) (mask : WitnessRowMask)
     (sound : mask.Fits (cache.plan.read (cache.plan.input v))) :
     let step := cache.readMasked v mask sound

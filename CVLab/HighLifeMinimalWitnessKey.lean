@@ -25,12 +25,15 @@ private theorem Summary.reaches_maximal (s : Summary k) (closed : s.Closed) (por
       · exact Decidable.byContradiction fun no => advance ⟨link,no⟩
       · exact maximal j later link
 
+def Summary.rowFixed (s : Summary k) (base : Bool) (ports : List (Fin k)) : Bool :=
+  base || ports.any s.positive.get
+
 private def WitnessTransfer.fixedOn (table : WitnessTransfer k h) (out : Fin h) (s : Summary k) : Bool :=
-  table.forced.get out || (table.sources out).any s.positive.get
+  s.rowFixed (table.forced.get out) (table.sources out)
 
 private theorem WitnessTransfer.fixedOn_read (table : WitnessTransfer k h) (out : Fin h) (s : Summary k)
     (fixed : table.fixedOn out s = true) {v : Fin k → Bool} (legal : s.Accepts v) : table.run v out = true := by
-  simp only [fixedOn, Bool.or_eq_true_iff, List.any_eq_true] at fixed
+  simp only [fixedOn, Summary.rowFixed, Bool.or_eq_true_iff, List.any_eq_true] at fixed
   rcases fixed with pin | ⟨i, source, pin⟩
   · exact (table.run_true v out).mpr (.inl pin)
   · exact (table.run_true v out).mpr (.inr ⟨i, legal.2.1 i pin, (table.mem_sources out i).mp source⟩)
@@ -52,19 +55,27 @@ private theorem WitnessTransfer.zero_model (table : WitnessTransfer k h) (out : 
   · exact Bool.noConfusion ((off i ((table.mem_sources out i).mpr route)).symm.trans on)
 
 /-- Only a viable source without a strict successor in its row contributes an essential class. -/
-@[nospecialize] def WitnessTransfer.essential (table : WitnessTransfer k h) (out : Fin h) (s : Summary k) : List (Fin k) :=
-  if !s.consistent || table.fixedOn out s then [] else
-    let ports := table.sources out
+@[nospecialize] def Summary.essentialSources (s : Summary k) (base : Bool) (ports : List (Fin k)) : List (Fin k) :=
+  if !s.consistent || s.rowFixed base ports then [] else
     ports.filter (fun i => !s.negative.get i && ports.all (fun j => !s.reaches i j || s.reaches j i))
+
+theorem Summary.mem_essentialSources (s : Summary k) (base : Bool) (ports : List (Fin k)) (i : Fin k) :
+    i ∈ s.essentialSources base ports ↔ s.consistent = true ∧ s.rowFixed base ports = false ∧
+      i ∈ ports ∧ s.negative.get i = false ∧
+      ∀ j ∈ ports, s.reaches i j = true → s.reaches j i = true := by
+  have implies (a b : Bool) : (!a || b) = true ↔ (a = true → b = true) := by cases a <;> cases b <;> decide
+  unfold essentialSources
+  by_cases consistent : s.consistent = true <;> by_cases fixed : s.rowFixed base ports = true <;>
+    simp [consistent, fixed, Bool.eq_false_iff.mpr, Bool.and_eq_true_iff, List.all_eq_true, implies]
+
+@[nospecialize] def WitnessTransfer.essential (table : WitnessTransfer k h) (out : Fin h) (s : Summary k) : List (Fin k) :=
+  s.essentialSources (table.forced.get out) (table.sources out)
 
 theorem WitnessTransfer.mem_essential (table : WitnessTransfer k h) (out : Fin h) (s : Summary k) (i : Fin k) :
     i ∈ table.essential out s ↔ s.consistent = true ∧ table.fixedOn out s = false ∧
       i ∈ table.sources out ∧ s.negative.get i = false ∧
-      ∀ j ∈ table.sources out, s.reaches i j = true → s.reaches j i = true := by
-  have implies (a b : Bool) : (!a || b) = true ↔ (a = true → b = true) := by cases a <;> cases b <;> decide
-  unfold essential
-  by_cases consistent : s.consistent = true <;> by_cases fixed : table.fixedOn out s = true <;>
-    simp [consistent, fixed, Bool.eq_false_iff.mpr, Bool.and_eq_true_iff, List.all_eq_true, implies]
+      ∀ j ∈ table.sources out, s.reaches i j = true → s.reaches j i = true :=
+  s.mem_essentialSources _ _ i
 
 private theorem WitnessTransfer.source_essential (table : WitnessTransfer k h) (out : Fin h)
     (s : Summary k) (closed : s.Closed) (consistent : s.consistent = true) (fixed : table.fixedOn out s = false)
@@ -158,7 +169,7 @@ theorem WitnessTransfer.minimalKey_exact (table : WitnessTransfer k h) (s : Summ
       exact List.mem_map.mpr ⟨choice,mem,((s.representative_eq closed port choice).mpr twins).symm⟩
     simpa only [List.length_map] using nodup_length_of_subset _ _ distinct fits
 
-private theorem WitnessTransfer.essential_run (table : WitnessTransfer k h) (out : Fin h) (s : Summary k) (closed : s.Closed)
+theorem WitnessTransfer.essential_run (table : WitnessTransfer k h) (out : Fin h) (s : Summary k) (closed : s.Closed)
     (v : Fin k → Bool) (legal : s.Accepts v) :
     table.run v out = (table.fixedOn out s || (table.essential out s).any v) := by
   apply Bool.eq_iff_iff.mpr
