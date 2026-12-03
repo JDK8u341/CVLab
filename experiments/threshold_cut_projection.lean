@@ -703,17 +703,30 @@ private def successiveReplacements : IO Unit := do
   let widths : Fin 1 → Nat := fun _ => span+2
   let prizes : List (Prize widths) := [⟨0,1,span+1,by decide,by decide,1⟩]
   let base := (prepareHistory [] prizes).toNamed
+  let indexed := base.indexShortcuts
   let some gap := base.checkGap 0 2 1 (span+1) | throw (IO.userError "missing initial gap")
-  let some first := base.findShortcut gap | throw (IO.userError "missing initial shortcut")
-  let one := (base.refineReplacing gap first.val first.property).val
+  let some first := indexed.lookup gap | throw (IO.userError "missing initial shortcut")
+  let kept := indexed.refine gap
+  let some keptGap := kept.state.checkGap 0 3 2 (span+1) | throw (IO.userError "the kept branch lost its new gap")
+  let some keptSecond := kept.lookup keptGap | throw (IO.userError "the keep branch did not index its new shortcut")
+  let some firstBranch := indexed.refineReplacing gap | throw (IO.userError "initial replacement failed")
+  let one := firstBranch.state
   let some inner := one.checkGap 0 3 2 (span+1) | throw (IO.userError "missing new gap")
-  let some second := one.findShortcut inner | throw (IO.userError "missing bridge arc")
-  let two := (one.refineReplacing inner second.val second.property).val
+  let some second := firstBranch.lookup inner | throw (IO.userError "missing bridge arc")
+  let some secondBranch := firstBranch.refineReplacing inner | throw (IO.userError "second replacement failed")
+  let two := secondBranch.state
   let seam : Seam widths := ⟨0,⟨2,by decide⟩,0,⟨0,by decide⟩⟩
   let some joined := two.append [seam] | throw (IO.userError "the retired arc hid a stable cut address")
   let restore : Seam widths := ⟨0,⟨1,by decide⟩,0,⟨span,by decide⟩⟩
-  let some restored := two.append [restore] | throw (IO.userError "a reclaimed pair could not be reactivated")
+  let some restoredBranch := secondBranch.append [restore] | throw (IO.userError "a reclaimed pair could not be reactivated")
+  let restored := restoredBranch.state
   let again := (one.address (0,2),one.address (0,span+1))
+  let repeated : Seam widths := ⟨0,⟨0,by decide⟩,0,⟨span,by decide⟩⟩
+  let some parallel := indexed.append [repeated] | throw (IO.userError "a parallel arc could not be indexed")
+  let some parallelGap := parallel.state.checkGap 0 2 1 (span+1) | throw (IO.userError "the parallel arc erased its gap")
+  let some duplicate := parallel.lookup parallelGap | throw (IO.userError "the duplicate shortcut was lost")
+  let some peeled := parallel.refineReplacing parallelGap | throw (IO.userError "the duplicate could not be retired")
+  let old := base.shortcut gap
   unless base.value == one.value && one.value == two.value && joined.value == (solve [seam] prizes).value &&
       (joined.threshold.val 0).val == 3 && !two.flow.rows.contains (base.address (0,1)) (base.address (0,span+1)) &&
       !two.flow.rows.contains (one.address (0,2)) (one.address (0,span+1)) &&
@@ -724,10 +737,41 @@ private def successiveReplacements : IO Unit := do
       !two.flow.run.residual.slots.contains again && !two.flow.run.residual.slots.contains again.swap &&
       restored.flow.run.residual.slots.contains again && restored.flow.run.residual.slots.contains again.swap &&
       restored.value == two.value &&
+      (secondBranch.directory.lookup again.1 again.2).isNone &&
+      (restoredBranch.directory.lookup again.1 again.2).map (·.val) == some secondBranch.directory.count &&
+      duplicate.val == indexed.directory.count &&
+      keptSecond.val == second.val && kept.directory.count == firstBranch.directory.count &&
+      (kept.directory.lookup old.tail old.head).map (·.val) == some first.val &&
+      (peeled.directory.lookup old.tail old.head).map (·.val) == some first.val &&
+      (parallel.lookup parallelGap).map (·.val) == some duplicate.val &&
+      (base.findShortcut gap).map (·.val) == some first.val &&
+      (one.findShortcut inner).map (·.val) == some second.val &&
       ((two.arcs ())[first.val]?).map (·.capacity) == some 0 &&
       ((two.arcs ())[second.val]?).map (·.capacity) == some 0 do
     throw (IO.userError "successive replacements lost a cut identity or left a retired adjacency alive")
-  IO.println "Two replacements reclaimed four directed slots, then a branch reactivated a pair and another branch decoded threshold 3."
+  IO.println "Two indexed replacements reclaimed four slots. A reactivated pair received a new ordinal, while retiring a parallel copy preserved the old ordinal."
+
+private def longIndexedRefinement : IO Unit := do
+  let widths : Fin 1 → Nat := fun _ => span+2
+  let prizes : List (Prize widths) := [⟨0,1,span+1,by decide,by decide,1⟩]
+  let base := (prepareHistory [] prizes).toNamed.indexShortcuts
+  let mut indexed := base
+  for i in List.range 64 do
+    let some gap := indexed.state.checkGap 0 (i+2) (i+1) (span+1)
+      | throw (IO.userError "missing gap on the indexed branch")
+    let some entry := indexed.lookup gap | throw (IO.userError "the new shortcut did not enter the directory")
+    let some next := indexed.refineReplacing gap | throw (IO.userError "indexed refinement failed")
+    unless (i == 0 || entry.val == base.directory.count + 2*i-1) &&
+        next.directory.count == base.directory.count + 2*(i+1) &&
+        next.directory.buckets.size == base.directory.buckets.size+i+1 &&
+        next.state.value == base.state.value && next.state.augmentations == 0 do
+      throw (IO.userError "indexed replacement renumbered an occurrence or rebuilt the old flow")
+    indexed := next
+  let seam : Seam widths := ⟨0,⟨64,by decide⟩,0,⟨0,by decide⟩⟩
+  let some next := indexed.append [seam] | throw (IO.userError "the last indexed name could not be used")
+  unless (next.state.threshold.val 0).val == 65 && next.state.value == (solve [seam] prizes).value do
+    throw (IO.userError "indexed edits did not preserve the jointly decoded threshold")
+  IO.println "64 indexed replacements added 64 live pairs and preserved the final threshold 65 without replaying arc history."
 
 end CVLab.ThresholdCuts
 
@@ -766,3 +810,4 @@ def main : IO Unit := do
   refineAndRemoveShortcut 1
   refineAndRemoveShortcut span
   successiveReplacements
+  longIndexedRefinement

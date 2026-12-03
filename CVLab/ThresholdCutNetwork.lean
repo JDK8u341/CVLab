@@ -2,13 +2,14 @@ import CVLab.ThresholdCutProjection
 import CVLab.ThresholdPieceAntichain
 import CVLab.FiniteCutDetour
 import CVLab.FiniteCutExtend
+import CVLab.CutOccurrenceIndex
 
 namespace CVLab.ThresholdCuts
 
 open ThresholdSeamClosure
 open ThresholdSeamClosure.EndpointSignatures (Legal)
 open IndependentGliderQueries (Thresholds)
-open FiniteCapacityFlow (WeightedArc Network SparseNetwork)
+open FiniteCapacityFlow (WeightedArc Network SparseNetwork OccurrenceIndex)
 open FiniteCapacityFlow.CutReuse (Session DecreaseEdit)
 
 variable {m : Nat} {widths : Fin m → Nat}
@@ -2106,9 +2107,11 @@ def NamedSession.refineReplacing (state : NamedSession seams prizes active) (gap
   let replacement := state.replaceShortcut gap pos selected
   let shortcut := state.shortcut gap
   let updated := replacement.val.reclaim shortcut.tail shortcut.head
-  obtain ⟨size,keys,address,value,rounds⟩ := replacement.property
-  obtain ⟨size',keys',address',value',rounds'⟩ := updated.property
-  exact ⟨updated.val,size'.trans size,keys'.trans keys,address'.trans address,value'.trans value,rounds'.trans rounds⟩
+  exact ⟨updated.val,updated.property.1.trans replacement.property.1,
+    updated.property.2.1.trans replacement.property.2.1,
+    updated.property.2.2.1.trans replacement.property.2.2.1,
+    updated.property.2.2.2.1.trans replacement.property.2.2.2.1,
+    updated.property.2.2.2.2.trans replacement.property.2.2.2.2⟩
 
 /-- Add a batch of seams whose endpoints already have addresses. -/
 def NamedSession.appendChecked (state : NamedSession seams prizes active) (more : List (Seam widths))
@@ -2180,6 +2183,103 @@ theorem NamedSession.append_isSome (state : NamedSession seams prizes active) (m
       cases bad
     · intro ready
       exact False.elim (no (by simpa [NamedSeams,List.all_eq_true] using ready))
+
+private def NamedSession.bridgeEdges (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    List WeightedArc :=
+  let shortcut := state.shortcut gap
+  bridgeArcs state.size shortcut.tail shortcut.head shortcut.capacity
+
+private theorem NamedSession.refine_inventory (state : NamedSession seams prizes active) (gap : NameGap state.keys) :
+    (state.refine gap).arcs () = state.arcs ()++state.bridgeEdges gap := rfl
+
+private theorem NamedSession.refineReplacing_inventory (state : NamedSession seams prizes active)
+    (gap : NameGap state.keys) (pos : Nat) (selected : (state.arcs ())[pos]? = some (state.shortcut gap)) :
+    (state.refineReplacing gap pos selected).val.arcs () =
+      (state.arcs ()).set pos {state.shortcut gap with capacity := 0} ++ state.bridgeEdges gap := by
+  have inside := (List.getElem?_eq_some_iff.mp selected).choose
+  change (state.arcs ()++state.bridgeEdges gap).set pos
+    {state.shortcut gap with capacity := (state.shortcut gap).capacity-(state.shortcut gap).capacity} = _
+  rw [Nat.sub_self,List.set_append_left _ _ inside]
+
+private theorem NamedSession.refineReplacing_total (state : NamedSession seams prizes active)
+    (gap : NameGap state.keys) (pos : Nat) (selected : (state.arcs ())[pos]? = some (state.shortcut gap)) :
+    (state.refineReplacing gap pos selected).val.total = state.total := rfl
+
+private theorem NamedSession.append_inventory (state : NamedSession seams prizes active) (more : List (Seam widths))
+    (next : NamedSession seams prizes (active++more)) (found : state.append more = some next) :
+    next.arcs () = state.arcs ()++more.map state.seamEdge ∧ next.total = state.total := by
+  unfold NamedSession.append at found
+  dsimp only at found
+  split at found
+  · obtain rfl := (Option.some.inj found).symm
+    exact ⟨rfl,rfl⟩
+  · contradiction
+
+/-- A reusable named checkpoint carrying every occurrence at its fixed hard capacity. -/
+structure IndexedNamedSession (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (active : List (Seam widths)) where
+  state : NamedSession seams prizes active
+  directory : OccurrenceIndex state.arcs (state.total+1)
+
+/-- Materialize the old inventory once. Descendant edits use the persistent directory. -/
+def NamedSession.indexShortcuts (state : NamedSession seams prizes active) : IndexedNamedSession seams prizes active :=
+  ⟨state,OccurrenceIndex.build (state.total+1) (state.arcs ())⟩
+
+/-- Find the newest positive occurrence of the exact shortcut. -/
+def IndexedNamedSession.lookup (indexed : IndexedNamedSession seams prizes active)
+    (gap : NameGap indexed.state.keys) :
+    Option {pos : Nat // (indexed.state.arcs ())[pos]? = some (indexed.state.shortcut gap)} :=
+  let shortcut := indexed.state.shortcut gap
+  indexed.directory.lookup shortcut.tail shortcut.head
+
+theorem IndexedNamedSession.lookup_isSome (indexed : IndexedNamedSession seams prizes active)
+    (gap : NameGap indexed.state.keys) : (indexed.lookup gap).isSome = true ↔ indexed.state.shortcut gap ∈ indexed.state.arcs () :=
+  let shortcut := indexed.state.shortcut gap
+  indexed.directory.lookup_isSome shortcut.tail shortcut.head
+
+/-- Refine and keep the shortcut, inserting both new hard arcs in the index. -/
+def IndexedNamedSession.refine (indexed : IndexedNamedSession seams prizes active) (gap : NameGap indexed.state.keys) :
+    IndexedNamedSession seams prizes active := by
+  let state := indexed.state
+  let next := state.refine gap
+  let directory := indexed.directory.extend (state.bridgeEdges gap)
+  exact ⟨next,directory.rebase (state.refine_inventory gap).symm⟩
+
+/-- Replace just the newest matching shortcut, and index both new arcs using the old count. -/
+def IndexedNamedSession.refineReplacing (indexed : IndexedNamedSession seams prizes active)
+    (gap : NameGap indexed.state.keys) : Option (IndexedNamedSession seams prizes active) := by
+  let state := indexed.state
+  let shortcut := state.shortcut gap
+  match found : indexed.lookup gap with
+  | none => exact none
+  | some entry =>
+    let next := (state.refineReplacing gap entry.val entry.property).val
+    have head : (indexed.directory.buckets.getD (shortcut.tail,shortcut.head) []).head? = some entry.val :=
+      indexed.directory.lookup_head shortcut.tail shortcut.head found
+    let retired := indexed.directory.retireHead shortcut.tail shortcut.head entry.val head (Nat.zero_lt_succ _)
+    let directory := (retired.extend (state.bridgeEdges gap)).rebase
+      (state.refineReplacing_inventory gap entry.val entry.property).symm
+    have total := state.refineReplacing_total gap entry.val entry.property
+    exact some ⟨next,congrArg (·+1) total.symm ▸ directory⟩
+
+theorem IndexedNamedSession.refineReplacing_isSome (indexed : IndexedNamedSession seams prizes active)
+    (gap : NameGap indexed.state.keys) :
+    (indexed.refineReplacing gap).isSome = true ↔ indexed.state.shortcut gap ∈ indexed.state.arcs () := by
+  rw [← indexed.lookup_isSome gap]
+  unfold IndexedNamedSession.refineReplacing
+  dsimp only
+  split <;> rename_i found <;> simp [found]
+
+/-- Append the already named seam batch and register its hard occurrences. -/
+def IndexedNamedSession.append (indexed : IndexedNamedSession seams prizes active) (more : List (Seam widths)) :
+    Option (IndexedNamedSession seams prizes (active++more)) := by
+  let state := indexed.state
+  match found : state.append more with
+  | none => exact none
+  | some next =>
+    have info := state.append_inventory more next found
+    let directory := (indexed.directory.extend (more.map state.seamEdge)).rebase info.1.symm
+    exact some ⟨next,congrArg (·+1) info.2.symm ▸ directory⟩
 
 open ThresholdSeamClosure.GroupBudget
 open IndependentChainConditionalBudget (Layout Port)

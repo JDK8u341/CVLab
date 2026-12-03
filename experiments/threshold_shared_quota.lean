@@ -270,14 +270,14 @@ private def coupled : IO Unit := do
   unless (base.append offset).isNone && inserted.value == 2 && shifted.value == 1 &&
       cold == some shifted.value do
     throw (IO.userError s!"the refined seam yielded {shifted.value} from {inserted.value}; covered solve returned {cold}")
-  let named := base.toNamed
-  let some outerGap := named.checkGap 0 6 4 8 | throw (IO.userError "the physical outer gap should be present")
-  let some oldShortcut := named.findShortcut outerGap | throw (IO.userError "the physical track should have its outer shortcut")
-  let staged := (named.refineReplacing outerGap oldShortcut.val oldShortcut.property).val
-  let some innerGap := staged.checkGap 0 5 4 6 | throw (IO.userError "the physical inner gap should use its new neighbor")
-  let some newShortcut := staged.findShortcut innerGap | throw (IO.userError "the physical track should have its new shortcut")
-  let twice := (staged.refineReplacing innerGap newShortcut.val newShortcut.property).val
-  let some shiftedTwice := twice.append offset | throw (IO.userError "a twice-refined physical trigger was lost")
+  let named := base.toNamed.indexShortcuts
+  let some outerGap := named.state.checkGap 0 6 4 8 | throw (IO.userError "the physical outer gap should be present")
+  let some staged := named.refineReplacing outerGap | throw (IO.userError "the physical track should have its outer shortcut")
+  let some innerGap := staged.state.checkGap 0 5 4 6 | throw (IO.userError "the physical inner gap should use its new neighbor")
+  let some twiceIndexed := staged.refineReplacing innerGap | throw (IO.userError "the physical track should have its new shortcut")
+  let twice := twiceIndexed.state
+  let some shiftedIndexed := twiceIndexed.append offset | throw (IO.userError "a twice-refined physical trigger was lost")
+  let shiftedTwice := shiftedIndexed.state
   unless twice.value == base.value && twice.augmentations == 0 && shiftedTwice.value == shifted.value do
     throw (IO.userError "repeated refinement changed the covered width")
   for rule in [life,highLife] do
