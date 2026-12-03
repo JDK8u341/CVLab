@@ -562,6 +562,29 @@ private def saturateFrom (source sink : Nat) : Nat → Nat → Network → Optio
 def Network.saturate (initial : Network) (source sink : Nat) : Option Result :=
   saturateFrom source sink (initial.size^3+1) 0 initial
 
+private theorem saturateFrom_rounds {source sink : Nat} (fuel round : Nat) (net : Network)
+    {result : Result} (found : saturateFrom source sink fuel round net = some result) :
+    result.augmentations < round+fuel := by
+  induction fuel generalizing net round with
+  | zero => contradiction
+  | succ fuel ih =>
+    unfold saturateFrom at found
+    dsimp only at found
+    split at found
+    · obtain rfl := Option.some.inj found
+      simp
+    · split at found
+      · contradiction
+      · split at found
+        · contradiction
+        · have remaining := ih (round+1) _ found
+          omega
+
+theorem Network.saturate_rounds_le (net : Network) {source sink : Nat} {result : Result}
+    (found : net.saturate source sink = some result) : result.augmentations ≤ net.size^3 := by
+  have rounds := saturateFrom_rounds (net.size^3+1) 0 net found
+  omega
+
 /-- All these rounds start with a reachable sink and take a positive augmentation. -/
 inductive Exhausted (source sink : Nat) : Nat → Network → Prop
   | zero (net : Network) : Exhausted source sink 0 net

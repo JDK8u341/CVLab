@@ -1,4 +1,5 @@
 import CVLab.WeightedChainDecomposition
+import CVLab.FiniteCapacityBound
 
 namespace CVLab.WeightedMatchingResidual
 
@@ -314,6 +315,16 @@ theorem initial_saturates_of_small_weight (before : Fin n → Fin n → Bool) (w
     omega
   · rw [initial_source_total,initial_size]
     exact enough
+
+theorem initial_saturates (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) :
+    ∃ result, (initial before weight).saturate (source n) (sink n) = some result := by
+  apply Network.saturate_total (initial_square before weight)
+  · rw [initial_size,sink]
+    omega
+  · rw [initial_size]
+    omega
+  · unfold sink
+    omega
 
 def picked (reached : Nat → Bool) (i : Fin n) : Bool :=
   selected (fun j : Fin n => reached j.val) (fun j : Fin n => reached (right j)) i

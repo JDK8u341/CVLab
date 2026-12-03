@@ -1,4 +1,5 @@
 import CVLab.FiniteCapacityFlow
+import CVLab.HighLifeOuterProbeChoice
 import CVLab.ThresholdWeightedProbeCertificate
 import CVLab.WeightedMatchingResidual
 
@@ -179,7 +180,7 @@ theorem hasTerminalCut_iff_consistent (pieces : List (ProbeSignature × Nat)) :
   · rintro ⟨result,found,consistent⟩
     exact ⟨result,found,consistent,WeightedMatchingResidual.initial_saturate_closed _ _ found⟩
 
-/-- The bounded solver's only remaining completeness premise is that it returns a result. -/
+/-- A returned network supplies the terminal-cut invariants. -/
 theorem hasTerminalCut_iff_returns (pieces : List (ProbeSignature × Nat)) :
     HasTerminalCut pieces ↔
       let names := activeSignatures pieces
@@ -190,6 +191,10 @@ theorem hasTerminalCut_iff_returns (pieces : List (ProbeSignature × Nat)) :
     exact ⟨result,found⟩
   · rintro ⟨result,found⟩
     exact ⟨result,found,WeightedMatchingResidual.initial_saturate_consistent _ _ found⟩
+
+theorem hasTerminalCut (pieces : List (ProbeSignature × Nat)) : HasTerminalCut pieces := by
+  rw [hasTerminalCut_iff_returns]
+  exact WeightedMatchingResidual.initial_saturates _ _
 
 def supportSize (pieces : List (ProbeSignature × Nat)) : Nat := (activeSignatures pieces).size
 
@@ -278,9 +283,31 @@ theorem findEndpointCertificate_of_terminal (seams : List (Seam widths)) (outer 
     ∃ accepted, findEndpointCertificate seams outer = some accepted :=
   findWithOrder_of_terminal _ (endpointOrder seams outer) terminal
 
+theorem findEndpointCertificate_total (seams : List (Seam widths)) (outer : List (Port widths)) :
+    ∃ accepted, findEndpointCertificate seams outer = some accepted :=
+  findEndpointCertificate_of_terminal seams outer (hasTerminalCut _)
+
+/-- A checked certificate for every endpoint interface, including empty support. -/
+def endpointCertificate (seams : List (Seam widths)) (outer : List (Port widths)) :
+    { result : WeightedSearchResult // result.certificate.check (weightedPieces seams outer) = true } :=
+  (findEndpointCertificate seams outer).get (Option.isSome_iff_exists.mpr (findEndpointCertificate_total seams outer))
+
+theorem findEndpointCertificate_eq (seams : List (Seam widths)) (outer : List (Port widths)) :
+    findEndpointCertificate seams outer = some (endpointCertificate seams outer) :=
+  Option.eq_some_iff_get_eq.mpr ⟨_,rfl⟩
+
 /-- Automatic width search on the compressed threshold interface. -/
 def findWidth (seams : List (Seam widths)) (outer : List (Port widths)) : Option Nat :=
   (findEndpointCertificate seams outer).map fun result => result.val.certificate.bound
+
+/-- Exact fixed-first-batch width from compressed endpoint data. -/
+def width (seams : List (Seam widths)) (outer : List (Port widths)) : Nat :=
+  (endpointCertificate seams outer).val.certificate.bound
+
+theorem findWidth_eq (seams : List (Seam widths)) (outer : List (Port widths)) :
+    findWidth seams outer = some (width seams outer) := by
+  rw [findWidth,findEndpointCertificate_eq]
+  rfl
 
 theorem findWidth_of_weight_le (seams : List (Seam widths)) (outer : List (Port widths))
     (enough : activeWeight (weightedPieces seams outer) ≤ (2*supportSize (weightedPieces seams outer)+2)^3) :
@@ -298,6 +325,38 @@ theorem findWidth_exact (seams : List (Seam widths)) (layout : Layout widths) (o
     rw [search] at found
     rw [← Option.some.inj found]
     exact result.val.certificate.budget_exact seams layout outer result.property budget
+
+theorem width_exact (seams : List (Seam widths)) (layout : Layout widths) (outer : List (Fin layout.size))
+    (budget : Nat) :
+    (denseRoot seams layout).HasSecondBatchBudget outer budget ↔ width seams (outer.map layout.port) ≤ budget :=
+  findWidth_exact seams layout outer (findWidth_eq seams _) budget
+
+theorem width_defer_probe (seams : List (Seam widths)) (layout : Layout widths)
+    (outer : List (Fin layout.size)) (p : Fin layout.size) :
+    width seams (outer.map layout.port) ≤ 2 * width seams (layout.port p :: outer.map layout.port) + 1 := by
+  let b := width seams (layout.port p :: outer.map layout.port)
+  have excess : (denseRoot seams layout).HasSecondBatchBudget (p::outer) b :=
+    (width_exact seams layout (p::outer) b).mpr (Nat.le_refl _)
+  exact (width_exact seams layout outer _).mp excess.defer_probe
+
+theorem width_mono_outer (seams : List (Seam widths)) (layout : Layout widths)
+    {small large : List (Fin layout.size)} (included : ∀ i ∈ small, i ∈ large) :
+    width seams (large.map layout.port) ≤ width seams (small.map layout.port) :=
+  (width_exact seams layout large _).mp (((width_exact seams layout small _).mpr (Nat.le_refl _)).mono_outer included)
+
+/-- A lower bound for pruning any first-batch extension with a given number of remaining reads. -/
+theorem width_defer_probes (seams : List (Seam widths)) (layout : Layout widths)
+    (outer extra : List (Fin layout.size)) :
+    width seams (outer.map layout.port)+1 ≤
+      2^extra.length * (width seams ((extra++outer).map layout.port)+1) := by
+  induction extra with
+  | nil => simp
+  | cons p tail ih =>
+    have bound := width_defer_probe seams layout (tail++outer) p
+    have raised : width seams ((tail++outer).map layout.port)+1 ≤
+        2*(width seams (layout.port p :: (tail++outer).map layout.port)+1) := by omega
+    have propagated := Nat.le_trans ih (Nat.mul_le_mul_left (2^tail.length) raised)
+    simpa [Nat.pow_succ,Nat.mul_assoc] using propagated
 
 /-- Each legal first answer admits a fixed list of second reads separating its legal threshold vectors. -/
 def PhysicalSecondBatchBudget (seams : List (Seam widths)) (layout : Layout widths) (rule : Rule) (time : Nat)
@@ -338,5 +397,11 @@ theorem findWidth_physical (seams : List (Seam widths)) (layout : Layout widths)
     have same := separates _ _ (admitted a legalA) (admitted b legalB) firstA firstB second
     rw [values,values] at same
     exact layout.values_injective same
+
+/-- Total endpoint computation gives the exact physical budget for either rule at any clock. -/
+theorem width_physical (seams : List (Seam widths)) (layout : Layout widths) (outer : List (Fin layout.size))
+    (rule : Rule) (supported : rule = life ∨ rule = highLife) (time budget : Nat) :
+    PhysicalSecondBatchBudget seams layout rule time outer budget ↔ width seams (outer.map layout.port) ≤ budget :=
+  findWidth_physical seams layout outer (findWidth_eq seams _) rule supported time budget
 
 end CVLab.ThresholdSeamClosure.EndpointSignatures

@@ -157,6 +157,39 @@ theorem Summary.antichain_witness (s : Summary k) (closed : s.Closed) {seed : Fi
 def Summary.HasSecondBatchBudget (s : Summary k) (outer : List (Fin k)) (budget : Nat) : Prop :=
   ∀ v, s.Accepts v → ∃ key : List (Fin k), key.length ≤ budget ∧ s.FiberDeterminesPorts outer v key
 
+/-- Moving one binary probe to the second batch costs at most that probe and
+one key for each of its possible answers. -/
+theorem Summary.HasSecondBatchBudget.defer_probe {s : Summary k} {outer : List (Fin k)} {p : Fin k} {b : Nat}
+    (enough : s.HasSecondBatchBudget (p::outer) b) : s.HasSecondBatchBudget outer (2*b+1) := by
+  intro v legal
+  have chooseKey (bit : Bool) : ∃ key : List (Fin k), key.length ≤ b ∧
+      ∀ a c, s.Accepts a → s.Accepts c → outer.map a = outer.map v → outer.map c = outer.map v →
+        a p = bit → c p = bit → key.map a = key.map c → a = c := by
+    by_cases existsAnswer : ∃ witness : Fin k → Bool,
+        s.Accepts witness ∧ outer.map witness = outer.map v ∧ witness p = bit
+    · obtain ⟨witness,legalWitness,agrees,answer⟩ := existsAnswer
+      obtain ⟨key,small,determines⟩ := enough witness legalWitness
+      refine ⟨key,small,fun a c legalA legalC firstA firstC bitA bitC selected => ?_⟩
+      have branchA : (p::outer).map a = (p::outer).map witness := by
+        simp only [List.map_cons,bitA,answer,firstA,agrees]
+      have branchC : (p::outer).map c = (p::outer).map witness := by
+        simp only [List.map_cons,bitC,answer,firstC,agrees]
+      exact determines a c legalA legalC branchA branchC selected
+    · exact ⟨[],Nat.zero_le _,fun a _ legalA _ firstA _ bitA _ _ => (existsAnswer ⟨a,legalA,firstA,bitA⟩).elim⟩
+  obtain ⟨low,smallLow,lowDecodes⟩ := chooseKey false
+  obtain ⟨high,smallHigh,highDecodes⟩ := chooseKey true
+  let plan := p::(low++high)
+  refine ⟨plan,by simp [plan]; omega,fun a c legalA legalC firstA firstC same => ?_⟩
+  have sameAt (i : Fin k) (used : i ∈ plan) : a i = c i := List.map_inj_left.mp same i used
+  have sameBit := sameAt p List.mem_cons_self
+  cases bitA : a p with
+  | false =>
+    exact lowDecodes a c legalA legalC firstA firstC bitA (sameBit.symm.trans bitA)
+      (List.map_congr_left fun i used => sameAt i (List.mem_cons_of_mem _ (List.mem_append_left _ used)))
+  | true =>
+    exact highDecodes a c legalA legalC firstA firstC bitA (sameBit.symm.trans bitA)
+      (List.map_congr_left fun i used => sameAt i (List.mem_cons_of_mem _ (List.mem_append_right _ used)))
+
 /-- Worst second-batch cost is exactly the width of the first-batch-induced strict order. -/
 theorem Summary.secondBatchBudget_exact (s : Summary k) (closed : s.Closed) {seed : Fin k → Bool}
     (legal : s.Accepts seed) (outer : List (Fin k)) (budget : Nat) :

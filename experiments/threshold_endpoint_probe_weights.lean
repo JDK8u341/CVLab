@@ -31,7 +31,7 @@ private def small : IO Unit := do
           ports.all (fun i => dense.probeSignature outer i == signature selected named (layout.name i)) do
         throw (IO.userError s!"endpoint weights diverged for seam mask {mask} and first-batch mask {probeBits}")
       let expected := (dense.widthCertificate (denseRoot_closed selected layout) outer).val.chains.length
-      unless findWidth selected named == some expected do
+      unless width selected named == expected do
         throw (IO.userError s!"automatic weighted width diverged for seam mask {mask} and first-batch mask {probeBits}")
       compared := compared+1
   IO.println s!"Compared {compared} compressed histograms and automatic widths with the dense port reference, including cyclic seams and holes."
@@ -77,7 +77,7 @@ private def physical : IO Unit := do
           let values := fiber.map fun row => key.map row.get
           if values.eraseDups.length == fiber.length then min bound key.length else bound) layout.size
         worst := max worst best
-      unless findWidth selected (outer.map layout.port) == some worst do
+      unless width selected (outer.map layout.port) == worst do
         throw (IO.userError "automatic width differed from the optimal keys on actual marker reads")
   IO.println "Compared all nine threshold pairs and optimal keys for all first batches with actual Life and HighLife markers at step three."
 
@@ -118,13 +118,45 @@ private def wide : IO Unit := do
       (verifyWidth wideSeams wideProbes {wideCertificate with cover := wideCertificate.cover.tail}).isNone do
     throw (IO.userError "the compressed certificate failed its size, budget or rejection check")
   IO.println s!"Four weighted pieces certified worst second-batch budget {wideCertificate.bound} on two 128-bit threshold domains."
-  let some found := findEndpointCertificate wideSeams wideProbes
-    | throw (IO.userError "the automatic search rejected the wide interface")
-  let result := found.val
-  unless result.certificate.bound == 2^128-2 && result.signatureCount == 4 &&
+  let result := (endpointCertificate wideSeams wideProbes).val
+  unless width wideSeams wideProbes == 2^128-2 &&
+      result.certificate.bound == 2^128-2 && result.signatureCount == 4 &&
       result.certificate.cover.length == 3 do
     throw (IO.userError s!"unexpected wide search result {repr result.certificate}")
   IO.println s!"Automatic search used {result.augmentations} augmentations and {result.certificate.cover.length} weighted chains for the same width."
+
+private theorem no_ports_total : width (widths := fun _ : Fin 0 => 0) [] [] = 0 := by
+  let layout := Layout.build (fun _ : Fin 0 => 0)
+  have none : weightedPieces (widths := fun _ : Fin 0 => 0) [] [] = [] := rfl
+  have empty := (secondBatch_exact [] layout [] 0).mpr (by
+    dsimp only
+    intro picked _ positive _
+    cases picked with
+    | nil => exact Nat.le_refl _
+    | cons sig rest =>
+      have impossible := positive sig List.mem_cons_self
+      change 0 < pieceWeight (weightedPieces [] []) sig at impossible
+      rw [none] at impossible
+      exact False.elim (Nat.lt_irrefl 0 impossible))
+  exact Nat.eq_zero_of_le_zero ((width_exact [] layout [] 0).mp empty)
+
+private def noPorts : IO Unit := do
+  let result := (endpointCertificate (widths := fun _ : Fin 0 => 0) [] []).val
+  unless result.signatureCount == 0 && result.augmentations == 0 &&
+      result.certificate.bound == 0 && result.certificate.cover.isEmpty && result.certificate.antichain.isEmpty do
+    throw (IO.userError "the empty interface did not produce an empty certificate")
+  IO.println "The total solver certified the empty interface without augmenting."
+
+private def centeredProbe : IO Unit := do
+  let b := (2 : Nat)^128
+  let widths : Fin 1 → Nat := fun _ => 2*b+1
+  let midpoint : Port widths := ⟨0,⟨b,by
+    change b < 2*b+1
+    omega⟩⟩
+  unless width (widths := widths) [] [] == 2*b+1 &&
+      width [] [midpoint] == b && width [] [midpoint,midpoint] == b do
+    throw (IO.userError "the deferred-probe bound failed on the centered lane")
+  IO.println "One centered probe cut the width from 2*2^128+1 to 2^128. Repeating it left the width unchanged."
 
 private def rerouting : IO Unit := do
   let big := (2 : Nat)^256
@@ -236,6 +268,8 @@ def main : IO Unit := do
   repeated
   physical
   wide
+  noPorts
+  centeredProbe
   rerouting
   residualSearch
   weightedOrders
