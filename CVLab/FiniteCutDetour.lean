@@ -1,4 +1,4 @@
-import CVLab.FiniteCutRepair
+import CVLab.FiniteCutCancel
 
 namespace CVLab.FiniteCapacityFlow.CutReuse
 
@@ -351,32 +351,6 @@ private theorem DetourPath.bottleneck_ref (detour : DetourPath net u v 1) :
     rw [← eq p used]
     exact (ref.bottleneck_exact detour.path detour.valid.nonempty _).mp (Nat.le_refl _) p used
 
-/-- Exact value and a minimizing cut when a single decrease strictly lowers the optimum. -/
-structure DecreaseLoss (n source sink : Nat) (reduced : List WeightedArc) (oldValue : Nat) where
-  amount : Nat
-  positive : 0 < amount
-  amount_le : amount ≤ oldValue
-  cut : Search
-  legal : SourceSide source sink cut.reached
-  cost : (Network.ofArcs n reduced).cutCost cut.reached = oldValue-amount
-  lower : ∀ side, SourceSide source sink side → oldValue-amount ≤ (Network.ofArcs n reduced).cutCost side
-
-theorem DecreaseLoss.exact (loss : DecreaseLoss n source sink reduced oldValue)
-    (reference : Session n reduced source sink) : reference.minimum = oldValue-loss.amount := by
-  have upper := reference.optimal loss.cut.reached loss.legal
-  have lower := loss.lower reference.run.cut.reached reference.terminal
-  rw [loss.cost] at upper
-  rw [← reference.minimum_exact] at lower
-  omega
-
-/-- A blocked detour leaves the edited arc as the only possible forward residual slot of the cut. -/
-structure DecreaseCancellation (session : Session n base source sink) (edit : DecreaseEdit n base reduced) where
-  loss : DecreaseLoss n source sink reduced session.minimum
-  ports : SourceSide edit.removed.tail edit.removed.head loss.cut.reached
-  sole : ∀ i j, loss.cut.reached i = true → loss.cut.reached j = false →
-    0 < session.run.residual.dense.capacity i j → i = edit.removed.tail ∧ j = edit.removed.head
-  amount_eq : session.run.residual.capacity edit.removed.tail edit.removed.head + loss.amount = edit.removed.capacity
-
 private def Session.detourBlocked (session : Session n base source sink) (edit : DecreaseEdit n base reduced)
     (query : Search) (same : query = searchDetour session edit.removed.tail edit.removed.head 1)
     (missing : query.reached edit.removed.head = false)
@@ -477,150 +451,6 @@ private def Session.detourBlocked (session : Session n base source sink) (edit :
     omega
   · change net.capacity u v + (edit.removed.capacity-net.capacity u v) = edit.removed.capacity
     omega
-
-private def cancellationCapacity (net : SparseNetwork) (side : Nat → Bool) (u v amount i j : Nat) : Nat :=
-  if (side i = side j ∨ (i = v ∧ j = u)) ∧ amount ≤ net.capacity i j then net.capacity i j else 0
-
-private theorem cancellationCapacity_positive (net : SparseNetwork) (side : Nat → Bool) (u v amount i j : Nat)
-    (live : 0 < cancellationCapacity net side u v amount i j) :
-    (side i = side j ∨ (i = v ∧ j = u)) ∧ amount ≤ net.capacity i j ∧ 0 < net.capacity i j := by
-  unfold cancellationCapacity at live
-  split at live
-  · rename_i enabled
-    exact ⟨enabled.1,enabled.2,live⟩
-  · omega
-
-/-- A single reverse path traversing the edited arc can cancel the exact unavoidable loss.
-Search stays on each cut side until crossing the edited pair in the reverse direction. -/
-def DecreaseCancellation.tryReverse {session : Session n base source sink} {edit : DecreaseEdit n base reduced}
-    (plan : DecreaseCancellation session edit) : Option (Session n reduced source sink) := by
-  let net := session.run.residual
-  let u := edit.removed.tail
-  let v := edit.removed.head
-  let side := plan.loss.cut.reached
-  let amount := plan.loss.amount
-  let reader := cancellationCapacity net side u v amount
-  let ref := Network.ofFn net.size reader
-  let query := searchWithCapacity net.size reader sink source session.neighbors.vertices
-  have size : ref.size = net.size := Network.size_ofFn ..
-  have capacity (i j : Nat) (hi : i < ref.size) (hj : j < ref.size) :
-      ref.capacity i j = reader i j := Network.capacity_ofFn _ _ (size ▸ hi) (size ▸ hj)
-  have allowed (i j : Nat) (live : 0 < ref.capacity i j) :
-      (side i = side j ∨ (i = v ∧ j = u)) ∧ amount ≤ net.dense.capacity i j ∧ 0 < net.dense.capacity i j := by
-    obtain ⟨hi,hj⟩ := Network.capacity_bounds (net := ref) (@Network.square_ofFn net.size reader) live
-    rw [capacity i j hi hj] at live
-    rw [net.dense_capacity (size ▸ hi) (size ▸ hj)]
-    exact cancellationCapacity_positive net side u v amount i j live
-  have exactSearch : query = ref.search sink source := by
-    change searchWithCapacity net.size reader sink source session.neighbors.vertices = _
-    rw [← size]
-    calc
-      searchWithCapacity ref.size reader sink source session.neighbors.vertices =
-        searchWithCapacity ref.size ref.capacity sink source session.neighbors.vertices :=
-          searchWithCapacity_congr _ _ _ _ fun i j hi hj => (capacity i j hi hj).symm
-      _ = ref.search sink source := by
-        apply Network.searchWith_supported session.neighbors
-          (size.trans (session.residualSize.trans (Network.size_ofArcs ..).symm))
-        intro i j _ _ live
-        have prior := (allowed i j live).2.2
-        have pair := session.conserved.pairs i j
-        change net.dense.capacity i j + net.dense.capacity j i = _ at pair
-        omega
-  if hit : query.reached source = true then
-    have spec : (ref.search sink source).reached source = true := exactSearch ▸ hit
-    have ht : sink < ref.size := (size.trans session.residualSize).symm ▸ session.sinkBound
-    have hs : source < ref.size := (size.trans session.residualSize).symm ▸ session.sourceBound
-    have witness := ref.search_augmenting_path ht hs (Ne.symm session.distinct) spec
-    let raw := query.path sink source
-    have returns : raw.isSome = true := by
-      obtain ⟨path,found,_⟩ := witness
-      simp [raw,exactSearch,found]
-    let path := raw.get returns
-    have read : (ref.search sink source).path sink source = some path := by simp [path,raw,exactSearch]
-    have picked : AugmentingPath ref path := by
-      obtain ⟨xs,found,good⟩ := witness
-      rw [read] at found
-      exact (Option.some.inj found).symm ▸ good
-    have support (p : Arc) (used : p ∈ path) := allowed p.1 p.2 (picked.positive p used)
-    have good : AugmentingPath net.dense path :=
-      ⟨picked.nonempty,fun p used => (support p used).2.2,picked.distinct,picked.noReverse⟩
-    have fits (p : Arc) (used : p ∈ path) := (support p used).2.1
-    have selectedPair : (v,u) ∈ path := by
-      obtain ⟨xs,found,walk⟩ := ref.search_path_witness ht hs spec
-      rw [read] at found
-      have maps : path = xs.map rawArc := Option.some.inj found
-      obtain ⟨p,used,first,last⟩ := walk.crosses (fun x => side x.val) plan.loss.legal.2 plan.loss.legal.1
-      have edge : rawArc p ∈ path := maps.symm ▸ List.mem_map.mpr ⟨p,used,rfl⟩
-      rcases (support (rawArc p) edge).1 with together | ⟨tail,head⟩
-      · simp [rawArc,first,last] at together
-      · exact (Prod.ext (x := rawArc p) (y := (v,u)) tail head) ▸ edge
-    have rows (i : Nat) : ((net.dense.augment amount path).rowTotal i : Int) =
-        (net.dense.rowTotal i : Int) + (if i = source then (amount : Int) else 0) -
-          (if i = sink then (amount : Int) else 0) := by
-      obtain ⟨xs,found,walk⟩ := ref.search_path_witness ht hs spec
-      rw [read] at found
-      have maps : path = xs.map rawArc := Option.some.inj found
-      rw [maps]
-      exact Network.augment_row walk (by simp [size]) net.dense_square amount
-        (fun p used => fits (rawArc p) (maps.symm ▸ List.mem_map.mpr ⟨p,used,rfl⟩)) i
-    let reversed := net.augment amount path
-    let final := reversed.reduce edit.removed
-    have finalSize : final.size = n := by simp [final,reversed,net,session.residualSize]
-    have revSize : reversed.size = n := by simp [reversed,net,session.residualSize]
-    have reversedDense : reversed.dense = net.dense.augment amount path :=
-      net.dense_augment amount session.symmetric good
-    have step : Conserved net.dense reversed.dense source sink := by
-      refine ⟨by simp [reversed],?_,?_⟩
-      · rw [reversedDense]
-        exact Network.augment_pair net.dense_square amount good fits
-      · intro i hs ht
-        have delta := rows i
-        rw [reversedDense]
-        simp [hs,ht] at delta
-        omega
-    have updated (i j : Nat) : reversed.dense.capacity i j =
-        if (i,j) ∈ path then net.dense.capacity i j-amount
-        else if (j,i) ∈ path then net.dense.capacity i j+amount else net.dense.capacity i j := by
-      rw [reversedDense,Network.augment_capacity net.dense_square amount
-        (fun a used => Network.capacity_bounds net.dense_square (good.positive a used))
-        good.distinct good.noReverse (i,j)]
-      rfl
-    have uv : reversed.capacity u v = edit.removed.capacity := by
-      rw [← reversed.dense_capacity (revSize.symm ▸ edit.bounded.1) (revSize.symm ▸ edit.bounded.2),
-        updated,if_neg (good.noReverse (v,u) selectedPair),if_pos selectedPair,
-        net.dense_capacity (session.residualSize.symm ▸ edit.bounded.1) (session.residualSize.symm ▸ edit.bounded.2)]
-      exact plan.amount_eq
-    have conserve := edit.conserved_reduce reversed revSize (Nat.le_of_eq uv.symm) (session.conserved.trans step)
-    have closed : final.dense.cutCost side = 0 := by
-      apply Network.cutCost_zero
-      intro i j left right
-      have reverseHit : (j,i) ∈ path → j = v ∧ i = u := by
-        intro used
-        exact ((support (j,i) used).1).resolve_left (by simp [left,right])
-      by_cases matchPair : i = u ∧ j = v
-      · obtain ⟨rfl,rfl⟩ := matchPair
-        rw [final.dense_capacity (finalSize.symm ▸ edit.bounded.1) (finalSize.symm ▸ edit.bounded.2)]
-        change (reversed.reduce edit.removed).capacity u v = 0
-        rw [reversed.reduce_capacity,uv,if_pos ⟨rfl,rfl⟩,Nat.sub_self]
-      · have gone : net.dense.capacity i j = 0 := Nat.eq_zero_of_not_pos (fun h => matchPair (plan.sole i j left right h))
-        have forwardOff : (i,j) ∉ path := fun h => by
-          have live := good.positive (i,j) h
-          change 0 < net.dense.capacity i j at live
-          omega
-        have backOff : (j,i) ∉ path := fun h => matchPair (reverseHit h).symm
-        have after := updated i j
-        rw [if_neg forwardOff,if_neg backOff,gone] at after
-        have zero := cancel_slot reversed edit.removed (revSize.symm ▸ edit.bounded) (Nat.le_of_eq uv.symm) i j
-        change reversed.dense.capacity i j = final.dense.capacity i j + _ at zero
-        omega
-    refine some ⟨edit.reducedBounded,session.sourceBound,session.sinkBound,session.distinct,
-      decreaseNeighbors session edit final finalSize conserve,⟨final,plan.loss.cut,1⟩,conserve,
-      reversed.reduce_symmetric edit.removed (net.augment_symmetric amount path session.symmetric),
-      plan.loss.legal,closed,?_,session.minimum-amount,?_⟩
-    · simpa [final,reversed,net,edit.sameLength] using session.slots_le
-    · rw [← plan.loss.cost,Network.cutCost_ofArcs _ _ edit.reducedBounded]
-  else
-    exact none
 
 /-- Result of trying to retain the old optimum after one capacity decrease. -/
 inductive DecreaseOutcome {n source sink : Nat} {base reduced : List WeightedArc}
@@ -750,15 +580,12 @@ theorem Session.minimumByRepair_exact (session : Session n base source sink) (ed
     exact Nat.le_antisymm first second
   · exact (DecreaseLoss.exact _ reference).symm
 
-/-- Reuse the repaired flow, including a one-path cancellation when available. -/
+/-- Exact warm decrease, completing cancellation on the existing slots if the optimum drops. -/
 @[inline] def Session.decrease (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
     Session n reduced source sink :=
   match (session.repairDecrease edit).val with
   | .kept next _ _ => next
-  | .loses _ _ plan _ =>
-    match plan.tryReverse with
-    | some next => next
-    | none => start n reduced edit.reducedBounded session.sourceBound session.sinkBound session.distinct
+  | .loses _ _ plan _ => plan.cancel.val
 
 theorem Session.decrease_value (session : Session n base source sink) (edit : DecreaseEdit n base reduced) :
     (session.decrease edit).minimum = session.minimumAfterDecrease edit.removed edit.bounded :=

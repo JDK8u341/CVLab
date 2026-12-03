@@ -878,6 +878,23 @@ def Network.cutCost (net : Network) (keep : Nat → Bool) : Nat :=
   let vertices := List.range net.size
   sumOn (vertices.filter keep) (fun i => sumOn (vertices.filter (fun j => !keep j)) (net.capacity i))
 
+theorem Network.cutCost_mono {small large : Network} (size : small.size = large.size) (side : Nat → Bool)
+    (le : ∀ i j, side i = true → side j = false → small.capacity i j ≤ large.capacity i j) :
+    small.cutCost side ≤ large.cutCost side := by
+  have sumLe (xs : List Nat) (f g : Nat → Nat) (point : ∀ x ∈ xs, f x ≤ g x) : sumOn xs f ≤ sumOn xs g := by
+    induction xs with
+    | nil => simp [sumOn]
+    | cons x rest ih =>
+      have tail := ih (fun j used => point j (List.mem_cons_of_mem _ used))
+      exact Nat.add_le_add (point x List.mem_cons_self) tail
+  unfold Network.cutCost
+  rw [size]
+  apply sumLe
+  intro i inside
+  apply sumLe
+  intro j outside
+  exact le i j (List.mem_filter.mp inside).2 (by simpa using (List.mem_filter.mp outside).2)
+
 theorem Network.cutCost_zero {net : Network} {keep : Nat → Bool}
     (closed : ∀ i j, keep i = true → keep j = false → net.capacity i j = 0) : net.cutCost keep = 0 := by
   unfold Network.cutCost

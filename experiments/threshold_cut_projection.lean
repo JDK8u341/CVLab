@@ -299,7 +299,8 @@ private def decreaseChecks : IO Unit := do
         let side := plan.loss.cut.reached
         let score := ((decreaseArc (5-amount)::rest).map (fun arc => arc.crossing side)).sum
         unless current < old.minimum && seed.minimum-plan.loss.amount == current && score == current &&
-            side 0 && !side 1 && side 2 == false do
+            side 0 && !side 1 && side 2 == false && latest.minimum == current &&
+            latest.run.residual.slotCount == seed.run.residual.slotCount do
           throw (IO.userError "the blocked cut or its exact loss disagreed with the reference")
         if let some reverse := plan.tryReverse then
           cancelled := cancelled+1
@@ -420,29 +421,41 @@ private def partialDetourLoss (scale : Nat) : IO Unit := do
     throw (IO.userError "the cut after a partial reroute failed to certify strict loss")
   IO.println s!"After a partial detour, the cut certified loss {2*scale}. One reverse path repaired the flow and a warm append restored {5*scale}."
 
-private def cancellationNeedsTwoPaths : IO Unit := do
-  let arc : WeightedArc := ⟨2,3,5⟩
-  let rest : List WeightedArc := [⟨0,4,2⟩,⟨4,2,2⟩,⟨0,5,3⟩,⟨5,2,3⟩,⟨3,1,5⟩]
+private def cancellationNeedsTwoPaths (scale : Nat) : IO Unit := do
+  let arc : WeightedArc := ⟨2,3,5*scale⟩
+  let rest : List WeightedArc := [⟨0,4,2*scale⟩,⟨4,2,2*scale⟩,⟨0,5,3*scale⟩,⟨5,2,3*scale⟩,⟨3,1,5*scale⟩]
   have fits (a : WeightedArc) (used : a ∈ arc::rest) : a.bounded 6 := by
     simp only [arc,rest,List.mem_cons,List.not_mem_nil,or_false] at used
     rcases used with rfl | rfl | rfl | rfl | rfl | rfl <;> simp [WeightedArc.bounded]
   let old := FiniteCapacityFlow.CutReuse.start 6 (arc::rest) fits (source := 0) (sink := 1)
     (by decide) (by decide) (by decide)
-  let edit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] rest arc 5 (by decide) fits
+  let edit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] rest arc (5*scale) (Nat.le_refl _) fits
   let .loses _ _ plan rounds := (old.repairDecrease edit).val
     | throw (IO.userError "the interior bottleneck deletion should drop the value")
-  unless rounds == 0 && plan.loss.amount == 5 && plan.loss.cut.reached 2 && !plan.loss.cut.reached 3 &&
-      plan.tryReverse.isNone && old.minimumByRepair edit == 0 && (old.decrease edit).minimum == 0 do
-    throw (IO.userError "the multi-path cancellation boundary gave an incorrect cut or value")
-  let smallerEdit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] rest arc 2 (by decide) fits
+  let lowered := (plan.cancel).val
+  unless rounds == 0 && plan.loss.amount == 5*scale && plan.loss.cut.reached 2 && !plan.loss.cut.reached 3 &&
+      plan.tryReverse.isNone && old.minimumByRepair edit == 0 && lowered.minimum == 0 &&
+      lowered.run.augmentations == 2 && (old.decrease edit).run.augmentations == 2 &&
+      !lowered.rows.contains 2 3 && lowered.run.residual.slotCount == old.run.residual.slotCount do
+    throw (IO.userError "the two-path cancellation failed to reuse the old slots and close the cut")
+  let smallerEdit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] rest arc (2*scale)
+    (Nat.mul_le_mul_right scale (by decide)) fits
   let .loses _ _ smallerPlan _ := (old.repairDecrease smallerEdit).val
     | throw (IO.userError "even partial reduction of the interior bottleneck should drop the value")
   let some next := smallerPlan.tryReverse
     | throw (IO.userError "an interior decrease of two should fit one reverse path")
-  unless next.minimum == 3 && next.run.residual.capacity 2 3 == 0 && next.run.residual.capacity 3 2 == 3 &&
-      next.rows.contains 2 3 && old.minimum == 5 do
+  unless next.minimum == 3*scale && next.run.residual.capacity 2 3 == 0 && next.run.residual.capacity 3 2 == 3*scale &&
+      next.rows.contains 2 3 && old.minimum == 5*scale do
     throw (IO.userError "partial cancellation incorrectly removed the interior edge or changed the old branch")
-  IO.println "At an interior edge, cancellation of two reused the flow. Cancelling five needed two reverse paths."
+  let clippedEdit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atOccurrence [] rest arc (4*scale)
+    (Nat.mul_le_mul_right scale (by decide)) fits
+  let clipped := old.decrease clippedEdit
+  let restored := (clipped.appendSolve [clippedEdit.removed] (fun a used =>
+    (List.mem_singleton.mp used).symm ▸ clippedEdit.bounded)).next
+  unless clipped.minimum == scale && clipped.run.augmentations == 2 && clipped.run.residual.capacity 2 5 == scale &&
+      restored.minimum == 5*scale && old.run.residual.capacity 3 2 == 5*scale do
+    throw (IO.userError "clipped cancellation or its subsequent append changed the unedited branch")
+  IO.println s!"Two reverse paths cancelled {5*scale} units. A partial cancellation retained {scale}, and a warm append restored the old optimum."
 
 private def detourUsesReverse : IO Unit := do
   let arc := decreaseArc 2
@@ -535,7 +548,8 @@ def main : IO Unit := do
   splitDetours span
   partialDetourLoss 1
   partialDetourLoss span
-  cancellationNeedsTwoPaths
+  cancellationNeedsTwoPaths 1
+  cancellationNeedsTwoPaths span
   detourUsesReverse
   seamChanges
   historyChanges
