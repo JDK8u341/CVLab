@@ -147,6 +147,59 @@ private theorem same_side (seams : List (Seam widths)) (lane : Fin m) (lo hi : N
     rcases gap (k+1) member with h | h <;> omega
   · omega
 
+/-- All pieces of the threshold axis after cutting at seam endpoints. -/
+def segments (seams : List (Seam widths)) (lane : Fin m) (lo hi : Nat) : List Range :=
+  split lo hi (cuts seams lane lo hi)
+
+theorem segments_cover (seams : List (Seam widths)) (lane : Fin m) {lo hi x : Nat}
+    (within : lo ≤ x ∧ x < hi) : ∃ r ∈ segments seams lane lo hi, r.Has x :=
+  split_covers _ _ _ _ within
+
+theorem segments_ordered (seams : List (Seam widths)) (lane : Fin m) {lo hi : Nat} (within : lo ≤ hi) :
+    (segments seams lane lo hi).Pairwise (fun a b => a.hi ≤ b.lo) :=
+  split_ordered _ _ _ (cut_sorted ..) (fun _ used => cut_inside used) within
+
+theorem segments_range (seams : List (Seam widths)) (lane : Fin m) {lo hi : Nat} (within : lo ≤ hi)
+    {r : Range} (member : r ∈ segments seams lane lo hi) : lo ≤ r.lo ∧ r.lo ≤ r.hi ∧ r.hi ≤ hi :=
+  let bounds := split_local _ _ _ (cut_sorted ..) (fun _ used => cut_inside used) within r member
+  ⟨bounds.1,bounds.2.1,bounds.2.2.1⟩
+
+theorem segments_same_side (seams : List (Seam widths)) (lane : Fin m) {lo hi : Nat} (within : lo ≤ hi)
+    {r : Range} (member : r ∈ segments seams lane lo hi) {x y : Nat} (atX : r.Has x) (atY : r.Has y)
+    {e : Seam widths} (used : e ∈ seams) :
+    (e.src = lane → (x ≤ e.trigger.val ↔ y ≤ e.trigger.val)) ∧
+    (e.dst = lane → (x ≤ e.target.val ↔ y ≤ e.target.val)) := by
+  obtain ⟨lower,_,upper,gap⟩ := split_local _ _ _ (cut_sorted ..) (fun _ used => cut_inside used) within r member
+  exact ⟨fun eq => same_side seams lane lo hi r lower upper gap x y atX atY _
+    (List.mem_flatMap.mpr ⟨e,used,by simp [fromSeam,eq]⟩),fun eq =>
+    same_side seams lane lo hi r lower upper gap x y atX atY _
+      (List.mem_flatMap.mpr ⟨e,used,by simp [fromSeam,eq]⟩)⟩
+
+private theorem split_ends (cuts : List Nat) (lo hi : Nat) {r : Range} (member : r ∈ split lo hi cuts) :
+    (r.lo = lo ∨ r.lo ∈ cuts) ∧ (r.hi = hi ∨ r.hi ∈ cuts) := by
+  induction cuts generalizing lo with
+  | nil =>
+    have equal : r = ⟨lo,hi⟩ := by simpa [split] using member
+    subst r
+    simp
+  | cons current rest ih =>
+    rcases List.mem_cons.mp member with rfl | later
+    · simp
+    · obtain ⟨left,right⟩ := ih current later
+      exact ⟨.inr (List.mem_cons.mpr left),right.imp_right (List.mem_cons_of_mem _)⟩
+
+theorem segments_ends (seams : List (Seam widths)) (lane : Fin m) {lo hi : Nat}
+    {r : Range} (member : r ∈ segments seams lane lo hi) :
+    (r.lo = lo ∨ r.lo ∈ cuts seams lane lo hi) ∧ (r.hi = hi ∨ r.hi ∈ cuts seams lane lo hi) :=
+  split_ends _ _ _ member
+
+theorem mem_cut_endpoint (seams : List (Seam widths)) (lane : Fin m) {lo hi x : Nat}
+    (used : x ∈ cuts seams lane lo hi) :
+    ∃ e ∈ seams, (e.src = lane ∧ x = e.trigger.val+1) ∨ (e.dst = lane ∧ x = e.target.val+1) := by
+  obtain ⟨e,inSeams,hit⟩ := List.mem_flatMap.mp (List.mem_filter.mp (List.mem_mergeSort.mp used)).1
+  refine ⟨e,inSeams,?_⟩
+  by_cases src : e.src = lane <;> by_cases dst : e.dst = lane <;> simp [fromSeam,src,dst] at hit ⊢ <;> exact hit
+
 private theorem move_witness (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane : Fin m) (r : Range)
     (inside : lo lane ≤ r.lo ∧ r.hi ≤ hi lane+1)
     (gap : ∀ k ∈ cuts seams lane (lo lane) (hi lane+1), k ≤ r.lo ∨ r.hi ≤ k)
@@ -180,9 +233,17 @@ def compile (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane : Fin m) 
   let start := lo lane
   let stop := hi lane+1
   if start ≤ stop then
-    (split start stop (cuts seams lane start stop)).filter
+    (segments seams lane start stop).filter
       (fun r => decide (r.lo < r.hi) && test seams lo hi lane r.lo)
   else []
+
+theorem mem_compile_segment (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane : Fin m)
+    {r : Range} (member : r ∈ compile seams lo hi lane) : r ∈ segments seams lane (lo lane) (hi lane+1) := by
+  unfold compile at member
+  dsimp only at member
+  split at member
+  · exact (List.mem_filter.mp member).1
+  · simp at member
 
 theorem compile_exact (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lane : Fin m) (x : Nat) :
     (∃ r ∈ compile seams lo hi lane, r.Has x) ↔ Witness seams lo hi lane x := by
@@ -243,7 +304,7 @@ theorem compile_length (seams : List (Seam widths)) (lo hi : Fin m → Nat) (lan
   dsimp only
   split
   · apply Nat.le_trans (List.length_filter_le ..)
-    rw [split_length]
+    rw [segments,split_length]
     exact Nat.add_le_add_right (cut_length ..) 1
   · simp
 

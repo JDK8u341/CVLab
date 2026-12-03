@@ -377,6 +377,8 @@ import CVLab.HighLifeIncrementalProbeWidth
 import CVLab.HighLifeSharedProbeSearch
 import CVLab.HighLifeProbeBenefitExample
 import CVLab.HighLifeProbeSignatureWidth
+import CVLab.ThresholdEndpointProbeWeights
+import CVLab.ThresholdWeightedProbeCertificate
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp
