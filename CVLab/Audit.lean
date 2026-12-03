@@ -7,6 +7,7 @@ run_cmd do
   let environment ← getEnv
   let allowed := #[`propext, `Quot.sound, `Classical.choice]
   let mut checked := 0
+  let mut shared : CollectAxioms.State := {}
   for (name, info) in environment.constants.toList do
     let userName := (privateToUserName? name).getD name
     if (`CVLab).isPrefixOf userName then
@@ -16,8 +17,12 @@ run_cmd do
         unless premise.isUnsafe && Compiler.isEagerLambdaLiftingName name do
           throwError "Unexpected CVLab axiom {name}"
       if let .thmInfo _ := info then
-        for axiomName in ← collectAxioms name do
+        -- Visiting a shared dependency once suffices for the union of all theorem dependencies.
+        let (_, next) := ((CollectAxioms.collect name).run environment).run shared
+        for i in [shared.axioms.size:next.axioms.size] do
+          let axiomName := next.axioms[i]!
           unless allowed.contains axiomName do
             throwError "Theorem {name} depends on unexpected axiom {axiomName}"
+        shared := next
         checked := checked + 1
   logInfo m!"Audited {checked} CVLab theorems."

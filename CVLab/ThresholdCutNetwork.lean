@@ -652,5 +652,3 @@ theorem quotaWidth_physical (seams : List (Seam widths)) (layout : Layout widths
   exact PieceAntichain.interiorWidth_physical seams layout items outer qs fits good cover source addresses rule rules clock budget
 
 end CVLab.ThresholdCuts
-
-
