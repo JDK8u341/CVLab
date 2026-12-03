@@ -21,13 +21,13 @@ private theorem Mask.ofTest_exact (permits : Glyph → Bool) (g : Glyph) :
 
 /-- A point affects one name. A point with no name either already agrees
     with the requested bit or makes construction fail immediately. -/
-private abbrev Effect (n : Nat) := Sum Bool (Fin n × Mask)
+abbrev Effect (n : Nat) := Sum Bool (Fin n × Mask)
 
 private def Effect.Holds (pick : Fin n → Glyph) : Effect n → Prop
   | .inl accepted => accepted = true
   | .inr request => request.2.allows (pick request.1) = true
 
-private def Observation.effect {high : Bool} (obs : Observation) (atlas : Atlas high)
+def Observation.effect {high : Bool} (obs : Observation) (atlas : Atlas high)
     (problem : Problem n) : Effect n :=
   let localFrame := atlas.atTime obs.time
   let selected := Tight2.select (dx high) (dy high) localFrame.left (bottomAt high obs.time) obs.site
@@ -133,7 +133,7 @@ theorem Problem.observationMasks_exact (problem : Problem n) (atlas : Atlas high
   | none => simp [selected]
   | some pins => simpa [selected,permits] using mergePins_exact pins pick
 
-private def pushMask (masks : Option (Vector Mask n)) (effect : Effect n) : Option (Vector Mask n) :=
+def pushMask (masks : Option (Vector Mask n)) (effect : Effect n) : Option (Vector Mask n) :=
   match masks,effect with
   | none,_ => none
   | some _,.inl false => none

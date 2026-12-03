@@ -264,6 +264,7 @@ import CVLab.FiniteBlocking
 import CVLab.DelayedBlockNamedGraph
 import CVLab.DelayedBlockNamedPrograms
 import CVLab.DelayedBlockNamedObservations
+import CVLab.DelayedBlockObservationCore
 import CVLab.DelayedBlockIndependentGraphs
 import CVLab.DelayedBlockIndependentPath
 import CVLab.DelayedBlockNamedMotifs
