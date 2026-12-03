@@ -1,4 +1,5 @@
 import CVLab.ThresholdCoveredSession
+import CVLab.ThresholdCutNetwork
 
 open CVLab CVLab.ThresholdSeamClosure GroupBudget
 open CVLab.IndependentChainConditionalBudget (Layout Port)
@@ -72,10 +73,16 @@ private def small : IO Unit := do
           let addresses := read.filterMap fun port => ports.find? fun j => layout.name j == portName port
           unless addresses.length == read.length do throw (IO.userError "missing dense port")
           let reference := (root.widthCertificate (denseRoot_closed constraints layout) addresses).val.chains.length
+          let prizes := ThresholdCuts.quotaPrizes shape certified.trial.quotas certified.trial.fits
+          let optimum := ThresholdCuts.solve constraints prizes
           unless changed.width == expected d a b c e && changed.width == reference &&
               changed.width == cold.width && changed.quotas == qs &&
               limited.width == reference && limited.quotas == qs &&
               certified.trial.width == reference && certified.trial.quotas == qs &&
+              optimum.value == reference && ThresholdCuts.reward prizes optimum.threshold == reference &&
+              optimum.cutCapacity+reference == ThresholdCuts.totalPrize prizes &&
+              constraints.all (fun s => decide ((optimum.threshold s.src).val ≤ s.trigger.val →
+                (optimum.threshold s.dst).val ≤ s.target.val)) &&
               certified.trial.searched.getD 0 ≤ added && added ≤ certified.remainingBound &&
               (certified.trial.searched.isNone == (certified.remainingBound == 0)) &&
               limited.abandoned+limited.searched.getD 0 ≤ allowance+cold.searched.getD 0 do
@@ -128,6 +135,7 @@ private def small : IO Unit := do
   IO.println s!"New weights skipped {certifiedHits} residual searches using the certificate. Positive gaps still took zero augmentations in {staleHits} cases. Total certified augmentations: {checkedRounds}."
   IO.println s!"Of the changed weights, {repairSkipped} also skipped matching repair."
   IO.println s!"2048 target checks and 136 complete searches matched the references. With positive gaps, {targetAccepted} accepts and {targetRejected} rejects skipped residual search."
+  IO.println "All 256 endpoint cuts returned a legal maximizing threshold and agreed with the dense port reference."
 
 private def wide : IO Unit := do
   let d := 2^128
@@ -161,6 +169,13 @@ private def wide : IO Unit := do
   let no := first.searchTarget 4 (first.width-1)
   unless yes.point == some [1,1,1,1] && no.point.isNone && yes.calls == 1 && no.calls == 1 do
     throw (IO.userError "wrong shared quota decisions at 128-bit spans")
+  let prizes := ThresholdCuts.quotaPrizes shape larger.quotas larger.fits
+  let graph := ThresholdCuts.compile (seams d) prizes
+  let cut := ThresholdCuts.solve (seams d) prizes
+  unless ThresholdCuts.quotaWidth (seams d) shape larger.quotas larger.fits == larger.width &&
+      ThresholdCuts.reward prizes cut.threshold == larger.width && cut.cutCapacity > 0 do
+    throw (IO.userError "128-bit endpoint cut disagreed with the verified probe width")
+  IO.println s!"The 128-bit covered instance used {graph.vertexCount} vertex slots, {graph.arcs.length} arcs and {cut.augmentations} augmentations."
   IO.println "On the same 128-bit spans, one changed quotient vector skipped residual search, and another skipped both repair and search."
 
 private abbrev oneWidth : Fin 1 → Nat := fun _ => 20

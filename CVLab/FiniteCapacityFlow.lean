@@ -420,7 +420,7 @@ def Network.rowTotal (net : Network) (vertex : Nat) : Nat :=
   ((List.range net.size).map (net.capacity vertex)).sum
 
 private theorem sum_change (xs : List Nat) (f g : Nat → Nat) (unique : xs.Nodup) {changed : Nat}
-    (present : changed ∈ xs) (unchanged : ∀ x, x ≠ changed → g x = f x) :
+    (present : changed ∈ xs) (unchanged : ∀ x ∈ xs, x ≠ changed → g x = f x) :
     (xs.map g).sum + f changed = (xs.map f).sum + g changed := by
   induction xs with
   | nil => contradiction
@@ -428,11 +428,11 @@ private theorem sum_change (xs : List Nat) (f g : Nat → Nat) (unique : xs.Nodu
     obtain ⟨fresh,distinct⟩ := List.nodup_cons.mp unique
     rcases List.mem_cons.mp present with rfl | remains
     · have tailEq : tail.map g = tail.map f := List.map_congr_left fun y used =>
-        unchanged y (fun same => fresh (same ▸ used))
+        unchanged y (List.mem_cons_of_mem _ used) (fun same => fresh (same ▸ used))
       simp [tailEq,Nat.add_left_comm,Nat.add_comm]
     · have diff : x ≠ changed := fun same => fresh (same.symm ▸ remains)
-      simp only [List.map_cons,List.sum_cons,unchanged x diff]
-      have rest := ih distinct remains
+      simp only [List.map_cons,List.sum_cons,unchanged x List.mem_cons_self diff]
+      have rest := ih distinct remains (fun y used => unchanged y (List.mem_cons_of_mem _ used))
       omega
 
 private theorem Network.row_augmentArc {net : Network} (square : net.Square) (amount : Nat) {arc : Arc}
@@ -454,7 +454,7 @@ private theorem Network.row_augmentArc {net : Network} (square : net.Square) (am
         Network.augmentArc_capacity square amount inside flipDiff (u,j)]
       simp [flipArc,Ne.symm away,Ne.symm different]
     have difference := sum_change _ (net.capacity u) ((net.augmentArc amount (u,v)).capacity u)
-      List.nodup_range (List.mem_range.mpr inside.2) same
+      List.nodup_range (List.mem_range.mpr inside.2) (fun j _ => same j)
     have slot : (net.augmentArc amount (u,v)).capacity u v = net.capacity u v - amount := by
       exact (Network.augmentArc_capacity square amount inside flipDiff (u,v)).trans (if_pos rfl)
     simp only [Prod.snd] at difference
@@ -470,7 +470,7 @@ private theorem Network.row_augmentArc {net : Network} (square : net.Square) (am
           Network.augmentArc_capacity square amount inside flipDiff (v,j)]
         simp [flipArc,different,Ne.symm away]
       have difference := sum_change _ (net.capacity v) ((net.augmentArc amount (u,v)).capacity v)
-        List.nodup_range (List.mem_range.mpr inside.1) same
+        List.nodup_range (List.mem_range.mpr inside.1) (fun j _ => same j)
       have slot : (net.augmentArc amount (u,v)).capacity v u = net.capacity v u + amount := by
         simpa [flipArc,different] using Network.augmentArc_capacity square amount inside flipDiff (v,u)
       simp only [Prod.fst] at difference
@@ -834,5 +834,220 @@ theorem Network.saturateBudget_conserved {net : Network} (square : net.Square) {
     (found : net.saturateBudget source sink attempts = some result) :
     Conserved net result.residual source sink :=
   saturateFrom_conserved _ _ square fromBound toBound distinct found
+
+
+private def sumOn (xs : List Nat) (f : Nat → Nat) : Nat := (xs.map f).sum
+
+private theorem sumOn_add (xs : List Nat) (f g : Nat → Nat) :
+    sumOn xs (fun i => f i+g i) = sumOn xs f + sumOn xs g := by
+  induction xs with
+  | nil => rfl
+  | cons i rest ih => simp only [sumOn,List.map_cons,List.sum_cons] at ih ⊢; omega
+
+private theorem sumOn_zero (xs : List Nat) : sumOn xs (fun _ => 0) = 0 := by
+  induction xs with
+  | nil => rfl
+  | cons i rest ih => simpa [sumOn] using ih
+
+private theorem sumOn_split (xs : List Nat) (keep : Nat → Bool) (f : Nat → Nat) :
+    sumOn xs f = sumOn (xs.filter keep) f + sumOn (xs.filter (fun i => !keep i)) f := by
+  induction xs with
+  | nil => rfl
+  | cons i rest ih =>
+    cases h : keep i <;> simp only [sumOn,List.filter_cons,h,Bool.not_false,Bool.not_true,if_true,
+      if_false,Bool.false_eq_true,List.map_cons,List.sum_cons] at ih ⊢ <;> omega
+
+private theorem sumOn_swap (xs ys : List Nat) (f : Nat → Nat → Nat) :
+    sumOn xs (fun i => sumOn ys (f i)) = sumOn ys (fun j => sumOn xs (fun i => f i j)) := by
+  induction xs with
+  | nil => exact (sumOn_zero ys).symm
+  | cons i rest ih =>
+    change sumOn ys (f i) + sumOn rest (fun i => sumOn ys (f i)) =
+      sumOn ys (fun j => f i j + sumOn rest (fun i => f i j))
+    rw [ih,sumOn_add]
+
+private theorem sumOn_grid_add (xs ys : List Nat) (f g : Nat → Nat → Nat) :
+    sumOn xs (fun i => sumOn ys (fun j => f i j + g i j)) =
+    sumOn xs (fun i => sumOn ys (f i)) + sumOn xs (fun i => sumOn ys (g i)) := by
+  simp only [sumOn_add]
+
+/-- The original capacity across the proposed source side. -/
+def Network.cutCost (net : Network) (keep : Nat → Bool) : Nat :=
+  let vertices := List.range net.size
+  sumOn (vertices.filter keep) (fun i => sumOn (vertices.filter (fun j => !keep j)) (net.capacity i))
+
+theorem Network.cutCost_zero {net : Network} {keep : Nat → Bool}
+    (closed : ∀ i j, keep i = true → keep j = false → net.capacity i j = 0) : net.cutCost keep = 0 := by
+  unfold Network.cutCost
+  dsimp only
+  have rows (i : Nat) (present : i ∈ (List.range net.size).filter keep) :
+      sumOn ((List.range net.size).filter (fun j => !keep j)) (net.capacity i) = 0 := by
+    rw [show sumOn ((List.range net.size).filter (fun j => !keep j)) (net.capacity i) =
+        sumOn ((List.range net.size).filter (fun j => !keep j)) (fun _ => 0) from by
+      unfold sumOn
+      congr 1
+      apply List.map_congr_left
+      intro j inside
+      exact closed i j (List.mem_filter.mp present).2 (by simpa using (List.mem_filter.mp inside).2)]
+    apply sumOn_zero
+  change (List.map (fun i => sumOn ((List.range net.size).filter (fun j => !keep j)) (net.capacity i))
+    ((List.range net.size).filter keep)).sum = 0
+  rw [List.map_congr_left rows]
+  apply sumOn_zero
+
+/-- Across any source-side cut the decrease in forward residual capacity equals the decrease at
+    the source. Internal arcs cancel in pairs, including arcs in both directions. -/
+theorem Conserved.cut_balance {net residual : Network} {source sink : Nat}
+    (step : Conserved net residual source sink) (sourceBound : source < net.size) {keep : Nat → Bool}
+    (atSource : keep source = true) (atSink : keep sink = false) :
+    net.cutCost keep + residual.rowTotal source = residual.cutCost keep + net.rowTotal source := by
+  let vertices := List.range net.size
+  let left := vertices.filter keep
+  let right := vertices.filter (fun i => !keep i)
+  let inside (net : Network) := sumOn left (fun i => sumOn left (net.capacity i))
+  let across (net : Network) := sumOn left (fun i => sumOn right (net.capacity i))
+  have sameInside : inside net = inside residual := by
+    have symmetric (c : Network) :
+        sumOn left (fun i => sumOn left (fun j => c.capacity i j + c.capacity j i)) = inside c + inside c := by
+      rw [sumOn_grid_add,sumOn_swap left left (fun i j => c.capacity j i)]
+    have same := congrArg (fun f : Nat → Nat → Nat => sumOn left (fun i => sumOn left (f i)))
+      (funext fun i => funext fun j => step.pairs i j)
+    dsimp only at same
+    rw [symmetric residual,symmetric net] at same
+    omega
+  have rowPartition (c : Network) (size : c.size = net.size) :
+      sumOn left c.rowTotal = inside c + across c := by
+    unfold inside across
+    rw [← sumOn_add]
+    unfold sumOn
+    congr 1
+    apply List.map_congr_left
+    intro i _
+    unfold Network.rowTotal
+    rw [size]
+    exact sumOn_split vertices keep (c.capacity i)
+  have present : source ∈ left := List.mem_filter.mpr ⟨List.mem_range.mpr sourceBound,atSource⟩
+  have excluded : sink ∉ left := by
+    intro used
+    have hit := (List.mem_filter.mp used).2
+    simp [atSink] at hit
+  have changes : sumOn left residual.rowTotal + net.rowTotal source =
+      sumOn left net.rowTotal + residual.rowTotal source := by
+    apply sum_change left net.rowTotal residual.rowTotal
+      (List.nodup_range.filter keep) present
+    intro i used other
+    exact step.rows i other (fun hit => excluded (hit ▸ used))
+  rw [rowPartition residual step.size,rowPartition net rfl,sameInside] at changes
+  have original : net.cutCost keep = across net := rfl
+  have terminal : residual.cutCost keep = across residual := by simp [Network.cutCost,across,left,right,vertices,step.size]
+  rw [original,terminal]
+  omega
+
+/-- The source side returned by saturation is a minimum cut of the starting network. -/
+theorem Network.saturate_minCut {net : Network} (square : net.Square) {source sink : Nat}
+    (sourceBound : source < net.size) (sinkBound : sink < net.size) (distinct : source ≠ sink)
+    {result : Result} (found : net.saturate source sink = some result) :
+    result.cut.reached source = true ∧ result.cut.reached sink = false ∧
+    ∀ (keep : Nat → Bool), keep source = true → keep sink = false →
+      net.cutCost result.cut.reached ≤ net.cutCost keep := by
+  have step := net.saturate_conserved square sourceBound sinkBound distinct found
+  obtain ⟨start,stop,closed⟩ := net.saturate_closed square sourceBound found
+  have nonpositive := Network.cutCost_zero (net := result.residual) (keep := result.cut.reached) (fun i j left right => by
+    by_cases h : 0 < result.residual.capacity i j
+    · have hit := closed left h
+      simp [right] at hit
+    · omega)
+  have minimum := step.cut_balance sourceBound start stop
+  rw [nonpositive,Nat.zero_add] at minimum
+  refine ⟨start,stop,fun keep atSource atSink => ?_⟩
+  have compare := step.cut_balance sourceBound atSource atSink
+  omega
+
+
+structure WeightedArc where
+  tail : Nat
+  head : Nat
+  capacity : Nat
+  deriving Repr
+
+def WeightedArc.crossing (arc : WeightedArc) (keep : Nat → Bool) : Nat :=
+  if keep arc.tail && !keep arc.head then arc.capacity else 0
+
+def WeightedArc.bounded (n : Nat) (arc : WeightedArc) : Prop := arc.tail < n ∧ arc.head < n
+
+private def Network.addArc (net : Network) (arc : WeightedArc) : Network :=
+  net.write arc.tail arc.head (net.capacity arc.tail arc.head + arc.capacity)
+
+private theorem Network.addArc_size (net : Network) (arc : WeightedArc) :
+    (net.addArc arc).size = net.size := Network.size_write ..
+
+private theorem sumOn_point (xs : List Nat) (unique : xs.Nodup) (index value : Nat) :
+    sumOn xs (fun i => if i = index then value else 0) = if index ∈ xs then value else 0 := by
+  induction xs with
+  | nil => simp [sumOn]
+  | cons i rest ih =>
+    obtain ⟨fresh,restUnique⟩ := List.nodup_cons.mp unique
+    have restSum := ih restUnique
+    unfold sumOn at restSum
+    by_cases same : i = index
+    · subst i
+      simp [sumOn,restSum,fresh]
+    · simp [sumOn,restSum,same,Ne.symm same]
+
+private theorem Network.cutCost_addArc (net : Network) (square : net.Square)
+    (arc : WeightedArc) (inside : arc.bounded net.size) (keep : Nat → Bool) :
+    (net.addArc arc).cutCost keep = net.cutCost keep + arc.crossing keep := by
+  let left := (List.range net.size).filter keep
+  let right := (List.range net.size).filter (fun j => !keep j)
+  let patch (i j : Nat) := if i = arc.tail then if j = arc.head then arc.capacity else 0 else 0
+  have entry : (net.addArc arc).capacity = fun i j => net.capacity i j + patch i j := by
+    funext i j
+    rw [Network.addArc,Network.write_capacity square (arc.tail,arc.head) inside _ (i,j)]
+    by_cases a : i = arc.tail <;> by_cases b : j = arc.head <;>
+      simp [patch,a,b,Ne.symm,Prod.mk.injEq]
+  have patchSum : sumOn left (fun i => sumOn right (patch i)) = arc.crossing keep := by
+    have independent (i : Nat) : sumOn right (patch i) =
+        if i = arc.tail then (if arc.head ∈ right then arc.capacity else 0) else 0 := by
+      unfold patch
+      split
+      · exact sumOn_point right (List.nodup_range.filter _) ..
+      · exact sumOn_zero right
+    simp only [independent]
+    rw [sumOn_point left (List.nodup_range.filter _)]
+    simp only [left,right,List.mem_filter,List.mem_range,inside.1,inside.2,true_and,WeightedArc.crossing]
+    cases keep arc.tail <;> cases keep arc.head <;> rfl
+  unfold Network.cutCost
+  dsimp only
+  rw [Network.addArc_size,entry,sumOn_grid_add,patchSum]
+
+/-- Reference residual backend for a list of bounded arcs, summing parallel capacities. -/
+def Network.ofArcs (n : Nat) (arcs : List WeightedArc) : Network :=
+  arcs.foldr (fun arc net => net.addArc arc) (Network.ofFn n (fun _ _ => 0))
+
+theorem Network.size_ofArcs (n : Nat) (arcs : List WeightedArc) : (ofArcs n arcs).size = n := by
+  induction arcs with
+  | nil => exact Network.size_ofFn n (fun _ _ => 0)
+  | cons arc rest ih => exact (Network.addArc_size _ _).trans ih
+
+theorem Network.square_ofArcs (n : Nat) (arcs : List WeightedArc) : (ofArcs n arcs).Square := by
+  induction arcs with
+  | nil => exact @Network.square_ofFn n (fun _ _ => 0)
+  | cons arc rest ih => exact Network.square_write ih _ _ _
+
+theorem Network.cutCost_ofArcs (n : Nat) (arcs : List WeightedArc)
+    (inside : ∀ arc ∈ arcs, arc.bounded n) (keep : Nat → Bool) :
+    (ofArcs n arcs).cutCost keep = (arcs.map (fun arc => arc.crossing keep)).sum := by
+  induction arcs with
+  | nil =>
+    apply Network.cutCost_zero
+    intro i j _ _
+    by_cases a : i < n <;> by_cases b : j < n <;>
+      simp [ofArcs,Network.ofFn,Network.capacity,getElem?_def,a,b]
+  | cons arc rest ih =>
+    have head := inside arc List.mem_cons_self
+    have tail := ih (fun e used => inside e (List.mem_cons_of_mem _ used))
+    change ((ofArcs n rest).addArc arc).cutCost keep = arc.crossing keep + _
+    rw [Network.cutCost_addArc _ (@square_ofArcs n rest) _ ((size_ofArcs _ _).symm ▸ head),tail,Nat.add_comm]
+    rfl
 
 end CVLab.FiniteCapacityFlow

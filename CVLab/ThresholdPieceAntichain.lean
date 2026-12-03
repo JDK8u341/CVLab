@@ -20,7 +20,7 @@ private theorem list_of_ordinals (xs : List α) : (List.finRange xs.length).map 
   · simp
   · simp [List.get_eq_getElem]
 
-private theorem select_common (seams : List (Seam widths)) (items : List (FixedEnds widths))
+theorem select_common (seams : List (Seam widths)) (items : List (FixedEnds widths))
     (keep : Fin items.length → Bool) :
     WeightedAntichain.IsAntichain (comparisons seams items) keep ↔ JointQuota.Common seams (select items keep) := by
   rw [PieceCompatibility.common_iff_antichain]

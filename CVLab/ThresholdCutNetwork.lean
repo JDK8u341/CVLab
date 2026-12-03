@@ -1,0 +1,652 @@
+import CVLab.ThresholdCutProjection
+import CVLab.ThresholdPieceAntichain
+
+namespace CVLab.ThresholdCuts
+
+open ThresholdSeamClosure
+open ThresholdSeamClosure.EndpointSignatures (Legal)
+open IndependentGliderQueries (Thresholds)
+open FiniteCapacityFlow (WeightedArc Network)
+
+variable {m : Nat} {widths : Fin m → Nat}
+
+/-- An interval and its nonnegative contribution to simultaneous occupancy. -/
+structure Prize (widths : Fin m → Nat) where
+  lane : Fin m
+  lo : Nat
+  hi : Nat
+  cap : hi ≤ widths lane+1
+  ordered : lo ≤ hi
+  weight : Nat
+
+def Prize.earned (a : Prize widths) (t : Thresholds widths) : Nat :=
+  if a.lo ≤ (t a.lane).val ∧ (t a.lane).val < a.hi then a.weight else 0
+
+def reward (prizes : List (Prize widths)) (t : Thresholds widths) : Nat := (prizes.map (·.earned t)).sum
+
+def totalPrize (prizes : List (Prize widths)) : Nat := (prizes.map Prize.weight).sum
+
+abbrev CutName (m : Nat) := Fin m × Nat
+
+inductive Node (m : Nat) where
+  | source
+  | sink
+  | cut (name : CutName m)
+  deriving DecidableEq, Repr
+
+abbrev Arrow (m : Nat) := Node m × Node m
+
+private def anchors (widths : Fin m → Nat) : List (CutName m) :=
+  (List.finRange m).flatMap (fun i => [(i,0),(i,widths i+1)])
+
+private def seamNames (seams : List (Seam widths)) : List (CutName m) :=
+  seams.flatMap (fun e => [(e.src,e.trigger.val+1),(e.dst,e.target.val+1)])
+
+private def prizeNames (prizes : List (Prize widths)) : List (CutName m) :=
+  prizes.flatMap (fun a => [(a.lane,a.lo),(a.lane,a.hi)])
+
+private def names (seams : List (Seam widths)) (prizes : List (Prize widths)) : List (CutName m) :=
+  anchors widths ++ seamNames seams ++ prizeNames prizes
+
+private def cuts (names : List (CutName m)) (lane : Fin m) : List Nat :=
+  ((names.filter (fun p => p.1 == lane)).map Prod.snd).mergeSort (fun a b => decide (a ≤ b))
+
+private theorem cuts_mem (names : List (CutName m)) (lane : Fin m) (p : Nat) :
+    p ∈ cuts names lane ↔ (lane,p) ∈ names := by
+  simp only [cuts,List.mem_mergeSort,List.mem_map,List.mem_filter,beq_iff_eq,Prod.exists]
+  constructor
+  · rintro ⟨i,q,⟨used,rfl⟩,rfl⟩
+    exact used
+  · intro used
+    exact ⟨lane,p,⟨used,rfl⟩,rfl⟩
+
+private theorem cuts_order (names : List (CutName m)) (lane : Fin m) : (cuts names lane).Pairwise (· ≤ ·) := by
+  unfold cuts
+  simpa using List.sorted_mergeSort (le := fun a b : Nat => decide (a ≤ b))
+    (fun _ _ _ ab bc => decide_eq_true (Nat.le_trans (of_decide_eq_true ab) (of_decide_eq_true bc)))
+    (fun a b => by
+      rcases Nat.le_total a b with ab | ba
+      · simp [ab]
+      · simp [ba]) _
+
+private theorem names_bound (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (p : CutName m) (used : p ∈ names seams prizes) : p.2 ≤ widths p.1+1 := by
+  simp only [names,anchors,seamNames,prizeNames,List.mem_append,List.mem_flatMap,List.mem_cons,
+    List.not_mem_nil,or_false] at used
+  rcases used with (⟨i,_,rfl | rfl⟩ | ⟨e,_,rfl | rfl⟩) | ⟨a,_,rfl | rfl⟩
+  · exact Nat.zero_le _
+  · exact Nat.le_refl _
+  · exact Nat.succ_le_succ (Nat.le_of_lt e.trigger.isLt)
+  · exact Nat.succ_le_succ (Nat.le_of_lt e.target.isLt)
+  · exact Nat.le_trans a.ordered a.cap
+  · exact a.cap
+
+private theorem zero_mem (seams : List (Seam widths)) (prizes : List (Prize widths)) (i : Fin m) :
+    (i,0) ∈ names seams prizes := by
+  simp only [names,List.mem_append]
+  exact .inl (.inl (List.mem_flatMap.mpr ⟨i,mem_finRange i,by simp⟩))
+
+private theorem top_mem (seams : List (Seam widths)) (prizes : List (Prize widths)) (i : Fin m) :
+    (i,widths i+1) ∈ names seams prizes := by
+  simp only [names,List.mem_append]
+  exact .inl (.inl (List.mem_flatMap.mpr ⟨i,mem_finRange i,by simp⟩))
+
+private theorem trigger_mem (seams : List (Seam widths)) (prizes : List (Prize widths)) (e : Seam widths)
+    (used : e ∈ seams) : (e.src,e.trigger.val+1) ∈ names seams prizes :=
+  List.mem_append.mpr (.inl (List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨e,used,by simp⟩))))
+
+private theorem target_mem (seams : List (Seam widths)) (prizes : List (Prize widths)) (e : Seam widths)
+    (used : e ∈ seams) : (e.dst,e.target.val+1) ∈ names seams prizes :=
+  List.mem_append.mpr (.inl (List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨e,used,by simp⟩))))
+
+private theorem lower_mem (seams : List (Seam widths)) (prizes : List (Prize widths)) (a : Prize widths)
+    (used : a ∈ prizes) : (a.lane,a.lo) ∈ names seams prizes :=
+  List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨a,used,by simp⟩))
+
+private theorem upper_mem (seams : List (Seam widths)) (prizes : List (Prize widths)) (a : Prize widths)
+    (used : a ∈ prizes) : (a.lane,a.hi) ∈ names seams prizes :=
+  List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨a,used,by simp⟩))
+
+private def nextArrows (lane : Fin m) : List Nat → List (Arrow m)
+  | a::b::rest => (.cut (lane,a),.cut (lane,b)) :: nextArrows lane (b::rest)
+  | _ => []
+
+private def Arrow.respects (side : Node m → Bool) (a : Arrow m) : Prop :=
+  side a.1 = true → side a.2 = true
+
+private theorem next_exact (lane : Fin m) (positions : List Nat)
+    (sorted : positions.Pairwise (· ≤ ·)) (side : Node m → Bool) :
+    (∀ a ∈ nextArrows lane positions, Arrow.respects side a) ↔
+      Adjacent (fun p => side (.cut (lane,p))) positions := by
+  induction positions with
+  | nil => simp [nextArrows,Adjacent]
+  | cons a tail ih =>
+    cases tail with
+    | nil => simp [nextArrows,Adjacent]
+    | cons b rest =>
+      obtain ⟨head,tail⟩ := List.pairwise_cons.mp sorted
+      simp only [nextArrows,List.forall_mem_cons,Adjacent,head b List.mem_cons_self,true_and]
+      exact and_congr_right (fun _ => ih tail)
+
+private def fixedArrows (widths : Fin m → Nat) : List (Arrow m) :=
+  (List.finRange m).flatMap (fun i => [(.source,.cut (i,widths i+1)),(.cut (i,0),.sink)])
+
+private def seamArrows (seams : List (Seam widths)) : List (Arrow m) :=
+  seams.map (fun e => (.cut (e.src,e.trigger.val+1),.cut (e.dst,e.target.val+1)))
+
+private def hardArrows (seams : List (Seam widths)) (prizes : List (Prize widths)) : List (Arrow m) :=
+  fixedArrows widths ++ seamArrows seams ++
+    (List.finRange m).flatMap (fun i => nextArrows i (cuts (names seams prizes) i))
+
+private theorem next_in_names (vertices : List (CutName m)) (i : Fin m) (positions : List Nat)
+    (inside : ∀ p ∈ positions, (i,p) ∈ vertices) (a : Arrow m) (used : a ∈ nextArrows i positions) :
+    ∃ s t : Nat, a = (.cut (i,s),.cut (i,t)) ∧ (i,s) ∈ vertices ∧ (i,t) ∈ vertices := by
+  induction positions with
+  | nil => simp [nextArrows] at used
+  | cons s tail ih =>
+    cases tail with
+    | nil => simp [nextArrows] at used
+    | cons t rest =>
+      rw [nextArrows,List.mem_cons] at used
+      rcases used with rfl | more
+      · exact ⟨s,t,rfl,inside s List.mem_cons_self,inside t (by simp)⟩
+      · exact ih (fun p h => inside p (List.mem_cons_of_mem _ h)) more
+
+private def paint (t : Thresholds widths) : Node m → Bool
+  | .source => true
+  | .sink => false
+  | .cut (i,p) => decide ((t i).val < p)
+
+private theorem paint_respects (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (t : Thresholds widths) (valid : Legal seams t) (a : Arrow m) (used : a ∈ hardArrows seams prizes) :
+    Arrow.respects (paint t) a := by
+  simp only [hardArrows,List.mem_append,seamArrows,List.mem_map,List.mem_flatMap] at used
+  rcases used with (fixed | ⟨e,he,rfl⟩) | ⟨i,_,next⟩
+  · simp only [fixedArrows,List.mem_flatMap,List.mem_cons,List.not_mem_nil,or_false] at fixed
+    rcases fixed with ⟨i,_,rfl | rfl⟩
+    · simp [Arrow.respects,paint,(t i).isLt]
+    · simp [Arrow.respects,paint]
+  · intro on
+    have hit : (t e.src).val ≤ e.trigger.val := Nat.le_of_lt_succ (of_decide_eq_true on)
+    exact decide_eq_true (Nat.lt_succ_of_le (valid e he hit))
+  · exact ((next_exact i _ (cuts_order ..) (paint t)).mpr
+      (adjacent_of_threshold (t i).val (cuts_order ..))) a next
+
+private structure CutModel (seams : List (Seam widths)) (prizes : List (Prize widths)) (side : Node m → Bool) where
+  t : Thresholds widths
+  valid : Legal seams t
+  agreement : ∀ i p, (i,p) ∈ names seams prizes → (side (.cut (i,p)) = true ↔ (t i).val < p)
+
+private def readProjection (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (side : Node m → Bool) (root : side .source = true) (last : side .sink = false)
+    (legal : ∀ a ∈ hardArrows seams prizes, Arrow.respects side a) :
+    CutModel seams prizes side := by
+  let vertices := names seams prizes
+  let bits i p := side (.cut (i,p))
+  have fixed (a : Arrow m) (used : a ∈ fixedArrows widths) :=
+    legal a (List.mem_append.mpr (.inl (List.mem_append.mpr (.inl used))))
+  have zero (i : Fin m) : bits i 0 = false := Bool.eq_false_iff.mpr fun on => by
+    have hit := fixed (.cut (i,0),.sink) (List.mem_flatMap.mpr ⟨i,mem_finRange i,by simp⟩) on
+    simp [last] at hit
+  have top (i : Fin m) : bits i (widths i+1) = true :=
+    fixed (.source,.cut (i,widths i+1)) (List.mem_flatMap.mpr ⟨i,mem_finRange i,by simp⟩) root
+  have ordered i : Adjacent (bits i) (cuts vertices i) := by
+    apply (next_exact i _ (cuts_order ..) side).mp
+    intro a used
+    exact legal a (List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨i,mem_finRange i,used⟩)))
+  have arrows (e : Seam widths) (used : e ∈ seams) :=
+    legal (.cut (e.src,e.trigger.val+1),.cut (e.dst,e.target.val+1))
+      (List.mem_append.mpr (.inl (List.mem_append.mpr (.inr (List.mem_map_of_mem used)))))
+  let t : Thresholds widths := fun i => ⟨frontier (cuts vertices i) (bits i),
+    Nat.lt_succ_of_le (frontier_bound _ _ _ (fun p h => names_bound seams prizes (i,p) ((cuts_mem ..).mp h)) (top i))⟩
+  have agreement i p (used : (i,p) ∈ vertices) : bits i p = true ↔ (t i).val < p :=
+    frontier_reads _ _ (zero i) (ordered i).ordered p ((cuts_mem ..).mpr used)
+  refine ⟨t,?_,agreement⟩
+  intro e used sourceOn
+  exact Nat.le_of_lt_succ ((agreement _ _ (target_mem seams prizes e used)).mp
+    (arrows e used ((agreement _ _ (trigger_mem seams prizes e used)).mpr (Nat.lt_succ_of_le sourceOn))))
+
+private def Node.index (vertices : List (CutName m)) : Node m → Nat
+  | .source => 0
+  | .sink => 1
+  | .cut name => vertices.idxOf name + 2
+
+private def unpack (vertices : List (CutName m)) (side : Node m → Bool) : Nat → Bool
+  | 0 => side .source
+  | 1 => side .sink
+  | i+2 => (vertices[i]?).any (fun p => side (.cut p))
+
+private theorem getIdxOf {α : Type} [BEq α] [LawfulBEq α] (xs : List α) (a : α) (used : a ∈ xs) :
+    xs[xs.idxOf a]? = some a := by
+  induction xs with
+  | nil => contradiction
+  | cons x rest ih =>
+    by_cases same : x = a
+    · subst x
+      simp
+    · have no : (x == a) = false := Bool.eq_false_iff.mpr (fun e => same (beq_iff_eq.mp e))
+      rw [List.idxOf_cons,no]
+      exact ih ((List.mem_cons.mp used).resolve_left (Ne.symm same))
+
+private def Node.present (vertices : List (CutName m)) : Node m → Prop
+  | .cut name => name ∈ vertices
+  | _ => True
+
+private theorem Node.index_lt {vertices : List (CutName m)} {v : Node m} (h : v.present vertices) :
+    v.index vertices < vertices.length+2 := by
+  cases v with
+  | source => simp [Node.index]
+  | sink => simp [Node.index]
+  | cut name => exact Nat.add_lt_add_right (List.idxOf_lt_length h) _
+
+private theorem unpack_exact (vertices : List (CutName m)) (side : Node m → Bool) {v : Node m}
+    (used : v.present vertices) : unpack vertices side (v.index vertices) = side v := by
+  cases v with
+  | source => rfl
+  | sink => rfl
+  | cut name => simp [Node.index,unpack,getIdxOf vertices name used]
+
+private def Arrow.arc (vertices : List (CutName m)) (capacity : Nat) (a : Arrow m) : WeightedArc :=
+  ⟨a.1.index vertices,a.2.index vertices,capacity⟩
+
+private def Prize.arcs (vertices : List (CutName m)) (a : Prize widths) : List WeightedArc :=
+  [Arrow.arc vertices a.weight (.source,.cut (a.lane,a.hi)),
+   Arrow.arc vertices a.weight (.cut (a.lane,a.lo),.sink)]
+
+private theorem hard_in_names (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (a : Arrow m) (used : a ∈ hardArrows seams prizes) :
+    a.1.present (names seams prizes) ∧ a.2.present (names seams prizes) := by
+  simp only [hardArrows,List.mem_append,seamArrows,List.mem_map,List.mem_flatMap] at used
+  rcases used with (fixed | ⟨e,he,rfl⟩) | ⟨i,_,next⟩
+  · simp only [fixedArrows,List.mem_flatMap,List.mem_cons,List.not_mem_nil,or_false] at fixed
+    rcases fixed with ⟨i,_,rfl | rfl⟩
+    · exact ⟨trivial,top_mem ..⟩
+    · exact ⟨zero_mem ..,trivial⟩
+  · exact ⟨trigger_mem seams prizes e he,target_mem seams prizes e he⟩
+  · obtain ⟨s,t,rfl,hs,ht⟩ := next_in_names (names seams prizes) i _ (fun p => (cuts_mem ..).mp) a next
+    exact ⟨hs,ht⟩
+
+/-- The network topology consists of named cuts and a linear-size list of weighted arcs. -/
+structure CutGraph where
+  vertexCount : Nat
+  arcs : List WeightedArc
+  deriving Repr
+
+def compile (seams : List (Seam widths)) (prizes : List (Prize widths)) : CutGraph :=
+  let vertices := names seams prizes
+  let hard := (hardArrows seams prizes).map (Arrow.arc vertices (totalPrize prizes+1))
+  let soft := prizes.flatMap (Prize.arcs vertices)
+  ⟨vertices.length+2,hard++soft⟩
+
+private theorem pair_length (xs : List α) (left right : α → β) :
+    (xs.flatMap (fun x => [left x,right x])).length = 2*xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih => simp only [List.flatMap_cons,List.length_append,List.length_cons,List.length_nil,ih]; omega
+
+private theorem names_length (seams : List (Seam widths)) (prizes : List (Prize widths)) :
+    (names seams prizes).length = 2*(m+seams.length+prizes.length) := by
+  simp only [names,anchors,seamNames,prizeNames,List.length_append,pair_length,List.length_finRange]
+  omega
+
+theorem compile_vertexCount (seams : List (Seam widths)) (prizes : List (Prize widths)) :
+    (compile seams prizes).vertexCount = 2*(m+seams.length+prizes.length)+2 := by
+  simp only [compile,names_length]
+
+private theorem next_length (i : Fin m) (positions : List Nat) : (nextArrows i positions).length ≤ positions.length := by
+  induction positions with
+  | nil => exact Nat.le_refl 0
+  | cons a tail ih =>
+    cases tail with
+    | nil => exact Nat.zero_le _
+    | cons b rest => exact Nat.succ_le_succ ih
+
+private theorem sum_map_le {α : Type} (xs : List α) (f g : α → Nat) (le : ∀ i ∈ xs, f i ≤ g i) :
+    (xs.map f).sum ≤ (xs.map g).sum := by
+  induction xs with
+  | nil => exact Nat.le_refl 0
+  | cons i rest ih => exact Nat.add_le_add (le i List.mem_cons_self) (ih (fun j used => le j (List.mem_cons_of_mem _ used)))
+
+private theorem filtered_length_total (vertices : List (CutName m)) :
+    ((List.finRange m).map (fun i => (cuts vertices i).length)).sum = vertices.length := by
+  unfold cuts
+  simp only [List.length_mergeSort,List.length_map]
+  induction vertices with
+  | nil =>
+    induction List.finRange m with
+    | nil => rfl
+    | cons i rest ih => simpa [List.sum_cons] using ih
+  | cons v rest ih =>
+    have all (j : Fin m) : (List.filter (fun p : CutName m => p.1 == j) (v::rest)).length =
+        (if j = v.1 then 1 else 0) + (List.filter (fun p : CutName m => p.1 == j) rest).length := by
+      by_cases h : j = v.1
+      · simp [List.filter_cons,h,Nat.add_comm]
+      · simp [List.filter_cons,h,Ne.symm h]
+    simp only [all,List.length_cons]
+    have split := WeightedPosetCut.totalAdd (fun j => if j = v.1 then 1 else 0)
+      (fun j => (List.filter (fun p : CutName m => p.1 == j) rest).length)
+    unfold WeightedPosetCut.total at split
+    rw [split,ih]
+    have count (xs : List (Fin m)) (unique : xs.Nodup) :
+        (xs.map (fun j => if j = v.1 then 1 else 0)).sum = if v.1 ∈ xs then 1 else 0 := by
+      induction xs with
+      | nil => simp
+      | cons i tail sub =>
+        obtain ⟨fresh,uniqueTail⟩ := List.nodup_cons.mp unique
+        by_cases same : i = v.1
+        · subst i
+          simp [List.sum_cons,sub uniqueTail,fresh]
+        · simp [List.sum_cons,sub uniqueTail,same,Ne.symm same]
+    have once := count (List.finRange m) (by
+      apply List.pairwise_iff_getElem.mpr
+      intro a b ha hb lt equal
+      have := congrArg Fin.val equal
+      simp at this
+      omega)
+    rw [once,if_pos (mem_finRange v.1),Nat.add_comm]
+
+/-- Even without removing repeated coordinates the arc count is linear in the structural input. -/
+theorem compile_arcCount (seams : List (Seam widths)) (prizes : List (Prize widths)) :
+    (compile seams prizes).arcs.length ≤ 4*m+3*seams.length+4*prizes.length := by
+  have adjacency : ((List.finRange m).flatMap (fun i => nextArrows i (cuts (names seams prizes) i))).length ≤
+      (names seams prizes).length := by
+    rw [List.length_flatMap,← filtered_length_total]
+    exact sum_map_le _ _ _ (fun i _ => next_length ..)
+  rw [names_length] at adjacency
+  have soft : (prizes.flatMap (Prize.arcs (names seams prizes))).length = 2*prizes.length := pair_length ..
+  simp only [compile,hardArrows,List.length_append,List.length_map,fixedArrows,seamArrows,pair_length,
+    List.length_finRange,soft]
+  omega
+
+private theorem compile_bounded (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (arc : WeightedArc) (used : arc ∈ (compile seams prizes).arcs) :
+    arc.bounded (compile seams prizes).vertexCount := by
+  simp only [compile,List.mem_append,List.mem_map,List.mem_flatMap] at used
+  rcases used with ⟨a,ha,rfl⟩ | ⟨a,ha,one⟩
+  · obtain ⟨left,right⟩ := hard_in_names seams prizes a ha
+    exact ⟨Node.index_lt left,Node.index_lt right⟩
+  · simp only [Prize.arcs,List.mem_cons,List.not_mem_nil,or_false] at one
+    rcases one with rfl | rfl
+    · exact ⟨Node.index_lt (v := .source) trivial,
+        Node.index_lt (v := .cut (a.lane,a.hi)) (upper_mem seams prizes a ha)⟩
+    · exact ⟨Node.index_lt (v := .cut (a.lane,a.lo)) (lower_mem seams prizes a ha),
+        Node.index_lt (v := .sink) trivial⟩
+
+private def CutGraph.capacity (graph : CutGraph) (side : Nat → Bool) : Nat :=
+  (graph.arcs.map (fun a => a.crossing side)).sum
+
+private def interpretation (vertices : List (CutName m)) (side : Nat → Bool) : Node m → Bool :=
+  fun v => side (v.index vertices)
+
+private theorem sum_append_nat (a b : List Nat) : (a++b).sum = a.sum+b.sum := by
+  induction a with
+  | nil => simp
+  | cons i rest ih => simp [List.sum_cons,ih,Nat.add_assoc]
+
+private theorem paid_matches (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (side : Nat → Bool) (root : side 0 = true) (last : side 1 = false)
+    (t : Thresholds widths)
+    (agrees : ∀ i p, (i,p) ∈ names seams prizes →
+      (interpretation (names seams prizes) side (.cut (i,p)) = true ↔ (t i).val < p)) :
+    ((prizes.flatMap (Prize.arcs (names seams prizes))).map (fun a => a.crossing side)).sum +
+      reward prizes t = totalPrize prizes := by
+  have prizeCost (a : Prize widths) (used : a ∈ prizes) :
+      (((a.arcs (names seams prizes)).map (fun a => a.crossing side)).sum) + a.earned t = a.weight := by
+    let lo := side (Node.index (names seams prizes) (.cut (a.lane,a.lo)))
+    let hi := side (Node.index (names seams prizes) (.cut (a.lane,a.hi)))
+    have atLo : lo = true ↔ (t a.lane).val < a.lo := agrees _ _ (lower_mem seams prizes a used)
+    have atHi : hi = true ↔ (t a.lane).val < a.hi := agrees _ _ (upper_mem seams prizes a used)
+    have imp : lo = true → hi = true := fun on => atHi.mpr (Nat.lt_of_lt_of_le (atLo.mp on) a.ordered)
+    have earn : a.earned t = if hi && !lo then a.weight else 0 := by
+      unfold Prize.earned
+      split
+      · rename_i yes
+        have low : lo = false := Bool.eq_false_iff.mpr (fun on => Nat.not_lt_of_le yes.1 (atLo.mp on))
+        have high := atHi.mpr yes.2
+        simp [low,high]
+      · rename_i no
+        have off : (hi && !lo) = false := Bool.eq_false_iff.mpr fun on => by
+          obtain ⟨high,low⟩ := Bool.and_eq_true_iff.mp on
+          have le : a.lo ≤ (t a.lane).val := Nat.le_of_not_gt fun lt => by simp [atLo.mpr lt] at low
+          exact no ⟨le,atHi.mp high⟩
+        simp [off]
+    have contribution : (((a.arcs (names seams prizes)).map (fun a => a.crossing side)).sum) =
+        crossingCost lo hi a.weight := by
+      simp only [Prize.arcs,Arrow.arc,WeightedArc.crossing,Node.index,root,last,Bool.true_and,Bool.not_false,
+        Bool.and_true,List.map_cons,List.map_nil,List.sum_cons,List.sum_nil,Nat.add_zero,crossingCost]
+      change (if !hi then a.weight else 0) + (if lo then a.weight else 0) = _
+      cases hi <;> rfl
+    rw [contribution,earn,crossing_balance lo hi a.weight imp]
+  let vertices := names seams prizes
+  change ∀ a ∈ prizes, _ at prizeCost
+  change ((prizes.flatMap (Prize.arcs vertices)).map (fun a => a.crossing side)).sum +
+    reward prizes t = totalPrize prizes
+  change ∀ a ∈ prizes, ((a.arcs vertices).map (fun a => a.crossing side)).sum + a.earned t = a.weight at prizeCost
+  generalize prizes = xs at prizeCost ⊢
+  induction xs with
+  | nil => rfl
+  | cons a rest ih =>
+    simp only [List.flatMap_cons,List.map_append,sum_append_nat,reward,totalPrize,List.map_cons,List.sum_cons]
+    have first := prizeCost a List.mem_cons_self
+    have tail := ih (fun b h => prizeCost b (List.mem_cons_of_mem _ h))
+    unfold reward totalPrize at tail
+    omega
+
+private theorem respects_of_small (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (side : Nat → Bool) (bound : (compile seams prizes).capacity side ≤ totalPrize prizes)
+    (a : Arrow m) (used : a ∈ hardArrows seams prizes) :
+    Arrow.respects (interpretation (names seams prizes) side) a := by
+  intro yes
+  cases next : side (a.2.index (names seams prizes))
+  · let arc := a.arc (names seams prizes) (totalPrize prizes+1)
+    have isArc : arc ∈ (compile seams prizes).arcs :=
+      List.mem_append.mpr (.inl (List.mem_map_of_mem used))
+    have charged : arc.crossing side = totalPrize prizes+1 := by
+      change side (a.1.index (names seams prizes)) = true at yes
+      simp [arc,WeightedArc.crossing,Arrow.arc,yes,next]
+    have cost : arc.crossing side ≤ (compile seams prizes).capacity side := by
+      unfold CutGraph.capacity
+      generalize (compile seams prizes).arcs = xs at isArc ⊢
+      induction xs with
+      | nil => contradiction
+      | cons e rest ih =>
+        rcases List.mem_cons.mp isArc with rfl | later
+        · exact Nat.le_add_right ..
+        · exact Nat.le_trans (ih later) (Nat.le_add_left ..)
+    omega
+  · exact next
+
+
+private theorem capacity_model (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (side : Nat → Bool) (root : side 0 = true) (last : side 1 = false)
+    (hard : ∀ a ∈ hardArrows seams prizes, Arrow.respects (interpretation (names seams prizes) side) a)
+    (model : CutModel seams prizes (interpretation (names seams prizes) side)) :
+    (compile seams prizes).capacity side + reward prizes model.t = totalPrize prizes := by
+  have zero (a : Arrow m) (used : a ∈ hardArrows seams prizes) :
+      (a.arc (names seams prizes) (totalPrize prizes+1)).crossing side = 0 := by
+    have imp := hard a used
+    unfold Arrow.respects interpretation at imp
+    unfold WeightedArc.crossing Arrow.arc
+    cases h : side (a.1.index (names seams prizes))
+    · rfl
+    · have next := imp h
+      simp [h,next]
+  have vanish : (((hardArrows seams prizes).map fun a =>
+      (a.arc (names seams prizes) (totalPrize prizes+1)).crossing side).sum) = 0 := by
+    rw [List.map_congr_left zero]
+    induction hardArrows seams prizes with
+    | nil => rfl
+    | cons a rest ih => simpa [List.sum_cons] using ih
+  simp only [CutGraph.capacity,compile,List.map_append,sum_append_nat,List.map_map,Function.comp_def]
+  rw [vanish,Nat.zero_add]
+  exact paid_matches seams prizes side root last model.t model.agreement
+
+private theorem capacity_paint (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (t : Thresholds widths) (legal : Legal seams t) :
+    (compile seams prizes).capacity (unpack (names seams prizes) (paint t)) + reward prizes t = totalPrize prizes := by
+  let vertices := names seams prizes
+  let side := unpack vertices (paint t)
+  have hard (a : Arrow m) (used : a ∈ hardArrows seams prizes) :
+      Arrow.respects (interpretation vertices side) a := by
+    obtain ⟨left,right⟩ := hard_in_names seams prizes a used
+    unfold Arrow.respects interpretation side
+    rw [unpack_exact vertices _ left,unpack_exact vertices _ right]
+    exact paint_respects seams prizes t legal a used
+  let model : CutModel seams prizes (interpretation vertices side) := ⟨t,legal,fun i p h => by
+    unfold interpretation side
+    rw [unpack_exact vertices _ (show (Node.cut (i,p)).present vertices from h)]
+    simp [paint]⟩
+  exact capacity_model seams prizes side rfl rfl hard model
+
+structure Optimum (seams : List (Seam widths)) (prizes : List (Prize widths)) where
+  threshold : Thresholds widths
+  legal : Legal seams threshold
+  greatest : ∀ t : Thresholds widths, Legal seams t → reward prizes t ≤ reward prizes threshold
+  /-- Minimum cut capacity in the compiled graph. -/
+  cutCapacity : Nat
+  balance : cutCapacity + reward prizes threshold = totalPrize prizes
+  augmentations : Nat
+
+/-- Read the scalar optimum without reconstructing individual threshold coordinates. -/
+def Optimum.value {seams : List (Seam widths)} {prizes : List (Prize widths)} (result : Optimum seams prizes) : Nat :=
+  totalPrize prizes - result.cutCapacity
+
+theorem Optimum.value_exact {seams : List (Seam widths)} {prizes : List (Prize widths)}
+    (result : Optimum seams prizes) : result.value = reward prizes result.threshold := by
+  unfold Optimum.value
+  have := result.balance
+  omega
+
+/-- Solve simultaneous occupancy and return a concrete threshold vector realizing the optimum. -/
+def solve (seams : List (Seam widths)) (prizes : List (Prize widths)) : Optimum seams prizes := by
+  let graph := compile seams prizes
+  let net := Network.ofArcs graph.vertexCount graph.arcs
+  have size : net.size = (names seams prizes).length+2 := Network.size_ofArcs ..
+  have square : net.Square := @Network.square_ofArcs graph.vertexCount graph.arcs
+  have source : 0 < net.size := by rw [size]; omega
+  have sink : 1 < net.size := by rw [size]; omega
+  have distinct : (0 : Nat) ≠ 1 := by decide
+  let out := net.saturate 0 1
+  have returned : out.isSome = true := by
+    obtain ⟨_,found⟩ := net.saturate_total square source sink distinct
+    simp [out,found]
+  let run := out.get returned
+  have finished : net.saturate 0 1 = some run := by
+    change out = some (out.get returned)
+    simp
+  let side := run.cut.reached
+  obtain ⟨root,last,minimum⟩ := net.saturate_minCut square source sink distinct finished
+  have asArcs (bits : Nat → Bool) : net.cutCost bits = graph.capacity bits :=
+    Network.cutCost_ofArcs _ _ (compile_bounded seams prizes) bits
+  have best (t : Thresholds widths) (ok : Legal seams t) : graph.capacity side + reward prizes t ≤ totalPrize prizes := by
+    have compare := minimum (unpack (names seams prizes) (paint t)) rfl rfl
+    rw [asArcs,asArcs] at compare
+    have exactCost := capacity_paint seams prizes t ok
+    change graph.capacity (unpack (names seams prizes) (paint t)) + reward prizes t = totalPrize prizes at exactCost
+    change graph.capacity side ≤ _ at compare
+    omega
+  have bound : graph.capacity side ≤ totalPrize prizes :=
+    Nat.le_trans (Nat.le_add_right ..) (best (EndpointSignatures.zeros widths) (EndpointSignatures.zeros_legal seams))
+  have hard := respects_of_small seams prizes side bound
+  let model := readProjection seams prizes (interpretation (names seams prizes) side) root last hard
+  have balanced := capacity_model seams prizes side root last hard model
+  change graph.capacity side + reward prizes model.t = totalPrize prizes at balanced
+  refine ⟨model.t,model.valid,?_,graph.capacity side,balanced,run.augmentations⟩
+  intro t valid
+  have upper := best t valid
+  omega
+
+open ThresholdSeamClosure.GroupBudget
+open IndependentChainConditionalBudget (Layout Port)
+open ThresholdSeamClosure.EndpointSignatures (PhysicalSecondBatchBudget)
+
+/-- Compile the actual widest-unread interval weights of a legal quota vector. -/
+def quotaPrizes (items : List (FixedEnds widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs) : List (Prize widths) :=
+  (List.finRange items.length).map fun i =>
+    let a := items.get i
+    ⟨a.lane,a.piece.lo,a.piece.hi,a.cap,Nat.le_trans a.left.1 (by have := a.left.2; omega),PieceAntichain.gapWeight items qs fits i⟩
+
+private def occupancy (items : List (FixedEnds widths)) (t : Thresholds widths) (i : Fin items.length) : Bool :=
+  let a := items.get i
+  decide (a.piece.lo ≤ (t a.lane).val ∧ (t a.lane).val < a.piece.hi)
+
+private theorem occupancy_exact (items : List (FixedEnds widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs) (t : Thresholds widths) :
+    reward (quotaPrizes items qs fits) t =
+      WeightedAntichain.value (PieceAntichain.gapWeight items qs fits) (occupancy items t) := by
+  simp only [reward,quotaPrizes,WeightedAntichain.value,WeightedPosetCut.total,List.map_map]
+  apply congrArg List.sum
+  apply List.map_congr_left
+  intro i _
+  simp [Prize.earned,occupancy,WeightedPosetCut.mask]
+
+/-- The endpoint network computes the same exact weighted interior width as the conflict graph. -/
+theorem quotaWidth_interior (seams : List (Seam widths)) (items : List (FixedEnds widths)) (outer : List (Port widths))
+    (qs : List Nat) (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs)
+    (good : SharedQuota.valid seams items outer = true) :
+    reward (quotaPrizes items qs fits) (solve seams (quotaPrizes items qs fits)).threshold =
+      PieceAntichain.interiorWidth seams items outer qs fits good := by
+  let opt := solve seams (quotaPrizes items qs fits)
+  let old := WeightedAntichain.maximize (PieceCompatibility.comparisons seams items)
+    (PieceAntichain.gapWeight items qs fits) (PieceAntichain.order seams items outer good)
+  have jointly : JointQuota.Common seams (PieceAntichain.select items (occupancy items opt.threshold)) := by
+    refine ⟨opt.threshold,opt.legal,?_⟩
+    intro a used
+    obtain ⟨i,kept,rfl⟩ := List.mem_map.mp used
+    have on : occupancy items opt.threshold i = true := (List.mem_filter.mp kept).2
+    change (items.get i).piece.lo ≤ (opt.threshold (items.get i).lane).val ∧
+      (opt.threshold (items.get i).lane).val < (items.get i).piece.hi
+    exact of_decide_eq_true on
+  have upper := old.greatest _ ((PieceAntichain.select_common ..).mpr jointly)
+  obtain ⟨t,legal,includes⟩ := (PieceAntichain.select_common ..).mp old.compatible
+  have mask_le (i : Fin items.length) :
+      WeightedPosetCut.mask (old.keep i) (PieceAntichain.gapWeight items qs fits i) ≤
+        WeightedPosetCut.mask (occupancy items t i) (PieceAntichain.gapWeight items qs fits i) := by
+    cases off : old.keep i
+    · simp [WeightedPosetCut.mask,off]
+    · have used : items.get i ∈ PieceAntichain.select items old.keep :=
+        List.mem_map_of_mem (List.mem_filter.mpr ⟨mem_finRange i,off⟩)
+      have on : occupancy items t i = true := decide_eq_true (includes _ used)
+      simp [WeightedPosetCut.mask,off,on]
+  have lower : WeightedAntichain.value (PieceAntichain.gapWeight items qs fits) old.keep ≤
+      WeightedAntichain.value (PieceAntichain.gapWeight items qs fits) (occupancy items t) := by
+    simp only [WeightedAntichain.value,WeightedPosetCut.total]
+    induction List.finRange items.length with
+    | nil => exact Nat.le_refl _
+    | cons i rest ih => exact Nat.add_le_add (mask_le i) ih
+  have best := opt.greatest t legal
+  rw [occupancy_exact items qs fits t] at best
+  change reward _ opt.threshold = WeightedAntichain.value _ old.keep
+  exact Nat.le_antisymm ((occupancy_exact items qs fits opt.threshold).symm ▸ upper) (Nat.le_trans lower best)
+
+def quotaWidth (seams : List (Seam widths)) (items : List (FixedEnds widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs) : Nat :=
+  (solve seams (quotaPrizes items qs fits)).value
+
+/-- Full coverage transfers the optimal cut to the physical second-batch budget. -/
+theorem quotaWidth_exact (seams : List (Seam widths)) (layout : Layout widths)
+    (items : List (FixedEnds widths)) (outer : List (Port widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs)
+    (good : SharedQuota.valid seams items outer = true)
+    (cover : JointGap.Covers (SharedQuota.groups items qs) outer) :
+    quotaWidth seams items qs fits = SharedQuota.cost seams items outer qs := by
+  rw [quotaWidth,Optimum.value_exact]
+  exact (quotaWidth_interior seams items outer qs fits good).trans
+    (PieceAntichain.interiorWidth_exact seams layout items outer qs fits good cover)
+
+theorem quotaWidth_physical (seams : List (Seam widths)) (layout : Layout widths)
+    (items : List (FixedEnds widths)) (outer : List (Port widths)) (qs : List Nat)
+    (fits : QuotaBoxSearch.Contains (SharedQuota.box items) qs)
+    (good : SharedQuota.valid seams items outer = true)
+    (cover : JointGap.Covers (SharedQuota.groups items qs) outer)
+    (source : List (Fin layout.size)) (addresses : source.map layout.port =
+      (SharedQuota.groups items qs).flatMap Group.markers ++ outer)
+    (rule : Rule) (rules : rule = life ∨ rule = highLife) (clock budget : Nat) :
+    PhysicalSecondBatchBudget seams layout rule clock source budget ↔ quotaWidth seams items qs fits ≤ budget := by
+  rw [quotaWidth,Optimum.value_exact,quotaWidth_interior seams items outer qs fits good]
+  exact PieceAntichain.interiorWidth_physical seams layout items outer qs fits good cover source addresses rule rules clock budget
+
+end CVLab.ThresholdCuts
+
+
