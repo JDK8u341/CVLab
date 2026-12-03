@@ -167,4 +167,36 @@ theorem length_pivot (a lo hi pivot : Nat) (positive : 0 < lo) :
 termination_by hi-lo
 decreasing_by omega
 
+private theorem square_split (n k : Nat) (fits : k ≤ n) : n*n = (n+k)*(n-k)+k*k := by
+  have parts : n-k+k = n := Nat.sub_add_cancel fits
+  calc
+    n*n = n*(n-k)+n*k := by rw [← Nat.mul_add,parts]
+    _ = n*(n-k)+((n-k)*k+k*k) := by rw [← Nat.add_mul,parts]
+    _ = (n+k)*(n-k)+k*k := by rw [Nat.add_mul,Nat.mul_comm k (n-k),Nat.add_assoc]
+
+theorem square_quotient (n k : Nat) (fits : k ≤ n) (remainder : k*k < n+k) :
+    (n*n)/(n+k) = n-k := by
+  have denom : 0 < n+k := Nat.zero_lt_of_lt remainder
+  rw [square_split n k fits,Nat.mul_add_div denom,Nat.div_eq_of_lt remainder,Nat.add_zero]
+
+/-- A common unit slope gives a bound that can be summed under a shared budget. -/
+theorem square_support (mass n q : Nat) (anchor : n*n ≤ mass) (positive : 0 < q) :
+    2*n ≤ q+mass/q := by
+  have product : (2*n-q)*q ≤ n*n := by
+    by_cases order : q ≤ n
+    · obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_le order
+      have rest : 2*(q+k)-q = q+k+k := by omega
+      rw [rest]
+      simp only [Nat.add_mul,Nat.mul_add,Nat.mul_comm k q]
+      omega
+    · obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_lt (Nat.lt_of_not_ge order))
+      have rest : 2*n-(n+k) = n-k := by omega
+      rw [rest,Nat.mul_comm (n-k)]
+      by_cases small : k ≤ n
+      · have equal := square_split n k small
+        omega
+      · simp [Nat.sub_eq_zero_of_le (Nat.le_of_lt (Nat.lt_of_not_ge small))]
+  have bound := (Nat.le_div_iff_mul_le positive).mpr (Nat.le_trans product anchor)
+  omega
+
 end CVLab.QuotientRuns

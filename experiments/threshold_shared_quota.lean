@@ -1,4 +1,4 @@
-import CVLab.ThresholdSharedQuota
+import CVLab.ThresholdPieceCompatibility
 
 open CVLab CVLab.ThresholdSeamClosure
 open CVLab.ThresholdSeamClosure.GroupBudget
@@ -70,11 +70,23 @@ private abbrev physicalWidths : Fin 3 → Nat := fun _ => 3
 private def physicalEnds (lane : Fin 3) : FixedEnds physicalWidths :=
   ⟨lane,⟨0,4⟩,Nat.le_refl _,0,2,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
 
+private def worstSecond {n : Nat} (ports : List (Fin n)) (rows : List (Vector Bool n))
+    (first : List (Fin n)) : Nat :=
+  let unread := ports.filter fun p => !first.contains p
+  let keys := (List.range (2^unread.length)).map fun bits =>
+    unread.zipIdx.filterMap fun (p,i) => if bits.testBit i then some p else none
+  let answers := (rows.map fun row => first.map row.get).eraseDups
+  answers.foldl (fun largest answer =>
+    let fiber := rows.filter fun row => first.map row.get == answer
+    let needed := keys.foldl (fun least key =>
+      if key.length < least && (fiber.map (fun row => key.map row.get)).eraseDups.length == fiber.length
+      then key.length else least) ports.length
+    max largest needed) 0
+
 private def physical : IO Unit := do
   let layout := Layout.build physicalWidths
   let items := (List.finRange 3).map physicalEnds
   let ports := List.finRange layout.size
-  let keys := (List.range (2^layout.size)).map fun bits => ports.filter fun i => bits.testBit i.val
   let chosen := SharedQuota.optimize [] items [] 4
   let some best := chosen | throw (IO.userError "no physical budget")
   for rule in [life,highLife] do
@@ -91,13 +103,7 @@ private def physical : IO Unit := do
     let worst := fun qs =>
       let read := (SharedQuota.groups items qs).flatMap Group.markers
       let first := read.filterMap fun p => ports.find? fun i => layout.name i == portName p
-      let answers := (rows.map fun row => first.map row.get).eraseDups
-      answers.foldl (fun largest answer =>
-        let fiber := rows.filter fun row => first.map row.get == answer
-        let needed := keys.foldl (fun least key =>
-          if key.length < least && (fiber.map (fun row => key.map row.get)).eraseDups.length == fiber.length
-          then key.length else least) layout.size
-        max largest needed) 0
+      worstSecond ports rows first
     let minimum := [[1,1,1],[2,1,1],[1,2,1],[1,1,2]].foldl (fun a qs => min a (worst qs)) layout.size
     unless worst best.quotas == best.width && best.width == minimum && minimum == 2 do
       throw (IO.userError "the optimum differed from directly simulated physical markers")
@@ -136,46 +142,6 @@ private def plateau : IO Unit := do
   unless result.point == some [lo,lo,lo] && result.calls == 1 && result.visited == 1 do
     throw (IO.userError "expanded a constant quotient box")
   IO.println s!"One width call resolved a plateau of {(hi-lo+1)^3} quota vectors."
-
-private theorem square_split (n k : Nat) (fits : k ≤ n) : n*n = (n+k)*(n-k)+k*k := by
-  have parts : n-k+k = n := Nat.sub_add_cancel fits
-  calc
-    n*n = n*(n-k)+n*k := by rw [← Nat.mul_add,parts]
-    _ = n*(n-k)+((n-k)*k+k*k) := by rw [← Nat.add_mul,parts]
-    _ = (n+k)*(n-k)+k*k := by rw [Nat.add_mul,Nat.mul_comm k (n-k),Nat.add_assoc]
-
-private theorem square_quotient (n k : Nat) (fits : k ≤ n) (remainder : k*k < n+k) :
-    (n*n)/(n+k) = n-k := by
-  have denom : 0 < n+k := Nat.zero_lt_of_lt remainder
-  rw [square_split n k fits,Nat.mul_add_div denom,Nat.div_eq_of_lt remainder,Nat.add_zero]
-
-private theorem square_support (n q : Nat) (positive : 0 < q) : 2*n ≤ q+(n*n)/q := by
-  have product : (2*n-q)*q ≤ n*n := by
-    by_cases order : q ≤ n
-    · obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_le order
-      have rest : 2*(q+k)-q = q+k+k := by omega
-      rw [rest]
-      simp only [Nat.add_mul,Nat.mul_add,Nat.mul_comm k q]
-      omega
-    · obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_lt (Nat.lt_of_not_ge order))
-      have rest : 2*n-(n+k) = n-k := by omega
-      rw [rest,Nat.mul_comm (n-k)]
-      by_cases small : k ≤ n
-      · have equal := square_split n k small
-        omega
-      · simp [Nat.sub_eq_zero_of_le (Nat.le_of_lt (Nat.lt_of_not_ge small))]
-  have bound := (Nat.le_div_iff_mul_le positive).mpr product
-  omega
-
-private theorem square_sum (n : Nat) (qs : List Nat) (positive : ∀ q ∈ qs, 0 < q) :
-    (2*n)*qs.length ≤ qs.sum+(qs.map ((n*n)/·)).sum := by
-  induction qs with
-  | nil => exact Nat.le_refl 0
-  | cons q rest ih =>
-    have head := square_support n q (positive q List.mem_cons_self)
-    have tail := ih (fun s used => positive s (List.mem_cons_of_mem _ used))
-    simp only [List.length_cons,Nat.mul_succ,List.sum_cons,List.map_cons]
-    omega
 
 private theorem equal_of_ordered_sums (x y : List Nat) (order : QuotaBoxSearch.Le x y)
     (same : x.sum = y.sum) : x = y := by
@@ -227,10 +193,115 @@ private def difficult : IO Unit := do
   unless physical.point.isNone && additive.point.isNone && physical.calls == additive.calls &&
       physical.visited == additive.visited && physical.optimisticCuts ≥ 153 do
     throw (IO.userError "the tight shared budget did not follow the independent sum example")
-  unless budget+target < (2*center)*items.length do
-    throw (IO.userError "the joint affine lower bound failed on the additive example")
+  let some .jointCut := JointQuota.search [] items [] [center,center,center] budget target
+    | throw (IO.userError "the certified joint bound failed on the physical instance")
   IO.println s!"A tight three-group budget within short quotient intervals used {physical.calls} width calls over {physical.visited} boxes, including {physical.optimisticCuts} optimistic cuts."
-  IO.println "The additive model's joint affine lower bound rejected this target before any width call."
+  IO.println "The certified joint lower bound rejected the entire physical quota domain before any width call."
+
+private abbrev coupledWidths : Fin 2 → Nat := fun _ => 7
+
+private def lowEnds (lane : Fin 2) : FixedEnds coupledWidths :=
+  ⟨lane,⟨0,4⟩,by change 4 ≤ 8; decide,0,2,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
+
+private def highEnds (lane : Fin 2) : FixedEnds coupledWidths :=
+  ⟨lane,⟨4,8⟩,Nat.le_refl _,4,6,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
+
+private def coupled : IO Unit := do
+  let seams : List (Seam coupledWidths) := [⟨0,3,1,3⟩]
+  let firstOuter : List (Port coupledWidths) := [⟨0,3⟩,⟨0,4⟩,⟨0,5⟩,⟨0,6⟩]
+  let compatible := [lowEnds 0,lowEnds 1]
+  let compatibleOuter : List (Port coupledWidths) := firstOuter ++ [⟨1,3⟩,⟨1,4⟩,⟨1,5⟩,⟨1,6⟩]
+  let competing := [lowEnds 0,highEnds 1]
+  let competingOuter : List (Port coupledWidths) := firstOuter ++ [⟨1,0⟩,⟨1,1⟩,⟨1,2⟩,⟨1,3⟩]
+  let layout := Layout.build coupledWidths
+  let root := denseRoot seams layout
+  let ports := List.finRange layout.size
+  let addresses := fun items outer => do
+    let reads := (SharedQuota.groups items [1,1]).flatMap Group.markers ++ outer
+    let ids := reads.filterMap fun p => ports.find? fun i => layout.name i == portName p
+    unless ids.length == reads.length do throw (IO.userError "coupled dense reference lost a read")
+    return ids
+  let yesReads ← addresses compatible compatibleOuter
+  let noReads ← addresses competing competingOuter
+  let reference := fun ids => (root.widthCertificate (denseRoot_closed seams layout) ids).val.chains.length
+  unless reference yesReads == 2 && reference noReads == 1 do
+    throw (IO.userError "wrong dense cost for the shared and competing cases")
+  for rule in [life,highLife] do
+    let mut rows : List (Vector Bool layout.size) := []
+    for x in List.finRange 8 do
+      for y in List.finRange 8 do
+        if x.val > 3 || y.val ≤ 3 then
+          let t : IndependentGliderQueries.Thresholds coupledWidths := Fin.cases x (fun _ => y)
+          let evolved := evolve rule 3 ((IndependentGliderQueries.grid coupledWidths t).decode 0)
+          rows := (Vector.ofFn fun i =>
+            let name := layout.name i
+            evolved (Glider.marker 3 name.1.val name.2))::rows
+    unless worstSecond ports rows yesReads == 2 && worstSecond ports rows noReads == 1 do
+      throw (IO.userError "the coupled widths differed on directly simulated markers")
+  unless (JointQuota.complete seams compatible).isSome && (JointQuota.complete seams competing).isNone &&
+      (JointQuota.complete seams [lowEnds 0]).isSome && (JointQuota.complete seams [highEnds 1]).isSome do
+    throw (IO.userError "the common-witness test did not distinguish individual and joint feasibility")
+  let some (upper,lower) := PieceCompatibility.conflict seams competing
+    | throw (IO.userError "failed to identify the conflicting endpoints")
+  unless upper.lane == 0 && lower.lane == 1 && (PieceCompatibility.conflict seams compatible).isNone do
+    throw (IO.userError "reported a conflict in the wrong direction")
+  let some .jointCut := JointQuota.search seams compatible compatibleOuter [1,1] 2 1
+    | throw (IO.userError "the joint certificate failed in the presence of a seam")
+  let some (.searched kept) := JointQuota.search seams competing competingOuter [1,1] 2 1
+    | throw (IO.userError "individual support incorrectly authorized a joint cut")
+  let some (.searched invalidAnchors) := JointQuota.search seams compatible compatibleOuter [5,5] 2 2
+    | throw (IO.userError "invalid accelerators did not fall back to the exact search")
+  unless kept.point == some [1,1] && invalidAnchors.point == some [1,1] do
+    throw (IO.userError "fallback failed to recover a feasible quota")
+  IO.println "One seam gave different joint widths on compatible and competing pieces, checked after three generations in Life and HighLife."
+
+private abbrev graphWidths : Fin 3 → Nat := fun _ => 5
+
+private def smallBlock (lane : Fin 3) (upper : Bool) : FixedEnds graphWidths :=
+  if upper then
+    ⟨lane,⟨3,6⟩,Nat.le_refl _,3,4,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
+  else
+    ⟨lane,⟨0,3⟩,by change 3 ≤ 6; decide,0,1,⟨by decide,by decide⟩,⟨by decide,by decide⟩,by decide⟩
+
+private def assignments : List (IndependentGliderQueries.Thresholds graphWidths) :=
+  (List.finRange 6).flatMap fun x => (List.finRange 6).flatMap fun y =>
+    (List.finRange 6).map fun z lane => if lane.val == 0 then x else if lane.val == 1 then y else z
+
+private def conflicts : IO Unit := do
+  let edges : List (Seam graphWidths) :=
+    [⟨0,2,1,2⟩,⟨1,2,0,2⟩,⟨1,2,2,2⟩,⟨2,2,1,2⟩,⟨2,2,0,2⟩,⟨0,2,2,2⟩]
+  let mut rejected := 0
+  for mask in [:2^edges.length] do
+    let seams := edges.zipIdx.filterMap fun (e,i) => if mask.testBit i then some e else none
+    let legal := assignments.filter fun t =>
+      seams.all fun e => (t e.src).val > e.trigger.val || (t e.dst).val ≤ e.target.val
+    let common := fun (items : List (FixedEnds graphWidths)) => legal.any fun t =>
+      items.all fun a => a.piece.lo ≤ (t a.lane).val && (t a.lane).val < a.piece.hi
+    for choices in [:8] do
+      let items := (List.finRange 3).map fun i => smallBlock i (choices.testBit i.val)
+      unless (JointQuota.complete seams items).isSome == common items do
+        throw (IO.userError "bounded closure disagreed with explicit threshold assignments")
+      match PieceCompatibility.conflict seams items with
+      | none =>
+        unless common items do throw (IO.userError "missed a conflicting pair")
+      | some (a,b) =>
+        unless !common [a,b] && !common items do
+          throw (IO.userError "returned a feasible pair as a conflict")
+        rejected := rejected+1
+  IO.println s!"Compared 512 three-lane joint tests with explicit assignments; {rejected} returned a conflicting pair."
+
+private def largeBlock (n : Nat) (lane : Fin 3) : FixedEnds (fun _ : Fin 3 => n*n+2) :=
+  ⟨lane,⟨0,n*n+3⟩,by simp [Nat.add_assoc],0,n*n+1,
+    ⟨Nat.zero_le _,by change 1 < n*n+3; omega⟩,
+    ⟨Nat.zero_le _,by change n*n+1+1 < n*n+3; omega⟩,by omega⟩
+
+private def largeCut : IO Unit := do
+  let n := 2^120
+  let r := 2^60-1
+  let items := (List.finRange 3).map (largeBlock n)
+  let some .jointCut := JointQuota.search [] items [] [n,n,n] (3*n+r) (3*n-r-1)
+    | throw (IO.userError "the bit-length test did not use the certified cut")
+  IO.println "Three spans of 2^240+1 with a tight 120-bit quota scale were rejected without a width call."
 
 def main : IO Unit := do
   small
@@ -238,3 +309,6 @@ def main : IO Unit := do
   wide
   plateau
   difficult
+  coupled
+  conflicts
+  largeCut

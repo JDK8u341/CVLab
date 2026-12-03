@@ -405,6 +405,8 @@ import CVLab.ThresholdPairQuota
 import CVLab.ThresholdQuotaNormalize
 import CVLab.ThresholdQuotaContext
 import CVLab.ThresholdSharedQuota
+import CVLab.ThresholdJointQuota
+import CVLab.ThresholdPieceCompatibility
 import CVLab.HighLifeOuterProbeChoice
 import CVLab.SingleSeamConditionalBudget
 import CVLab.OnlineUnionFoldSharp
