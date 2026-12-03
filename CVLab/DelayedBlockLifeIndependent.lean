@@ -291,7 +291,7 @@ def readInitial (high : Bool) (plane : Config) (b : Block) : Glyph :=
   let d := IndexedStrips.Tight2.translation (dx high) (dy high) b
   ⟨plane (add (0,-2) d),plane (add (0,2) d)⟩
 
-private theorem readInitial_exact {pr : Problem m} {high : Bool} (p : Program pr high) (b : Block) :
+theorem readInitial_exact {pr : Problem m} {high : Bool} (p : Program pr high) (b : Block) :
     readInitial high p.decode b = p.glyphs b := by
   unfold readInitial Program.decode forecast
   dsimp only

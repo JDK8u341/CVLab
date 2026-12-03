@@ -1,6 +1,7 @@
 import CVLab.DelayedBlockObservationCore
 import CVLab.DelayedBlockTreePrograms
 import CVLab.NamedSeparatorGlue
+import CVLab.NamedDownwardFactors
 
 namespace CVLab.DelayedBlocks.Dense.Named.HistoryResidual
 
@@ -8,10 +9,7 @@ open IndependentEncoding
 abbrev EmptyGraph (n : Nat) : Problem n := embed ([] : List (Fin n × Fin n))
 abbrev Partial (n : Nat) := Fin n → Fin 3
 
-def fixed (s : Fin 3) : Option Bool :=
-  if s.val = 0 then none else some (s.val = 2)
-
-def allows (s : Fin 3) (b : Bool) : Bool := (fixed s).all (· == b)
+export NamedDownwardFactors (fixed allows)
 
 def graphProbe (graph : List (Fin n × Fin n)) (i : Fin n) (b : Bool) : Observation :=
   ⟨2,outputSite true (address graph i),b⟩
@@ -76,12 +74,8 @@ theorem append_probe (p : Partial n) (i : Fin n) (b : Bool) :
       subst x
       exact (graphProbe_exact w i b).mpr (by rw [pick]; simp [bits])
 
-theorem fixed_distinct (a b : Fin 3) (h : ∀ v, allows a v = allows b v) : a = b := by
-  have u := h false
-  have v := h true
-  clear h
-  revert u v
-  decide +revert
+theorem fixed_distinct (a b : Fin 3) (h : ∀ v, allows a v = allows b v) : a = b :=
+  NamedDownwardFactors.fixed_distinct a b h
 
 private def firstBit (s : Fin 3) := (fixed s).getD false
 

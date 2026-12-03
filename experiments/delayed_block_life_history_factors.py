@@ -1,4 +1,4 @@
-"""Test a local ternary history factor for the full Life vertex/auxiliary layout."""
+"""Compare verified full Life history codecs with exhaustive model sets and a path recurrence."""
 
 from collections import defaultdict
 from itertools import product
@@ -91,19 +91,29 @@ if __name__ == "__main__":
     for name, (n, graph) in examples.items():
         assert sorted(decoded[name]) == sorted(physical_choices(n, graph)), name
     print(f"{sum(map(len, decoded.values()))} physical programs on five layouts agree at all probe names")
+    run([*RUNNER, "life-histories"], cwd=REPO, check=True)
+    lines = run([*RUNNER, "life-tables"], cwd=REPO, text=True, capture_output=True, check=True).stdout.splitlines()
+    counts = {(n, i): value for n, i, value in (map(int, line.split()) for line in lines)}
     graphs = 0
     for n in (1, 2, 3):
         arcs = list(product(range(n), repeat=2))
+        index = 0
         for length in (0, 1, 2):
             for graph in product(arcs, repeat=length):
-                check(n, graph)
+                assert check(n, graph) == counts.pop((n, index)), (n, graph)
+                index += 1
                 graphs += 1
+    assert not counts
     single = check(2, [(0, 1)])
     parallel = check(2, [(0, 1), (0, 1)])
     loop = check(1, [(0, 0)])
-    print(f"{graphs} ordered Life multigraphs: all ternary signatures equal exact residual model sets")
+    print(f"{graphs} ordered Life multigraphs: Lean catalogs, ternary signatures and exact model sets agree")
     print(f"labels including contradiction: one edge {single}, parallel pair {parallel}, one loop {loop}")
     assert WEIGHTS == [[1, 2, 0], [2, 3, 1], [0, 1, 0]]
     for n in range(1, 5):
         assert path_count(n) + 1 == check(n, [(i, i+1) for i in range(n-1)])
-    print(f"1024-vertex full Life path: local factors predict {path_count(1024).bit_length()} label bits")
+    out = run([*RUNNER, "life-scale"], cwd=REPO, text=True, capture_output=True, check=True).stdout
+    vertices, edges, width, nodes, count, bits = map(int, out.split())
+    assert (vertices, edges, width) == (1024, 1023, 3)
+    assert count == path_count(vertices) and bits == count.bit_length()
+    print(f"full Life path: {vertices} vertices, {edges} auxiliary names, {nodes} nodes, {bits} label bits")

@@ -62,6 +62,29 @@ def Code.transport (code : Code α n) (embed : α → β) (recover : β → α)
   left_inv := fun b => by rw [code.left_inv,right]
   right_inv := fun i => by rw [left,code.right_inv]
 
+/-- Reserve the last label for an impossible history. The tag check is a single
+    integer comparison, including for catalogs with very large capacity. -/
+def Code.withNone (code : Code α k) : Code (Option α) (k+1) where
+  rank
+    | none => Fin.last k
+    | some p => (code.rank p).castSucc
+  unrank := fun key => if h : key.val < k then some (code.unrank ⟨key.val,h⟩) else none
+  left_inv := fun a => by
+    cases a with
+    | none => simp [Fin.last]
+    | some p => simp [Fin.coe_castSucc,(code.rank p).isLt,code.left_inv]
+  right_inv := fun key => by
+    by_cases h : key.val < k
+    · simp only [dif_pos h]
+      change (code.rank (code.unrank ⟨key.val,h⟩)).castSucc = key
+      rw [code.right_inv]
+      rfl
+    · simp only [dif_neg h]
+      apply Fin.ext
+      have bound := key.isLt
+      change k = key.val
+      omega
+
 def rankPair {n m : Nat} (a : Fin n) (b : Fin m) : Fin (n*m) :=
   ⟨a.val*m+b.val,by
     have after : (a.val+1)*m ≤ n*m := Nat.mul_le_mul_right m a.isLt

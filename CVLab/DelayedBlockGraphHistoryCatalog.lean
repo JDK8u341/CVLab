@@ -19,18 +19,18 @@ private theorem canonical_index (graph : LifeIndependent.Edges n) (p : Partial n
 
 private def unitWeight (_ _ : Fin 3) := 1
 
-private theorem portPair (e : Expression k r m) (i : Fin m) :
+theorem portPair (e : Expression k r m) (w : Fin d → Fin d → Nat) (i : Fin m) :
     (edges e)[(edgeIndex e i).val] =
-      (flatName (e.piece unitWeight i).source,flatName (e.piece unitWeight i).target) := by
+      (flatName (e.piece w i).source,flatName (e.piece w i).target) := by
   have read : (edges e)[(edgeIndex e i).val] =
       (flatName (e.piece (fun (_ _ : Fin 2) => 0) i).source,
         flatName (e.piece (fun (_ _ : Fin 2) => 0) i).target) := Array.getElem_ofFn _
   exact read.trans (congrArg (fun pair => (flatName pair.1,flatName pair.2))
-    (e.piece_ports _ unitWeight i))
+    (e.piece_ports _ w i))
 
 /-- Resolve endpoint identities in the final graph. Reindexing can turn two
     different leaf ports into one name. All later row tests use the cached bit. -/
-private def loopFlags (e : Expression k r m) : Vector Bool m :=
+def loopFlags (e : Expression k r m) : Vector Bool m :=
   let graph := edges e
   Vector.ofFn fun i =>
     let pair := graph[(edgeIndex e i).val]
@@ -45,7 +45,7 @@ private theorem edgeMask_read (e : Expression k r m) (a : ClosedWitness (e.piece
       canonicalEdge a.state (edges e)[(edgeIndex e i).val] := by
   have flag : (loopFlags e).get i =
       ((edges e)[(edgeIndex e i).val].1 == (edges e)[(edgeIndex e i).val].2) := Vector.getElem_ofFn i.isLt
-  simp only [edgeMask,flag,canonicalEdge,portPair,flatName,ClosedWitness.state_flat]
+  simp only [edgeMask,flag,canonicalEdge,portPair e unitWeight,flatName,ClosedWitness.state_flat]
 
 private theorem conditions_canonical (e : Expression k r m) (a : ClosedWitness (e.piece unitWeight)) :
     ConditionsHold (fun _ _ => true) (fun _ _ => true) (edgeMask e (loopFlags e)) a ↔
@@ -147,7 +147,7 @@ def NormalView.reply {graph : List (Fin n × Fin n)} {c : Counted (Normal graph)
 theorem NormalView.reply_exact {graph : List (Fin n × Fin n)} {c : Counted (Normal graph)}
     (view : NormalView graph c) (key : Fin (c.count+1)) (i : Fin n) (b : Bool) :
     view.reply key i b = bitResponse ((residualCode c.code).unrank key) i b := by
-  by_cases h : key.val < c.count <;> simp [NormalView.reply,residualCode,h,bitResponse,view.exact_digit]
+  by_cases h : key.val < c.count <;> simp [NormalView.reply,residualCode,Code.withNone,h,bitResponse,view.exact_digit]
 
 /-- For bulk reuse, visit the path for each name once and retain a digit vector. -/
 def NormalView.expand {graph : List (Fin n × Fin n)} {c : Counted (Normal graph)}
@@ -164,11 +164,11 @@ theorem NormalView.expand_exact {graph : List (Fin n × Fin n)} {c : Counted (No
     (view : NormalView graph c) (key : Fin (c.count+1)) :
     view.expand key = (residualCode c.code).unrank key := by
   by_cases h : key.val < c.count
-  · simp only [NormalView.expand,residualCode,dif_pos h]
+  · simp only [NormalView.expand,residualCode,Code.withNone,dif_pos h]
     apply congrArg some
     apply Subtype.ext
     exact funext fun i => (Vector.getElem_ofFn i.isLt).trans (view.exact_digit _ i)
-  · simp [NormalView.expand,residualCode,h]
+  · simp [NormalView.expand,residualCode,Code.withNone,h]
 
 theorem NormalView.reply_probe {graph : List (Fin n × Fin n)} {c : Counted (Normal graph)}
     (view : NormalView graph c) (atlas : Atlas true) (xs : List Observation) (i : Fin n) (b : Bool) :

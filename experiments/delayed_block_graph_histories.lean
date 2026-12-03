@@ -1,4 +1,5 @@
-import CVLab.DelayedBlockGraphHistoryCatalog
+import CVLab.DelayedBlockLifeHistoryCatalog
+import CVLab.DelayedBlockLifeHistoryStar
 
 open CVLab CVLab.DelayedBlocks CVLab.DelayedBlocks.Dense CVLab.DelayedBlocks.Dense.Named
 open CVLab.NamedSeparatorGlue (Expression)
@@ -105,8 +106,114 @@ private def lifeSeeds (name : String) (g : LifeIndependent.Edges n) (atlas : Atl
     let mask := bits.zipIdx.foldl (fun value (on,i) => if on then value+2^i else value) 0
     IO.println s!"{name} {mask}"
 
+private def lifeTables (n : Nat) : IO Unit := do
+  let vs := List.finRange n
+  let arcs := vs.flatMap fun u => vs.map (u,·)
+  let graphs := [[]] ++ arcs.map ([·]) ++ arcs.flatMap (fun a => arcs.map (fun b => [a,b]))
+  for (pairs,idx) in graphs.zipIdx do
+    let g := pairs.toArray
+    let tree := BagTree.node vs.reverse.toArray (List.finRange g.size).reverse .nil
+    let some plan := compileBags g tree | throw (IO.userError "Life factor decomposition rejected")
+    IO.println s!"{n} {idx} {(LifeHistory.inputCatalog plan).count+1}"
+
+private def lifeHistoryCheck (atlas : Atlas false) : IO Unit := do
+  let g : LifeIndependent.Edges 2 := #[(0,1),(0,1)]
+  let tree : BagTree 2 2 := .node #[1,0] [1] (.cons (.node #[0,1] [0] .nil) .nil)
+  let some plan := compileBags g tree | throw (IO.userError "parallel Life bag rejected")
+  let c := LifeHistory.inputCatalog plan
+  let codec := c.code.withNone
+  let view := LifeHistory.inputView plan
+  let physical := plan.lifeObserved atlas []
+  let programs := (List.finRange physical.count).map fun k => (physical.code.unrank k).val
+  let names : List (NamedDownwardFactors.Name 2 g.size) :=
+    (List.finRange 2).map Sum.inl ++ (List.finRange g.size).map Sum.inr
+  let mut entries := #[]
+  for raw in [:82] do
+    let word (i : NamedDownwardFactors.Name 2 g.size) :=
+      let pos := Sum.elim Fin.val (fun j => 2+j.val) i
+      (⟨raw / 3^pos % 3,Nat.mod_lt _ (by decide)⟩ : Fin 3)
+    let xs := if raw < 81 then LifeHistory.historyOf g word else
+      [LifeHistory.probe g (.inl 0) false,LifeHistory.probe g (.inl 0) true]
+    let accepted := programs.map fun w => xs.all fun obs => w.readWindow atlas obs.time [obs.site] == [obs.value]
+    let possible := (programs.zip accepted).filterMap fun (w,ok) => if ok then some w else none
+    let r := LifeHistory.summary g atlas xs
+    let key := codec.rank r
+    for i in names do
+      for b in [false,true] do
+        unless view.reply key i b == possible.any (fun w => LifeHistory.reading w i == b) do
+          throw (IO.userError "Life probe lost a shared vertex or an auxiliary")
+    entries := entries.push (r,accepted.toArray)
+  for (a,left) in entries do
+    for (b,right) in entries do
+      let merged := LifeHistory.meet a b
+      let commonModels := (programs.zipIdx.filter fun (_,i) => left[i]! && right[i]!).map Prod.fst
+      unless merged.isSome == !commonModels.isEmpty do throw (IO.userError "wrong joint Life feasibility")
+      for i in names do
+        for bit in [false,true] do
+          unless NamedDownwardFactors.response merged i bit == commonModels.any (fun w => LifeHistory.reading w i == bit) do
+            throw (IO.userError "merge lost a joint physical completion")
+  for key in List.finRange (c.count+1) do
+    let xs := LifeHistory.witnessHistory (.inl 0) (codec.unrank key)
+    unless codec.rank (LifeHistory.summary g atlas xs) == key do throw (IO.userError "Life history round trip")
+  -- Direct late-time reads can constrain an auxiliary that also occurs at time zero.
+  for bit in [false,true] do
+    let late : Observation := ⟨1000000000000001,(0,2),bit⟩
+    let xs := [late,LifeHistory.probe g (.inr ⟨1,by decide⟩) true]
+    let r := LifeHistory.summary g atlas xs
+    let survivors := programs.filter fun w => xs.all fun obs => w.readWindow atlas obs.time [obs.site] == [obs.value]
+    for i in names do
+      for b in [false,true] do
+        unless view.reply (codec.rank r) i b == survivors.any (fun w => LifeHistory.reading w i == b) do
+          throw (IO.userError "mixed-time Life replay disagrees with a suffix")
+  IO.println s!"{entries.size^2} Life merges, {c.count+1} ordinals, {physical.count} physical programs"
+
+private def lifeScale (length : Nat) (atlas : Atlas false) : IO Unit := do
+  let ⟨r,m,e⟩ := path length
+  let g := edges e
+  let c := LifeHistory.expressionCatalog e
+  let view := LifeHistory.expressionView e
+  let left : Fin (2+r) := ⟨0,by omega⟩
+  let right : Fin (2+r) := ⟨1,by omega⟩
+  let some j := (List.finRange g.size).find? (fun i => g[i.val].1 == left) | throw (IO.userError "missing first edge")
+  let xs := [LifeHistory.probe g (.inl left) true,LifeHistory.probe g (.inl right) false]
+  let key := c.code.withNone.rank (LifeHistory.summary g atlas xs)
+  let probe := view.reply key
+  unless m == length && e.width == 3 && (probe (.inl left) true) && !(probe (.inl right) true) &&
+      !(probe (.inl g[j.val].2) true) && (probe (.inr j) false) && !(probe (.inr j) true) do
+    throw (IO.userError "path failed at a vertex or its forced auxiliary")
+  IO.println s!"{2+r} {m} {e.width} {e.nodes} {c.count} {c.count.log2+1}"
+
+-- Actual projections changed by one initial-cell observation around a star.
+private def starUpdates (leaves : Nat) (atlas : Atlas false) : IO Unit := do
+  let root : Fin (leaves+1) := 0
+  let g := LifeHistory.Star.graph leaves
+  let empty := LifeHistory.summary g atlas []
+  let observe bit := LifeHistory.summary g atlas [LifeHistory.probe g (.inl root) bit]
+  let yes := observe true
+  let no := observe false
+  let names : List (NamedDownwardFactors.Name (leaves+1) g.size) :=
+    (List.finRange (leaves+1)).map Sum.inl ++ (List.finRange g.size).map Sum.inr
+  let changed (r : NamedDownwardFactors.Residual (LifeHistory.system g)) := names.countP fun i =>
+    [false,true].any fun b => NamedDownwardFactors.response r i b != NamedDownwardFactors.response empty i b
+  for (selected,r) in [(none,empty),(some true,yes),(some false,no)] do
+    for name in names do
+      for bit in [false,true] do
+        unless allows (LifeHistory.Star.digits leaves selected name) bit == NamedDownwardFactors.response r name bit do
+          throw (IO.userError "direct star read differs from its physical history")
+  let whenOn := changed yes
+  let whenOff := changed no
+  unless whenOn == 2*leaves+1 && whenOff == 1 do throw (IO.userError "star changed unexpected names")
+  IO.println s!"{leaves}-leaf Life star: {whenOn} names change when the center is on, {whenOff} when off"
+
 def main (args : List String) : IO Unit := do
-  if args == ["tables"] then
+  if args == ["life-tables"] then
+    for n in [1,2,3] do lifeTables n
+  else if args == ["life-scale"] then lifeScale 1023 (Atlas.build false)
+  else if args == ["life-histories"] then
+    let atlas := Atlas.build false
+    lifeHistoryCheck atlas
+    starUpdates 512 atlas
+  else if args == ["tables"] then
     for n in [1,2,3,4] do allGraphs n
   else if args == ["life"] then
     let atlas := Atlas.build false

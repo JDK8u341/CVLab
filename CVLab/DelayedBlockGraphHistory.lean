@@ -262,25 +262,21 @@ theorem graphSummary_exact (atlas : Atlas true) (w : Program (embed graph) true)
     Permits (selectedOf w) (graphSummary graph atlas xs) ↔ w.Matches xs :=
   (normalize_exact _ _ _ (selectedOf_exact w)).trans (rawSummary_exact atlas w xs)
 
-private def overlap (p q : Fin 3) :=
+def overlap (p q : Fin 3) :=
   (allows p false && allows q false) || (allows p true && allows q true)
 
-private def common (p q : Fin 3) : Fin 3 := if p.val = 0 then q else p
+def common (p q : Fin 3) : Fin 3 := if p.val = 0 then q else p
 
-private theorem common_bit (p q : Fin 3) (b : Bool) (yes : overlap p q) :
+theorem common_bit (p q : Fin 3) (b : Bool) (yes : overlap p q) :
     allows (common p q) b = (allows p b && allows q b) := by decide +revert
 
-private theorem overlap_of_bit (p q : Fin 3) (b : Bool) (a : allows p b) (h : allows q b) :
+theorem overlap_of_bit (p q : Fin 3) (b : Bool) (a : allows p b) (h : allows q b) :
     overlap p q = true := by decide +revert
 
 private theorem common_edge (loop : Bool) (p q u v : Fin 3) (a : edgeTest loop p q) (b : edgeTest loop u v)
     (x : overlap p u) (y : overlap q v) : edgeTest loop (common p u) (common q v) = true := by decide +revert
 
-private def materialize (p : Partial n) : Partial n :=
-  let digits := Vector.ofFn p
-  digits.get
-
-private theorem materialize_eq (p : Partial n) : materialize p = p :=
+private theorem digits_eq (p : Partial n) : (Vector.ofFn p).get = p :=
   funext fun i => Vector.getElem_ofFn i.isLt
 
 /-- Intersect two normalized histories without revisiting the graph's edges. -/
@@ -288,8 +284,9 @@ def meet {graph : List (Fin n × Fin n)} : Residual graph → Residual graph →
   | some p,some q =>
     if ok : (List.finRange n).all (fun i => overlap (p.val i) (q.val i)) then
       let merged := fun i => common (p.val i) (q.val i)
-      some ⟨materialize merged,by
-        rw [materialize_eq]
+      let digits := Vector.ofFn merged
+      some ⟨digits.get,by
+        rw [show digits.get = merged from digits_eq merged]
         intro e member
         exact common_edge _ _ _ _ _ (p.property e member) (q.property e member)
           (List.all_eq_true.mp ok _ (mem_finRange _)) (List.all_eq_true.mp ok _ (mem_finRange _))⟩
@@ -304,7 +301,7 @@ theorem meet_exact {graph : List (Fin n × Fin n)} (a b : Residual graph) (bits 
     cases b with
     | none => simp [meet,Permits,Holds]
     | some q =>
-      simp only [meet,materialize_eq]
+      simp only [meet,digits_eq]
       split
       · rename_i good
         have atName (i : Fin n) := List.all_eq_true.mp good i (mem_finRange i)
@@ -458,28 +455,8 @@ theorem suffix_equivalence {graph : List (Fin n × Fin n)} (i₀ : Fin n) (atlas
     exact Bool.eq_iff_iff.mpr ((graphSummary_probe atlas xs i b).trans
       ((same _).trans (graphSummary_probe atlas ys i b).symm))
 
-/-- Reserve the last label for an impossible history. The tag check is a single
-    integer comparison, including for catalogs with very large capacity. -/
-def residualCode (code : NamedTreeCounts.Code (Normal graph) k) : NamedTreeCounts.Code (Residual graph) (k+1) where
-  rank
-    | none => Fin.last k
-    | some p => (code.rank p).castSucc
-  unrank := fun key => if h : key.val < k then some (code.unrank ⟨key.val,h⟩) else none
-  left_inv := fun a => by
-    cases a with
-    | none => simp [Fin.last]
-    | some p => simp [Fin.coe_castSucc,(code.rank p).isLt,code.left_inv]
-  right_inv := fun key => by
-    by_cases h : key.val < k
-    · simp only [dif_pos h]
-      change (code.rank (code.unrank ⟨key.val,h⟩)).castSucc = key
-      rw [code.right_inv]
-      rfl
-    · simp only [dif_neg h]
-      apply Fin.ext
-      have bound := key.isLt
-      change k = key.val
-      omega
+abbrev residualCode (code : NamedTreeCounts.Code (Normal graph) k) : NamedTreeCounts.Code (Residual graph) (k+1) :=
+  code.withNone
 
 theorem graph_suffix_capacity {graph : List (Fin n × Fin n)} (i₀ : Fin n) (atlas : Atlas true)
     (code : NamedTreeCounts.Code (Normal graph) k) (labels : Nat) :
