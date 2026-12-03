@@ -3,7 +3,7 @@ import CVLab.WeightedPosetCut
 
 namespace CVLab.WeightedChainDecomposition
 
-open WeightedPosetCut (total totalAdd positiveSummand)
+open WeightedPosetCut (total totalAdd positiveSummand total_zero term_le_total)
 open FiniteCapacityFlow (minimumFrom minimumFrom_exact minimumFrom_attained)
 
 variable {n : Nat}
@@ -129,23 +129,6 @@ private theorem forward_exists {flow : Flow n} {before : Fin n → Fin n → Boo
     rw [valid.balances i,output,noEnd,Nat.zero_add] at live
     exact live
   exact firstPositive_exists _ (positiveSummand _ out)
-
-private theorem total_zero {f : Fin n → Nat} (zero : ∀ i, f i = 0) : total f = 0 := by
-  unfold total
-  generalize List.finRange n = xs
-  induction xs with
-  | nil => rfl
-  | cons i rest ih => simp [zero,ih]
-
-private theorem term_le_total (f : Fin n → Nat) (i : Fin n) : f i ≤ total f := by
-  have le (xs : List (Fin n)) (used : i ∈ xs) : f i ≤ (xs.map f).sum := by
-    induction xs with
-    | nil => contradiction
-    | cons j rest ih =>
-      rcases List.mem_cons.mp used with rfl | inner
-      · exact Nat.le_add_right _ _
-      · exact Nat.le_trans (ih inner) (Nat.le_add_left _ _)
-  exact le _ (listed i)
 
 private theorem input_edge_positive (f : Slot n → Nat) {i j : Fin n} (positive : 0 < f (.edge i j)) :
     0 < input f j :=

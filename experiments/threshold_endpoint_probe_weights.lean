@@ -146,6 +146,40 @@ private def rerouting : IO Unit := do
     throw (IO.userError "weight aggregation or empty support failed")
   IO.println "The rerouting case with weight 2^256 canceled the first match in two augmentations. Duplicate and zero-weight pieces checked."
 
+private def residualSearch : IO Unit := do
+  let size := 4
+  let vertices := List.range size
+  let arcs := vertices.flatMap fun a => (vertices.filter (a != ·)).map fun b => (a,b)
+  let mut checked := 0
+  for mask in [:2^arcs.length] do
+    let available := arcs.zipIdx.filterMap fun (arc,k) => if mask.testBit k then some arc else none
+    let net := CVLab.FiniteCapacityFlow.Network.ofFn size fun i j =>
+      if (i,j) ∈ available then (2 : Nat)^128 else 0
+    for source in vertices do
+      let mut layers := #[[source]]
+      for _ in [:size-1] do
+        let previous := layers.back!
+        let next := vertices.filter fun v => previous.contains v || previous.any (fun u => available.contains (u,v))
+        layers := layers.push next
+      for sink in vertices do
+        let found := net.search source sink
+        match (List.range size).find? (fun layer => layers[layer]!.contains sink) with
+        | none =>
+          unless vertices.all (fun v => found.reached v == layers.back!.contains v) do
+            throw (IO.userError s!"incomplete terminal cut for graph {mask} from {source} to {sink}")
+        | some distance =>
+          let some path := found.path source sink
+            | throw (IO.userError s!"missing reachable path for graph {mask} from {source} to {sink}")
+          let mut vertex := source
+          unless found.reached sink && path.length == distance do
+            throw (IO.userError s!"wrong BFS distance for graph {mask} from {source} to {sink}")
+          for (i,j) in path do
+            unless vertex == i && available.contains (i,j) do throw (IO.userError "invalid BFS edge")
+            vertex := j
+          unless vertex == sink do throw (IO.userError "BFS path did not finish at the sink")
+        checked := checked+1
+  IO.println s!"Compared {checked} residual searches with synchronous reachability layers on four vertices."
+
 private def weightedOrders : IO Unit := do
   let names := List.range 4
   let candidates := names.flatMap fun i => (names.filter (i < ·)).map fun j => (i,j)
@@ -203,5 +237,6 @@ def main : IO Unit := do
   physical
   wide
   rerouting
+  residualSearch
   weightedOrders
   splitAndMerge

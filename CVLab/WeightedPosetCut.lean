@@ -7,6 +7,23 @@ abbrev Matrix (n : Nat) := Fin n → Fin n → Nat
 
 def total (f : Fin n → Nat) : Nat := ((List.finRange n).map f).sum
 
+theorem total_zero {f : Fin n → Nat} (zero : ∀ i, f i = 0) : total f = 0 := by
+  unfold total
+  generalize List.finRange n = xs
+  induction xs with
+  | nil => rfl
+  | cons i rest ih => simp [zero,ih]
+
+theorem term_le_total (f : Fin n → Nat) (i : Fin n) : f i ≤ total f := by
+  have summand (xs : List (Fin n)) (inside : i ∈ xs) : f i ≤ (xs.map f).sum := by
+    induction xs with
+    | nil => contradiction
+    | cons j rest ih =>
+      rcases List.mem_cons.mp inside with rfl | later
+      · exact Nat.le_add_right _ _
+      · exact Nat.le_trans (ih later) (Nat.le_add_left _ _)
+  exact summand _ (by simp [List.finRange,List.mem_ofFn])
+
 def outgoing (flow : Matrix n) (i : Fin n) : Nat := total (flow i)
 
 def incoming (flow : Matrix n) (j : Fin n) : Nat := total (fun i => flow i j)

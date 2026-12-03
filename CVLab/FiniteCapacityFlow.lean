@@ -1,4 +1,4 @@
-import Init
+import CVLab.FiniteReachability
 
 namespace CVLab.FiniteCapacityFlow
 
@@ -19,39 +19,159 @@ theorem Network.capacity_ofFn (size : Nat) (capacity : Nat → Nat → Nat) {i j
     (source : i < size) (target : j < size) : (Network.ofFn size capacity).capacity i j = capacity i j := by
   simp [Network.ofFn,Network.capacity,getElem?_def,source,target]
 
+theorem Network.size_ofFn (size : Nat) (capacity : Nat → Nat → Nat) : (Network.ofFn size capacity).size = size := by
+  simp [Network.size,ofFn]
+
+/-- All rows have the same size as the vertex set. -/
+def Network.Square (net : Network) : Prop :=
+  ∀ {i : Nat} {row : Array Nat}, net.rows[i]? = some row → row.size = net.size
+
+theorem Network.square_ofFn (size : Nat) (capacity : Nat → Nat → Nat) :
+    (Network.ofFn size capacity).Square := by
+  intro i row found
+  by_cases bounded : i < size
+  · simp [Network.ofFn,getElem?_def,bounded] at found
+    subst row
+    simp [Network.size_ofFn]
+  · simp [Network.ofFn,getElem?_def,bounded] at found
+
+theorem Network.capacity_bounds {net : Network} (square : net.Square) {i j : Nat}
+    (room : 0 < net.capacity i j) : i < net.size ∧ j < net.size := by
+  unfold Network.capacity at room
+  cases row : net.rows[i]? with
+  | none => simp [row] at room
+  | some entries =>
+    have index : i < net.size := by
+      unfold Network.size
+      by_cases valid : i < net.rows.size
+      · exact valid
+      · simp [getElem?_def,valid] at row
+    have same := square row
+    refine ⟨index,?_⟩
+    by_cases bounded : j < net.size
+    · exact bounded
+    · have absent : ¬ j < entries.size := by rwa [same]
+      simp [row,getElem?_def,absent] at room
+
 private def Network.write (net : Network) (i j value : Nat) : Network :=
   ⟨net.rows.modify i (fun row => row.setIfInBounds j value)⟩
 
+@[simp] private theorem Network.size_write (net : Network) (i j value : Nat) :
+    (net.write i j value).size = net.size := by simp [Network.write,Network.size]
+
+private theorem Network.square_write {net : Network} (square : net.Square) (i j value : Nat) :
+    (net.write i j value).Square := by
+  intro u row found
+  change (net.rows.modify i (fun entries => entries.setIfInBounds j value))[u]? = some row at found
+  rw [Array.getElem?_modify] at found
+  split at found
+  · cases old : net.rows[u]? with
+    | none => simp [old] at found
+    | some before =>
+      simp [old] at found
+      subst row
+      simp [square old]
+  · rw [Network.size_write]
+    exact square found
+
+private theorem Network.write_capacity {net : Network} (square : net.Square) (arc : Arc)
+    (inside : arc.1 < net.size ∧ arc.2 < net.size) (value : Nat) (read : Arc) :
+    (net.write arc.1 arc.2 value).capacity read.1 read.2 = if arc = read then value else net.capacity read.1 read.2 := by
+  obtain ⟨i,j⟩ := arc
+  obtain ⟨u,v⟩ := read
+  simp only [Network.write,Network.capacity,Prod.mk.injEq,Array.getElem?_modify]
+  by_cases sameRow : i = u
+  · subst u
+    simp only [if_true,true_and]
+    have within : i < net.rows.size := inside.1
+    let entries := net.rows[i]'within
+    have row : net.rows[i]? = some entries := by simp [getElem?_def,Network.size,within,entries]
+    simp only [row,Option.map_some,Option.getD_some,Array.getElem?_setIfInBounds]
+    have room : j < entries.size := square row ▸ inside.2
+    by_cases sameCol : j = v
+    · subst v
+      simp [room]
+    · simp [sameCol]
+  · simp [sameRow]
+
 structure Search where
-  parents : Array (Option Nat)
+  size : Nat
+  labels : FiniteReachability.Labels size
 
 def Search.reached (search : Search) (vertex : Nat) : Bool :=
-  (search.parents[vertex]?.getD none).isSome
+  search.labels.seenAt vertex
+
+def Network.positiveGraph (net : Network) : FiniteReachability.Graph net.size :=
+  fun u v => decide (0 < net.capacity u.val v.val)
 
 /-- Discover each vertex once. If the sink is unreached, the search exhausts the reachable set. -/
-def Network.search (net : Network) (source sink : Nat) : Search := Id.run do
-  let mut parents := (Array.replicate net.size none).setIfInBounds source (some source)
-  let mut queue := #[source]
-  for front in [:net.size] do
-    let some u := queue[front]? | break
-    if u == sink then break
-    for v in [:net.size] do
-      if (parents[v]?.getD none).isNone && 0 < net.capacity u v then
-        parents := parents.setIfInBounds v (some u)
-        queue := queue.push v
-  return ⟨parents⟩
+def Network.search (net : Network) (source sink : Nat) : Search :=
+  ⟨net.size,if bounded : source < net.size then
+    FiniteReachability.search net.positiveGraph ⟨source,bounded⟩ sink
+  else Vector.replicate net.size none⟩
 
-private def pathBack (parents : Array (Option Nat)) (source : Nat) :
-    Nat → Nat → List Arc → Option (List Arc)
-  | 0, _, _ => none
-  | fuel+1, vertex, path =>
-    if vertex == source then some path else
-      match parents[vertex]?.getD none with
-      | none => none
-      | some parent => pathBack parents source fuel parent ((parent,vertex)::path)
+theorem Network.search_source (net : Network) {source sink : Nat} (bounded : source < net.size) :
+    (net.search source sink).reached source = true := by
+  change (if h : source < net.size then FiniteReachability.search net.positiveGraph ⟨source,h⟩ sink
+    else Vector.replicate net.size none).seenAt source = true
+  rw [dif_pos bounded]
+  let root : Fin net.size := ⟨source,bounded⟩
+  change (FiniteReachability.search net.positiveGraph root sink).seenAt root.val = true
+  rw [FiniteReachability.Labels.seenAt_val]
+  simp [FiniteReachability.Labels.seen,(FiniteReachability.search_spec net.positiveGraph root sink).1.rootLabel]
+
+theorem Network.search_closed (net : Network) {source sink i j : Nat} (bounded : source < net.size)
+    (missed : (net.search source sink).reached sink = false) (reach : (net.search source sink).reached i = true)
+    (fromBound : i < net.size) (toBound : j < net.size) (link : 0 < net.capacity i j) :
+    (net.search source sink).reached j = true := by
+  let root : Fin net.size := ⟨source,bounded⟩
+  let a : Fin net.size := ⟨i,fromBound⟩
+  let b : Fin net.size := ⟨j,toBound⟩
+  have searchLabels : (net.search source sink).labels = FiniteReachability.search net.positiveGraph root sink := by
+    simp [Network.search,bounded,root]
+  unfold Search.reached at *
+  rw [searchLabels] at missed reach ⊢
+  rw [← show a.val = i from rfl,FiniteReachability.Labels.seenAt_val] at reach
+  rw [← show b.val = j from rfl,FiniteReachability.Labels.seenAt_val]
+  exact (FiniteReachability.search_spec net.positiveGraph root sink).2 missed reach (decide_eq_true link)
+
+/-- Erase the vertex bounds when passing a verified path to a residual matrix. -/
+def rawArc {size : Nat} (edge : FiniteReachability.Arc size) : Arc :=
+  (edge.1.val,edge.2.val)
+
+private theorem rawArc_injective {size : Nat} (a b : FiniteReachability.Arc size)
+    (same : rawArc a = rawArc b) : a = b :=
+  Prod.ext (Fin.ext (congrArg Prod.fst same)) (Fin.ext (congrArg Prod.snd same))
 
 def Search.path (search : Search) (source sink : Nat) : Option (List Arc) :=
-  pathBack search.parents source search.parents.size sink []
+  if start : source < search.size then
+    if stop : sink < search.size then (search.labels.path ⟨source,start⟩ ⟨sink,stop⟩).map (List.map rawArc)
+    else none
+  else none
+
+theorem Network.search_path_witness (net : Network) {source sink : Nat} (fromBound : source < net.size)
+    (toBound : sink < net.size) (hit : (net.search source sink).reached sink = true) :
+    ∃ path : List (FiniteReachability.Arc net.size),
+      (net.search source sink).path source sink = some (path.map rawArc) ∧
+      FiniteReachability.Walk (FiniteReachability.PathStep net.positiveGraph (net.search source sink).labels)
+        ⟨source,fromBound⟩ path ⟨sink,toBound⟩ := by
+  let root : Fin net.size := ⟨source,fromBound⟩
+  let target : Fin net.size := ⟨sink,toBound⟩
+  have searchLabels : (net.search source sink).labels = FiniteReachability.search net.positiveGraph root sink := by
+    simp [Network.search,fromBound,root]
+  have tree : FiniteReachability.Tree net.positiveGraph root (net.search source sink).labels := by
+    rw [searchLabels]
+    exact (FiniteReachability.search_spec net.positiveGraph root sink).1
+  have seen : (net.search source sink).labels.seen target = true := by
+    rw [← FiniteReachability.Labels.seenAt_val]
+    exact hit
+  obtain ⟨path,found,walk⟩ := tree.path_of_seen seen
+  refine ⟨path,?_,walk⟩
+  have both : (net.search source sink).path source sink =
+      ((net.search source sink).labels.path root target).map (List.map rawArc) := by
+    simp [Search.path,Network.search,fromBound,toBound,root,target]
+  rw [both,found]
+  rfl
 
 def minimumFrom (capacity : α → Nat) : Nat → List α → Nat
   | bound, [] => bound
@@ -97,6 +217,34 @@ theorem Network.bottleneck_attained (net : Network) (path : List Arc) (nonempty 
       atHead | ⟨next,used,atTail⟩
     · exact ⟨arc,List.mem_cons_self,atHead⟩
     · exact ⟨next,List.mem_cons_of_mem _ used,atTail⟩
+
+structure AugmentingPath (net : Network) (path : List Arc) : Prop where
+  nonempty : path ≠ []
+  positive : ∀ arc ∈ path, 0 < net.capacity arc.1 arc.2
+  distinct : path.Nodup
+  noReverse : ∀ arc ∈ path, (arc.2,arc.1) ∉ path
+
+theorem AugmentingPath.bottleneck_pos {net : Network} {path : List Arc} (good : AugmentingPath net path) :
+    0 < net.bottleneck path :=
+  (net.bottleneck_exact path good.nonempty 1).mpr good.positive
+
+theorem Network.search_augmenting_path (net : Network) {source sink : Nat} (fromBound : source < net.size)
+    (toBound : sink < net.size) (distinct : source ≠ sink) (hit : (net.search source sink).reached sink = true) :
+    ∃ path, (net.search source sink).path source sink = some path ∧ AugmentingPath net path := by
+  obtain ⟨arcs,found,walk⟩ := net.search_path_witness fromBound toBound hit
+  refine ⟨_,found,⟨?_,?_,walk.nodup.map _ (fun a b diff same => diff (rawArc_injective a b same)),?_⟩⟩
+  · intro empty
+    have bare : arcs = [] := List.map_eq_nil_iff.mp empty
+    rw [bare] at walk
+    exact distinct (congrArg Fin.val walk.empty_end)
+  · rintro _ used
+    obtain ⟨arc,listed,rfl⟩ := List.mem_map.mp used
+    exact of_decide_eq_true (walk.edges arc listed).1
+  · intro arc used reverse
+    obtain ⟨forward,forwardUsed,rfl⟩ := List.mem_map.mp used
+    obtain ⟨back,backUsed,eq⟩ := List.mem_map.mp reverse
+    have matchBack : back = (forward.2,forward.1) := rawArc_injective _ _ eq
+    exact walk.no_reverse forwardUsed (matchBack ▸ backUsed)
 
 private def Network.debit (net : Network) (amount : Nat) (arc : Arc) : Network :=
   net.write arc.1 arc.2 (net.capacity arc.1 arc.2 - amount)
@@ -155,26 +303,438 @@ theorem Network.subtractBottleneck_progress (net : Network) (path : List Arc)
   · obtain ⟨arc,used,hit⟩ := net.bottleneck_attained path nonempty
     exact ⟨arc,positive arc used,by simp [net.subtractPath_capacity _ _ simple,used,hit]⟩
 
-private def Network.augment (net : Network) (amount : Nat) (path : List Arc) : Network :=
+private def Network.augmentArc (net : Network) (amount : Nat) (arc : Arc) : Network :=
+  let forward := net.debit amount arc
+  forward.write arc.2 arc.1 (forward.capacity arc.2 arc.1 + amount)
+
+def flipArc (arc : Arc) : Arc := (arc.2,arc.1)
+
+@[simp] private theorem flipArc_flipArc (arc : Arc) : flipArc (flipArc arc) = arc := by
+  cases arc <;> rfl
+
+private theorem flipArc_eq_iff (a b : Arc) : flipArc a = b ↔ a = flipArc b := by
+  constructor <;> intro hit
+  · simpa only [flipArc_flipArc] using congrArg flipArc hit
+  · simpa only [flipArc_flipArc] using congrArg flipArc hit
+
+private theorem Network.augmentArc_capacity {net : Network} (square : net.Square) (amount : Nat) {arc : Arc}
+    (inside : arc.1 < net.size ∧ arc.2 < net.size) (different : flipArc arc ≠ arc) (read : Arc) :
+    (net.augmentArc amount arc).capacity read.1 read.2 =
+      if arc = read then net.capacity read.1 read.2 - amount
+      else if flipArc arc = read then net.capacity read.1 read.2 + amount else net.capacity read.1 read.2 := by
+  have forwardSquare : (net.debit amount arc).Square := Network.square_write square _ _ _
+  have forwardSize : (net.debit amount arc).size = net.size := by simp [Network.debit]
+  have reverseBounds : (flipArc arc).1 < (net.debit amount arc).size ∧
+      (flipArc arc).2 < (net.debit amount arc).size := by
+    rw [forwardSize]
+    exact ⟨inside.2,inside.1⟩
+  change ((net.debit amount arc).write (flipArc arc).1 (flipArc arc).2
+    ((net.debit amount arc).capacity (flipArc arc).1 (flipArc arc).2 + amount)).capacity read.1 read.2 = _
+  rw [Network.write_capacity forwardSquare (flipArc arc) reverseBounds,net.debit_capacity,net.debit_capacity]
+  by_cases same : arc = read
+  · subst read
+    simp [different]
+  · simp [same,Ne.symm different]
+    split
+    · rename_i isReverse
+      rw [isReverse]
+    · rfl
+
+def Network.augment (net : Network) (amount : Nat) (path : List Arc) : Network :=
   path.foldl (fun residual arc =>
-    let forward := residual.debit amount arc
-    forward.write arc.2 arc.1 (forward.capacity arc.2 arc.1 + amount)) net
+    residual.augmentArc amount arc) net
+
+@[simp] theorem Network.size_augment (net : Network) (amount : Nat) (path : List Arc) :
+    (net.augment amount path).size = net.size := by
+  induction path generalizing net with
+  | nil => rfl
+  | cons arc rest ih =>
+    rw [Network.augment,List.foldl_cons,← Network.augment,ih]
+    simp [Network.augmentArc,Network.debit]
+
+theorem Network.square_augment {net : Network} (square : net.Square) (amount : Nat) (path : List Arc) :
+    (net.augment amount path).Square := by
+  induction path generalizing net with
+  | nil => exact square
+  | cons arc rest ih =>
+    rw [Network.augment,List.foldl_cons,← Network.augment]
+    exact ih (Network.square_write (Network.square_write square _ _ _) _ _ _)
+
+/-- On a simple path, debit its forward arcs, credit their reverses, and preserve every other slot. -/
+theorem Network.augment_capacity {net : Network} (square : net.Square) (amount : Nat) {path : List Arc}
+    (bounds : ∀ arc ∈ path, arc.1 < net.size ∧ arc.2 < net.size) (unique : path.Nodup)
+    (opposite : ∀ arc ∈ path, flipArc arc ∉ path) (read : Arc) :
+    (net.augment amount path).capacity read.1 read.2 =
+      if read ∈ path then net.capacity read.1 read.2 - amount
+      else if flipArc read ∈ path then net.capacity read.1 read.2 + amount else net.capacity read.1 read.2 := by
+  induction path generalizing net with
+  | nil => simp [Network.augment]
+  | cons arc rest ih =>
+    obtain ⟨fresh,distinct⟩ := List.nodup_cons.mp unique
+    have used : arc ∈ arc::rest := List.mem_cons_self
+    have noBack := opposite arc used
+    have notSelf : flipArc arc ≠ arc := fun same => noBack (same.symm ▸ used)
+    have nextSquare : (net.augmentArc amount arc).Square := Network.square_write (Network.square_write square _ _ _) _ _ _
+    have nextSize : (net.augmentArc amount arc).size = net.size := by simp [Network.augmentArc,Network.debit]
+    have nextBounds (item : Arc) (used : item ∈ rest) :
+        item.1 < (net.augmentArc amount arc).size ∧ item.2 < (net.augmentArc amount arc).size := by
+      rw [nextSize]
+      exact bounds item (List.mem_cons_of_mem _ used)
+    have noOpp (item : Arc) (used : item ∈ rest) : flipArc item ∉ rest :=
+      fun reversed => opposite item (List.mem_cons_of_mem _ used) (List.mem_cons_of_mem _ reversed)
+    rw [Network.augment,List.foldl_cons,← Network.augment,ih nextSquare nextBounds distinct noOpp,
+      Network.augmentArc_capacity square amount (bounds arc used) notSelf]
+    by_cases forward : read = arc
+    · subst read
+      have noBackTail : flipArc arc ∉ rest := fun seen => noBack (List.mem_cons_of_mem _ seen)
+      simp [fresh,notSelf,noBackTail]
+    · by_cases reverse : read = flipArc arc
+      · subst read
+        have noBackTail : flipArc arc ∉ rest := fun seen => noBack (List.mem_cons_of_mem _ seen)
+        simp [fresh,notSelf,Ne.symm notSelf,noBackTail,noBack]
+      · have notReverse : flipArc read ≠ arc := fun eq => reverse ((flipArc_eq_iff _ _).mp eq)
+        simp [forward,Ne.symm forward,reverse,Ne.symm reverse,notReverse]
+
+/-- Forward and reverse residual capacities always sum to their original pair total. -/
+theorem Network.augment_pair {net : Network} (square : net.Square) (amount : Nat) {path : List Arc}
+    (good : AugmentingPath net path) (fits : ∀ arc ∈ path, amount ≤ net.capacity arc.1 arc.2) (i j : Nat) :
+    (net.augment amount path).capacity i j + (net.augment amount path).capacity j i =
+      net.capacity i j + net.capacity j i := by
+  have bounds := fun arc used => Network.capacity_bounds square (good.positive arc used)
+  rw [Network.augment_capacity square amount bounds good.distinct good.noReverse (i,j),
+    Network.augment_capacity square amount bounds good.distinct good.noReverse (j,i)]
+  change (if (i,j) ∈ path then _ else if (j,i) ∈ path then _ else _) +
+    (if (j,i) ∈ path then _ else if (i,j) ∈ path then _ else _) = _
+  by_cases forward : (i,j) ∈ path
+  · have noBack := good.noReverse (i,j) forward
+    have le : amount ≤ net.capacity i j := fits (i,j) forward
+    simp only [if_pos forward,if_neg noBack]
+    omega
+  · by_cases reverse : (j,i) ∈ path
+    · have le : amount ≤ net.capacity j i := fits (j,i) reverse
+      simp only [if_pos reverse,if_neg forward]
+      omega
+    · simp [forward,reverse]
+
+def Network.rowTotal (net : Network) (vertex : Nat) : Nat :=
+  ((List.range net.size).map (net.capacity vertex)).sum
+
+private theorem sum_change (xs : List Nat) (f g : Nat → Nat) (unique : xs.Nodup) {changed : Nat}
+    (present : changed ∈ xs) (unchanged : ∀ x, x ≠ changed → g x = f x) :
+    (xs.map g).sum + f changed = (xs.map f).sum + g changed := by
+  induction xs with
+  | nil => contradiction
+  | cons x tail ih =>
+    obtain ⟨fresh,distinct⟩ := List.nodup_cons.mp unique
+    rcases List.mem_cons.mp present with rfl | remains
+    · have tailEq : tail.map g = tail.map f := List.map_congr_left fun y used =>
+        unchanged y (fun same => fresh (same ▸ used))
+      simp [tailEq,Nat.add_left_comm,Nat.add_comm]
+    · have diff : x ≠ changed := fun same => fresh (same.symm ▸ remains)
+      simp only [List.map_cons,List.sum_cons,unchanged x diff]
+      have rest := ih distinct remains
+      omega
+
+private theorem Network.row_augmentArc {net : Network} (square : net.Square) (amount : Nat) {arc : Arc}
+    (inside : arc.1 < net.size ∧ arc.2 < net.size) (different : arc.1 ≠ arc.2)
+    (enough : amount ≤ net.capacity arc.1 arc.2) (i : Nat) :
+    ((net.augmentArc amount arc).rowTotal i : Int) =
+      (net.rowTotal i : Int) + (if i = arc.2 then (amount : Int) else 0) -
+        (if i = arc.1 then (amount : Int) else 0) := by
+  obtain ⟨u,v⟩ := arc
+  have flipDiff : flipArc (u,v) ≠ (u,v) := fun hit => different (congrArg Prod.snd hit)
+  have nextSize : (net.augmentArc amount (u,v)).size = net.size := by simp [Network.augmentArc,Network.debit]
+  unfold Network.rowTotal
+  rw [nextSize]
+  by_cases fromHere : i = u
+  · subst i
+    have same (j : Nat) (away : j ≠ v) :
+        (net.augmentArc amount (u,v)).capacity u j = net.capacity u j := by
+      rw [show (net.augmentArc amount (u,v)).capacity u j = _ from
+        Network.augmentArc_capacity square amount inside flipDiff (u,j)]
+      simp [flipArc,Ne.symm away,Ne.symm different]
+    have difference := sum_change _ (net.capacity u) ((net.augmentArc amount (u,v)).capacity u)
+      List.nodup_range (List.mem_range.mpr inside.2) same
+    have slot : (net.augmentArc amount (u,v)).capacity u v = net.capacity u v - amount := by
+      exact (Network.augmentArc_capacity square amount inside flipDiff (u,v)).trans (if_pos rfl)
+    simp only [Prod.snd] at difference
+    rw [slot] at difference
+    simp only [if_true,if_neg different,Int.add_zero]
+    change amount ≤ net.capacity u v at enough
+    omega
+  · by_cases toHere : i = v
+    · subst i
+      have same (j : Nat) (away : j ≠ u) :
+          (net.augmentArc amount (u,v)).capacity v j = net.capacity v j := by
+        rw [show (net.augmentArc amount (u,v)).capacity v j = _ from
+          Network.augmentArc_capacity square amount inside flipDiff (v,j)]
+        simp [flipArc,different,Ne.symm away]
+      have difference := sum_change _ (net.capacity v) ((net.augmentArc amount (u,v)).capacity v)
+        List.nodup_range (List.mem_range.mpr inside.1) same
+      have slot : (net.augmentArc amount (u,v)).capacity v u = net.capacity v u + amount := by
+        simpa [flipArc,different] using Network.augmentArc_capacity square amount inside flipDiff (v,u)
+      simp only [Prod.fst] at difference
+      rw [slot] at difference
+      simp only [if_true,if_neg fromHere,Int.sub_zero]
+      omega
+    · have same : (List.range net.size).map ((net.augmentArc amount (u,v)).capacity i) =
+          (List.range net.size).map (net.capacity i) := by
+        apply List.map_congr_left
+        intro j _
+        rw [show (net.augmentArc amount (u,v)).capacity i j = _ from
+          Network.augmentArc_capacity square amount inside flipDiff (i,j)]
+        simp [flipArc,Ne.symm fromHere,Ne.symm toHere]
+      rw [same]
+      simp [fromHere,toHere]
+
+/-- A path augmentation conserves the total outgoing residual capacity at every internal vertex. -/
+theorem Network.augment_row {n : Nat} {edge : FiniteReachability.Graph n}
+    {labels : FiniteReachability.Labels n} {source sink : Fin n} {arcs : List (FiniteReachability.Arc n)}
+    (walk : FiniteReachability.Walk (FiniteReachability.PathStep edge labels) source arcs sink)
+    {net : Network} (size : net.size = n) (square : net.Square) (amount : Nat)
+    (fits : ∀ arc ∈ arcs, amount ≤ net.capacity arc.1.val arc.2.val) (vertex : Nat) :
+    ((net.augment amount (arcs.map rawArc)).rowTotal vertex : Int) =
+      (net.rowTotal vertex : Int) + (if vertex = sink.val then (amount : Int) else 0) -
+        (if vertex = source.val then (amount : Int) else 0) := by
+  induction walk generalizing net with
+  | nil =>
+    change (net.rowTotal vertex : Int) = _
+    omega
+  | @cons u v w rest link tail ih =>
+    let arc : Arc := (u.val,v.val)
+    have inside : arc.1 < net.size ∧ arc.2 < net.size := size.symm ▸ ⟨u.isLt,v.isLt⟩
+    have different : arc.1 ≠ arc.2 := by
+      intro same
+      have eq : u = v := Fin.ext same
+      have proper := link.2
+      rw [eq] at proper
+      omega
+    have enough : amount ≤ net.capacity arc.1 arc.2 := fits _ List.mem_cons_self
+    let after := net.augmentArc amount arc
+    have nextSquare : after.Square := Network.square_write (Network.square_write square _ _ _) _ _ _
+    have nextSize : after.size = n := by simp [after,Network.augmentArc,Network.debit,size]
+    have nextFits (a : FiniteReachability.Arc n) (used : a ∈ rest) :
+        amount ≤ after.capacity a.1.val a.2.val := by
+      have original := fits a (List.mem_cons_of_mem _ used)
+      have current := FiniteReachability.Walk.cons link tail
+      have neq : arc ≠ rawArc a := by
+        intro same
+        have exactArc := rawArc_injective (u,v) a same
+        exact (List.nodup_cons.mp current.nodup).1 (exactArc.symm ▸ used)
+      have noFlip : flipArc arc ≠ rawArc a := by
+        intro same
+        have exactArc := rawArc_injective (v,u) a same
+        have noReverse := current.no_reverse (u := u) (v := w) (i := u) (j := v) List.mem_cons_self
+        exact noReverse (List.mem_cons_of_mem _ (exactArc.symm ▸ used))
+      have noSelf : flipArc arc ≠ arc := fun same => different (congrArg Prod.snd same)
+      change amount ≤ after.capacity (rawArc a).1 (rawArc a).2
+      rw [show after.capacity (rawArc a).1 (rawArc a).2 = _ from
+        Network.augmentArc_capacity square amount inside noSelf (rawArc a),if_neg neq,if_neg noFlip]
+      exact original
+    have first := Network.row_augmentArc square amount inside different enough vertex
+    have remaining := ih nextSize nextSquare nextFits
+    change ((after.augment amount (rest.map rawArc)).rowTotal vertex : Int) = _
+    rw [remaining]
+    change (after.rowTotal vertex : Int) = _ at first
+    rw [first]
+    change _ + (if vertex = v.val then (amount : Int) else 0) - (if vertex = u.val then (amount : Int) else 0) +
+      (if vertex = w.val then (amount : Int) else 0) - (if vertex = v.val then (amount : Int) else 0) = _
+    omega
 
 structure Result where
   residual : Network
   cut : Search
   augmentations : Nat
 
-/-- Shortest residual paths with a graph-size bound on augmentations. -/
-def Network.saturate (initial : Network) (source sink : Nat) : Option Result := Id.run do
-  let mut net := initial
-  for round in [:initial.size^3+1] do
+private def saturateFrom (source sink : Nat) : Nat → Nat → Network → Option Result
+  | 0, _, _ => none
+  | fuel+1, round, net =>
     let search := net.search source sink
-    if !search.reached sink then return some ⟨net,search,round⟩
-    let some path := search.path source sink | return none
-    let amount := net.bottleneck path
-    if amount == 0 then return none
-    net := net.augment amount path
-  return none
+    if !search.reached sink then some ⟨net,search,round⟩ else
+      match search.path source sink with
+      | none => none
+      | some path =>
+        let amount := net.bottleneck path
+        if amount == 0 then none
+        else saturateFrom source sink fuel (round+1) (net.augment amount path)
+
+/-- Shortest residual paths with a graph-size bound on augmentations. -/
+def Network.saturate (initial : Network) (source sink : Nat) : Option Result :=
+  saturateFrom source sink (initial.size^3+1) 0 initial
+
+/-- All these rounds start with a reachable sink and take a positive augmentation. -/
+inductive Exhausted (source sink : Nat) : Nat → Network → Prop
+  | zero (net : Network) : Exhausted source sink 0 net
+  | step {fuel : Nat} {net : Network} {path : List Arc} :
+    (net.search source sink).reached sink = true →
+    (net.search source sink).path source sink = some path →
+    AugmentingPath net path →
+    Exhausted source sink fuel (net.augment (net.bottleneck path) path) →
+    Exhausted source sink (fuel+1) net
+
+private theorem saturateFrom_none {net : Network} {source sink : Nat} (fuel round : Nat)
+    (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink) :
+    saturateFrom source sink fuel round net = none ↔ Exhausted source sink fuel net := by
+  induction fuel generalizing net round with
+  | zero => exact ⟨fun _ => .zero _,fun _ => rfl⟩
+  | succ fuel ih =>
+    cases seen : (net.search source sink).reached sink with
+    | false =>
+      constructor
+      · simp [saturateFrom,seen]
+      · intro impossible
+        cases impossible with
+        | step hit => simp [seen] at hit
+    | true =>
+      obtain ⟨path,found,good⟩ := net.search_augmenting_path fromBound toBound distinct seen
+      have positive := good.bottleneck_pos
+      let next := net.augment (net.bottleneck path) path
+      have size : next.size = net.size := net.size_augment _ _
+      change saturateFrom source sink (fuel+1) round net = none ↔ _
+      simp only [saturateFrom,seen,Bool.not_true,Bool.false_eq_true,if_false,found,
+        beq_iff_eq,if_neg (Nat.ne_of_gt positive)]
+      rw [ih (net := next) (round+1) (size.symm ▸ fromBound) (size.symm ▸ toBound)]
+      constructor
+      · exact .step seen found good
+      · intro all
+        cases all with
+        | step _ other _ rest =>
+          have same := Option.some.inj (other.symm.trans found)
+          simpa [same,next] using rest
+
+/-- With valid distinct endpoints, lack of a returned cut means the round budget was exhausted. -/
+theorem Network.saturate_none {net : Network} {source sink : Nat} (fromBound : source < net.size)
+    (toBound : sink < net.size) (distinct : source ≠ sink) :
+    net.saturate source sink = none ↔ Exhausted source sink (net.size^3+1) net :=
+  saturateFrom_none _ _ fromBound toBound distinct
+
+private theorem saturateFrom_of_source_le {net : Network} {source sink : Nat} (fuel round : Nat)
+    (square : net.Square) (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink)
+    (enough : net.rowTotal source < fuel) :
+    ∃ result, saturateFrom source sink fuel round net = some result := by
+  induction fuel generalizing net round with
+  | zero => omega
+  | succ fuel ih =>
+    cases reached : (net.search source sink).reached sink with
+    | false => exact ⟨⟨net,net.search source sink,round⟩,by simp [saturateFrom,reached]⟩
+    | true =>
+      obtain ⟨arcs,found,walk⟩ := net.search_path_witness fromBound toBound reached
+      obtain ⟨path,hit,good⟩ := net.search_augmenting_path fromBound toBound distinct reached
+      have same := Option.some.inj (hit.symm.trans found)
+      subst path
+      let amount := net.bottleneck (arcs.map rawArc)
+      let next := net.augment amount (arcs.map rawArc)
+      have positive : 0 < amount := good.bottleneck_pos
+      have fits (arc : FiniteReachability.Arc net.size) (used : arc ∈ arcs) :
+          amount ≤ net.capacity arc.1.val arc.2.val :=
+        (net.bottleneck_exact _ good.nonempty amount).mp (Nat.le_refl _) (rawArc arc) (List.mem_map_of_mem used)
+      have balance : (next.rowTotal source : Int) = (net.rowTotal source : Int) - amount := by
+        have decrease := Network.augment_row walk rfl square amount fits source
+        simpa [distinct] using decrease
+      have smaller : next.rowTotal source < fuel := by omega
+      have size : next.size = net.size := net.size_augment _ _
+      obtain ⟨result,success⟩ := ih (round+1) (net := next) (Network.square_augment square _ _)
+        (size.symm ▸ fromBound) (size.symm ▸ toBound) smaller
+      have nonzero : net.bottleneck (arcs.map rawArc) ≠ 0 := Nat.ne_of_gt positive
+      exact ⟨result,by simpa [saturateFrom,reached,found,nonzero,next] using success⟩
+
+/-- The source capacity gives a value-dependent sufficient condition for the fixed bound. -/
+theorem Network.saturate_of_source_le {net : Network} {source sink : Nat}
+    (square : net.Square) (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink)
+    (enough : net.rowTotal source ≤ net.size^3) : ∃ result, net.saturate source sink = some result :=
+  saturateFrom_of_source_le _ _ square fromBound toBound distinct (by omega)
+
+private theorem saturateFrom_found {net : Network} (source sink fuel round : Nat) (square : net.Square)
+    {result : Result} (success : saturateFrom source sink fuel round net = some result) :
+    result.residual.size = net.size ∧ result.residual.Square ∧
+      result.cut = result.residual.search source sink ∧ result.cut.reached sink = false := by
+  induction fuel generalizing net round with
+  | zero => contradiction
+  | succ fuel ih =>
+    unfold saturateFrom at success
+    dsimp only at success
+    split at success
+    · rename_i stop
+      change some (Result.mk net (net.search source sink) round) = some result at success
+      obtain rfl := Option.some.inj success
+      exact ⟨rfl,square,rfl,by simpa using stop⟩
+    · split at success
+      · contradiction
+      · rename_i path found
+        split at success
+        · contradiction
+        · have good := ih _ (Network.square_augment square (net.bottleneck path) path) success
+          simpa [Network.size_augment] using good
+
+/-- When the bounded search returns, its labels really are the closed source side of a residual cut. -/
+theorem Network.saturate_closed {net : Network} (square : net.Square) {source sink : Nat}
+    (sourceBound : source < net.size) {result : Result} (success : net.saturate source sink = some result) :
+    result.cut.reached source = true ∧ result.cut.reached sink = false ∧
+      ∀ {i j}, result.cut.reached i = true → 0 < result.residual.capacity i j → result.cut.reached j = true := by
+  obtain ⟨size,shape,cut,missed⟩ := saturateFrom_found source sink _ _ square success
+  have bounded : source < result.residual.size := size ▸ sourceBound
+  have unseen : (result.residual.search source sink).reached sink = false := cut ▸ missed
+  refine ⟨cut ▸ result.residual.search_source bounded,missed,fun {i j} reached adjacent => ?_⟩
+  obtain ⟨fromBound,toBound⟩ := Network.capacity_bounds shape adjacent
+  exact cut ▸ result.residual.search_closed bounded unseen (cut ▸ reached) fromBound toBound adjacent
+
+structure Conserved (before after : Network) (source sink : Nat) : Prop where
+  size : after.size = before.size
+  pairs : ∀ i j, after.capacity i j + after.capacity j i = before.capacity i j + before.capacity j i
+  rows : ∀ i, i ≠ source → i ≠ sink → after.rowTotal i = before.rowTotal i
+
+private theorem Conserved.trans {before between after : Network} {source sink : Nat}
+    (a : Conserved before between source sink) (b : Conserved between after source sink) :
+    Conserved before after source sink :=
+  ⟨b.size.trans a.size,fun i j => (b.pairs i j).trans (a.pairs i j),
+    fun i noSource noSink => (b.rows i noSource noSink).trans (a.rows i noSource noSink)⟩
+
+private theorem saturateFrom_conserved {net : Network} {source sink : Nat} (fuel round : Nat)
+    (square : net.Square) (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink)
+    {result : Result} (success : saturateFrom source sink fuel round net = some result) :
+    Conserved net result.residual source sink := by
+  induction fuel generalizing net round with
+  | zero => contradiction
+  | succ fuel ih =>
+    unfold saturateFrom at success
+    dsimp only at success
+    split at success
+    · change some (Result.mk net (net.search source sink) round) = some result at success
+      obtain rfl := Option.some.inj success
+      exact ⟨rfl,fun _ _ => rfl,fun _ _ _ => rfl⟩
+    · rename_i notOver
+      have reached : (net.search source sink).reached sink = true := by simpa using notOver
+      split at success
+      · contradiction
+      · rename_i path found
+        obtain ⟨typed,read,walk⟩ := net.search_path_witness fromBound toBound reached
+        obtain ⟨paths,other,good⟩ := net.search_augmenting_path fromBound toBound distinct reached
+        have exactArcs := Option.some.inj (found.symm.trans read)
+        have same := Option.some.inj (other.symm.trans found)
+        subst paths
+        let step := net.bottleneck path
+        let next := net.augment step path
+        have carry : Conserved net next source sink := by
+          have fits := (net.bottleneck_exact path good.nonempty step).mp (Nat.le_refl _)
+          refine ⟨net.size_augment _ _,net.augment_pair square step good fits,fun i noSource noSink => ?_⟩
+          have internal : ((net.augment step (typed.map rawArc)).rowTotal i : Int) = net.rowTotal i := by
+            have row := Network.augment_row walk rfl square step
+              (fun arc used => fits (rawArc arc) (exactArcs.symm ▸ List.mem_map_of_mem used)) i
+            simpa [noSource,noSink] using row
+          change (net.augment step path).rowTotal i = net.rowTotal i
+          rw [exactArcs]
+          exact Int.ofNat.inj internal
+        split at success
+        · contradiction
+        · have rest := ih _ (net := next) (Network.square_augment square step path)
+            (carry.size.symm ▸ fromBound) (carry.size.symm ▸ toBound) success
+          exact carry.trans rest
+
+/-- A successful series of augmentations preserves pair capacities and internal row totals. -/
+theorem Network.saturate_conserved {net : Network} (square : net.Square) {source sink : Nat}
+    (fromBound : source < net.size) (toBound : sink < net.size) (distinct : source ≠ sink)
+    {result : Result} (success : net.saturate source sink = some result) :
+    Conserved net result.residual source sink :=
+  saturateFrom_conserved _ _ square fromBound toBound distinct success
 
 end CVLab.FiniteCapacityFlow

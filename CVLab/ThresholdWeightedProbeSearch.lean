@@ -166,16 +166,52 @@ def HasTerminalCut (pieces : List (ProbeSignature × Nat)) : Prop :=
     WeightedMatchingResidual.Consistent result.residual (signatureBefore names) weight ∧
     WeightedMatchingResidual.ClosedCut names.size result.residual result.cut.reached
 
+/-- The executable search guarantees the reachability part of terminal-cut validity on every return. -/
+theorem hasTerminalCut_iff_consistent (pieces : List (ProbeSignature × Nat)) :
+    HasTerminalCut pieces ↔
+      let names := activeSignatures pieces
+      let weight := indexedWeights pieces names
+      ∃ result, capacitySearch names weight = some result ∧
+        WeightedMatchingResidual.Consistent result.residual (signatureBefore names) weight := by
+  constructor
+  · rintro ⟨result,found,consistent,_⟩
+    exact ⟨result,found,consistent⟩
+  · rintro ⟨result,found,consistent⟩
+    exact ⟨result,found,consistent,WeightedMatchingResidual.initial_saturate_closed _ _ found⟩
+
+/-- The bounded solver's only remaining completeness premise is that it returns a result. -/
+theorem hasTerminalCut_iff_returns (pieces : List (ProbeSignature × Nat)) :
+    HasTerminalCut pieces ↔
+      let names := activeSignatures pieces
+      ∃ result, capacitySearch names (indexedWeights pieces names) = some result := by
+  rw [hasTerminalCut_iff_consistent]
+  constructor
+  · rintro ⟨result,found,_⟩
+    exact ⟨result,found⟩
+  · rintro ⟨result,found⟩
+    exact ⟨result,found,WeightedMatchingResidual.initial_saturate_consistent _ _ found⟩
+
+def supportSize (pieces : List (ProbeSignature × Nat)) : Nat := (activeSignatures pieces).size
+
+def activeWeight (pieces : List (ProbeSignature × Nat)) : Nat :=
+  WeightedPosetCut.total (indexedWeights pieces (activeSignatures pieces))
+
+theorem hasTerminalCut_of_weight_le (pieces : List (ProbeSignature × Nat))
+    (enough : activeWeight pieces ≤ (2*supportSize pieces+2)^3) : HasTerminalCut pieces := by
+  rw [hasTerminalCut_iff_returns]
+  apply WeightedMatchingResidual.initial_saturates_of_small_weight
+  exact enough
+
 private def proposeCertificate (pieces : List (ProbeSignature × Nat))
     (order : WeightedChainDecomposition.Order (signatureBefore (activeSignatures pieces))) :
-    Option WeightedSearchResult := do
+    Option WeightedSearchResult :=
   let names := activeSignatures pieces
-  let h := names.size
   let weight := indexedWeights pieces names
-  let result ← capacitySearch names weight
-  if valid : MatchingValid (signatureBefore names) weight (WeightedMatchingResidual.matching result.residual h) then
-    return ⟨assemble names weight order result valid,h,result.augmentations⟩
-  else none
+  match found : capacitySearch names weight with
+  | none => none
+  | some result =>
+    let invariant := WeightedMatchingResidual.initial_saturate_consistent (signatureBefore names) weight found
+    some ⟨assemble names weight order result invariant.valid,names.size,result.augmentations⟩
 
 private def findWithOrder (pieces : List (ProbeSignature × Nat))
     (order : WeightedChainDecomposition.Order (signatureBefore (activeSignatures pieces))) :
@@ -192,15 +228,17 @@ private theorem findWithOrder_of_terminal (pieces : List (ProbeSignature × Nat)
   have proposed : proposeCertificate pieces order =
       some ⟨assemble names weight order result coherent.valid,names.size,result.augmentations⟩ := by
     have hit : capacitySearch names weight = some result := found
-    have valid : MatchingValid (signatureBefore names) weight (WeightedMatchingResidual.matching result.residual names.size) :=
-      coherent.valid
     unfold proposeCertificate
     dsimp only
-    rw [hit]
-    change (if v : MatchingValid (signatureBefore names) weight (WeightedMatchingResidual.matching result.residual names.size)
-      then some (WeightedSearchResult.mk (assemble names weight order result v) names.size result.augmentations)
-      else none) = _
-    rw [dif_pos valid]
+    split
+    · rename_i absent
+      rw [show capacitySearch (activeSignatures pieces) (indexedWeights pieces (activeSignatures pieces)) = some result
+        from hit] at absent
+      contradiction
+    · rename_i value present
+      have same : value = result := Option.some.inj (present.symm.trans hit)
+      subst value
+      rfl
   have assembleValid : (assemble names weight order result coherent.valid).Valid pieces := by
     have bridge (w : Fin names.size → Nat) (same : w = fun i => pieceWeight pieces (nameAt names i))
         (coherence : WeightedMatchingResidual.Consistent result.residual (signatureBefore names) w) :
@@ -243,6 +281,12 @@ theorem findEndpointCertificate_of_terminal (seams : List (Seam widths)) (outer 
 /-- Automatic width search on the compressed threshold interface. -/
 def findWidth (seams : List (Seam widths)) (outer : List (Port widths)) : Option Nat :=
   (findEndpointCertificate seams outer).map fun result => result.val.certificate.bound
+
+theorem findWidth_of_weight_le (seams : List (Seam widths)) (outer : List (Port widths))
+    (enough : activeWeight (weightedPieces seams outer) ≤ (2*supportSize (weightedPieces seams outer)+2)^3) :
+    ∃ width, findWidth seams outer = some width := by
+  obtain ⟨result,found⟩ := findEndpointCertificate_of_terminal seams outer (hasTerminalCut_of_weight_le _ enough)
+  exact ⟨result.val.certificate.bound,by simp [findWidth,found]⟩
 
 theorem findWidth_exact (seams : List (Seam widths)) (layout : Layout widths) (outer : List (Fin layout.size))
     {width : Nat} (found : findWidth seams (outer.map layout.port) = some width) (budget : Nat) :

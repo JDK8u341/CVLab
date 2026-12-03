@@ -3,7 +3,7 @@ import CVLab.WeightedChainDecomposition
 namespace CVLab.WeightedMatchingResidual
 
 open FiniteCapacityFlow (Network)
-open WeightedPosetCut (Matrix total outgoing incoming selected)
+open WeightedPosetCut (Matrix total outgoing incoming selected total_zero term_le_total)
 open WeightedChainDecomposition (Order MatchingValid)
 
 variable {n : Nat}
@@ -37,6 +37,12 @@ private def initialCapacity (before : Fin n → Fin n → Bool) (weight : Fin n 
 def initial (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) : Network :=
   Network.ofFn (sink n+1) (initialCapacity before weight (1+total weight))
 
+theorem initial_size (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) :
+    (initial before weight).size = sink n+1 := Network.size_ofFn _ _
+
+theorem initial_square (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) :
+    (initial before weight).Square := Network.square_ofFn _ _
+
 private theorem initial_reverse (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
     (i j : Fin n) : matching (initial before weight) n i j = 0 := by
   have hi := i.isLt
@@ -64,44 +70,250 @@ private theorem initial_sink (before : Fin n → Fin n → Bool) (weight : Fin n
   have same : right j - n = j.val := by unfold right; omega
   simp [initialCapacity,noStart,endGe,endLt,same]
 
-private theorem initial_comparison (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
-    {i j : Fin n} (related : before i j = true) :
-    0 < (initial before weight).capacity i.val (right j) := by
+private theorem row_partition (net : Network) (size : net.size = sink n+1) (v : Nat) :
+    net.rowTotal v = total (fun i : Fin n => net.capacity v i.val) +
+      total (fun i : Fin n => net.capacity v (right i)) +
+      net.capacity v (source n) + net.capacity v (sink n) := by
+  have indexes : (List.finRange n).map Fin.val = List.range n := by
+    apply List.ext_getElem
+    · simp
+    · intro i a b
+      simp
+  have sumAppend (a b : List Nat) : (a++b).sum = a.sum+b.sum := by
+    induction a <;> simp_all [Nat.add_assoc]
+  unfold Network.rowTotal total
+  rw [size,List.range_succ,sink,List.range_succ,source,show 2*n = n+n by omega,List.range_add]
+  simp only [List.map_append,List.map_singleton]
+  rw [← indexes]
+  simp [List.map_map,Function.comp_def,right,sumAppend,Nat.add_assoc]
+
+private theorem initialShape (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
+    {i j : Nat} (boundedI : i < sink n+1) (boundedJ : j < sink n+1) :
+    (initial before weight).capacity i j = initialCapacity before weight (1+total weight) i j :=
+  Network.capacity_ofFn _ _ boundedI boundedJ
+
+private theorem leftRow (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (i j : Fin n) :
+    (initial before weight).capacity i.val j.val + (initial before weight).capacity j.val i.val = 0 := by
   have hi := i.isLt
   have hj := j.isLt
-  rw [initial,Network.capacity_ofFn _ _ (by unfold sink source; omega) (by unfold right sink source; omega)]
-  have noStart : i.val ≠ source n := by unfold source; omega
-  have notRight : ¬ n ≤ i.val := Nat.not_le_of_lt hi
-  have dstGe : n ≤ right j := by unfold right; omega
-  have dstLt : right j < source n := by unfold right source; omega
-  have same : right j - n = j.val := by unfold right; omega
-  simp [initialCapacity,noStart,notRight,hi,dstGe,dstLt,same,related,Nat.add_comm]
-  omega
+  rw [initialShape _ _ (by unfold sink source; omega) (by unfold sink source; omega),
+    initialShape _ _ (by unfold sink source; omega) (by unfold sink source; omega)]
+  have a : i.val ≠ source n := by unfold source; omega
+  have b : j.val ≠ source n := by unfold source; omega
+  simp [initialCapacity,a,b,Nat.not_le_of_lt hi,Nat.not_le_of_lt hj]
+
+private theorem rightRow (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (i j : Fin n) :
+    (initial before weight).capacity (right i) (right j) + (initial before weight).capacity (right j) (right i) = 0 := by
+  have hi := i.isLt
+  have hj := j.isLt
+  rw [initialShape _ _ (by unfold right sink source; omega) (by unfold right sink source; omega),
+    initialShape _ _ (by unfold right sink source; omega) (by unfold right sink source; omega)]
+  have a : right i ≠ source n := by unfold right source; omega
+  have b : right j ≠ source n := by unfold right source; omega
+  have c : right i ≠ sink n := by unfold right sink source; omega
+  have d : right j ≠ sink n := by unfold right sink source; omega
+  have e : ¬ right i < n := by unfold right; omega
+  have f : ¬ right j < n := by unfold right; omega
+  simp [initialCapacity,a,b,c,d,e,f]
+
+private theorem leftToSource (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (i : Fin n) :
+    (initial before weight).capacity i.val (source n) = 0 := by
+  have hi := i.isLt
+  rw [initialShape _ _ (by unfold sink source; omega) (by unfold sink; omega)]
+  have a : i.val ≠ source n := by unfold source; omega
+  simp [initialCapacity,a,Nat.not_le_of_lt hi]
+
+private theorem leftSink (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (i : Fin n) :
+    (initial before weight).capacity i.val (sink n) + (initial before weight).capacity (sink n) i.val = 0 := by
+  have hi := i.isLt
+  rw [initialShape _ _ (by unfold sink source; omega) (by omega),
+    initialShape _ _ (by omega) (by unfold sink source; omega)]
+  have a : i.val ≠ source n := by unfold source; omega
+  have b : sink n ≠ source n := by unfold sink; omega
+  have c : ¬ sink n < source n := by unfold sink; omega
+  have d : ¬ sink n < n := by unfold sink source; omega
+  simp [initialCapacity,a,b,c,d,Nat.not_le_of_lt hi]
+
+private theorem rightSource (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (i : Fin n) :
+    (initial before weight).capacity (right i) (source n) + (initial before weight).capacity (source n) (right i) = 0 := by
+  have hi := i.isLt
+  rw [initialShape _ _ (by unfold right sink source; omega) (by unfold sink; omega),
+    initialShape _ _ (by unfold sink; omega) (by unfold right sink source; omega)]
+  have a : right i ≠ source n := by unfold right source; omega
+  have b : source n ≠ sink n := by unfold sink; omega
+  have c : ¬ right i < n := by unfold right; omega
+  have d : ¬ source n < n := by unfold source; omega
+  simp [initialCapacity,a,b,c,d]
+
+private theorem sinkToRight (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (i : Fin n) :
+    (initial before weight).capacity (sink n) (right i) = 0 := by
+  have hi := i.isLt
+  rw [initialShape _ _ (by omega) (by unfold right sink source; omega)]
+  have b : sink n ≠ source n := by unfold sink; omega
+  have c : ¬ sink n < source n := by unfold sink; omega
+  have d : ¬ sink n < n := by unfold sink source; omega
+  simp [initialCapacity,b,c,d]
+
+private theorem comparisonPair (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) (i j : Fin n) :
+    (initial before weight).capacity i.val (right j) + matching (initial before weight) n i j =
+      if before i j then 1+total weight else 0 := by
+  have hi := i.isLt
+  have hj := j.isLt
+  rw [initial_reverse,initialShape _ _ (by unfold sink source; omega) (by unfold right sink source; omega)]
+  have a : i.val ≠ source n := by unfold source; omega
+  have b : n ≤ right j := by unfold right; omega
+  have c : right j < source n := by unfold right source; omega
+  have d : right j - n = j.val := by unfold right; omega
+  simp [initialCapacity,a,Nat.not_le_of_lt hi,hi,b,c,d]
+
+/-- Pair capacities and internal row totals imply the matching-specific residual invariants. -/
+theorem consistent_of_conserved {before : Fin n → Fin n → Bool} {weight : Fin n → Nat} {net : Network}
+    (conserved : FiniteCapacityFlow.Conserved (initial before weight) net (source n) (sink n)) :
+    Consistent net before weight := by
+  let start := initial before weight
+  have size : net.size = sink n+1 := conserved.size.trans (initial_size before weight)
+  have internalLeft (i : Fin n) : net.rowTotal i.val = start.rowTotal i.val := by
+    have bound := i.isLt
+    exact conserved.rows _ (by unfold source; omega) (by unfold sink source; omega)
+  have internalRight (j : Fin n) : net.rowTotal (right j) = start.rowTotal (right j) := by
+    have bound := j.isLt
+    exact conserved.rows _ (by unfold right source; omega) (by unfold right sink source; omega)
+  have noLeft (i j : Fin n) : net.capacity i.val j.val = 0 :=
+    (Nat.eq_zero_of_add_eq_zero ((conserved.pairs i.val j.val).trans (leftRow before weight i j))).1
+  have noRight (i j : Fin n) : net.capacity (right i) (right j) = 0 :=
+    (Nat.eq_zero_of_add_eq_zero ((conserved.pairs (right i) (right j)).trans (rightRow before weight i j))).1
+  have noLeftSink (i : Fin n) : net.capacity i.val (sink n) = 0 :=
+    (Nat.eq_zero_of_add_eq_zero ((conserved.pairs i.val (sink n)).trans (leftSink before weight i))).1
+  have noRightSource (i : Fin n) : net.capacity (right i) (source n) = 0 :=
+    (Nat.eq_zero_of_add_eq_zero ((conserved.pairs (right i) (source n)).trans (rightSource before weight i))).1
+  have originalsLeft (i j : Fin n) : start.capacity i.val j.val = 0 :=
+    (Nat.eq_zero_of_add_eq_zero (leftRow before weight i j)).1
+  have originalsRight (i j : Fin n) : start.capacity (right i) (right j) = 0 :=
+    (Nat.eq_zero_of_add_eq_zero (rightRow before weight i j)).1
+  have originalsSink (i : Fin n) : start.capacity i.val (sink n) = 0 :=
+    (Nat.eq_zero_of_add_eq_zero (leftSink before weight i)).1
+  have originalsSource (i : Fin n) : start.capacity (right i) (source n) = 0 :=
+    (Nat.eq_zero_of_add_eq_zero (rightSource before weight i)).1
+  have comparison (i j : Fin n) : net.capacity i.val (right j) + matching net n i j = start.capacity i.val (right j) := by
+    have pair := conserved.pairs i.val (right j)
+    change _ = start.capacity i.val (right j) + matching start n i j at pair
+    simpa only [start,initial_reverse,Nat.add_zero] using pair
+  have sourceBalance (i : Fin n) :
+      net.capacity (source n) i.val + outgoing (matching net n) i = weight i := by
+    have balance := internalLeft i
+    rw [row_partition net size,row_partition start (initial_size before weight)] at balance
+    simp only [total_zero (noLeft i),total_zero (originalsLeft i),Nat.zero_add,noLeftSink,
+      originalsSink,Nat.add_zero] at balance
+    have transfer := congrArg total (funext (comparison i))
+    rw [WeightedPosetCut.totalAdd] at transfer
+    change total (fun j => net.capacity i.val (right j)) + outgoing (matching net n) i =
+      total (fun j => start.capacity i.val (right j)) at transfer
+    have pair := conserved.pairs (source n) i.val
+    change _ = start.capacity (source n) i.val + start.capacity i.val (source n) at pair
+    have initialSource : start.capacity (source n) i.val = weight i := initial_source before weight i
+    have vacant : start.capacity i.val (source n) = 0 := leftToSource before weight i
+    rw [vacant,Nat.add_zero] at balance
+    rw [vacant,initialSource,Nat.add_zero] at pair
+    omega
+  have sinkBalance (j : Fin n) :
+      net.capacity (right j) (sink n) + incoming (matching net n) j = weight j := by
+    have balance := internalRight j
+    rw [row_partition net size,row_partition start (initial_size before weight)] at balance
+    have startLeft : total (fun i : Fin n => start.capacity (right j) i.val) = 0 :=
+      total_zero (fun i => initial_reverse before weight i j)
+    have halt : start.capacity (right j) (sink n) = weight j := initial_sink before weight j
+    simp only [total_zero (noRight j),total_zero (originalsRight j),noRightSource,originalsSource,
+      startLeft,halt,Nat.zero_add,Nat.add_zero] at balance
+    exact (Nat.add_comm _ _).trans balance
+  refine ⟨⟨fun i => ⟨?_,?_⟩,?_⟩,sourceBalance,sinkBalance,?_⟩
+  · have equal := sinkBalance i
+    omega
+  · have equal := sourceBalance i
+    omega
+  · intro i j live
+    have pair := conserved.pairs i.val (right j)
+    change net.capacity i.val (right j) + matching net n i j =
+      start.capacity i.val (right j) + matching start n i j at pair
+    rw [comparisonPair before weight] at pair
+    cases related : before i j with
+    | true => rfl
+    | false => simp [related] at pair; omega
+  · intro i j related
+    have pair := conserved.pairs i.val (right j)
+    change net.capacity i.val (right j) + matching net n i j =
+      start.capacity i.val (right j) + matching start n i j at pair
+    rw [comparisonPair before weight,if_pos related] at pair
+    have term := term_le_total (matching net n i) j
+    change matching net n i j ≤ outgoing (matching net n) i at term
+    have sum := term_le_total weight i
+    have outlet := sourceBalance i
+    omega
 
 theorem initial_consistent (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) :
-    Consistent (initial before weight) before weight := by
-  have zero (f : Fin n → Nat) (vanish : ∀ i, f i = 0) : total f = 0 := by
-    unfold total
-    generalize List.finRange n = xs
-    induction xs with
-    | nil => rfl
-    | cons i rest ih => simp [vanish,ih]
-  have out (i : Fin n) : outgoing (matching (initial before weight) n) i = 0 :=
-    zero _ (initial_reverse before weight i)
-  have inc (j : Fin n) : incoming (matching (initial before weight) n) j = 0 :=
-    zero _ (fun i => initial_reverse before weight i j)
-  exact ⟨⟨fun i => by simp [out,inc],fun i j positive => by
-    rw [initial_reverse] at positive
-    exact False.elim (Nat.lt_irrefl _ positive)⟩,
-    fun i => by simp [initial_source,out],
-    fun j => by simp [initial_sink,inc],
-    initial_comparison before weight⟩
+    Consistent (initial before weight) before weight :=
+  consistent_of_conserved ⟨rfl,fun _ _ => rfl,fun _ _ _ => rfl⟩
 
 /-- A terminal search labels the source side and closes it under every positive residual arc. -/
 structure ClosedCut (size : Nat) (net : Network) (reached : Nat → Bool) : Prop where
   sourceIn : reached (source size) = true
   sinkOut : reached (sink size) = false
   closed : ∀ {i j}, reached i = true → 0 < net.capacity i j → reached j = true
+
+theorem initial_saturate_closed (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
+    {result : FiniteCapacityFlow.Result}
+    (success : (initial before weight).saturate (source n) (sink n) = some result) :
+    ClosedCut n result.residual result.cut.reached := by
+  have bounded : source n < (initial before weight).size := by
+    rw [initial_size,sink]
+    omega
+  obtain ⟨sourceIn,sinkOut,closed⟩ := Network.saturate_closed (initial_square before weight) bounded success
+  exact ⟨sourceIn,sinkOut,closed⟩
+
+theorem initial_saturate_consistent (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
+    {result : FiniteCapacityFlow.Result}
+    (success : (initial before weight).saturate (source n) (sink n) = some result) :
+    Consistent result.residual before weight := by
+  apply consistent_of_conserved
+  apply Network.saturate_conserved (initial_square before weight) _ _ _ success
+  · rw [initial_size,sink]
+    omega
+  · rw [initial_size]
+    omega
+  · unfold sink
+    omega
+
+theorem initial_source_total (before : Fin n → Fin n → Bool) (weight : Fin n → Nat) :
+    (initial before weight).rowTotal (source n) = total weight := by
+  let net := initial before weight
+  have inLeft (i : Fin n) : net.capacity (source n) i.val = weight i := initial_source before weight i
+  have inRight (i : Fin n) : net.capacity (source n) (right i) = 0 :=
+    (Nat.eq_zero_of_add_eq_zero (rightSource before weight i)).2
+  have noSource : net.capacity (source n) (source n) = 0 := by
+    rw [show net = initial before weight from rfl,initialShape _ _ (by unfold sink; omega) (by unfold sink; omega)]
+    have outside : ¬ source n < n := by unfold source; omega
+    simp [initialCapacity,outside]
+  have noSink : net.capacity (source n) (sink n) = 0 := by
+    rw [show net = initial before weight from rfl,initialShape _ _ (by unfold sink; omega) (by omega)]
+    have outside : ¬ source n < n := by unfold source; omega
+    have beyond : ¬ sink n < n := by unfold sink source; omega
+    simp [initialCapacity,outside,beyond]
+  change net.rowTotal (source n) = _
+  rw [row_partition net (initial_size before weight),show (fun i : Fin n => net.capacity (source n) i.val) = weight from funext inLeft,
+    total_zero inRight,noSource,noSink]
+  simp
+
+theorem initial_saturates_of_small_weight (before : Fin n → Fin n → Bool) (weight : Fin n → Nat)
+    (enough : total weight ≤ (sink n+1)^3) :
+    ∃ result, (initial before weight).saturate (source n) (sink n) = some result := by
+  apply Network.saturate_of_source_le (initial_square before weight)
+  · rw [initial_size,sink]
+    omega
+  · rw [initial_size]
+    omega
+  · unfold sink
+    omega
+  · rw [initial_source_total,initial_size]
+    exact enough
 
 def picked (reached : Nat → Bool) (i : Fin n) : Bool :=
   selected (fun j : Fin n => reached j.val) (fun j : Fin n => reached (right j)) i
