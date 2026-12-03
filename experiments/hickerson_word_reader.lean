@@ -1,7 +1,7 @@
 import CVLab.HickersonWordReader
 import CVLab.HickersonSignedWordReader
 import CVLab.HickersonMarkedReader
-import CVLab.HickersonFamilies
+import CVLab.HickersonRectangularCapacity
 
 open CVLab CVLab.Hickerson
 
@@ -137,6 +137,58 @@ private def longWord : IO Unit := do
   unless word.length == 773 && sites.length == 7733 do throw (IO.userError "unexpected long-word dimensions")
   IO.println s!"familyWord 128: recovered {word.length} labels from {cells.size} stored live coordinates; {sites.length} scheduled point reads ({(Std.HashSet.ofList sites).size} distinct sites)."
 
+private def checkPrior (origin : Point) (word : List Label) (cells : Cells) : IO Unit := do
+  let materialized := wordCells origin word
+  let unique := Std.HashSet.ofList materialized
+  unless materialized.length == cells.size && unique.size == cells.size &&
+      cells.toList.all unique.contains do
+    throw (IO.userError "panel support enumeration differs from the independent table reader")
+  let corner := sub origin (5,3)
+  unless MarkerSearch.readIn corner 9 7 word.length cells.contains == some (origin,word) &&
+      MarkerSearch.readIn origin 1 1 word.length cells.contains == some (origin,word) &&
+      (MarkerSearch.readIn corner 9 7 (word.length-1) cells.contains).isNone do
+    throw (IO.userError s!"rectangular prior or fuel failed for {word} at {origin}")
+
+private def horizontal : IO Unit := do
+  let word : List Label := [0,24,7]
+  let big : Int := 10^40
+  let mut tested := 0
+  for base in ([(0,0),(-20,-10),(-big,big)] : List Point) do
+    for n in [:25] do
+      let expected := if n ≤ 1 then 0 else if n == 2 then 1 else (n+4)/3
+      let ordered := CellQueryPlan.policy (HorizontalSearch.search base 0 n)
+      let spaced := CellQueryPlan.policy (HorizontalSearch.spacedPlan base n)
+      let mut orderedWorst := 0
+      let mut spacedWorst := 0
+      for i in [:n] do
+        let here := physical (add base (i,0)) word
+        let far := physical (add base (5*i,0)) word
+        let gap := (base.1+5*(i : Int)+1,base.2)
+        let one := AdaptiveCellQueries.trace ordered here.contains ordered.start expected
+        let five := AdaptiveCellQueries.trace spaced far.contains spaced.start (n-1)
+        unless one.2 == some i && five.2 == some (some gap) do
+          throw (IO.userError s!"misidentified one of {n} anchors, index {i}")
+        orderedWorst := max orderedWorst one.1.length
+        spacedWorst := max spacedWorst five.1.length
+        tested := tested+1
+      unless orderedWorst == expected && spacedWorst == n-1 do
+        throw (IO.userError s!"incorrect worst-case query count for {n} anchors")
+  let huge : Nat := 10^40+17
+  let base : Point := (-big,big)
+  let ordered := CellQueryPlan.policy (HorizontalSearch.search base 0 huge)
+  let spaced := CellQueryPlan.policy (HorizontalSearch.spacedPlan base huge)
+  let input := physical (add base (0,0)) word
+  let one := AdaptiveCellQueries.trace ordered input.contains ordered.start ((huge+4)/3)
+  let five := AdaptiveCellQueries.trace spaced input.contains spaced.start (huge-1)
+  unless one.1.length == 2 && one.2 == some 0 && five.1.length == 1 &&
+      five.2 == some (some (add base (1,0))) do
+    throw (IO.userError "early trace of enormous prior changed")
+  unless MarkerSearch.readIn base huge huge word.length input.contains == some (base,word) do
+    throw (IO.userError "early cell search failed on huge two-dimensional prior")
+  IO.println s!"{tested} small inputs per horizontal spacing, exact worst cases on intervals up to 24."
+  IO.println s!"At {huge} anchors queried {one.1.length} adjacent / {five.1.length} spaced sites on the first input."
+  IO.println "Early rectangular recovery succeeded with both dimensions greater than 10^40."
+
 def main : IO Unit := do
   let words := shortWords
   unless words.length == 207 && words.eraseDups.length == 207 do throw (IO.userError "short legal language count")
@@ -157,6 +209,7 @@ def main : IO Unit := do
       let cells := physical origin w
       checkWord origin w cells
       checkMarker origin w cells
+      checkPrior origin w cells
   let counts := (List.range 8).map fun k => (words.filter fun (w : List Label) => w.length == k).length
   IO.println s!"{words.length} legal words, counts by exact length 0..7 are {counts}"
   IO.println s!"All decoded at {origins.length} known anchors with exact and extra fuel; every shorter budget exhausted. Replay succeeded using only the reported 10n+1 sites."
@@ -164,3 +217,5 @@ def main : IO Unit := do
   IO.println s!"{frames} signed archival frames decoded at all residues. Adding one unseen live cell above each source changed its whole plane and preserved its word readout."
   IO.println s!"All {words.length*origins.length} independent first-live-cell markers gave the correct two-probe anchor and word; replay used only the reported 10n+3 sites."
   longWord
+  IO.println "828 placements matched independent panel supports and rectangular-prior recovery, including singleton origin priors."
+  horizontal

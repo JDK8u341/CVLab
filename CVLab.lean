@@ -321,6 +321,7 @@ import CVLab.HickersonUnknownOrigin
 import CVLab.HickersonSignedWordReader
 import CVLab.HickersonOrbitIdentity
 import CVLab.HickersonMarkerCapacity
+import CVLab.HickersonRectangularCapacity
 import CVLab.OnlineUnionFoldSharp
 import CVLab.DelayedBlockLifeHistoryStar
 import CVLab.NamedBalancedFold

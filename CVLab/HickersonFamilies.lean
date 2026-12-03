@@ -53,14 +53,54 @@ private theorem panelSites_cover (s : Label) (p : Point) (lit : alphabet.draw s 
   obtain ⟨x, y, rfl⟩ := represented_in_rect (panel_living_inside s p lit)
   exact List.mem_flatMap.mpr ⟨y, mem_finRange y, List.mem_map.mpr ⟨x, mem_finRange x, rfl⟩⟩
 
-theorem word_finite (word : List Label) (origin : Point) :
-    ∃ cells : List Point, finitePattern cells = alphabet.render origin word := by
-  obtain ⟨support, covers⟩ := alphabet.render_has_support panelSites panelSites_cover origin word
-  refine ⟨support.filter (alphabet.render origin word), ?_⟩
+/-- Enumerate the live cells panel by panel, testing candidate cells only in
+    the current panel. The point reader does not construct this list. -/
+def wordCells (origin : Point) : List Label → List Point
+  | [] => []
+  | a :: xs => ((panelSites a).filter (alphabet.draw a)).map (add origin) ++
+      wordCells (add origin (alphabet.stride a)) xs
+
+theorem finite_wordCells (word : List Label) (origin : Point) :
+    finitePattern (wordCells origin word) = alphabet.render origin word := by
   funext p
   apply Bool.eq_iff_iff.mpr
-  simp only [finitePattern, List.contains_iff_mem, List.mem_filter]
-  exact ⟨And.right, fun lit => ⟨covers p lit, lit⟩⟩
+  rw [finitePattern,List.contains_iff_mem]
+  induction word generalizing origin with
+  | nil => simp [wordCells,StackAlphabet.render,emptyConfig]
+  | cons a xs ih =>
+    have pull (q : Point) (h : add origin q = p) : q = sub p origin := by
+      subst p
+      apply Prod.ext <;> simp [add,sub] <;> omega
+    have push : add origin (sub p origin) = p := by
+      apply Prod.ext <;> simp [add,sub] <;> omega
+    have here : p ∈ ((panelSites a).filter (alphabet.draw a)).map (add origin) ↔
+        alphabet.draw a (sub p origin) = true := by
+      rw [List.mem_map]
+      constructor
+      · rintro ⟨q,mem,h⟩
+        simpa [pull q h] using (List.mem_filter.mp mem).2
+      · intro lit
+        exact ⟨_,List.mem_filter.mpr ⟨panelSites_cover a _ lit,lit⟩,push⟩
+    simp only [wordCells,StackAlphabet.render,joinRows,List.mem_append,here,ih,shift]
+    split
+    next row =>
+      have dark : ∀ (ys : List Label) (o : Point), p.2 < o.2 → alphabet.render o ys p = false := by
+        intro ys o above
+        cases ys with
+        | nil => rfl
+        | cons y ys =>
+          have pos := alphabet.positive y
+          simp only [StackAlphabet.render,joinRows,if_pos (show p.2 < o.2 + (alphabet.stride y).2 by omega),shift]
+          exact alphabet.supported y _ (Or.inl (by dsimp [sub]; omega))
+      rw [dark xs _ (by dsimp [add]; omega)]
+      simp
+    next row =>
+      have dark := alphabet.supported a (sub p origin) (Or.inr (by dsimp [sub]; omega))
+      simp [dark]
+
+theorem word_finite (word : List Label) (origin : Point) :
+    ∃ cells : List Point, finitePattern cells = alphabet.render origin word :=
+  ⟨wordCells origin word,finite_wordCells word origin⟩
 
 private theorem start_live (s : Label) (cap : starts s = true) :
     alphabet.draw s (0, 1) = true ∧ 1 < (alphabet.stride s).2 :=
