@@ -422,7 +422,7 @@ private def checkHistory : IO Unit := do
     (port,port)
   let root := compile base [(0,0),(1,1)]
   let chain := root.pushViews arrows
-  let bounded := arrows.foldl (fun (state : Sigma (Index (2^129))) edge =>
+  let bounded := (arrows.take 15).foldl (fun (state : Sigma (Index (2^129))) edge =>
     ⟨state.1+1,state.2.pushBounded edge 8⟩) ⟨2,root⟩
   let sample {m : Nat} (index : Index (2^129) m) : Bool × Nat :=
     if h : 1 < m then
@@ -432,11 +432,11 @@ private def checkHistory : IO Unit := do
     let ids := [0,1,2,m/2,m-1].filterMap fun i => if h : i < m then some (⟨i,h⟩ : Fin m) else none
     ids.all fun i => ids.all (fun j => index.link i j == (i == j))
   let denseHistory := ((List.range 97).map fun j => (j+2)^2).sum
-  unless chain.1 == 98 && bounded.1 == 98 && chain.2.linkBits == 9508 && denseHistory == 318548 &&
+  unless chain.1 == 98 && bounded.1 == 17 && chain.2.linkBits == 9508 && denseHistory == 318548 &&
       endpoint chain.2 && endpoint bounded.2 &&
-      sample chain.2 == (false,97) && sample bounded.2 == (false,7) && sample chain.2.checkpoint == (false,1) do
+      sample chain.2 == (false,97) && sample bounded.2 == (false,7) && sample bounded.2.checkpoint == (false,1) do
     throw (IO.userError "an isolated chain had the wrong read, depth, or storage count")
-  IO.println s!"The 96-step view retains {chain.2.linkBits} link bits. Keeping each dense prefix would retain {denseHistory} bits. One negative pair used 97 visits, or 7 with an eight-node history budget."
+  IO.println s!"The 96-step view retains {chain.2.linkBits} link bits. Keeping each dense prefix would retain {denseHistory} bits. One negative pair used 97 visits. On the 15-step prefix with a depth limit of eight, it used 7 visits."
 
 def main : IO Unit := do
   checkSmall

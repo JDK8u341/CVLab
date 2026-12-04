@@ -74,12 +74,14 @@ theorem View.node_old (view : View n) (into out : Vector Bool n) (i j : Fin n) :
 
 private def View.fullRow : {n : Nat} → View n → Fin n → Vector Bool n
   | _, .dense paths, i => paths.get i
-  | _, .node old into out, i =>
-    Fin.lastCases (out.push true) (fun a =>
+  | _, @node m old into out, i =>
+    if h : i.val < m then
+      let a : Fin m := ⟨i.val,h⟩
       let prior := old.fullRow a
       if into.get a then
         (Vector.ofFn fun b => prior.get b || out.get b).push true
-      else prior.push false) i
+      else prior.push false
+    else out.push true
 
 private theorem getPush (row : Vector Bool n) (b : Bool) (i : Fin n) :
     (row.push b).get i.castSucc = row.get i := Vector.getElem_push_lt i.isLt
@@ -91,19 +93,23 @@ private theorem View.fullRow_exact (view : View n) (i j : Fin n) :
     (view.fullRow i).get j = view.read i j := by
   induction view with
   | dense paths => rfl
-  | node old into out ih =>
+  | @node m old into out ih =>
     induction i using Fin.lastCases with
     | last =>
+      have outside : ¬ (Fin.last m).val < m := Nat.lt_irrefl m
       induction j using Fin.lastCases <;>
-        simp only [fullRow,Fin.lastCases_last,getPush,getPushLast,node_last,node_out]
+        simp only [fullRow,dif_neg outside,getPush,getPushLast,node_last,node_out]
     | cast i =>
+      have inside : i.castSucc.val < m := i.isLt
+      have lower : (⟨i.castSucc.val,inside⟩ : Fin m) = i := Fin.ext rfl
       induction j using Fin.lastCases with
       | last =>
         cases bit : into.get i <;>
-          simp only [fullRow,Fin.lastCases_castSucc,bit,Bool.false_eq_true,if_false,if_true,getPushLast,node_into]
+          simp only [fullRow,dif_pos inside,lower,bit,Bool.false_eq_true,if_false,if_true,
+            getPushLast,node_into]
       | cast j =>
         cases bit : into.get i <;>
-          simp only [fullRow,Fin.lastCases_castSucc,bit,Bool.false_eq_true,if_false,if_true,getPush,node_old,
+          simp only [fullRow,dif_pos inside,lower,bit,Bool.false_eq_true,if_false,if_true,getPush,node_old,
             Bool.false_and,Bool.true_and,Bool.or_false,getOfFn,ih]
 
 def View.materialize : View n → Matrix n
