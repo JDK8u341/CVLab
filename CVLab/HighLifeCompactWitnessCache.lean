@@ -92,13 +92,19 @@ theorem Index.retargetSibling_checks_le (old : Index k m) (next : Index k n) (sh
   unfold retargetSibling
   apply q.retargetReading_checks_le
 
+/-- Reuse each prepared exit vector across all sampled targets of that source. -/
+def Index.sampleProjection (p : Index k m) {program : WitnessWindow.Program k}
+    {admitted : (Fin k → Bool) → Prop} {q : Quotient program admitted} (plan : q.Projection) (prior : Bool) :
+    plan.Sample (p.rowBoundary prior) :=
+  plan.sampleRows (p.rowBoundary prior) p.prepareRow PreparedRow.read p.prepareRow_exact
+
 /-- Evaluate the compiled finite projection on both revisions and reuse its samples during revalidation. -/
 def Index.retargetProjected (old : Index k m) (next : Index k n)
     {program : WitnessWindow.Program k} {q : Quotient program old.view.Accepts} (plan : q.Projection)
     (oldPrior nextPrior : Bool) (oldKnown : oldPrior = true ↔ ∃ v, old.base.Accepts v)
     (nextKnown : nextPrior = true ↔ ∃ v, next.base.Accepts v) : Option (Quotient program next.view.Accepts) × Nat :=
-  let before := plan.sample (old.rowBoundary oldPrior)
-  let after := plan.sample (next.rowBoundary nextPrior)
+  let before := old.sampleProjection plan oldPrior
+  let after := next.sampleProjection plan nextPrior
   before.retarget after (old.rowBoundary_exact oldPrior oldKnown) (next.rowBoundary_exact nextPrior nextKnown)
 
 theorem Index.retargetProjected_exact (old : Index k m) (next : Index k n)
@@ -107,7 +113,7 @@ theorem Index.retargetProjected_exact (old : Index k m) (next : Index k n)
     (nextKnown : nextPrior = true ↔ ∃ v, next.base.Accepts v) :
     (old.retargetProjected next plan oldPrior nextPrior oldKnown nextKnown).1 =
       q.retargetWith (next.rowBoundary nextPrior) (next.rowBoundary_exact nextPrior nextKnown) :=
-  (plan.sample (old.rowBoundary oldPrior)).retarget_exact (plan.sample (next.rowBoundary nextPrior))
+  (old.sampleProjection plan oldPrior).retarget_exact (next.sampleProjection plan nextPrior)
     (old.rowBoundary_exact oldPrior oldKnown) (next.rowBoundary_exact nextPrior nextKnown)
 
 theorem Index.retargetProjected_sibling (old : Index k m) (next : Index k n) (shared : old.base = next.base)
@@ -118,7 +124,7 @@ theorem Index.retargetProjected_sibling (old : Index k m) (next : Index k n) (sh
     projected.1 = masked.1 ∧ projected.2 ≤ masked.2 := by
   refine ⟨(old.retargetProjected_exact next plan prior prior known (shared ▸ known)).trans
     (old.retargetSibling_exact next shared q prior known).symm,?_⟩
-  exact (plan.sample (old.rowBoundary prior)).retarget_checks_le (plan.sample (next.rowBoundary prior))
+  exact (old.sampleProjection plan prior).retarget_checks_le (next.sampleProjection plan prior)
     (old.rowBoundary_exact prior known) (next.rowBoundary_exact prior (shared ▸ known))
     (old.siblingProbe next) (old.siblingProbe_sound next shared prior)
 
@@ -128,7 +134,7 @@ theorem Index.retargetProjected_isSome (old : Index k m) (next : Index k n)
     (nextKnown : nextPrior = true ↔ ∃ v, next.base.Accepts v) :
     (old.retargetProjected next plan oldPrior nextPrior oldKnown nextKnown).1.isSome = true ↔
       q.CompatibleOn next.view.Accepts := by
-  exact (plan.sample (old.rowBoundary oldPrior)).retarget_isSome (plan.sample (next.rowBoundary nextPrior))
+  exact (old.sampleProjection plan oldPrior).retarget_isSome (next.sampleProjection plan nextPrior)
     (old.rowBoundary_exact oldPrior oldKnown) (next.rowBoundary_exact nextPrior nextKnown)
 
 end CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles

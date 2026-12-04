@@ -998,15 +998,21 @@ private theorem sampleKeys_exact [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
 structure Quotient.Projection {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) where
   private ports : List (Fin k)
   private paths : List (Fin k × Fin k)
+  private sources : List (Fin k)
   private portsUnique : ports.Nodup
   private pathsUnique : paths.Nodup
+  private sourcesUnique : sources.Nodup
+  private sourcePresent : ∀ e ∈ paths, e.1 ∈ sources
   private portPresent : ∀ rule ∈ q.rules, ∀ i ∈ rule.ports, i ∈ ports
   private pathPresent : ∀ rule ∈ q.rules, ∀ e ∈ rule.paths, e ∈ paths
 
 def Quotient.projection {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) : q.Projection :=
   let ports := q.rules.flatMap RowRewrite.ports
   let paths := q.rules.flatMap RowRewrite.paths
-  ⟨distinctKeys ports,distinctKeys paths,distinctKeys_nodup ports,distinctKeys_nodup paths,
+  let pairs := distinctKeys paths
+  let sources := pairs.map Prod.fst
+  ⟨distinctKeys ports,pairs,distinctKeys sources,distinctKeys_nodup ports,distinctKeys_nodup paths,
+    distinctKeys_nodup sources,fun _ used => mem_distinctKeys.mpr (List.mem_map_of_mem used),
     fun rule listed _ used => mem_distinctKeys.mpr (List.mem_flatMap.mpr ⟨rule,listed,used⟩),
     fun rule listed _ used => mem_distinctKeys.mpr (List.mem_flatMap.mpr ⟨rule,listed,used⟩)⟩
 
@@ -1016,6 +1022,9 @@ def Quotient.Projection.portCount {p : Program k} {admitted : (Fin k → Bool) �
 def Quotient.Projection.pathCount {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
     (plan : q.Projection) : Nat := plan.paths.length
 
+def Quotient.Projection.sourceCount {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
+    (plan : q.Projection) : Nat := plan.sources.length
+
 /-- A sampled revision can be retained across transfers made with the same projection. -/
 structure Quotient.Projection.Sample {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
     (plan : q.Projection) (source : RowBoundary k) where
@@ -1024,10 +1033,11 @@ structure Quotient.Projection.Sample {p : Program k} {admitted : (Fin k → Bool
   private pinsExact : ∀ i ∈ plan.ports, values.positive i = source.positive i ∧ values.negative i = source.negative i
   private pathsExact : ∀ e ∈ plan.paths, values.reaches e.1 e.2 = source.reaches e.1 e.2
 
-def Quotient.Projection.sample {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
-    (plan : q.Projection) (source : RowBoundary k) : plan.Sample source :=
+private def Quotient.Projection.sampleUsing {p : Program k} {admitted : (Fin k → Bool) → Prop}
+    {q : Quotient p admitted} (plan : q.Projection) (source : RowBoundary k) (path : Fin k → Fin k → Bool)
+    (correct : ∀ e ∈ plan.paths, path e.1 e.2 = source.reaches e.1 e.2) : plan.Sample source :=
   let pins := sampleKeys plan.ports (fun i => (source.positive i,source.negative i))
-  let paths := sampleKeys plan.paths (fun (i,j) => source.reaches i j)
+  let paths := sampleKeys plan.paths (fun (i,j) => path i j)
   let pin := fun i => (pins[i]?).getD (false,false)
   let read := fun i j => (paths[(i,j)]?).getD false
   ⟨⟨source.consistent,fun i => (pin i).1,fun i => (pin i).2,read⟩,rfl,
@@ -1036,8 +1046,24 @@ def Quotient.Projection.sample {p : Program k} {admitted : (Fin k → Bool) → 
       simp only [pin,pins,exact,Option.getD_some,and_self],
     fun e used => by
       obtain ⟨i,j⟩ := e
-      have exact := sampleKeys_exact plan.pathsUnique (fun (i,j) => source.reaches i j) used
-      simp only [read,paths,exact,Option.getD_some]⟩
+      have exact := sampleKeys_exact plan.pathsUnique (fun (i,j) => path i j) used
+      simpa only [read,paths,exact,Option.getD_some] using correct (i,j) used⟩
+
+def Quotient.Projection.sample {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
+    (plan : q.Projection) (source : RowBoundary k) : plan.Sample source :=
+  plan.sampleUsing source source.reaches (fun _ _ => rfl)
+
+/-- Prepare each distinct source once and reuse the resulting row for all its targets. -/
+def Quotient.Projection.sampleRows {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
+    (plan : q.Projection) (source : RowBoundary k) (prepare : Fin k → α) (read : α → Fin k → Bool)
+    (correct : ∀ i j, read (prepare i) j = source.reaches i j) : plan.Sample source :=
+  let rows := sampleKeys plan.sources prepare
+  let path := fun i j => ((rows[i]?).map (fun row => read row j)).getD false
+  plan.sampleUsing source path fun e used => by
+    obtain ⟨i,j⟩ := e
+    have found := sampleKeys_exact plan.sourcesUnique prepare (plan.sourcePresent (i,j) used)
+    simp only [path,rows,found,Option.map_some',Option.getD_some]
+    exact correct i j
 
 private theorem Quotient.Projection.Sample.equivalent_eq
     {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted} {plan : q.Projection}

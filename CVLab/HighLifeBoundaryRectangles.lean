@@ -130,12 +130,14 @@ structure PreparedRow (k m : Nat) where
   private source : Fin k
   private exits : Vector Bool m
 
-/-- Cache the reachable inserted exits when several queries share a source. -/
-def Index.prepareRow (p : Index k m) (x : Fin k) : PreparedRow k m :=
-  let entries := Vector.ofFn fun i => p.base.reaches x (p.edges.get i).1
+private def Index.prepareFrom (p : Index k m) (x : Fin k) (entries : Vector Bool m) : PreparedRow k m :=
   let exits := Vector.ofFn fun j =>
     (List.finRange m).any fun i => entries.get i && p.links.reaches i j
   ⟨p,x,exits⟩
+
+/-- Cache the reachable inserted exits when several queries share a source. -/
+def Index.prepareRow (p : Index k m) (x : Fin k) : PreparedRow k m :=
+  p.prepareFrom x (Vector.ofFn fun i => p.base.reaches x (p.edges.get i).1)
 
 def PreparedRow.read (row : PreparedRow k m) (y : Fin k) : Bool :=
   row.index.base.reaches row.source y || (List.finRange m).any fun j =>
@@ -146,12 +148,142 @@ theorem Index.prepareRow_exact (p : Index k m) (x y : Fin k) :
   have getOfFn (f : Fin m → Bool) (i : Fin m) : (Vector.ofFn f).get i = f i := by simp [Vector.get]
   have same : (p.prepareRow x).read y = true ↔ p.reaches x y = true := by
     rw [p.reaches_true]
-    simp only [PreparedRow.read,prepareRow,Bool.or_eq_true_iff,List.any_eq_true,mem_finRange,true_and,
+    simp only [PreparedRow.read,prepareRow,prepareFrom,Bool.or_eq_true_iff,List.any_eq_true,mem_finRange,true_and,
       Bool.and_eq_true_iff,getOfFn]
     apply or_congr Iff.rfl
     exact ⟨fun ⟨j,⟨i,start,link⟩,finish⟩ => ⟨i,j,start,link,finish⟩,
       fun ⟨i,j,start,link,finish⟩ => ⟨j,⟨i,start,link⟩,finish⟩⟩
   cases a : (p.prepareRow x).read y <;> cases b : p.reaches x y <;> simp_all
+
+/-- Memoized prefixes depend only on the base reader at one source, so they survive a branch change. -/
+structure SourceMemo (read : Fin k → Bool) where
+  private table : Std.TreeMap (Fin k) Bool
+  private sound : ∀ i b, table[i]? = some b → b = read i
+
+def SourceMemo.empty (read : Fin k → Bool) : SourceMemo read :=
+  ⟨∅,by simp⟩
+
+def SourceMemo.size {read : Fin k → Bool} (memo : SourceMemo read) : Nat := memo.table.size
+
+def SourceMemo.contains {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) : Bool := memo.table.contains i
+
+private structure SourceMemo.Request {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) where
+  value : Bool
+  exact : value = read i
+  next : SourceMemo read
+  reads : Nat
+  growth : next.size = memo.size + reads
+  keys : ∀ j, next.contains j = true ↔ memo.contains j = true ∨ j = i
+
+private def SourceMemo.request {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) : memo.Request i :=
+  match cached : memo.table[i]? with
+  | some b => ⟨b,memo.sound i b cached,memo,0,by simp,fun j => by
+      have present : memo.contains i = true := by simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,cached]
+      exact ⟨Or.inl,fun hit => hit.elim id (fun same => same.symm ▸ present)⟩⟩
+  | none =>
+    let b := read i
+    let next : SourceMemo read := ⟨memo.table.insert i b,fun j c hit => by
+      rw [Std.TreeMap.getElem?_insert] at hit
+      split at hit
+      · rename_i same
+        have eq := Std.compare_eq_iff_eq.mp same
+        exact (Option.some.inj hit).symm.trans (congrArg read eq)
+      · exact memo.sound _ _ hit⟩
+    ⟨b,rfl,next,1,by simp [next,size,Std.TreeMap.size_insert,Std.TreeMap.contains_eq_isSome_getElem?,cached],
+      fun j => by
+        simp only [next,contains,Std.TreeMap.contains_insert,Bool.or_eq_true_iff,
+          beq_iff_eq,Std.compare_eq_iff_eq]
+        exact ⟨fun h => h.elim (fun same => .inr same.symm) Or.inl,
+          fun h => h.elim Or.inr (fun same => .inl same.symm)⟩⟩
+
+private theorem SourceMemo.request_zero {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) :
+    (memo.request i).reads = 0 ↔ memo.contains i = true := by
+  unfold request
+  split <;> rename_i cached <;> simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,cached]
+
+private structure SourceMemo.Batch {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) where
+  values : List Bool
+  exact : values = keys.map read
+  next : SourceMemo read
+  reads : Nat
+  growth : next.size = memo.size + reads
+  membership : ∀ j, next.contains j = true ↔ memo.contains j = true ∨ j ∈ keys
+  bounded : reads ≤ keys.length
+
+private def SourceMemo.batch {read : Fin k → Bool} (memo : SourceMemo read) :
+    (keys : List (Fin k)) → memo.Batch keys
+  | [] => ⟨[],rfl,memo,0,by simp,fun _ => by simp,by simp⟩
+  | i::keys =>
+    let first := memo.request i
+    let rest := first.next.batch keys
+    ⟨first.value :: rest.values,by rw [first.exact,rest.exact,List.map_cons],
+      rest.next,first.reads+rest.reads,by rw [rest.growth,first.growth,Nat.add_assoc],
+      fun j => by rw [rest.membership,first.keys,List.mem_cons,or_assoc],
+      by
+        have step : first.reads ≤ 1 := by
+          unfold first request
+          split
+          · exact Nat.zero_le _
+          · exact Nat.le_refl _
+        have tail := rest.bounded
+        simp only [List.length_cons]
+        omega⟩
+
+private theorem SourceMemo.batch_zero {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) :
+    (memo.batch keys).reads = 0 ↔ ∀ j ∈ keys, memo.contains j = true := by
+  induction keys generalizing memo with
+  | nil => simp [batch]
+  | cons i keys ih =>
+    let first := memo.request i
+    simp only [batch]
+    change first.reads + (first.next.batch keys).reads = 0 ↔ _
+    have both : first.reads + (first.next.batch keys).reads = 0 ↔
+        first.reads = 0 ∧ (first.next.batch keys).reads = 0 := by omega
+    rw [both,SourceMemo.request_zero,ih]
+    constructor
+    · rintro ⟨hit,rest⟩ j used
+      rcases List.mem_cons.mp used with rfl | inTail
+      · exact hit
+      · exact ((first.keys j).mp (rest j inTail)).elim id (fun eq => eq.symm ▸ hit)
+    · intro cached
+      exact ⟨cached i (.head _),fun j used => (first.keys j).mpr (.inl (cached j (.tail i used)))⟩
+
+structure Index.RowPreparation (p : Index k m) (x : Fin k) (memo : SourceMemo (p.base.reaches x)) where
+  row : PreparedRow k m
+  next : SourceMemo (p.base.reaches x)
+  reads : Nat
+  exact : ∀ y, row.read y = p.reaches x y
+  growth : next.size = memo.size + reads
+  membership : ∀ j, next.contains j = true ↔ memo.contains j = true ∨ ∃ i, (p.edges.get i).1 = j
+  bounded : reads ≤ m
+  noReads : reads = 0 ↔ ∀ i, memo.contains (p.edges.get i).1 = true
+
+/-- Reuse the stable base prefixes, then recompute exits for the current auxiliary closure. -/
+def Index.prepareRowMemo (p : Index k m) (x : Fin k) (memo : SourceMemo (p.base.reaches x)) :
+    p.RowPreparation x memo :=
+  let keys := List.ofFn fun i => (p.edges.get i).1
+  let fetched := memo.batch keys
+  let entries : Vector Bool m := ⟨fetched.values.toArray,by simp [fetched.exact,keys]⟩
+  ⟨p.prepareFrom x entries,fetched.next,fetched.reads,fun y => by
+      have same : entries = Vector.ofFn (fun i => p.base.reaches x (p.edges.get i).1) := by
+        apply Vector.ext
+        intro i hi
+        simp [entries,fetched.exact,keys]
+      rw [same]
+      exact p.prepareRow_exact x y,
+    fetched.growth,fun j => by
+      rw [fetched.membership]
+      simp [keys,List.mem_ofFn],
+    by simpa [keys] using fetched.bounded,
+    by
+      rw [memo.batch_zero]
+      simp only [keys,List.mem_ofFn]
+      constructor
+      · intro all i
+        exact all (p.edges.get i).1 ⟨i,rfl⟩
+      · rintro all j ⟨i,h⟩
+        rw [← h]
+        exact all i⟩
 
 theorem Index.contains (p : Index k m) {x y : Fin k} (existing : p.base.reaches x y = true) :
     p.reaches x y = true := (p.reaches_true x y).mpr (.inl existing)

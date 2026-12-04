@@ -50,8 +50,14 @@ private def checkSmall : IO Unit := do
         for i in List.finRange 3 do
           let changed := (List.finRange 3).any (fun j => s.reaches i j != dense.reaches i j)
           let row := compact.prepareRow i
+          let cached := front.prepareRowMemo i (SourceMemo.empty (base.reaches i))
+          let reused := compact.prepareRowMemo i cached.next
+          let coldRow := compact.prepareRowMemo i (SourceMemo.empty (base.reaches i))
+          let newKeys := ((edges.map Prod.fst).eraseDups.filter (fun j => !cached.next.contains j)).length
           let rowAgrees := (List.finRange 3).all (fun j => row.read j == dense.reaches i j)
-          unless rowAgrees && compact.pathRowChanged i == changed &&
+          let reusedAgrees := (List.finRange 3).all fun j => reused.row.read j == dense.reaches i j
+          unless rowAgrees && reusedAgrees && reused.reads == newKeys &&
+              coldRow.reads == (edges.map Prod.fst).eraseDups.length && compact.pathRowChanged i == changed &&
               compact.portChanged i == reference.changes.changed.get i do
             throw (IO.userError s!"incorrect change predicate at graph {mask}, port {i}")
         count := count + 1
@@ -82,6 +88,7 @@ private def checkSiblingCaches : IO Unit := do
         let dense := Quotient.prepare program oldDense old.view.materialize_closed
         let plan := compact.projection
         let priorSample := plan.sample (old.rowBoundary prior)
+        let groupedSample := old.sampleProjection plan prior
         unless compact.entryCount == dense.entryCount do
           throw (IO.userError s!"different initial dictionary for graph {mask}")
         for after in batches do
@@ -90,6 +97,8 @@ private def checkSiblingCaches : IO Unit := do
           let warm := old.retargetSibling next rfl compact prior known
           let projected := priorSample.retarget (plan.sample (next.rowBoundary prior))
             (old.rowBoundary_exact prior known) (next.rowBoundary_exact prior known)
+          let grouped := groupedSample.retarget (next.sampleProjection plan prior)
+            (old.rowBoundary_exact prior known) (next.rowBoundary_exact prior known)
           let all := compact.retarget nextDense next.view.materialize_closed
           let masks := (BoundaryChanges.detect base.materialize oldDense).reverse.compose
             (BoundaryChanges.detect base.materialize nextDense)
@@ -97,7 +106,8 @@ private def checkSiblingCaches : IO Unit := do
           unless warm.1.isSome == all.isSome && warm.1.isSome == reference.1.isSome &&
               warm.2 == reference.2 && warm.1.map (·.entryCount) == reference.1.map (·.entryCount) &&
               projected.1.isSome == all.isSome && projected.2 ≤ warm.2 &&
-              projected.1.map (·.entryCount) == warm.1.map (·.entryCount) do
+              projected.1.map (·.entryCount) == warm.1.map (·.entryCount) &&
+              grouped.1.isSome == projected.1.isSome && grouped.2 == projected.2 do
             throw (IO.userError s!"sibling cache mismatch at graph {mask}, {repr before} to {repr after}")
           tested := tested + 1
           if projected.2 < warm.2 then narrower := narrower + 1
@@ -108,6 +118,62 @@ private def checkSiblingCaches : IO Unit := do
     throw (IO.userError "sibling cases did not cover stale rewrites and unrelated changes")
   IO.println s!"{tested} sibling cache checks matched both dense references, including {rejected} rejected stale dictionaries."
   IO.println s!"Projection reduced selections in {narrower} transfers, from {oldChecks} to {newChecks} total."
+
+private def fourPortIdentity : ClosedView 4 where
+  conflict := false
+  positive := fun _ => false
+  negative := fun _ => false
+  reaches := (· == ·)
+  refl := by simp
+  trans := by
+    intro a b c ab bc
+    exact beq_iff_eq.mpr ((beq_iff_eq.mp ab).trans (beq_iff_eq.mp bc))
+  propagateOn := by intro _ _ bad _; contradiction
+  propagateOff := by intro _ _ bad _; contradiction
+
+private def formerBatch : List (Edge 4) := [(1,2),(0,3)]
+
+private theorem append_changes_old_row_with_no_prefix_reads :
+    let old := compile fourPortIdentity formerBatch
+    let next := compile fourPortIdentity (formerBatch ++ [(0,1)])
+    let first := old.prepareRowMemo 0 (SourceMemo.empty (fourPortIdentity.reaches 0))
+    let second := next.prepareRowMemo 0 first.next
+    first.row.read 2 = false ∧ second.reads = 0 ∧ second.row.read 2 = true := by
+  dsimp only
+  let old := compile fourPortIdentity formerBatch
+  let next := compile fourPortIdentity (formerBatch ++ [(0,1)])
+  let first := old.prepareRowMemo 0 (SourceMemo.empty (fourPortIdentity.reaches 0))
+  let second := next.prepareRowMemo 0 first.next
+  change first.row.read 2 = false ∧ second.reads = 0 ∧ second.row.read 2 = true
+  let group : Fin 4 → Bool := fun i => i == 0 || i == 3
+  let allowed : Fin 4 → Fin 4 → Bool := fun i j => !group i || group j
+  have means (i j : Fin 4) : allowed i j = true ↔ (group i = true → group j = true) := by
+    cases hi : group i <;> cases hj : group j <;> simp [allowed,hi,hj]
+  refine ⟨(first.exact 2).trans (Bool.eq_false_iff.mpr ?_), second.noReads.mpr ?_, (second.exact 2).trans ?_⟩
+  · intro path
+    have seen : allowed 0 2 = true := old.least allowed
+      (fun {a b c} ab bc => (means a c).mpr (fun high => (means b c).mp bc ((means a b).mp ab high)))
+      (fun {a b} reach => (means a b).mpr fun on => (beq_iff_eq.mp reach) ▸ on)
+      (fun i => by
+        change Fin 2 at i
+        have cases : i = 0 ∨ i = 1 := by
+          have bound := i.isLt
+          omega
+        rcases cases with rfl | rfl <;> decide)
+      path
+    exact Bool.noConfusion seen
+  · intro i
+    change Fin 3 at i
+    have cases : i = 0 ∨ i = 1 ∨ i = 2 := by
+      have bound := i.isLt
+      omega
+    apply (first.membership _).mpr
+    apply Or.inr
+    rcases cases with rfl | rfl | rfl
+    · exact ⟨⟨0,by decide⟩,rfl⟩
+    · exact ⟨⟨1,by decide⟩,rfl⟩
+    · exact ⟨⟨1,by decide⟩,rfl⟩
+  · exact next.trans (next.inserted ⟨2,by decide⟩) (next.inserted ⟨0,by decide⟩)
 
 private def starPaths (n : Nat) (i j : Fin (2*(n+1))) : Bool :=
   (i == j) || (decide (i.val ≤ n) && decide (j.val = n)) ||
@@ -244,15 +310,46 @@ private def checkWideCache : IO Unit := do
     let first := repeated.firstDifference compatible zero one (width-3) width
     let visits := repeated.differenceVisits compatible zero one (width-3) width
     unless cached.entryCount == 1 && warm.1.isSome && warm.2 == 1 && projected.2 == 0 &&
-        plan.portCount == 9 && plan.pathCount == 32 &&
+        plan.portCount == 9 && plan.pathCount == 32 && plan.sourceCount == 9 &&
         width == 8*2^128 && first == some (width-3) && visits == 132 do
       throw (IO.userError s!"unexpected wide results {warm.2}, {projected.2}, {plan.portCount}, {plan.pathCount}, {first}, {visits}")
-    IO.println s!"Across 2^129 ports and 8*2^128 outputs a sibling transfer used {plan.portCount} pin pairs and {plan.pathCount} paths per revision. Projection reduced rewrites from {warm.2} of 8 to {projected.2}. Remote first difference visited {visits} nodes."
+    IO.println s!"Across 2^129 ports and 8*2^128 outputs, {plan.sourceCount} prepared rows supplied {plan.pathCount} paths per revision. Projection reduced rewrites from {warm.2} of 8 to {projected.2}. Remote first difference visited {visits} nodes."
   else
     throw (IO.userError "a valid wide dictionary was rejected")
+
+private def checkForkPrefixes : IO Unit := do
+  let half : Nat := 2^128
+  let n := half-1
+  let base := splitStars n
+  let source := (bridge n).1
+  let left (i : Fin 40) : Fin (2*(n+1)) := ⟨i.val,by have bound := i.isLt; omega⟩
+  let right (i : Fin 40) : Fin (2*(n+1)) := ⟨half+i.val+1,by have bound := i.isLt; omega⟩
+  let shared : List (Edge (2*(n+1))) :=
+    (List.finRange 24).map fun i => (right ⟨i.val,by omega⟩,left ⟨i.val,by omega⟩)
+  let parent := compile base shared
+  let cached := parent.prepareRowMemo source (SourceMemo.empty (base.reaches source))
+  let mut warmReads := cached.reads
+  let mut coldReads := 0
+  for i in List.finRange 12 do
+    let target := right ⟨i.val,by omega⟩
+    let extra := [(source,target),(right 0,left 38)]
+    let sibling := compile base (shared ++ extra)
+    let warm := sibling.prepareRowMemo source cached.next
+    let cold := sibling.prepareRowMemo source (SourceMemo.empty (base.reaches source))
+    let localTargets := [target,left ⟨i.val,by omega⟩,right 38,left 39]
+    unless warm.reads == 1 && cold.reads == 25 && warm.next.size == 25 &&
+        localTargets.all (fun j => warm.row.read j == sibling.reaches source j) &&
+        warm.row.read (left ⟨i.val,by omega⟩) && !cached.row.read target do
+      throw (IO.userError s!"invalid shared preparation for branch {i}")
+    warmReads := warmReads + warm.reads
+    coldReads := coldReads + cold.reads
+  unless cached.next.size == 24 && warmReads == 36 && coldReads == 300 do
+    throw (IO.userError "unexpected prefix cache counts")
+  IO.println s!"Twelve symbolic sibling rows used {warmReads} base prefix reads including their shared setup, versus {coldReads} independently."
 
 def main : IO Unit := do
   checkSmall
   checkSiblingCaches
   checkWide
   checkWideCache
+  checkForkPrefixes
