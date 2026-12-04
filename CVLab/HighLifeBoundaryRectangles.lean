@@ -594,6 +594,36 @@ def SourceMemo.size {read : Fin k → Bool} (memo : SourceMemo read) : Nat := me
 
 def SourceMemo.contains {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) : Bool := memo.table.contains i
 
+/-- Look up a certified bit without evaluating the associated reader on a miss. -/
+def SourceMemo.lookup {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) :
+    Option {b : Bool // b = read i} :=
+  match found : memo.table[i]? with
+  | some b => some ⟨b,memo.sound i b found⟩
+  | none => none
+
+theorem SourceMemo.lookup_none {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) :
+    memo.lookup i = none ↔ memo.contains i = false := by
+  unfold lookup
+  split <;> rename_i found <;> simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,found]
+
+/-- Store a computed value, whose proof may come from an incremental evaluation. -/
+def SourceMemo.record {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k)
+    (b : Bool) (exact : b = read i) : SourceMemo read :=
+  ⟨memo.table.insert i b,fun j c found => by
+    rw [Std.TreeMap.getElem?_insert] at found
+    split at found
+    · rename_i same
+      have eq := Std.compare_eq_iff_eq.mp same
+      exact (Option.some.inj found).symm.trans (exact.trans (congrArg read eq))
+    · exact memo.sound _ _ found⟩
+
+theorem SourceMemo.record_size {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k)
+    (b : Bool) (exact : b = read i) (missing : memo.lookup i = none) :
+    (memo.record i b exact).size = memo.size+1 := by
+  have absent := (memo.lookup_none i).mp missing
+  change memo.table.contains i = false at absent
+  simp [record,size,Std.TreeMap.size_insert,absent]
+
 private structure SourceMemo.Request {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) where
   value : Bool
   exact : value = read i
@@ -609,16 +639,12 @@ private def SourceMemo.request {read : Fin k → Bool} (memo : SourceMemo read) 
       exact ⟨Or.inl,fun hit => hit.elim id (fun same => same.symm ▸ present)⟩⟩
   | none =>
     let b := read i
-    let next : SourceMemo read := ⟨memo.table.insert i b,fun j c hit => by
-      rw [Std.TreeMap.getElem?_insert] at hit
-      split at hit
-      · rename_i same
-        have eq := Std.compare_eq_iff_eq.mp same
-        exact (Option.some.inj hit).symm.trans (congrArg read eq)
-      · exact memo.sound _ _ hit⟩
-    ⟨b,rfl,next,1,by simp [next,size,Std.TreeMap.size_insert,Std.TreeMap.contains_eq_isSome_getElem?,cached],
+    let next := memo.record i b rfl
+    ⟨b,rfl,next,1,by
+      apply memo.record_size
+      exact (memo.lookup_none i).mpr (by simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,cached]),
       fun j => by
-        simp only [next,contains,Std.TreeMap.contains_insert,Bool.or_eq_true_iff,
+        simp only [next,record,contains,Std.TreeMap.contains_insert,Bool.or_eq_true_iff,
           beq_iff_eq,Std.compare_eq_iff_eq]
         exact ⟨fun h => h.elim (fun same => .inr same.symm) Or.inl,
           fun h => h.elim Or.inr (fun same => .inl same.symm)⟩⟩

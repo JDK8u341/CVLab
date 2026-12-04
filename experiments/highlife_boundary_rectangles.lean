@@ -1,5 +1,6 @@
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryClassDirectory
+import CVLab.HighLifeDeferredClosure
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 open CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
@@ -586,6 +587,16 @@ private def checkClassOccurrences : IO Unit := do
   let sameDeferred {next : Edge 6} (edit : twice.index.DeferredAppend next) (reference : Index 6 4) :=
     (List.finRange 4).all fun i => edit.edgeAt i == reference.edges.get i &&
       (List.finRange 4).all fun j => edit.link i j == reference.link i j
+  let tail := committed.deferPush stays (5,2)
+  let planned := tail.schedule (deferred.schedule (.start deferred.closure.old))
+  let coldChain := compile base [(0,3),(0,3),(0,1),(3,5),(5,2)]
+  let mut cache := DeferredClosure.Session.empty planned
+  for i in List.finRange 5 do
+    for j in List.finRange 5 do
+      let answer := cache.query i j
+      unless answer.value == coldChain.link i j && answer.next.entries == cache.entries+answer.work.misses do
+        throw (IO.userError "nested deferred boundary paths differed from cold compilation")
+      cache := answer.next
   unless (twice.incomingCandidates edge).map Fin.val == [1,0] &&
       (twice.incomingCandidates miss).map Fin.val == [1,0] &&
       twice.baseReads edge == 2 && twice.baseReads miss == 2 &&
@@ -642,6 +653,51 @@ private def checkMemoAppend : IO Unit := do
   IO.println "256 old arrows used 5 distinct base reads instead of 512 occurrence reads. Every ordinal and link matched ordinary append."
   IO.println "A sibling reused its whole incoming cache. Adding a distinct endpoint caused exactly one new base read while the extended closure gained a new path."
 
+private def checkDeferredSession : IO Unit := do
+  let extra := 2^128-1
+  let root : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
+  let base : DeferredClosure (2+extra+1) := .start (root.isolated extra)
+  let a : Fin (2+extra+1) := 0
+  let b : Fin (2+extra+1) := 1
+  let firstTail : Fin (2+extra+1) := 2
+  let lastTail := Fin.last (2+extra)
+  let parent := base.append [b] [lastTail]
+  let newest := Fin.last (2+extra+1+1)
+  let middle := Fin.last (2+extra+1)
+  let first := (DeferredClosure.Session.empty parent).query a.castSucc middle
+  let main := parent.append [middle] [firstTail.castSucc]
+  let warm := (first.next.extend [middle] [firstTail.castSucc]).query a.castSucc.castSucc newest
+  let sibling := (first.next.extend [firstTail.castSucc] []).query a.castSucc.castSucc newest
+  unless first.value && first.work.rootPairs == 1 && first.work.misses == 1 &&
+      warm.value && warm.work.rootPairs == 0 && warm.work.hits == 1 && warm.work.misses == 1 &&
+      !sibling.value && sibling.work.rootPairs == 2 && sibling.work.hits == 1 && sibling.work.misses == 2 &&
+      first.next.entries == 1 && warm.next.entries == 2 && sibling.next.entries == 3 do
+    throw (IO.userError "deferred siblings did not preserve parent values or their own support identity")
+  let queries := (List.replicate 64 [(a.castSucc.castSucc,newest),(firstTail.castSucc.castSucc,newest)]).flatten
+  let cold := queries.map fun (i,j) =>
+    let result := (DeferredClosure.Session.empty main).query i j
+    (result.value,result.work.rootPairs)
+  let batch := (DeferredClosure.Session.empty main).queryMany queries
+  let distinctTail := (List.finRange 16).map fun i =>
+    let old : Fin (2+extra+1) := ⟨i.val+2,by
+      have enough : 18 < 2+extra+1 := by decide
+      have bound := i.isLt
+      omega⟩
+    (old.castSucc.castSucc,newest)
+  let distinct := (DeferredClosure.Session.empty main).queryMany distinctTail
+  let emptySide := (first.next.extend [] []).query a.castSucc.castSucc newest
+  unless batch.values == (List.replicate 64 [true,false]).flatten &&
+      batch.values == cold.map Prod.fst && (cold.map Prod.snd).sum == 128 &&
+      batch.work.rootPairs == 2 && batch.work.hits == 126 && batch.work.misses == 4 && batch.next.entries == 4 &&
+      distinct.values == List.replicate 16 false && distinct.work.rootPairs == 16 &&
+      distinct.work.hits == 0 && distinct.work.misses == 32 && distinct.next.entries == 32 &&
+      !emptySide.value && emptySide.work.rootPairs == 0 && emptySide.work.hits == 0 &&
+      emptySide.work.misses == 0 && emptySide.next.entries == first.next.entries do
+    throw (IO.userError "unexpected counts in the two-layer deferred session")
+  IO.println "Two deferred layers over 2^128 isolated ordinals answered 128 mixed queries with 2 root pair probes instead of 128. They saved four entries and recorded 126 cache hits."
+  IO.println "A warmed parent supplied a true prefix read to two siblings. The differing supports gave different answers."
+  IO.println "Sixteen distinct tail queries still used 16 root pair probes. Their 32 cache entries had no hits."
+
 def main : IO Unit := do
   checkSmall
   checkPush
@@ -656,3 +712,4 @@ def main : IO Unit := do
   checkClassDirectory
   checkClassOccurrences
   checkMemoAppend
+  checkDeferredSession
