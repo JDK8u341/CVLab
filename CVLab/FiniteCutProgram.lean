@@ -1,6 +1,7 @@
 import CVLab.FiniteCutCompact
 import CVLab.FiniteCutDetour
 import CVLab.NamedBalancedFold
+import CVLab.OrdinalMask
 
 namespace CVLab.FiniteCapacityFlow
 
@@ -404,15 +405,15 @@ theorem Checkpoint.minimum_exact {source sink : Nat} (state : Checkpoint n count
 /-- Preserve the original path to every occurrence and keep retired ordinals in a separate tree. -/
 structure Retirement (n count : Nat) where
   source : ArcProgram n count
-  retired : Std.TreeSet Nat
+  retired : RetiredOrdinals count
 
 namespace Retirement
 
-def initial (program : ArcProgram n count) : Retirement n count := ⟨program,∅⟩
+def initial (program : ArcProgram n count) : Retirement n count := ⟨program,RetiredOrdinals.empty count⟩
 
 def nodes (program : Retirement n count) : Nat := program.source.nodes
 
-def overlay (retired : Std.TreeSet Nat) (i : Nat) (arc : WeightedArc) : WeightedArc :=
+def overlay (retired : RetiredOrdinals count) (i : Nat) (arc : WeightedArc) : WeightedArc :=
   if retired.contains i then {arc with capacity := 0} else arc
 
 def decode (program : Retirement n count) : List WeightedArc :=
@@ -429,6 +430,11 @@ def read (program : Retirement n count) (i : Nat) : Option WeightedArc :=
 theorem read_exact (program : Retirement n count) (i : Nat) : program.read i = program.decode[i]? := by
   simp only [read,decode,ArcProgram.read_exact,List.getElem?_map,List.getElem?_zipIdx,Option.map_map,Function.comp_def,Nat.zero_add]
 
+theorem read_lt (program : Retirement n count) (i : Nat) (arc : WeightedArc) (found : program.read i = some arc) :
+    i < count := by
+  rw [read_exact] at found
+  simpa using (List.getElem?_eq_some_iff.mp found).choose
+
 theorem not_retired_of_positive (program : Retirement n count) (i : Nat) (arc : WeightedArc)
     (readArc : program.read i = some arc) (positive : 0 < arc.capacity) : program.retired.contains i = false := by
   cases marked : program.retired.contains i with
@@ -440,25 +446,25 @@ theorem not_retired_of_positive (program : Retirement n count) (i : Nat) (arc : 
       have same : {a with capacity := 0} = arc := by simpa [read,overlay,source,marked] using readArc
       simp [← same] at positive
 
-def mark (program : Retirement n count) (i : Nat) : Retirement n count :=
-  ⟨program.source,program.retired.insert i⟩
+def mark (program : Retirement n count) (i : Nat) (inside : i < count) : Retirement n count :=
+  ⟨program.source,program.retired.insert i inside⟩
 
-theorem mark_read (program : Retirement n count) (i j : Nat) :
-    (program.mark i).read j = if i = j then (program.read j).map (fun a => {a with capacity := 0}) else program.read j := by
+theorem mark_read (program : Retirement n count) (i j : Nat) (inside : i < count) :
+    (program.mark i inside).read j = if i = j then (program.read j).map (fun a => {a with capacity := 0}) else program.read j := by
   by_cases same : i = j
   · subst j
-    have marked : (program.retired.insert i).contains i = true := Std.TreeSet.contains_insert_self
+    have marked : (program.retired.insert i inside).contains i = true := by simp [RetiredOrdinals.contains_insert]
     cases hit : program.source.read i <;> by_cases old : program.retired.contains i <;>
       simp [mark,read,overlay,marked,old,hit]
-  · have unchanged : (program.retired.insert i).contains j = program.retired.contains j := by
-      simp [Std.TreeSet.contains_insert,Nat.compare_eq_eq,same,Ne.symm same]
+  · have unchanged : (program.retired.insert i inside).contains j = program.retired.contains j := by
+      simp [RetiredOrdinals.contains_insert,same]
     simp only [mark,read,if_neg same]
     congr 1
     funext a
     simp [overlay,unchanged]
 
 theorem mark_decode (program : Retirement n count) (i : Nat) (a : WeightedArc) (found : program.read i = some a) :
-    (program.mark i).decode = program.decode.set i {a with capacity := 0} := by
+    (program.mark i (program.read_lt i a found)).decode = program.decode.set i {a with capacity := 0} := by
   apply List.ext_getElem?
   intro j
   rw [← read_exact,mark_read]
@@ -479,8 +485,8 @@ structure Checkpoint (n count source sink : Nat) where
 /-- Retire a checked occurrence through the sparse decrease solver. The original tree is reused. -/
 def Checkpoint.retireAt {source sink : Nat} (state : Checkpoint n count source sink) (i : Nat) (arc : WeightedArc)
     (found : state.program.read i = some arc) :
-    { next : Checkpoint n count source sink // next.program = state.program.mark i } := by
-  let next := state.program.mark i
+    { next : Checkpoint n count source sink // next.program = state.program.mark i (state.program.read_lt i arc found) } := by
+  let next := state.program.mark i (state.program.read_lt i arc found)
   have read := (state.program.read_exact i).symm.trans found
   have selected := List.getElem?_eq_some_iff.mp read
   have bounded := state.flow.bounded arc (List.mem_iff_getElem?.mpr ⟨i,read⟩)

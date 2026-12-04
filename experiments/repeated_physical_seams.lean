@@ -30,6 +30,9 @@ private def small : IO Unit := do
           (base.vertices.idxOf (e.src,e.trigger.val+1)+2,base.vertices.idxOf (e.dst,e.target.val+1)+2,3)
         unless (state.seamArcAt ordinal).map (fun arc => (arc.tail,arc.head,arc.capacity)) == expected do
           throw (IO.userError "the compressed schedule changed an original occurrence address")
+        let expectedRange := if ordinal < explicit.length then some (ordinal,explicit.length) else none
+        unless state.liveSeamInterval ordinal == expectedRange do
+          throw (IO.userError "the fresh schedule changed its live interval")
       for rule in [life,highLife] do
         let config := (IndependentGliderQueries.grid widths t).decode 0
         let reference := evolve rule 3 config
@@ -141,9 +144,57 @@ private def manyRuns : IO Unit := do
     throw (IO.userError "a balanced retirement changed a neighboring run or the tree height")
   IO.println s!"{blocks*2} nonempty runs compiled to height {height}. Checked {blocks*3} ordinal boundaries and the final retirement."
 
+private def liveIntervalsSmall : IO Unit := do
+  let count := 7
+  let runs : List (SeamRun widths) := [⟨forward,3⟩,⟨missing,0⟩,⟨backward,2⟩,⟨forward,2⟩]
+  let some root := prepareRepeated [] prizes runs | throw (IO.userError "the live interval fixture was rejected")
+  for bits in List.range (2^count) do
+    let retired := (List.range count).filter fun i => bits.testBit i
+    let mut state := root
+    for i in retired.reverse do
+      let some next := state.retire i | throw (IO.userError "the mask dropped an original live ordinal")
+      state := next
+    for start in List.range (count+2) do
+      let expected := ((List.range count).find? (fun i => start ≤ i && !retired.contains i)).map fun first =>
+        (first,(retired.find? (fun i => first < i)).getD count)
+      unless state.liveSeamInterval start == expected &&
+          state.seamLive start == (start < count && !retired.contains start) &&
+          state.program.retired.size == retired.length do
+        throw (IO.userError "a live interval disagreed with the flat retirement mask")
+  IO.println "All 128 retirement subsets of a seven-occurrence schedule matched the flat live-interval reference."
+
+private def liveIntervalsDense : IO Unit := do
+  let span : Nat := 2^128
+  let count := span+8192
+  let some root := prepareRepeated [] prizes [⟨forward,count⟩]
+    | throw (IO.userError "the long live interval fixture was rejected")
+  let start := span-root.baseCount
+  let mut dense := root
+  for i in List.range 4096 do
+    let some next := dense.retire (start+i) | throw (IO.userError "the dense branch lost an ordinal")
+    dense := next
+  let mut sparse := root
+  for i in List.range 128 do
+    let some next := sparse.retire (start+32*i) | throw (IO.userError "the sparse branch lost an ordinal")
+    sparse := next
+  let denseNodes := dense.program.retired.tree.nodes
+  let sparseNodes := sparse.program.retired.tree.nodes
+  let visits := dense.program.retired.liveIntervalVisits (dense.baseCount+start+17)
+  unless denseNodes == 235 && sparseNodes > denseNodes && visits < 4096 && dense.program.retired.size == 4096 &&
+      sparse.program.retired.size == 128 && root.program.retired.tree.nodes == 1 &&
+      dense.liveSeamInterval (start-1) == some (start-1,start) &&
+      dense.liveSeamInterval (start+17) == some (start+4096,count) &&
+      dense.liveSeamInterval (count-1) == some (count-1,count) && (dense.liveSeamInterval count).isNone &&
+      sparse.liveSeamInterval start == some (start+1,start+32) &&
+      root.liveSeamInterval start == some (start,count) do
+    throw (IO.userError "a compressed live interval changed its boundaries or leaked across branches")
+  IO.println s!"Near 2^128, 4,096 consecutive retirements used {denseNodes} mask nodes and the interval query visited {visits}. The 128 spaced retirements used {sparseNodes} nodes."
+
 def main : IO Unit := do
   small
   huge
   retirements
   retirementIndex
   manyRuns
+  liveIntervalsSmall
+  liveIntervalsDense
