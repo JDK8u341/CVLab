@@ -173,6 +173,46 @@ theorem read_exact (program : ArcProgram n count) (i : Nat) : program.read i = p
     · have beyond : left.decode.length ≤ i := by simpa using Nat.le_of_not_gt inside
       simp [read,decode,inside,List.getElem?_append_right beyond,rightExact]
 
+/-- The part of the original run from the requested ordinal through the end of its leaf. -/
+structure RunSuffix (program : ArcProgram n count) (start : Nat) where
+  stop : Nat
+  arc : WeightedArc
+  bounded : arc.bounded n
+  nonempty : start < stop
+  stopBound : stop ≤ count
+  exactAt : ∀ i, start ≤ i → i < stop → program.read i = some arc
+
+def runSuffix : {count : Nat} → (program : ArcProgram n count) → (start : Nat) → Option (RunSuffix program start)
+  | _,.empty,_ => none
+  | _,.copies count arc bounded,start =>
+    if inside : start < count then
+      some ⟨count,arc,bounded,inside,Nat.le_refl _,fun i _ before => by simp [read,before]⟩
+    else none
+  | _,.join (leftCount := leftCount) left right,start =>
+    if inLeft : start < leftCount then
+      (runSuffix left start).map fun hit =>
+        ⟨hit.stop,hit.arc,hit.bounded,hit.nonempty,by have := hit.stopBound; omega,
+          fun i after before => by
+            rw [read,if_pos (Nat.lt_of_lt_of_le before hit.stopBound)]
+            exact hit.exactAt i after before⟩
+    else
+      (runSuffix right (start-leftCount)).map fun hit =>
+        ⟨leftCount+hit.stop,hit.arc,hit.bounded,by have := hit.nonempty; omega,
+          Nat.add_le_add_left hit.stopBound _,fun i after before => by
+            rw [read,if_neg (by omega)]
+            exact hit.exactAt (i-leftCount) (by omega) (by omega)⟩
+
+theorem runSuffix_isSome (program : ArcProgram n count) (start : Nat) :
+    (program.runSuffix start).isSome = decide (start < count) := by
+  induction program generalizing start with
+  | empty => simp [runSuffix]
+  | copies count arc bounded => by_cases h : start < count <;> simp [runSuffix,h]
+  | @join l r left right ihLeft ihRight =>
+    by_cases h : start < l
+    · simp [runSuffix,h,ihLeft,show start < l+r by omega]
+    · have same : (start-l < r) ↔ (start < l+r) := by omega
+      simp [runSuffix,h,ihRight,same]
+
 /-- Replace one occurrence by copying its path and splitting at most one run. -/
 def replace (arc : WeightedArc) (bound : arc.bounded n) : {count : Nat} → ArcProgram n count → Nat → ArcProgram n count
   | _,.empty,_ => .empty
@@ -435,6 +475,17 @@ theorem read_lt (program : Retirement n count) (i : Nat) (arc : WeightedArc) (fo
   rw [read_exact] at found
   simpa using (List.getElem?_eq_some_iff.mp found).choose
 
+theorem decode_bounded (program : Retirement n count) : ∀ a ∈ program.decode, a.bounded n := by
+  intro a used
+  obtain ⟨⟨original,i⟩,here,rfl⟩ := List.mem_map.mp used
+  have originalHere : original ∈ program.source.decode := by
+    have indexed : original ∈ program.source.decode.zipIdx.map Prod.fst := List.mem_map_of_mem here
+    simpa only [List.zipIdx_map_fst] using indexed
+  have bounded := program.source.decode_bounded original originalHere
+  change (overlay program.retired i original).bounded n
+  unfold overlay
+  split <;> exact bounded
+
 theorem not_retired_of_positive (program : Retirement n count) (i : Nat) (arc : WeightedArc)
     (readArc : program.read i = some arc) (positive : 0 < arc.capacity) : program.retired.contains i = false := by
   cases marked : program.retired.contains i with
@@ -496,21 +547,141 @@ def Checkpoint.retireAt {source sink : Nat} (state : Checkpoint n count source s
     rw [same]
     simpa only [Nat.sub_self] using (DecreaseEdit.atIndex _ ⟨i,selected.choose⟩ arc selected.choose_spec arc.capacity
       (Nat.le_refl _) state.flow.bounded).capacity u v
-  have reducedBounded : ∀ a ∈ next.decode, a.bounded n := by
-    intro a used
-    obtain ⟨j,exactAt⟩ := List.mem_iff_getElem?.mp used
-    rw [same] at exactAt
-    by_cases sameIndex : i = j
-    · subst j
-      have inside := selected.choose
-      rw [List.getElem?_set_self inside] at exactAt
-      exact (Option.some.inj exactAt) ▸ bounded
-    · rw [List.getElem?_set_ne sameIndex] at exactAt
-      exact state.flow.bounded a (List.mem_iff_getElem?.mpr ⟨j,exactAt⟩)
-  let edit : DecreaseEdit n state.program.decode next.decode := ⟨arc,bounded,reducedBounded,by simp,capacity⟩
+  let edit : DecreaseEdit n state.program.decode next.decode := ⟨arc,bounded,next.decode_bounded,by simp,capacity⟩
   let before : Thunk (List WeightedArc) := ⟨decodeLater state.program⟩
   let after : Thunk (List WeightedArc) := ⟨decodeLater next⟩
   exact ⟨⟨next,state.flow.decreaseDeferred before after edit⟩,rfl⟩
+
+/-- The successful edit certifies the original tree, every updated bit, and the exact number marked. -/
+structure RangeResult {source sink : Nat} (state : Checkpoint n count source sink) (lo hi : Nat) where
+  next : Checkpoint n count source sink
+  source_eq : next.program.source = state.program.source
+  contains_eq : ∀ i, next.program.retired.contains i = (decide (lo ≤ i ∧ i < hi) || state.program.retired.contains i)
+  size_eq : next.program.retired.size = state.program.retired.size+(hi-lo)
+
+theorem RangeResult.read_exact {source sink : Nat} {state : Checkpoint n count source sink} {lo hi : Nat}
+    (result : RangeResult state lo hi) (i : Nat) :
+    result.next.program.read i = if lo ≤ i ∧ i < hi then
+      (state.program.read i).map (fun a => {a with capacity := 0}) else state.program.read i := by
+  simp only [read,result.source_eq]
+  by_cases inside : lo ≤ i ∧ i < hi
+  · simp only [if_pos inside,Option.map_map]
+    congr 1
+    funext a
+    cases bit : state.program.retired.contains i <;> simp [overlay,result.contains_eq i,inside,bit,Function.comp_def]
+  · simp only [if_neg inside]
+    congr 1
+    funext a
+    simp [overlay,result.contains_eq i,inside]
+
+private theorem splice_run (arcs : List WeightedArc) (arc : WeightedArc) (lo hi : Nat) (order : lo ≤ hi)
+    (same : ∀ i, lo ≤ i → i < hi → arcs[i]? = some arc) :
+    arcs = arcs.take lo ++ List.replicate (hi-lo) arc ++ arcs.drop hi := by
+  have middle : (arcs.drop lo).take (hi-lo) = List.replicate (hi-lo) arc := by
+    apply List.ext_getElem?
+    intro j
+    by_cases inside : j < hi-lo
+    · rw [List.getElem?_take_of_lt inside,List.getElem?_drop,same (lo+j) (by omega) (by omega)]
+      simp [List.getElem?_replicate,inside]
+    · simp [List.getElem?_take,List.getElem?_replicate,inside]
+  calc
+    arcs = arcs.take lo ++ arcs.drop lo := (List.take_append_drop ..).symm
+    _ = arcs.take lo ++ ((arcs.drop lo).take (hi-lo) ++ (arcs.drop lo).drop (hi-lo)) := by
+      rw [List.take_append_drop (hi-lo) (arcs.drop lo)]
+    _ = _ := by rw [middle,List.drop_drop,show lo+(hi-lo) = hi by omega,List.append_assoc]
+
+private def Checkpoint.retireRangeChecked {source sink : Nat} (state : Checkpoint n count source sink)
+    (lo hi : Nat) (nonempty : lo < hi) (run : RunSuffix state.program.source lo) (stop : hi ≤ run.stop)
+    (free : ∀ i, lo ≤ i → i < hi → state.program.retired.contains i = false) : RangeResult state lo hi := by
+  have endBound := Nat.le_trans stop run.stopBound
+  let next : Retirement n count := ⟨state.program.source,state.program.retired.insertRange lo hi endBound free⟩
+  have marks := state.program.retired.contains_insertRange lo hi endBound free
+  let zero : WeightedArc := {run.arc with capacity := 0}
+  have oldInside (i : Nat) (after : lo ≤ i) (before : i < hi) : state.program.decode[i]? = some run.arc := by
+    rw [← read_exact,read,run.exactAt i after (Nat.lt_of_lt_of_le before stop)]
+    simp [overlay,free i after before]
+  have newInside (i : Nat) (after : lo ≤ i) (before : i < hi) : next.decode[i]? = some zero := by
+    have marked : next.retired.contains i = true := by simp [next,marks i,after,before]
+    rw [← read_exact,read,show next.source = state.program.source from rfl,
+      run.exactAt i after (Nat.lt_of_lt_of_le before stop)]
+    simp [overlay,marked,zero]
+  have outside (i : Nat) (other : ¬ (lo ≤ i ∧ i < hi)) : next.decode[i]? = state.program.decode[i]? := by
+    have unchanged : next.retired.contains i = state.program.retired.contains i := by simp [next,marks i,other]
+    simp only [← read_exact,read,show next.source = state.program.source from rfl]
+    congr 1
+    funext a
+    simp [overlay,unchanged]
+  have prefixSame : next.decode.take lo = state.program.decode.take lo := by
+    apply List.ext_getElem?
+    intro i
+    by_cases before : i < lo
+    · simp only [List.getElem?_take_of_lt before]
+      exact outside i (by omega)
+    · simp [List.getElem?_take,before]
+  have suffixSame : next.decode.drop hi = state.program.decode.drop hi := by
+    apply List.ext_getElem?
+    intro i
+    simp only [List.getElem?_drop]
+    exact outside (hi+i) (by omega)
+  let removed := scale run.arc (hi-lo)
+  let edit : DecreaseEdit n state.program.decode next.decode := by
+    refine ⟨removed,run.bounded,next.decode_bounded,by simp,?_⟩
+    intro u v
+    have prefixBounded (a : WeightedArc) (used : a ∈ state.program.decode.take lo) :=
+      state.flow.bounded a (List.mem_of_mem_take used)
+    have oldBlock (a : WeightedArc) (used : a ∈ List.replicate (hi-lo) run.arc) :
+        a.bounded n := (List.mem_replicate.mp used).2 ▸ run.bounded
+    have newBlock (a : WeightedArc) (used : a ∈ List.replicate (hi-lo) zero) :
+        a.bounded n := (List.mem_replicate.mp used).2 ▸ (show zero.bounded n from run.bounded)
+    have oldShape := splice_run state.program.decode run.arc lo hi (Nat.le_of_lt nonempty) oldInside
+    have newShape := splice_run next.decode zero lo hi (Nat.le_of_lt nonempty) newInside
+    rw [prefixSame,suffixSame] at newShape
+    calc
+      _ = (Network.ofArcs n (state.program.decode.take lo ++ List.replicate (hi-lo) run.arc ++ state.program.decode.drop hi)).capacity u v :=
+        congrArg (fun xs => (Network.ofArcs n xs).capacity u v) oldShape
+      _ = (Network.ofArcs n (state.program.decode.take lo ++ List.replicate (hi-lo) zero ++ state.program.decode.drop hi)).capacity u v +
+          (Network.ofArcs n [removed]).capacity u v := by
+        simp only [List.append_assoc]
+        rw [Network.capacity_ofArcs_append n _ _ prefixBounded,Network.capacity_ofArcs_append n _ _ prefixBounded,
+          Network.capacity_ofArcs_append n _ _ oldBlock,Network.capacity_ofArcs_append n _ _ newBlock,
+          capacity_copies _ run.bounded,capacity_copies _ (show zero.bounded n from run.bounded),
+          Network.capacity_singleArc n removed (show removed.bounded n from run.bounded)]
+        by_cases ports : run.arc.tail = u ∧ run.arc.head = v <;> simp [zero,removed,scale,ports] <;> omega
+      _ = _ := by rw [← newShape]
+  let before : Thunk (List WeightedArc) := ⟨decodeLater state.program⟩
+  let after : Thunk (List WeightedArc) := ⟨decodeLater next⟩
+  exact ⟨⟨next,state.flow.decreaseDeferred before after edit⟩,rfl,marks,rfl⟩
+
+/-- Retire a nonempty, entirely live interval contained in one original arc leaf. -/
+def Checkpoint.retireRange {source sink : Nat} (state : Checkpoint n count source sink) (lo hi : Nat) :
+    Option (RangeResult state lo hi) :=
+  if nonempty : lo < hi then
+    match state.program.source.runSuffix lo with
+    | none => none
+    | some run =>
+      if stop : hi ≤ run.stop then
+        if free : hi ≤ state.program.retired.tree.seek true lo then
+          some (state.retireRangeChecked lo hi nonempty run stop
+            ((state.program.retired.range_free lo hi (Nat.le_trans stop run.stopBound)).mp free))
+        else none
+      else none
+  else none
+
+theorem Checkpoint.retireRange_isSome {source sink : Nat} (state : Checkpoint n count source sink) (lo hi : Nat) :
+    (state.retireRange lo hi).isSome = true ↔ lo < hi ∧
+      ∃ run, state.program.source.runSuffix lo = some run ∧ hi ≤ run.stop ∧
+        ∀ i, lo ≤ i → i < hi → state.program.retired.contains i = false := by
+  unfold retireRange
+  by_cases nonempty : lo < hi
+  · rw [dif_pos nonempty]
+    cases found : state.program.source.runSuffix lo with
+    | none => simp [found]
+    | some run =>
+      simp only [Option.some.injEq,exists_eq_left,nonempty,true_and]
+      by_cases stop : hi ≤ run.stop
+      · simp [stop,state.program.retired.range_free lo hi (Nat.le_trans stop run.stopBound)]
+      · simp [stop]
+  · simp [nonempty]
 
 end Retirement
 

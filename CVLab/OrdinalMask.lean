@@ -328,6 +328,185 @@ theorem nodes_le_cardinality (mask : OrdinalMask h) (ok : mask.Canonical) :
     rw [show 2*(h+1) = 2*h+2 by omega,Nat.add_mul,Nat.mul_add (2*h)]
     omega
 
+private def halves : OrdinalMask (h+1) → OrdinalMask h × OrdinalMask h
+  | .uniform _ marked => (.uniform h marked,.uniform h marked)
+  | .branch left right => (left,right)
+
+private theorem read_halves (mask : OrdinalMask (h+1)) (i : Nat) :
+    mask.read i = if i < 2^h then mask.halves.1.read i else mask.halves.2.read (i-2^h) := by
+  cases mask <;> simp [read,halves]
+
+private theorem halves_canonical (mask : OrdinalMask (h+1)) (ok : mask.Canonical) :
+    mask.halves.1.Canonical ∧ mask.halves.2.Canonical := by
+  cases mask with
+  | uniform => exact ⟨trivial,trivial⟩
+  | branch => exact ⟨ok.1,ok.2.1⟩
+
+private theorem cardinality_halves (mask : OrdinalMask (h+1)) :
+    mask.cardinality = mask.halves.1.cardinality+mask.halves.2.cardinality := by
+  cases mask with
+  | uniform _ value => cases value <;> simp [halves,cardinality,Nat.pow_succ,Nat.mul_two]
+  | branch => rfl
+
+/-- Mark a half-open interval. Entirely covered or disjoint subtrees stop at their root. -/
+def markRange (h : Nat) (mask : OrdinalMask h) (lo hi : Nat) : OrdinalMask h :=
+  if hi ≤ lo ∨ 2^h ≤ lo then mask
+  else if lo = 0 ∧ 2^h ≤ hi then .uniform h true
+  else
+    match h with
+    | 0 => mask
+    | h+1 =>
+      let children := mask.halves
+      join (markRange h children.1 lo hi) (markRange h children.2 (lo-2^h) (hi-2^h))
+
+theorem read_markRange (h : Nat) (mask : OrdinalMask h) (lo hi i : Nat) (inside : i < 2^h) :
+    (markRange h mask lo hi).read i = (decide (lo ≤ i ∧ i < hi) || mask.read i) := by
+  induction h generalizing lo hi i with
+  | zero =>
+    simp only [Nat.pow_zero] at inside
+    by_cases disjoint : hi ≤ lo ∨ 1 ≤ lo
+    · have outside : ¬ (lo ≤ i ∧ i < hi) := by omega
+      simp [markRange,disjoint,outside]
+    · have covers : lo = 0 ∧ 1 ≤ hi := by omega
+      have selected : lo ≤ i ∧ i < hi := by omega
+      rw [markRange,if_neg disjoint,if_pos covers]
+      simp [selected,read]
+  | succ h ih =>
+    by_cases disjoint : hi ≤ lo ∨ 2^(h+1) ≤ lo
+    · have outside : ¬ (lo ≤ i ∧ i < hi) := by omega
+      simp [markRange,disjoint,outside]
+    · by_cases covers : lo = 0 ∧ 2^(h+1) ≤ hi
+      · have selected : lo ≤ i ∧ i < hi := by omega
+        rw [markRange,if_neg disjoint,if_pos covers]
+        simp [selected,read]
+      · rw [markRange,if_neg disjoint,if_neg covers,read_join]
+        simp only [read,read_halves mask]
+        by_cases left : i < 2^h
+        · rw [if_pos left,if_pos left,ih _ _ _ _ left]
+        · have room : i-2^h < 2^h := by rw [Nat.pow_succ] at inside; omega
+          have same : (lo-2^h ≤ i-2^h ∧ i-2^h < hi-2^h) ↔ (lo ≤ i ∧ i < hi) := by omega
+          rw [if_neg left,if_neg left,ih _ _ _ _ room]
+          simp [same]
+
+theorem markRange_canonical (h : Nat) (mask : OrdinalMask h) (lo hi : Nat) (ok : mask.Canonical) :
+    (markRange h mask lo hi).Canonical := by
+  induction h generalizing lo hi with
+  | zero =>
+    simp only [markRange]
+    split
+    · exact ok
+    · split
+      · trivial
+      · exact ok
+  | succ h ih =>
+    simp only [markRange]
+    split
+    · exact ok
+    · split
+      · trivial
+      · have halvesOK := mask.halves_canonical ok
+        exact join_canonical _ _ (ih _ _ _ halvesOK.1) (ih _ _ _ halvesOK.2)
+
+private theorem uniform_free (mask : OrdinalMask h) (ok : mask.Canonical)
+    (free : ∀ i, i < 2^h → mask.read i = false) : mask = .uniform h false := by
+  have ⟨_,upper,hit,_⟩ := mask.seek_first true 0
+  have miss : mask.seek true 0 = 2^h := by
+    apply Nat.le_antisymm upper
+    by_cases before : mask.seek true 0 < 2^h
+    · rw [free _ before] at hit
+      exact False.elim (Bool.noConfusion (hit before))
+    · omega
+  exact zero_miss_uniform mask true ok miss
+
+theorem cardinality_markRange (h : Nat) (mask : OrdinalMask h) (lo hi : Nat) (ok : mask.Canonical)
+    (free : ∀ i, i < 2^h → lo ≤ i → i < hi → mask.read i = false) :
+    (markRange h mask lo hi).cardinality = mask.cardinality+(min hi (2^h)-lo) := by
+  induction h generalizing lo hi with
+  | zero =>
+    by_cases disjoint : hi ≤ lo ∨ 1 ≤ lo
+    · have width : min hi 1-lo = 0 := by omega
+      simp [markRange,disjoint,width]
+    · have covers : lo = 0 ∧ 1 ≤ hi := by omega
+      have same := uniform_free mask ok (by intro i inside; exact free i inside (by omega) (by omega))
+      rw [markRange,if_neg disjoint,if_pos covers]
+      simp [same,cardinality,covers.1,Nat.min_eq_right covers.2]
+  | succ h ih =>
+    by_cases disjoint : hi ≤ lo ∨ 2^(h+1) ≤ lo
+    · have width : min hi (2^(h+1))-lo = 0 := by omega
+      simp [markRange,disjoint,width]
+    · by_cases covers : lo = 0 ∧ 2^(h+1) ≤ hi
+      · have same := uniform_free mask ok (by intro i inside; exact free i inside (by omega) (by omega))
+        rw [markRange,if_neg disjoint,if_pos covers]
+        simp [same,cardinality,covers.1,Nat.min_eq_right covers.2]
+      · have halvesOK := mask.halves_canonical ok
+        have leftFree (i : Nat) (inside : i < 2^h) (lower : lo ≤ i) (upper : i < hi) :
+            mask.halves.1.read i = false := by
+          have room : i < 2^(h+1) := by rw [Nat.pow_succ]; omega
+          simpa [read_halves mask,inside] using free i room lower upper
+        have rightFree (i : Nat) (inside : i < 2^h) (lower : lo-2^h ≤ i) (upper : i < hi-2^h) :
+            mask.halves.2.read i = false := by
+          have room : 2^h+i < 2^(h+1) := by rw [Nat.pow_succ]; omega
+          have onRight : ¬ 2^h+i < 2^h := by omega
+          simpa [read_halves mask,onRight,Nat.add_sub_cancel_left] using free _ room (by omega) (by omega)
+        rw [markRange,if_neg disjoint,if_neg covers,cardinality_join,
+          ih _ _ _ halvesOK.1 leftFree,ih _ _ _ halvesOK.2 rightFree,cardinality_halves mask,Nat.pow_succ]
+        omega
+
+/-- Count the recursive calls of a range mark. The partition choices depend only on the bounds. -/
+def rangeVisits : Nat → Nat → Nat → Nat
+  | 0,_,_ => 1
+  | h+1,lo,hi =>
+    if (hi ≤ lo ∨ 2^(h+1) ≤ lo) ∨ (lo = 0 ∧ 2^(h+1) ≤ hi) then 1
+    else 1+rangeVisits h lo hi+rangeVisits h (lo-2^h) (hi-2^h)
+
+private theorem rangeVisits_stop (h lo hi : Nat)
+    (stop : (hi ≤ lo ∨ 2^h ≤ lo) ∨ (lo = 0 ∧ 2^h ≤ hi)) : rangeVisits h lo hi = 1 := by
+  cases h <;> simp [rangeVisits,stop]
+
+private theorem rangeVisits_boundary (h lo hi : Nat) (side : lo = 0 ∨ 2^h ≤ hi) :
+    rangeVisits h lo hi ≤ 2*h+1 := by
+  induction h generalizing lo hi with
+  | zero => simp [rangeVisits]
+  | succ h ih =>
+    simp only [rangeVisits]
+    split
+    · omega
+    · have width : 2^(h+1) = 2^h*2 := Nat.pow_succ ..
+      rcases side with rfl | upper
+      · by_cases crosses : 2^h < hi
+        · have left := rangeVisits_stop h 0 hi (.inr ⟨rfl,by omega⟩)
+          have right := ih (0-2^h) (hi-2^h) (.inl (Nat.zero_sub _))
+          omega
+        · have left := ih 0 hi (.inl rfl)
+          have right := rangeVisits_stop h (0-2^h) (hi-2^h) (.inl (.inl (by omega)))
+          omega
+      · by_cases enters : lo < 2^h
+        · have left := ih lo hi (.inr (by omega))
+          have right := rangeVisits_stop h (lo-2^h) (hi-2^h) (.inr ⟨by omega,by omega⟩)
+          omega
+        · have left := rangeVisits_stop h lo hi (.inl (.inr (by omega)))
+          have right := ih (lo-2^h) (hi-2^h) (.inr (by omega))
+          omega
+
+theorem rangeVisits_le (h lo hi : Nat) : rangeVisits h lo hi ≤ 4*h+1 := by
+  induction h generalizing lo hi with
+  | zero => simp [rangeVisits]
+  | succ h ih =>
+    simp only [rangeVisits]
+    split
+    · omega
+    · by_cases enters : lo < 2^h
+      · by_cases crosses : 2^h < hi
+        · have left := rangeVisits_boundary h lo hi (.inr (by omega))
+          have right := rangeVisits_boundary h (lo-2^h) (hi-2^h) (.inl (by omega))
+          omega
+        · have left := ih lo hi
+          have right := rangeVisits_stop h (lo-2^h) (hi-2^h) (.inl (.inl (by omega)))
+          omega
+      · have left := rangeVisits_stop h lo hi (.inl (.inr (by omega)))
+        have right := ih (lo-2^h) (hi-2^h)
+        omega
+
 end OrdinalMask
 
 /-- A persistent mask clipped to the original logical inventory. -/
@@ -372,6 +551,48 @@ theorem contains_insert (retired : RetiredOrdinals count) (i j : Nat) (inside : 
     exact OrdinalMask.read_mark _ _ _ _ (Nat.lt_of_lt_of_le inside room) (Nat.lt_of_lt_of_le query room)
   · have different : i ≠ j := by omega
     simp [contains,query,different]
+
+/-- A bounded interval is unmarked exactly when the next marked ordinal is outside it. -/
+theorem range_free (retired : RetiredOrdinals count) (lo hi : Nat) (endBound : hi ≤ count) :
+    hi ≤ retired.tree.seek true lo ↔ ∀ i, lo ≤ i → i < hi → retired.contains i = false := by
+  have room := Nat.le_trans endBound (NamedBalancedFold.levels_bound count)
+  obtain ⟨lower,_,hit,skipped⟩ := retired.tree.seek_first true lo
+  constructor
+  · intro bound i after before
+    have notMarked := skipped i after (by omega)
+    simpa [contains,show i < count by omega] using notMarked
+  · intro free
+    by_cases bound : hi ≤ retired.tree.seek true lo
+    · exact bound
+    · have inside : retired.tree.seek true lo < 2^(NamedBalancedFold.levels count) := by omega
+      have marked := hit inside
+      have nonempty := free (retired.tree.seek true lo) (by omega) (by omega)
+      simp [contains,show retired.tree.seek true lo < count by omega,marked] at nonempty
+
+/-- Retire a certified unmarked interval, updating the exact cardinality by its length. -/
+def insertRange (retired : RetiredOrdinals count) (lo hi : Nat) (endBound : hi ≤ count)
+    (free : ∀ i, lo ≤ i → i < hi → retired.contains i = false) : RetiredOrdinals count := by
+  let h := NamedBalancedFold.levels count
+  have room := NamedBalancedFold.levels_bound count
+  refine ⟨OrdinalMask.markRange h retired.tree lo hi,
+    OrdinalMask.markRange_canonical _ _ _ _ retired.canonical,retired.size+(hi-lo),?_,?_⟩
+  · have unmarked (i : Nat) (_ : i < 2^h) (after : lo ≤ i) (before : i < hi) :
+        retired.tree.read i = false := by simpa [contains,show i < count by omega] using free i after before
+    rw [OrdinalMask.cardinality_markRange _ _ _ _ retired.canonical unmarked,
+      Nat.min_eq_left (Nat.le_trans endBound room),retired.size_eq]
+  · intro i edge span
+    have outside : ¬ (lo ≤ i ∧ i < hi) := by omega
+    rw [OrdinalMask.read_markRange _ _ _ _ _ span]
+    simp [outside,retired.padding i edge span]
+
+theorem contains_insertRange (retired : RetiredOrdinals count) (lo hi : Nat) (endBound : hi ≤ count)
+    (free : ∀ i, lo ≤ i → i < hi → retired.contains i = false) (i : Nat) :
+    (retired.insertRange lo hi endBound free).contains i = (decide (lo ≤ i ∧ i < hi) || retired.contains i) := by
+  by_cases inside : i < count
+  · simp only [contains,if_pos inside,insertRange]
+    exact OrdinalMask.read_markRange _ _ _ _ _ (Nat.lt_of_lt_of_le inside (NamedBalancedFold.levels_bound count))
+  · have outside : ¬ (lo ≤ i ∧ i < hi) := by omega
+    simp [contains,inside,outside]
 
 /-- The first nonempty live interval at or after `start`, as a half-open pair of original ordinals. -/
 def liveInterval (retired : RetiredOrdinals count) (start : Nat) : Option (Nat × Nat) :=

@@ -190,6 +190,70 @@ private def liveIntervalsDense : IO Unit := do
     throw (IO.userError "a compressed live interval changed its boundaries or leaked across branches")
   IO.println s!"Near 2^128, 4,096 consecutive retirements used {denseNodes} mask nodes and the interval query visited {visits}. The 128 spaced retirements used {sparseNodes} nodes."
 
+private def batchSmall : IO Unit := do
+  let runs : List (SeamRun widths) :=
+    [⟨forward,4⟩,⟨missing,0⟩,⟨backward,3⟩,⟨forward,2⟩,⟨forward,3⟩]
+  let some root := prepareRepeated [] prizes runs | throw (IO.userError "the small batch fixture was rejected")
+  let some partly := root.retire 1 | throw (IO.userError "the preexisting retirement was rejected")
+  let mut checked := 0
+  let mut accepted := 0
+  for (original,already) in [(root,[]),(partly,[1])] do
+    for lo in List.range 14 do
+      for hi in List.range 14 do
+        let interval := (List.range (hi-lo)).map (lo+·)
+        let fits := lo < hi && ([4,7,9,12].find? (lo < ·)).any (hi ≤ ·) &&
+          interval.all (fun i => !already.contains i)
+        let batch := original.retireRange lo hi
+        unless batch.isSome == fits do
+          throw (IO.userError "the batch checked the wrong live positions or crossed a run boundary")
+        if let some result := batch then
+          let mut serial := original
+          for i in interval do
+            let some next := serial.retire i | throw (IO.userError "the sequential reference lost an ordinal")
+            serial := next
+          unless result.value == serial.value && result.activeSeams.length == serial.activeSeams.length &&
+              result.program.retired.size == original.program.retired.size+(hi-lo) do
+            throw (IO.userError "batch and serial optima or retirement counts differed")
+          for i in List.range 14 do
+            let pair := fun a : CVLab.FiniteCapacityFlow.WeightedArc => (a.tail,a.head,a.capacity)
+            unless (result.seamArcAt i).map pair == (serial.seamArcAt i).map pair &&
+                result.liveSeamInterval i == serial.liveSeamInterval i do
+              throw (IO.userError "batch and serial occurrence or interval semantics differed")
+          accepted := accepted+1
+        checked := checked+1
+  IO.println s!"{checked} batch requests matched admission. The {accepted} successful edits matched the sequential solver."
+
+private def batchHuge : IO Unit := do
+  let span : Nat := 2^128
+  let runs : List (SeamRun widths) := [⟨forward,span⟩,⟨backward,2⟩]
+  let some root := prepareRepeated [] prizes runs
+    | throw (IO.userError "the huge batch fixture was rejected")
+  let some partly := root.retireRange 1 (span-1) | throw (IO.userError "a partial huge run could not be retired")
+  let some whole := root.retireRange 0 span | throw (IO.userError "the entire huge run could not be retired")
+  let height := CVLab.NamedBalancedFold.levels root.count
+  let calls := CVLab.OrdinalMask.rangeVisits height root.baseCount (root.baseCount+span)
+  let nodes := whole.program.retired.tree.nodes
+  let capacity (state : RepeatedSeamCheckpoint [] prizes runs) (ordinal : Nat) :=
+    (state.seamArcAt ordinal).map (·.capacity)
+  unless root.value == 1 && partly.value == 1 && whole.value == 2 && calls ≤ 4*height+1 && nodes < 600 &&
+      partly.program.retired.size == span-2 && whole.program.retired.size == span &&
+      whole.program.source.height == root.program.source.height &&
+      capacity partly 0 == some 3 && capacity partly 1 == some 0 &&
+      capacity partly (span-1) == some 3 && capacity whole (span-1) == some 0 &&
+      capacity whole span == some 3 && capacity root (span-1) == some 3 &&
+      partly.liveSeamInterval 1 == some (span-1,span+2) &&
+      whole.liveSeamInterval 0 == some (span,span+2) &&
+      (partly.retireRange 0 2).isNone && (root.retireRange (span-1) (span+1)).isNone do
+    throw (IO.userError "the huge interval changed an unrelated slot, branch, or optimum")
+  for rule in [life,highLife] do
+    let reference := evolve rule 3 ((IndependentGliderQueries.grid widths whole.threshold.val).decode 0)
+    for lane in List.finRange 2 do
+      for row in List.range 7 do
+        let marker := Glider.marker 3 lane.val row
+        unless whole.cellAt 3 marker == reference marker do
+          throw (IO.userError "a batch retirement changed the interpretation of a marker")
+  IO.println s!"One warm edit retired 2^128 occurrences and raised the optimum from 1 to 2. Its mask update made {calls} calls and left {nodes} nodes."
+
 def main : IO Unit := do
   small
   huge
@@ -198,3 +262,5 @@ def main : IO Unit := do
   manyRuns
   liveIntervalsSmall
   liveIntervalsDense
+  batchSmall
+  batchHuge

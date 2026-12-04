@@ -2903,6 +2903,112 @@ private theorem erasedArc (state : RepeatedSeamCheckpoint seams prizes runs) (i 
 private def arcCheckpoint (state : RepeatedSeamCheckpoint seams prizes runs) :
     ArcProgram.Retirement.Checkpoint state.size state.count 0 1 := ⟨state.program,state.flow⟩
 
+private def applyRangeResult (state : RepeatedSeamCheckpoint seams prizes runs) (lo hi : Nat)
+    (result : ArcProgram.Retirement.RangeResult state.arcCheckpoint (state.baseCount+lo) (state.baseCount+hi)) :
+    RepeatedSeamCheckpoint seams prizes runs := by
+  let next := result.next
+  have sameSource : next.program.source = state.program.source := result.source_eq
+  have inventory : next.program.decode = (compile seams prizes).arcs ++
+      (seamSlots runs state.baseCount next.program.retired).map (slotArc seams prizes) := by
+    apply List.ext_getElem?
+    intro j
+    rw [← next.program.read_exact]
+    by_cases base : j < (compile seams prizes).arcs.length
+    · have outside : ¬ (state.baseCount+lo ≤ j ∧ j < state.baseCount+hi) := by
+        rw [state.baseCount_eq]
+        omega
+      have unchanged : next.program.read j = state.program.read j := by
+        simpa [outside,arcCheckpoint] using result.read_exact j
+      rw [unchanged,state.program.read_exact,state.inventory,List.getElem?_append_left base,
+        List.getElem?_append_left base]
+    · let i := j-state.baseCount
+      have pos : j = state.baseCount+i := by
+        dsimp [i]
+        rw [state.baseCount_eq]
+        omega
+      have exactArc := result.read_exact (state.baseCount+i)
+      rw [pos,exactArc,List.getElem?_append_right (by rw [← state.baseCount_eq]; omega),
+        ← state.baseCount_eq,Nat.add_sub_cancel_left,List.getElem?_map]
+      change (if state.baseCount+lo ≤ state.baseCount+i ∧ state.baseCount+i < state.baseCount+hi then
+          (state.seamArcAt i).map (fun a => {a with capacity := 0}) else state.seamArcAt i) = _
+      rw [state.seamArcAt_exact,slots,seamSlots_get,seamSlots_get]
+      have bits := result.contains_eq (state.baseCount+i)
+      change next.program.retired.contains (state.baseCount+i) =
+        (decide (state.baseCount+lo ≤ state.baseCount+i ∧ state.baseCount+i < state.baseCount+hi) ||
+          state.program.retired.contains (state.baseCount+i)) at bits
+      by_cases inside : state.baseCount+lo ≤ state.baseCount+i ∧ state.baseCount+i < state.baseCount+hi
+      · cases here : (SeamRun.expand runs)[i]? <;> simp [here,inside,bits,slotArc,Arrow.arc,Arrow.arcUsing]
+      · have outside : ¬ (lo ≤ i ∧ i < hi) := by omega
+        have unchanged : next.program.retired.contains (state.baseCount+i) =
+            state.program.retired.contains (state.baseCount+i) := by
+          simp only [bits,decide_eq_false inside,Bool.false_or]
+        simp only [if_neg inside,if_neg outside,unchanged]
+  exact { state with
+    program := next.program
+    heightBound := by rw [sameSource]; exact state.heightBound
+    inventory := inventory
+    flow := next.flow }
+
+/-- Retire a live half-open interval within one original repetition run, by original added ordinals. -/
+def retireRange (state : RepeatedSeamCheckpoint seams prizes runs) (lo hi : Nat) :
+    Option (RepeatedSeamCheckpoint seams prizes runs) :=
+  (state.arcCheckpoint.retireRange (state.baseCount+lo) (state.baseCount+hi)).map (state.applyRangeResult lo hi)
+
+theorem retireRange_isSome (state : RepeatedSeamCheckpoint seams prizes runs) (lo hi : Nat) :
+    (state.retireRange lo hi).isSome = true ↔ lo < hi ∧
+      ∃ run, state.program.source.runSuffix (state.baseCount+lo) = some run ∧ state.baseCount+hi ≤ run.stop ∧
+        ∀ i, lo ≤ i → i < hi → state.seamLive i = true := by
+  rw [retireRange,Option.isSome_map',ArcProgram.Retirement.Checkpoint.retireRange_isSome]
+  constructor
+  · rintro ⟨nonempty,run,found,ends,all⟩
+    refine ⟨by omega,run,found,ends,?_⟩
+    intro i lower upper
+    have limit := run.stopBound
+    have free := all (state.baseCount+i) (by omega) (by omega)
+    simpa [seamLive,arcCheckpoint,show state.baseCount+i < state.count by omega] using free
+  · rintro ⟨nonempty,run,found,ends,all⟩
+    refine ⟨by omega,run,found,ends,?_⟩
+    intro j lower upper
+    have limit := run.stopBound
+    have pos : state.baseCount+(j-state.baseCount) = j := by omega
+    have free := all (j-state.baseCount) (by omega) (by omega)
+    simpa [seamLive,pos,arcCheckpoint,show j < state.count by omega] using free
+
+theorem retireRange_slots (state next : RepeatedSeamCheckpoint seams prizes runs) (lo hi i : Nat)
+    (done : state.retireRange lo hi = some next) :
+    (next.slots ())[i]? = if lo ≤ i ∧ i < hi then ((state.slots ())[i]?).map (fun s => (s.1,false))
+      else (state.slots ())[i]? := by
+  obtain ⟨result,_,rfl⟩ := Option.map_eq_some'.mp done
+  change (seamSlots runs state.baseCount result.next.program.retired)[i]? = _
+  rw [seamSlots_get,slots,seamSlots_get]
+  have marked := result.contains_eq (state.baseCount+i)
+  have shift : (state.baseCount+lo ≤ state.baseCount+i ∧ state.baseCount+i < state.baseCount+hi) ↔
+      lo ≤ i ∧ i < hi := by omega
+  simp only [shift] at marked
+  by_cases inside : lo ≤ i ∧ i < hi
+  · simp [inside,marked,Option.map_map,Function.comp_def]
+  · simp [inside,marked,arcCheckpoint]
+
+theorem retireRange_arc (state next : RepeatedSeamCheckpoint seams prizes runs) (lo hi i : Nat)
+    (done : state.retireRange lo hi = some next) :
+    next.seamArcAt i = if lo ≤ i ∧ i < hi then
+      (state.seamArcAt i).map (fun a => {a with capacity := 0}) else state.seamArcAt i := by
+  obtain ⟨result,_,rfl⟩ := Option.map_eq_some'.mp done
+  have shift : (state.baseCount+lo ≤ state.baseCount+i ∧ state.baseCount+i < state.baseCount+hi) ↔
+      lo ≤ i ∧ i < hi := by omega
+  simpa only [shift] using result.read_exact (state.baseCount+i)
+
+theorem retireRange_index (state next : RepeatedSeamCheckpoint seams prizes runs) (lo hi : Nat)
+    (done : state.retireRange lo hi = some next) :
+    next.program.source.height = state.program.source.height ∧
+    (∀ i, next.program.source.readVisits (next.baseCount+i) = state.program.source.readVisits (state.baseCount+i)) ∧
+    next.program.retired.size = state.program.retired.size+(hi-lo) := by
+  obtain ⟨result,_,rfl⟩ := Option.map_eq_some'.mp done
+  have sameSource : result.next.program.source = state.program.source := result.source_eq
+  have size := result.size_eq
+  rw [Nat.add_sub_add_left] at size
+  exact ⟨congrArg ArcProgram.height sameSource,fun i => congrArg (fun p => p.readVisits (state.baseCount+i)) sameSource,size⟩
+
 private def retireAt (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) (a : WeightedArc)
     (found : state.seamArcAt i = some a) : RepeatedSeamCheckpoint seams prizes runs := by
   let edit := state.arcCheckpoint.retireAt (state.baseCount+i) a found
@@ -2986,6 +3092,58 @@ theorem retire_slots (state next : RepeatedSeamCheckpoint seams prizes runs) (i 
       simp only [ArcProgram.Retirement.mark,seamSlots_insert,List.getElem?_modify]
       by_cases same : i = j <;> simp [same,slots,arcCheckpoint]
     · contradiction
+
+/-- Reference relation for successful single-occurrence retirements in ordinal order. -/
+inductive RetiresInOrder : Nat → Nat → RepeatedSeamCheckpoint seams prizes runs →
+    RepeatedSeamCheckpoint seams prizes runs → Prop
+  | empty (start : Nat) (state : RepeatedSeamCheckpoint seams prizes runs) : RetiresInOrder start 0 state state
+  | step {start length : Nat} {first middle last : RepeatedSeamCheckpoint seams prizes runs}
+      (head : first.retire start = some middle) (rest : RetiresInOrder (start+1) length middle last) :
+      RetiresInOrder start (length+1) first last
+
+theorem RetiresInOrder.slots_eq {state next : RepeatedSeamCheckpoint seams prizes runs} {lo length : Nat}
+    (edits : RetiresInOrder lo length state next) (i : Nat) :
+    (next.slots ())[i]? = if lo ≤ i ∧ i < lo+length then ((state.slots ())[i]?).map (fun s => (s.1,false))
+      else (state.slots ())[i]? := by
+  induction edits with
+  | empty start state => simp [show ¬ (start ≤ i ∧ i < start) by omega]
+  | @step start length first middle last head _ ih =>
+    rw [ih,first.retire_slots middle start i head]
+    by_cases same : start = i
+    · subst i
+      simp [show ¬ (start+1 ≤ start ∧ start < start+1+length) by omega]
+    · have shift : (start+1 ≤ i ∧ i < start+1+length) ↔ (start ≤ i ∧ i < start+(length+1)) := by omega
+      simp [same,shift]
+
+theorem RetiresInOrder.exists_of_live (state : RepeatedSeamCheckpoint seams prizes runs) (lo length : Nat)
+    (all : ∀ i, lo ≤ i → i < lo+length → state.seamLive i = true) :
+    ∃ next, RetiresInOrder lo length state next := by
+  induction length generalizing lo state with
+  | zero => exact ⟨state,.empty lo state⟩
+  | succ length ih =>
+    have live := all lo (by omega) (by omega)
+    rw [state.seamLive_exact,← state.retire_isSome] at live
+    obtain ⟨middle,head⟩ := Option.isSome_iff_exists.mp live
+    have restLive (i : Nat) (lower : lo+1 ≤ i) (upper : i < lo+1+length) : middle.seamLive i = true := by
+      rw [middle.seamLive_exact,state.retire_slots middle lo i head,if_neg (by omega),← state.seamLive_exact]
+      exact all i (by omega) (by omega)
+    obtain ⟨last,rest⟩ := ih middle (lo+1) restLive
+    exact ⟨last,.step head rest⟩
+
+/-- The batch removes exactly the same constraints and has the same optimum as the sequential reference. -/
+theorem retireRange_matches (state batch : RepeatedSeamCheckpoint seams prizes runs) (lo length : Nat)
+    (done : state.retireRange lo (lo+length) = some batch) :
+    ∃ serial, RetiresInOrder lo length state serial ∧ batch.activeSeams = serial.activeSeams ∧
+      batch.value = serial.value := by
+  have accepted : (state.retireRange lo (lo+length)).isSome = true := by simp [done]
+  obtain ⟨_,_,_,_,live⟩ := (state.retireRange_isSome _ _).mp accepted
+  obtain ⟨serial,edits⟩ := RetiresInOrder.exists_of_live state lo length live
+  have same : batch.slots () = serial.slots () := by
+    apply List.ext_getElem?
+    intro i
+    rw [state.retireRange_slots batch lo (lo+length) i done,edits.slots_eq i]
+  have constraints : batch.activeSeams = serial.activeSeams := congrArg activeSlots same
+  exact ⟨serial,edits,constraints,by rw [batch.value_exact,serial.value_exact,constraints]⟩
 
 theorem retire_arc (state next : RepeatedSeamCheckpoint seams prizes runs) (i j : Nat)
     (done : state.retire i = some next) :
