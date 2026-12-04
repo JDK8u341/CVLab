@@ -509,8 +509,8 @@ private def checkClassDirectory : IO Unit := do
   unless built.1 == 512 && reads == 0 && state.index.linkBits == 0 && state.index.linkDepth == 1 &&
       state.classCounts == (512,512) && branch.index.linkDepth == 2 && repeated.index.linkDepth == 2 &&
       state.skipIncoming oneSide && !state.skipOutgoing oneSide &&
-      state.baseReads oneSide == 512 && branch.index.linkBits == 512 &&
-      state.baseReads duplicate == 1024 && repeated.index.linkBits == 1024 &&
+      state.baseReads oneSide == 1 && branch.index.linkBits == 512 &&
+      state.baseReads duplicate == 2 && repeated.index.linkBits == 1024 &&
       !state.index.reaches oneSide.1 oneSide.2 && branch.index.reaches oneSide.1 oneSide.2 do
     throw (IO.userError "class directory missed a shared endpoint or scheduled extra reads")
   if h : 0 < built.1 then
@@ -520,7 +520,35 @@ private def checkClassDirectory : IO Unit := do
         repeated.index.link first.castSucc last && repeated.index.link last first.castSucc do
       throw (IO.userError "class directory changed the direction of a link")
   IO.println "512 distinct self-loops used zero base path reads and zero link bits, versus 261632 scheduled reads without the directory."
-  IO.println "A one-direction branch used 512 reads and 512 link bits. A duplicate in a sibling used both directions."
+  IO.println "A one-direction branch used 1 base read and retained 512 link bits. A duplicate in a sibling used 2 base reads and retained 1024 link bits."
+
+private def checkClassOccurrences : IO Unit := do
+  let base := identityPorts 6
+  let tag (i : Fin 6) := i.val/3
+  let stays : base.PreservesClasses tag := by
+    intro i j path
+    have same : i = j := by simpa [base,identityPorts] using path
+    exact congrArg tag same
+  let start := ClassDirectory.empty base tag
+  let twice := ((start.push stays (0,3)).push stays (0,3)).push stays (0,1)
+  let edge : Edge 6 := (3,5)
+  let miss : Edge 6 := (4,5)
+  let hits := twice.push stays edge
+  let isolated := twice.push stays miss
+  let cold := compile base [(0,3),(0,3),(0,1),(3,5)]
+  let coldMiss := compile base [(0,3),(0,3),(0,1),(4,5)]
+  let sameLinks (warm cold : Index 6 4) := (List.finRange 4).all fun i =>
+    (List.finRange 4).all fun j => warm.link i j == cold.link i j
+  unless (twice.incomingCandidates edge).map Fin.val == [1,0] &&
+      (twice.incomingCandidates miss).map Fin.val == [1,0] &&
+      twice.baseReads edge == 2 && twice.baseReads miss == 2 &&
+      hits.index.link 0 3 && hits.index.link 1 3 && !hits.index.link 2 3 &&
+      hits.index.reaches 0 5 && !twice.index.reaches 0 5 &&
+      isolated.index.linkBits == twice.index.linkBits &&
+      isolated.index.linkDepth == twice.index.linkDepth &&
+      sameLinks hits.index cold && sameLinks isolated.index coldMiss do
+    throw (IO.userError "class bucket lost a duplicate occurrence, changed a path, or stored an all-zero seed")
+  IO.println "Two repeated arrows retained ordinals [1, 0] in their bucket. Both reached the new arrow on one branch. The all-miss sibling performed the same two probes and added no link bits."
 
 def main : IO Unit := do
   checkSmall
@@ -533,3 +561,4 @@ def main : IO Unit := do
   checkHistory
   checkIsolatedInterval
   checkClassDirectory
+  checkClassOccurrences

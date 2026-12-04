@@ -214,15 +214,44 @@ private theorem encodeBorder_exact (skip : Bool) (read : Fin m → Bool)
     intro i hi
     simp [encodeBorder,Border.toVector,test,sound test ⟨i,hi⟩]
 
+private theorem border_exact (border : Border m) (read : Fin m → Bool)
+    (sound : ∀ i, border.get i = read i) : border.toVector = Vector.ofFn read := by
+  apply Vector.ext
+  intro i hi
+  change border.toVector.get ⟨i,hi⟩ = (Vector.ofFn read).get ⟨i,hi⟩
+  rw [Border.get_toVector, vector_get_ofFn, sound]
+
+/-- Append using any certified sampling of the two direct borders. -/
+def Index.pushWithBorders (p : Index k m) (edge : Edge k) (enter leave : Border m)
+    (inSound : ∀ i, enter.get i = p.incoming edge i)
+    (outSound : ∀ i, leave.get i = p.outgoing edge i) : Index k (m+1) :=
+  ⟨p.base,p.edges.push edge,
+    p.links.pushBorders enter leave,
+    fun i j => by
+      rw [View.pushBorders_read,border_exact _ _ inSound,border_exact _ _ outSound]
+      exact p.appendMatrix_exact edge i j⟩
+
+@[simp] theorem Index.pushWithBorders_old (p : Index k m) (edge : Edge k) (enter leave : Border m)
+    (inSound : ∀ i, enter.get i = p.incoming edge i) (outSound : ∀ i, leave.get i = p.outgoing edge i)
+    (i : Fin m) : (p.pushWithBorders edge enter leave inSound outSound).edges.get i.castSucc = p.edges.get i :=
+  edge_push_old _ _ _
+
+@[simp] theorem Index.pushWithBorders_last (p : Index k m) (edge : Edge k) (enter leave : Border m)
+    (inSound : ∀ i, enter.get i = p.incoming edge i) (outSound : ∀ i, leave.get i = p.outgoing edge i) :
+    (p.pushWithBorders edge enter leave inSound outSound).edges.get (Fin.last m) = edge :=
+  edge_push_last _ _
+
+private theorem encodeBorder_get (skip : Bool) (read : Fin m → Bool)
+    (sound : skip = true → ∀ i, read i = false) (i : Fin m) :
+    (encodeBorder skip read).get i = read i := by
+  rw [← Border.get_toVector,encodeBorder_exact _ _ sound,vector_get_ofFn]
+
 /-- A proved absent direction skips its base reads completely. -/
 def Index.pushWithEmpty (p : Index k m) (edge : Edge k) (skipIn skipOut : Bool)
     (inSound : skipIn = true → ∀ i, p.incoming edge i = false)
     (outSound : skipOut = true → ∀ i, p.outgoing edge i = false) : Index k (m+1) :=
-  ⟨p.base,p.edges.push edge,
-    p.links.pushBorders (encodeBorder skipIn (p.incoming edge)) (encodeBorder skipOut (p.outgoing edge)),
-    fun i j => by
-      rw [View.pushBorders_read,encodeBorder_exact _ _ inSound,encodeBorder_exact _ _ outSound]
-      exact p.appendMatrix_exact edge i j⟩
+  p.pushWithBorders edge (encodeBorder skipIn (p.incoming edge)) (encodeBorder skipOut (p.outgoing edge))
+    (encodeBorder_get _ _ inSound) (encodeBorder_get _ _ outSound)
 
 /-- Add an occurrence and retain the previous closure with up to two new vectors. -/
 def Index.pushView (p : Index k m) (edge : Edge k) : Index k (m+1) :=
@@ -278,6 +307,19 @@ theorem Index.pushWithEmpty_bits_le (p : Index k m) (edge : Edge k) (skipIn skip
   have h := p.links.pushBorders_bits_le (encodeBorder skipIn (p.incoming edge)) (encodeBorder skipOut (p.outgoing edge))
   cases skipIn <;> cases skipOut <;> exact h
 
+theorem Index.pushWithBorders_bits_le (p : Index k m) (edge : Edge k) (enter leave : Border m)
+    (inSound : ∀ i, enter.get i = p.incoming edge i) (outSound : ∀ i, leave.get i = p.outgoing edge i) :
+    (p.pushWithBorders edge enter leave inSound outSound).linkBits ≤ p.linkBits+enter.slots+leave.slots :=
+  p.links.pushBorders_bits_le enter leave
+
+theorem Index.pushWithBorders_zero_bits (p : Index k m) (edge : Edge k) (enter leave : Border m)
+    (inSound : ∀ i, enter.get i = p.incoming edge i) (outSound : ∀ i, leave.get i = p.outgoing edge i)
+    (noIn : enter = .zero) (noOut : leave = .zero) :
+    (p.pushWithBorders edge enter leave inSound outSound).linkBits = p.linkBits := by
+  subst enter
+  subst leave
+  exact p.links.pushBorders_zero_bits
+
 theorem Index.pushView_bits_le (p : Index k m) (edge : Edge k) :
     (p.pushView edge).linkBits ≤ p.linkBits+2*m := by
   simpa [pushView,Nat.two_mul,Nat.add_assoc] using p.pushWithEmpty_bits_le edge false false (by simp) (by simp)
@@ -289,7 +331,7 @@ theorem Index.pushWithEmpty_zero_bits (p : Index k m) (edge : Edge k) (skipIn sk
     (p.pushWithEmpty edge skipIn skipOut inSound outSound).linkBits = p.linkBits := by
   subst skipIn
   subst skipOut
-  simp [pushWithEmpty,linkBits,encodeBorder]
+  exact p.pushWithBorders_zero_bits edge _ _ _ _ rfl rfl
 
 @[simp] theorem Index.pushView_old (p : Index k m) (edge : Edge k) (i : Fin m) :
     (p.pushView edge).edges.get i.castSucc = p.edges.get i := edge_push_old _ _ _
@@ -327,6 +369,11 @@ theorem Index.pushWithEmpty_checkpoint (p : Index k m) (edge : Edge k) (skipIn s
     (p.pushWithEmpty edge skipIn skipOut inSound outSound).checkpoint = p.push edge :=
   Index.checkpoint_eq rfl rfl
 
+theorem Index.pushWithBorders_checkpoint (p : Index k m) (edge : Edge k) (enter leave : Border m)
+    (inSound : ∀ i, enter.get i = p.incoming edge i) (outSound : ∀ i, leave.get i = p.outgoing edge i) :
+    (p.pushWithBorders edge enter leave inSound outSound).checkpoint = p.push edge :=
+  Index.checkpoint_eq rfl rfl
+
 /-- Full index equality with a fresh compilation, including endpoint identities. -/
 theorem compile_push (base : ClosedView k) (edges : List (Edge k)) (edge : Edge k) :
     HEq ((compile base edges).push edge) (compile base (edges ++ [edge])) := by
@@ -339,7 +386,7 @@ theorem compile_push (base : ClosedView k) (edges : List (Edge k)) (edge : Edge 
     exact heq_of_eq (Index.checkpoint_eq base (Vector.toArray_inj.mp data))
   change HEq p.checkpoint q.checkpoint
   apply ext p q ordinals.symm rfl
-  simp [p,q,Index.pushView,Index.pushWithEmpty,compile]
+  simp [p,q,Index.pushView,Index.pushWithEmpty,Index.pushWithBorders,compile]
 
 theorem Index.push_link_all (p : Index k m) (edge : Edge k)
     (enter : ∀ i, p.base.reaches (p.edges.get i).2 edge.1 = true)
@@ -741,6 +788,12 @@ theorem Index.pushWithEmpty_view (p : Index k m) (edge : Edge k) (skipIn skipOut
     (p.pushWithEmpty edge skipIn skipOut inSound outSound).view = (p.pushView edge).view := by
   rw [← (p.pushWithEmpty edge skipIn skipOut inSound outSound).checkpoint_view,
     p.pushWithEmpty_checkpoint edge skipIn skipOut inSound outSound,p.pushView_exact]
+
+theorem Index.pushWithBorders_view (p : Index k m) (edge : Edge k) (enter leave : Border m)
+    (inSound : ∀ i, enter.get i = p.incoming edge i) (outSound : ∀ i, leave.get i = p.outgoing edge i) :
+    (p.pushWithBorders edge enter leave inSound outSound).view = (p.pushView edge).view := by
+  rw [← (p.pushWithBorders edge enter leave inSound outSound).checkpoint_view,
+    p.pushWithBorders_checkpoint edge enter leave inSound outSound,p.pushView_exact]
 
 theorem Index.pushBounded_exact (p : Index k m) (edge : Edge k) (limit : Nat) :
     (p.pushBounded edge limit).view = (p.pushView edge).view := by
