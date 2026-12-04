@@ -31,15 +31,40 @@ private theorem available_row_off (s : Summary k) (closed : s.Closed) (right : R
   · exact Bool.noConfusion (baseOff.symm.trans start)
   · exact Bool.noConfusion ((off i listed).symm.trans hit)
 
+/-- The boundary information needed for row checks can be read from any closed representation. -/
+structure RowBoundary (k : Nat) where
+  consistent : Bool
+  positive : Fin k → Bool
+  negative : Fin k → Bool
+  reaches : Fin k → Fin k → Bool
+
+def RowBoundary.ofSummary (s : Summary k) : RowBoundary k :=
+  ⟨s.consistent,s.positive.get,s.negative.get,s.reaches⟩
+
+def RowBoundary.Represents (b : RowBoundary k) (s : Summary k) : Prop :=
+  b.consistent = s.consistent ∧ b.positive = s.positive.get ∧
+    b.negative = s.negative.get ∧ b.reaches = s.reaches
+
+theorem RowBoundary.ofSummary_exact (s : Summary k) : (RowBoundary.ofSummary s).Represents s :=
+  ⟨rfl,rfl,rfl,rfl⟩
+
 /-- Check implication using the greatest legal valuation that leaves the right row false. -/
+def RowBoundary.implies (b : RowBoundary k) (left right : Row k) : Bool :=
+  !b.consistent || (right.1 || right.2.any b.positive) ||
+    !readRow (fun i => !b.negative i && !(right.2.any (b.reaches i))) left
+
 def rowImplies (s : Summary k) (left right : Row k) : Bool :=
-  !s.consistent || s.rowFixed right.1 right.2 || !readRow (s.available right.2) left
+  (RowBoundary.ofSummary s).implies left right
+
+private theorem rowImplies_formula (s : Summary k) (left right : Row k) :
+    rowImplies s left right =
+      (!s.consistent || s.rowFixed right.1 right.2 || !readRow (s.available right.2) left) := rfl
 
 theorem rowImplies_exact (s : Summary k) (closed : s.Closed) (left right : Row k) :
     rowImplies s left right = true ↔ ∀ v, s.Accepts v → readRow v left = true → readRow v right = true := by
   by_cases nonempty : s.consistent = true
   · by_cases fixed : s.rowFixed right.1 right.2 = true
-    · simp only [rowImplies,nonempty,fixed,Bool.not_true,Bool.false_or,Bool.true_or,true_iff]
+    · simp only [rowImplies_formula,nonempty,fixed,Bool.not_true,Bool.false_or,Bool.true_or,true_iff]
       intro v fits _
       simp only [Summary.rowFixed,Bool.or_eq_true_iff,List.any_eq_true] at fixed
       rcases fixed with on | ⟨i,listed,pinned⟩
@@ -47,7 +72,7 @@ theorem rowImplies_exact (s : Summary k) (closed : s.Closed) (left right : Row k
       · exact (readRow_true _ _).mpr (.inr ⟨i,listed,fits.2.1 i pinned⟩)
     · have unforced := Bool.eq_false_iff.mpr fixed
       obtain ⟨largestFits,rightOff⟩ := available_row_off s closed right nonempty unforced
-      simp only [rowImplies,nonempty,unforced,Bool.not_true,Bool.false_or,Bool.not_eq_true']
+      simp only [rowImplies_formula,nonempty,unforced,Bool.not_true,Bool.false_or,Bool.not_eq_true']
       constructor
       · intro never v fits input
         apply Bool.ne_false_iff.mp
@@ -65,11 +90,19 @@ theorem rowImplies_exact (s : Summary k) (closed : s.Closed) (left right : Row k
         exact Bool.noConfusion (never.symm.trans largestOn)
       · intro all
         exact Bool.eq_false_iff.mpr (fun high => Bool.noConfusion (rightOff.symm.trans (all _ largestFits high)))
-  · simp only [rowImplies,Bool.eq_false_iff.mpr nonempty,Bool.not_false,Bool.true_or,true_iff]
+  · simp only [rowImplies_formula,Bool.eq_false_iff.mpr nonempty,Bool.not_false,Bool.true_or,true_iff]
     exact fun v fits _ => (nonempty (closed.consistent_exact.mpr ⟨v,fits⟩)).elim
 
 def rowsEquivalent (s : Summary k) (left right : Row k) : Bool :=
   rowImplies s left right && rowImplies s right left
+
+def RowBoundary.equivalent (b : RowBoundary k) (left right : Row k) : Bool :=
+  b.implies left right && b.implies right left
+
+theorem RowBoundary.equivalent_eq {b : RowBoundary k} {s : Summary k} (same : b.Represents s)
+    (left right : Row k) : b.equivalent left right = rowsEquivalent s left right := by
+  obtain ⟨consistent,positive,negative,reaches⟩ := same
+  simp only [equivalent,implies,consistent,positive,negative,reaches,rowsEquivalent,rowImplies,ofSummary]
 
 theorem rowsEquivalent_exact (s : Summary k) (closed : s.Closed) (left right : Row k) :
     rowsEquivalent s left right = true ↔ ∀ v, s.Accepts v → readRow v left = readRow v right := by
@@ -77,11 +110,20 @@ theorem rowsEquivalent_exact (s : Summary k) (closed : s.Closed) (left right : R
   exact ⟨fun ⟨forward,back⟩ v fits => Bool.eq_iff_iff.mpr ⟨forward v fits,back v fits⟩,
     fun eq => ⟨fun v fits hit => (eq v fits).symm ▸ hit,fun v fits hit => eq v fits ▸ hit⟩⟩
 
+def RowBoundary.Exact (b : RowBoundary k) (admitted : (Fin k → Bool) → Prop) : Prop :=
+  ∀ left right, b.equivalent left right = true ↔ ∀ v, admitted v → readRow v left = readRow v right
+
+theorem RowBoundary.Represents.exact {b : RowBoundary k} {s : Summary k} (same : b.Represents s)
+    (closed : s.Closed) : b.Exact s.Accepts := by
+  intro left right
+  rw [RowBoundary.equivalent_eq same]
+  exact rowsEquivalent_exact s closed left right
+
 private theorem rowImplies_failure (s : Summary k) (closed : s.Closed) (left right : Row k)
     (failed : rowImplies s left right = false) :
     s.Accepts (s.available right.2) ∧ readRow (s.available right.2) left = true ∧
       readRow (s.available right.2) right = false := by
-  simp only [rowImplies,Bool.or_eq_false_iff,Bool.not_eq_false'] at failed
+  simp only [rowImplies_formula,Bool.or_eq_false_iff,Bool.not_eq_false'] at failed
   obtain ⟨fits,off⟩ := available_row_off s closed right failed.1.1 failed.1.2
   exact ⟨fits,failed.2,off⟩
 
@@ -515,24 +557,25 @@ private structure RowRewrite (k : Nat) where
 
 private def RowRewrite.entry (rule : RowRewrite k) : Row k × Nat := (rule.original,rule.lastIndex)
 
-private def compileRewrites (s : Summary k) (seen : List (Row k)) : LastTable k → List (RowRewrite k)
+private def compileRewrites (b : RowBoundary k) (seen : List (Row k)) : LastTable k → List (RowRewrite k)
   | [] => []
   | (row,i)::rest =>
-    match seen.find? (rowsEquivalent s row) with
-    | some rep => ⟨row,rep,i⟩ :: compileRewrites s seen rest
-    | none => ⟨row,row,i⟩ :: compileRewrites s (row::seen) rest
+    match seen.find? (b.equivalent row) with
+    | some rep => ⟨row,rep,i⟩ :: compileRewrites b seen rest
+    | none => ⟨row,row,i⟩ :: compileRewrites b (row::seen) rest
 
-private def RewritesValid (s : Summary k) (rules : List (RowRewrite k)) : Prop :=
-  ∀ rule ∈ rules, ∀ v, s.Accepts v → readRow v rule.original = readRow v rule.representative
+private def RewritesValid (admitted : (Fin k → Bool) → Prop) (rules : List (RowRewrite k)) : Prop :=
+  ∀ rule ∈ rules, ∀ v, admitted v → readRow v rule.original = readRow v rule.representative
 
-private theorem compileRewrites_exact (s : Summary k) (closed : s.Closed) (seen : List (Row k))
+private theorem compileRewrites_exact {admitted : (Fin k → Bool) → Prop} {b : RowBoundary k}
+    (correct : b.Exact admitted) (seen : List (Row k))
     (table : LastTable k) :
-    (compileRewrites s seen table).map RowRewrite.entry = table ∧ RewritesValid s (compileRewrites s seen table) := by
+    (compileRewrites b seen table).map RowRewrite.entry = table ∧ RewritesValid admitted (compileRewrites b seen table) := by
   induction table generalizing seen with
   | nil => simp [compileRewrites,RewritesValid]
   | cons entry rest ih =>
     obtain ⟨row,i⟩ := entry
-    cases found : seen.find? (rowsEquivalent s row) with
+    cases found : seen.find? (b.equivalent row) with
     | none =>
       obtain ⟨tail,valid⟩ := ih (row::seen)
       rw [compileRewrites,found]
@@ -547,7 +590,7 @@ private theorem compileRewrites_exact (s : Summary k) (closed : s.Closed) (seen 
       refine ⟨by simp [RowRewrite.entry,tail],?_⟩
       intro rule listed v fits
       rcases List.mem_cons.mp listed with rfl | remain
-      · exact (rowsEquivalent_exact s closed row rep).mp (List.find?_some found) v fits
+      · exact (correct row rep).mp (List.find?_some found) v fits
       · exact valid rule remain v fits
 
 private def insertLast (row : Row k) (i : Nat) : LastTable k → LastTable k
@@ -619,8 +662,8 @@ private theorem compressRewrites_contains (rules : List (RowRewrite k)) (rule : 
         exact .inr (ih later)
       · simpa only [compressRewrites,if_neg live] using ih later
 
-private theorem latest_compressRewrites (s : Summary k) (rules : List (RowRewrite k)) (valid : RewritesValid s rules)
-    (v w : Fin k → Bool) (goodV : s.Accepts v) (goodW : s.Accepts w) :
+private theorem latest_compressRewrites (admitted : (Fin k → Bool) → Prop) (rules : List (RowRewrite k))
+    (valid : RewritesValid admitted rules) (v w : Fin k → Bool) (goodV : admitted v) (goodW : admitted w) :
     latest v w (compressRewrites rules) = latest v w (rules.map RowRewrite.entry) := by
   induction rules with
   | nil => rfl
@@ -635,66 +678,85 @@ private theorem latest_compressRewrites (s : Summary k) (rules : List (RowRewrit
       simp only [compressRewrites,if_neg dynamic,tail,List.map_cons,RowRewrite.entry,latest,sameV,sameW,equal,if_true,Nat.zero_max]
 
 /-- A compressed root comparison cache retains its row rewrites for later boundary validation. -/
-structure Quotient (p : Program k) (s : Summary k) where
+structure Quotient (p : Program k) (admitted : (Fin k → Bool) → Prop) where
   private rules : List (RowRewrite k)
   private ordered : rules.map RowRewrite.entry = p.tree.table
-  private valid : RewritesValid s rules
+  private valid : RewritesValid admitted rules
   private table : LastTable k
   private cache_exact : table = compressRewrites rules
 
-def Quotient.prepare (p : Program k) (s : Summary k) (closed : s.Closed) : Quotient p s :=
+def Quotient.prepareReading (p : Program k) {admitted : (Fin k → Bool) → Prop} (b : RowBoundary k)
+    (correct : b.Exact admitted) : Quotient p admitted :=
   let constants : List (Row k) := [(false,[]),(true,[])]
-  let rules := compileRewrites s constants p.tree.table
-  have checked := compileRewrites_exact s closed constants p.tree.table
+  let rules := compileRewrites b constants p.tree.table
+  have checked := compileRewrites_exact correct constants p.tree.table
   ⟨rules,checked.1,checked.2,compressRewrites rules,rfl⟩
 
-def Quotient.entryCount {p : Program k} {s : Summary k} (q : Quotient p s) : Nat := q.table.length
+def Quotient.prepare (p : Program k) (s : Summary k) (closed : s.Closed) : Quotient p s.Accepts :=
+  Quotient.prepareReading p (RowBoundary.ofSummary s) ((RowBoundary.ofSummary_exact s).exact closed)
 
-theorem Quotient.entryCount_le {p : Program k} {s : Summary k} (q : Quotient p s) :
+def Quotient.entryCount {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) : Nat := q.table.length
+
+theorem Quotient.entryCount_le {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) :
     q.entryCount ≤ p.entryCount := by
   have count := congrArg List.length q.ordered
   rw [List.length_map] at count
   simpa [Quotient.entryCount,Program.entryCount,q.cache_exact,← count] using compressRewrites_size q.rules
 
 /-- A proved restriction of admissible inputs reuses both cached structures. -/
-def Quotient.restrict {p : Program k} {s t : Summary k} (q : Quotient p s)
-    (subset : ∀ v, t.Accepts v → s.Accepts v) : Quotient p t :=
+def Quotient.restrict {p : Program k} {admitted narrower : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    (subset : ∀ v, narrower v → admitted v) : Quotient p narrower :=
   ⟨q.rules,q.ordered,fun row mem v fits => q.valid row mem v (subset v fits),q.table,q.cache_exact⟩
 
-@[simp] theorem Quotient.restrict_count {p : Program k} {s t : Summary k} (q : Quotient p s)
-    (subset : ∀ v, t.Accepts v → s.Accepts v) : (q.restrict subset).entryCount = q.entryCount := rfl
+@[simp] theorem Quotient.restrict_count {p : Program k} {admitted narrower : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    (subset : ∀ v, narrower v → admitted v) : (q.restrict subset).entryCount = q.entryCount := rfl
 
 private theorem checkRewrites_exact (s : Summary k) (closed : s.Closed) (rules : List (RowRewrite k)) :
-    (rules.all (fun rule => rowsEquivalent s rule.original rule.representative)) = true ↔ RewritesValid s rules := by
+    (rules.all (fun rule => rowsEquivalent s rule.original rule.representative)) = true ↔ RewritesValid s.Accepts rules := by
   simp only [RewritesValid,List.all_eq_true,rowsEquivalent_exact s closed]
 
 /-- The cached choices of representatives still agree on every input of the replacement boundary. -/
-def Quotient.Compatible {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) : Prop :=
-  RewritesValid t q.rules
+def Quotient.CompatibleOn {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    (next : (Fin k → Bool) → Prop) : Prop := RewritesValid next q.rules
 
-theorem Quotient.compatible_self {p : Program k} {s : Summary k} (q : Quotient p s) : q.Compatible s := q.valid
+def Quotient.Compatible {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    (t : Summary k) : Prop := q.CompatibleOn t.Accepts
 
-theorem Quotient.compatible_of_subset {p : Program k} {s t : Summary k} (q : Quotient p s)
-    (subset : ∀ v, t.Accepts v → s.Accepts v) : q.Compatible t :=
+theorem Quotient.compatible_self {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) : q.CompatibleOn admitted := q.valid
+
+theorem Quotient.compatible_of_subset {p : Program k} {admitted narrower : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    (subset : ∀ v, narrower v → admitted v) : q.CompatibleOn narrower :=
   fun row listed v fits => q.valid row listed v (subset v fits)
 
+private theorem checkReader_exact {admitted : (Fin k → Bool) → Prop} {b : RowBoundary k}
+    (correct : b.Exact admitted) (rules : List (RowRewrite k)) :
+    (rules.all (fun rule => b.equivalent rule.original rule.representative)) = true ↔
+      RewritesValid admitted rules := by
+  simp only [RewritesValid,List.all_eq_true]
+  exact ⟨fun yes rule used => (correct _ _).mp (yes rule used),
+    fun yes rule used => (correct _ _).mpr (yes rule used)⟩
+
 /-- Check each cached row rewrite under a replacement boundary, without replaying the program. -/
-def Quotient.retarget {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) (closed : t.Closed) :
-    Option (Quotient p t) :=
-  if ok : q.rules.all (fun rule => rowsEquivalent t rule.original rule.representative) then
-    some ⟨q.rules,q.ordered,(checkRewrites_exact t closed _).mp ok,q.table,q.cache_exact⟩
+def Quotient.retargetWith {p : Program k} {admitted next : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    (b : RowBoundary k) (correct : b.Exact next) : Option (Quotient p next) :=
+  if ok : q.rules.all (fun rule => b.equivalent rule.original rule.representative) then
+    some ⟨q.rules,q.ordered,(checkReader_exact correct _).mp ok,q.table,q.cache_exact⟩
   else none
 
-theorem Quotient.retarget_isSome {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) (closed : t.Closed) :
+/-- Check each cached row rewrite under a replacement boundary, without replaying the program. -/
+def Quotient.retarget {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (t : Summary k) (closed : t.Closed) :
+    Option (Quotient p t.Accepts) :=
+  q.retargetWith (.ofSummary t) ((RowBoundary.ofSummary_exact t).exact closed)
+
+theorem Quotient.retarget_isSome {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (t : Summary k) (closed : t.Closed) :
     (q.retarget t closed).isSome = true ↔ q.Compatible t := by
-  unfold Quotient.Compatible
-  rw [← checkRewrites_exact t closed]
-  unfold Quotient.retarget
+  unfold Quotient.Compatible Quotient.CompatibleOn Quotient.retarget Quotient.retargetWith
+  rw [← checkReader_exact ((RowBoundary.ofSummary_exact t).exact closed)]
   split <;> simp_all
 
-theorem Quotient.retarget_count {p : Program k} {s t : Summary k} (q : Quotient p s) (closed : t.Closed)
-    (next : Quotient p t) (found : q.retarget t closed = some next) : next.entryCount = q.entryCount := by
-  unfold Quotient.retarget at found
+theorem Quotient.retarget_count {p : Program k} {admitted : (Fin k → Bool) → Prop} {t : Summary k} (q : Quotient p admitted) (closed : t.Closed)
+    (next : Quotient p t.Accepts) (found : q.retarget t closed = some next) : next.entryCount = q.entryCount := by
+  unfold Quotient.retarget Quotient.retargetWith at found
   split at found
   · obtain rfl := Option.some.inj found
     rfl
@@ -759,96 +821,135 @@ private theorem sameAny {f g : α → Bool} {xs : List α} (eq : ∀ x ∈ xs, f
   exact ⟨fun ⟨x,listed,on⟩ => ⟨x,listed,(eq x listed) ▸ on⟩,
     fun ⟨x,listed,on⟩ => ⟨x,listed,(eq x listed).symm ▸ on⟩⟩
 
-private theorem rowImplies_unchanged (s t : Summary k) (consistent : s.consistent = t.consistent) (left right : Row k)
-    (inputs : ∀ i ∈ left.2, samePort s t i = true) (outputs : ∀ i ∈ right.2, samePort s t i = true) :
-    rowImplies s left right = rowImplies t left right := by
-  have pins : right.2.any s.positive.get = right.2.any t.positive.get :=
-    sameAny fun i listed => ((samePort_exact s t i).mp (outputs i listed)).1.1
-  have available : left.2.any (s.available right.2) = left.2.any (t.available right.2) := by
+/-- A false probe certifies that the fixed values and outgoing paths of that port stayed the same. -/
+def PortProbe.Sound (old new : RowBoundary k) (changed : Fin k → Bool) : Prop :=
+  ∀ i, changed i = false → (old.positive i = new.positive i ∧ old.negative i = new.negative i) ∧
+    ∀ j, old.reaches i j = new.reaches i j
+
+private theorem RowBoundary.implies_unchanged {old new : RowBoundary k} {changed : Fin k → Bool}
+    (sound : PortProbe.Sound old new changed) (same : old.consistent = new.consistent) (left right : Row k)
+    (inputs : ∀ i ∈ left.2, changed i = false) (outputs : ∀ i ∈ right.2, changed i = false) :
+    old.implies left right = new.implies left right := by
+  have pins : right.2.any old.positive = right.2.any new.positive :=
+    sameAny fun i listed => (sound i (outputs i listed)).1.1
+  have available : left.2.any (fun i => !old.negative i && !(right.2.any (old.reaches i))) =
+      left.2.any (fun i => !new.negative i && !(right.2.any (new.reaches i))) := by
     apply sameAny
     intro i listed
-    have same := (samePort_exact s t i).mp (inputs i listed)
-    unfold Summary.available
-    rw [same.1.2,sameAny (fun j _ => same.2 j)]
-  simp only [rowImplies,Summary.rowFixed,readRow,consistent,pins,available]
+    obtain ⟨⟨_,negative⟩,paths⟩ := sound i (inputs i listed)
+    rw [negative,sameAny (fun j _ => paths j)]
+  simp only [RowBoundary.implies,readRow,same,pins,available]
 
-private def RowRewrite.affected {s t : Summary k} (changes : BoundaryChanges s t) (sameConsistency : Bool)
-    (rule : RowRewrite k) : Bool :=
-  !sameConsistency || rule.original.2.any changes.changed.get || rule.representative.2.any changes.changed.get
+private def RowRewrite.affected (changed : Fin k → Bool) (sameConsistency : Bool) (rule : RowRewrite k) : Bool :=
+  !sameConsistency || rule.original.2.any changed || rule.representative.2.any changed
 
-private theorem RowRewrite.recheck_eq {s t : Summary k} (changes : BoundaryChanges s t) (rule : RowRewrite k)
-    (unaffected : rule.affected changes (s.consistent == t.consistent) ≠ true) :
-    rowsEquivalent s rule.original rule.representative = rowsEquivalent t rule.original rule.representative := by
+private theorem RowRewrite.recheck_eq {old new : RowBoundary k} {changed : Fin k → Bool}
+    (sound : PortProbe.Sound old new changed) (rule : RowRewrite k)
+    (unaffected : rule.affected changed (old.consistent == new.consistent) ≠ true) :
+    old.equivalent rule.original rule.representative = new.equivalent rule.original rule.representative := by
   have clear := Bool.eq_false_iff.mpr unaffected
   simp only [RowRewrite.affected,Bool.or_eq_false_iff,Bool.not_eq_false',beq_iff_eq,List.any_eq_false] at clear
-  have left (i : Fin k) (used : i ∈ rule.original.2) : samePort s t i = true :=
-    changes.unchanged i (Bool.eq_false_iff.mpr (clear.1.2 i used))
-  have right (i : Fin k) (used : i ∈ rule.representative.2) : samePort s t i = true :=
-    changes.unchanged i (Bool.eq_false_iff.mpr (clear.2 i used))
-  simp only [rowsEquivalent,rowImplies_unchanged s t clear.1.1 _ _ left right,
-    rowImplies_unchanged s t clear.1.1 _ _ right left]
+  have left (i : Fin k) (used : i ∈ rule.original.2) : changed i = false :=
+    Bool.eq_false_iff.mpr (clear.1.2 i used)
+  have right (i : Fin k) (used : i ∈ rule.representative.2) : changed i = false :=
+    Bool.eq_false_iff.mpr (clear.2 i used)
+  simp only [RowBoundary.equivalent,RowBoundary.implies_unchanged sound clear.1.1 _ _ left right,
+    RowBoundary.implies_unchanged sound clear.1.1 _ _ right left]
 
-private theorem checkAffected_exact {s t : Summary k} (old : s.Closed) (new : t.Closed) (changes : BoundaryChanges s t)
-    (rules : List (RowRewrite k)) (valid : RewritesValid s rules) :
-    ((rules.filter (RowRewrite.affected changes (s.consistent == t.consistent))).all
-      (fun rule => rowsEquivalent t rule.original rule.representative)) = true ↔ RewritesValid t rules := by
-  rw [checkRewrites_exact t new]
+private theorem checkAffected_exact {admitted next : (Fin k → Bool) → Prop} {old new : RowBoundary k}
+    (oldExact : old.Exact admitted) (newExact : new.Exact next)
+    {changed : Fin k → Bool} (sound : PortProbe.Sound old new changed)
+    (rules : List (RowRewrite k)) (valid : RewritesValid admitted rules) :
+    ((rules.filter (RowRewrite.affected changed (old.consistent == new.consistent))).all
+      (fun rule => new.equivalent rule.original rule.representative)) = true ↔ RewritesValid next rules := by
+  rw [checkReader_exact newExact]
   constructor
   · intro checked rule used v fits
-    by_cases changed : rule.affected changes (s.consistent == t.consistent) = true
-    · exact checked rule (List.mem_filter.mpr ⟨used,changed⟩) v fits
-    · have prior := (rowsEquivalent_exact s old _ _).mpr (valid rule used)
-      rw [rule.recheck_eq changes changed] at prior
-      exact (rowsEquivalent_exact t new _ _).mp prior v fits
+    by_cases affected : rule.affected changed (old.consistent == new.consistent) = true
+    · exact checked rule (List.mem_filter.mpr ⟨used,affected⟩) v fits
+    · have prior := (oldExact _ _).mpr (valid rule used)
+      rw [rule.recheck_eq sound affected] at prior
+      exact (newExact _ _).mp prior v fits
   · intro checked rule used
     exact checked rule (List.mem_filter.mp used).1
 
-/-- Revalidate only the selected row rewrites. The second result counts the selected checks. -/
-def Quotient.retargetAffected {p : Program k} {s t : Summary k} (q : Quotient p s) (old : s.Closed) (new : t.Closed)
-    (changes : BoundaryChanges s t) : Option (Quotient p t) × Nat :=
-  let pending := q.rules.filter (RowRewrite.affected changes (s.consistent == t.consistent))
-  let result := if ok : pending.all (fun rule => rowsEquivalent t rule.original rule.representative) then
-    some ⟨q.rules,q.ordered,(checkAffected_exact old new changes q.rules q.valid).mp ok,q.table,q.cache_exact⟩
+/-- Revalidate only the selected row rewrites, without allocating a full vector of change bits. -/
+def Quotient.retargetReading {p : Program k} {admitted next : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    (old new : RowBoundary k) (oldExact : old.Exact admitted) (newExact : new.Exact next)
+    (changed : Fin k → Bool) (sound : PortProbe.Sound old new changed) : Option (Quotient p next) × Nat :=
+  let pending := q.rules.filter (RowRewrite.affected changed (old.consistent == new.consistent))
+  let result := if ok : pending.all (fun rule => new.equivalent rule.original rule.representative) then
+    some ⟨q.rules,q.ordered,(checkAffected_exact oldExact newExact sound q.rules q.valid).mp ok,q.table,q.cache_exact⟩
   else none
   (result,pending.length)
 
-theorem Quotient.retargetAffected_exact {p : Program k} {s t : Summary k} (q : Quotient p s) (old : s.Closed)
-    (new : t.Closed) (changes : BoundaryChanges s t) :
-    (q.retargetAffected old new changes).1 = q.retarget t new := by
-  have equiv := (checkAffected_exact old new changes q.rules q.valid).trans (checkRewrites_exact t new q.rules).symm
-  unfold Quotient.retargetAffected Quotient.retarget
+theorem Quotient.retargetReading_exact {p : Program k} {admitted next : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    (old new : RowBoundary k) (oldExact : old.Exact admitted) (newExact : new.Exact next)
+    (changed : Fin k → Bool) (sound : PortProbe.Sound old new changed) :
+    (q.retargetReading old new oldExact newExact changed sound).1 = q.retargetWith new newExact := by
+  have equiv := (checkAffected_exact oldExact newExact sound q.rules q.valid).trans
+    (checkReader_exact newExact q.rules).symm
+  unfold Quotient.retargetReading Quotient.retargetWith
   dsimp only
   split <;> rename_i checked
   · rw [dif_pos (equiv.mp checked)]
   · rw [dif_neg (fun all => checked (equiv.mpr all))]
 
-theorem Quotient.retargetAffected_isSome {p : Program k} {s t : Summary k} (q : Quotient p s) (old : s.Closed)
-    (new : t.Closed) (changes : BoundaryChanges s t) :
-    (q.retargetAffected old new changes).1.isSome = true ↔ q.Compatible t := by
-  rw [q.retargetAffected_exact old new changes,q.retarget_isSome t new]
+theorem Quotient.retargetReading_isSome {p : Program k} {admitted next : (Fin k → Bool) → Prop}
+    (q : Quotient p admitted) (old new : RowBoundary k) (oldExact : old.Exact admitted) (newExact : new.Exact next)
+    (changed : Fin k → Bool) (sound : PortProbe.Sound old new changed) :
+    (q.retargetReading old new oldExact newExact changed sound).1.isSome = true ↔ q.CompatibleOn next := by
+  rw [q.retargetReading_exact old new oldExact newExact changed sound]
+  unfold Quotient.retargetWith Quotient.CompatibleOn
+  rw [← checkReader_exact newExact]
+  split <;> simp_all
 
-theorem Quotient.retargetAffected_checks_le {p : Program k} {s t : Summary k} (q : Quotient p s)
-    (old : s.Closed) (new : t.Closed) (changes : BoundaryChanges s t) :
-    (q.retargetAffected old new changes).2 ≤ p.entryCount := by
+theorem Quotient.retargetReading_checks_le {p : Program k} {admitted next : (Fin k → Bool) → Prop}
+    (q : Quotient p admitted) (old new : RowBoundary k) (oldExact : old.Exact admitted) (newExact : new.Exact next)
+    (changed : Fin k → Bool) (sound : PortProbe.Sound old new changed) :
+    (q.retargetReading old new oldExact newExact changed sound).2 ≤ p.entryCount := by
   have size := congrArg List.length q.ordered
   simp only [List.length_map] at size
   exact Nat.le_trans (List.length_filter_le _ _) (Nat.le_of_eq size)
 
+/-- Revalidate only the selected row rewrites. The second result counts the selected checks. -/
+def Quotient.retargetAffected {p : Program k} {s t : Summary k} (q : Quotient p s.Accepts) (old : s.Closed) (new : t.Closed)
+    (changes : BoundaryChanges s t) : Option (Quotient p t.Accepts) × Nat :=
+  q.retargetReading (.ofSummary s) (.ofSummary t) ((RowBoundary.ofSummary_exact s).exact old)
+    ((RowBoundary.ofSummary_exact t).exact new) changes.changed.get changes.unmarked
+
+theorem Quotient.retargetAffected_exact {p : Program k} {s t : Summary k} (q : Quotient p s.Accepts) (old : s.Closed)
+    (new : t.Closed) (changes : BoundaryChanges s t) :
+    (q.retargetAffected old new changes).1 = q.retarget t new :=
+  q.retargetReading_exact (.ofSummary s) (.ofSummary t) ((RowBoundary.ofSummary_exact s).exact old)
+    ((RowBoundary.ofSummary_exact t).exact new) changes.changed.get changes.unmarked
+
+theorem Quotient.retargetAffected_isSome {p : Program k} {s t : Summary k} (q : Quotient p s.Accepts) (old : s.Closed)
+    (new : t.Closed) (changes : BoundaryChanges s t) :
+    (q.retargetAffected old new changes).1.isSome = true ↔ q.Compatible t := by
+  rw [q.retargetAffected_exact old new changes,q.retarget_isSome t new]
+
+theorem Quotient.retargetAffected_checks_le {p : Program k} {s t : Summary k} (q : Quotient p s.Accepts)
+    (old : s.Closed) (new : t.Closed) (changes : BoundaryChanges s t) :
+    (q.retargetAffected old new changes).2 ≤ p.entryCount :=
+  q.retargetReading_checks_le (.ofSummary s) (.ofSummary t) ((RowBoundary.ofSummary_exact s).exact old)
+    ((RowBoundary.ofSummary_exact t).exact new) changes.changed.get changes.unmarked
+
 /-- A failed reuse check identifies the cached substitution and a legal input that distinguishes it. -/
-structure Quotient.Refutation {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) where
+structure Quotient.Refutation {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (t : Summary k) where
   original : Row k
   representative : Row k
   witness : RowRefutation t original representative
   private used : ∃ rule ∈ q.rules, rule.original = original ∧ rule.representative = representative
 
-def Quotient.refute {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) (closed : t.Closed) :
+def Quotient.refute {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (t : Summary k) (closed : t.Closed) :
     Option (q.Refutation t) :=
   match found : q.rules.find? (fun rule => !rowsEquivalent t rule.original rule.representative) with
   | none => none
   | some rule => (rowRefutation t closed rule.original rule.representative).map fun witness =>
     ⟨rule.original,rule.representative,witness,⟨rule,List.mem_of_find?_eq_some found,rfl,rfl⟩⟩
 
-theorem Quotient.refute_isSome {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) (closed : t.Closed) :
+theorem Quotient.refute_isSome {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (t : Summary k) (closed : t.Closed) :
     (q.refute t closed).isSome = true ↔ (q.retarget t closed).isSome = false := by
   unfold Quotient.refute
   split
@@ -872,31 +973,31 @@ theorem Quotient.refute_isSome {p : Program k} {s : Summary k} (q : Quotient p s
       contradiction
     simp [impossible,(rowRefutation_isSome t closed _ _).mpr bad]
 
-private theorem Quotient.latest_exact {p : Program k} {s : Summary k} (q : Quotient p s) (v w : Fin k → Bool)
-    (left : s.Accepts v) (right : s.Accepts w) : latest v w q.table = p.tree.last v w := by
-  rw [q.cache_exact,latest_compressRewrites s q.rules q.valid v w left right,q.ordered,Tree.last]
+private theorem Quotient.latest_exact {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (v w : Fin k → Bool)
+    (left : admitted v) (right : admitted w) : latest v w q.table = p.tree.last v w := by
+  rw [q.cache_exact,latest_compressRewrites admitted q.rules q.valid v w left right,q.ordered,Tree.last]
 
-private def Quotient.search {p : Program k} {s : Summary k} (q : Quotient p s)
+private def Quotient.search {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted)
     (v w : Fin k → Bool) (lo hi : Nat) : Option Nat × Nat :=
   p.searchFrom v w (fun () => latest v w q.table) lo hi
 
 /-- The compressed cache decides the root test. A hit descends through the existing tree. -/
-def Quotient.firstDifference {p : Program k} {s : Summary k} (q : Quotient p s)
-    {v w : Fin k → Bool} (_ : s.Accepts v) (_ : s.Accepts w) (lo hi : Nat) : Option Nat :=
+def Quotient.firstDifference {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    {v w : Fin k → Bool} (_ : admitted v) (_ : admitted w) (lo hi : Nat) : Option Nat :=
   (q.search v w lo hi).1
 
-def Quotient.differenceVisits {p : Program k} {s : Summary k} (q : Quotient p s)
-    {v w : Fin k → Bool} (_ : s.Accepts v) (_ : s.Accepts w) (lo hi : Nat) : Nat :=
+def Quotient.differenceVisits {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    {v w : Fin k → Bool} (_ : admitted v) (_ : admitted w) (lo hi : Nat) : Nat :=
   (q.search v w lo hi).2
 
-theorem Quotient.firstDifference_exact {p : Program k} {s : Summary k} (q : Quotient p s)
-    {v w : Fin k → Bool} (left : s.Accepts v) (right : s.Accepts w) (lo hi : Nat) :
+theorem Quotient.firstDifference_exact {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    {v w : Fin k → Bool} (left : admitted v) (right : admitted w) (lo hi : Nat) :
     q.firstDifference left right lo hi = p.firstDifference v w lo hi := by
   unfold Quotient.firstDifference Quotient.search Program.firstDifference Program.search
   rw [q.latest_exact v w left right]
 
-theorem Quotient.differenceVisits_exact {p : Program k} {s : Summary k} (q : Quotient p s)
-    {v w : Fin k → Bool} (left : s.Accepts v) (right : s.Accepts w) (lo hi : Nat) :
+theorem Quotient.differenceVisits_exact {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted)
+    {v w : Fin k → Bool} (left : admitted v) (right : admitted w) (lo hi : Nat) :
     q.differenceVisits left right lo hi = p.differenceVisits v w lo hi := by
   unfold Quotient.differenceVisits Quotient.search Program.differenceVisits Program.search
   rw [q.latest_exact v w left right]
@@ -1035,15 +1136,15 @@ private theorem inactive_read (row : Row k) (v : Fin k → Bool) (inactive : var
   obtain ⟨base,slots⟩ := row
   cases base <;> cases slots <;> simp_all [readRow,varies]
 
-private def Quotient.samples {p : Program k} {s : Summary k} (q : Quotient p s) (v : Fin k → Bool) :
+private def Quotient.samples {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (v : Fin k → Bool) :
     Vector Bool q.entryCount :=
   ⟨(q.table.map fun row => readRow v row.1).toArray,by simp [Quotient.entryCount]⟩
 
-private theorem Quotient.samples_at {p : Program k} {s : Summary k} (q : Quotient p s) (v : Fin k → Bool)
+private theorem Quotient.samples_at {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (v : Fin k → Bool)
     (i : Fin q.entryCount) : (q.samples v).get i = readRow v (q.table.get i).1 := by
   simp [Quotient.samples,Vector.get,List.get_eq_getElem]
 
-private def Quotient.codeRow {p : Program k} {s : Summary k} (q : Quotient p s) (row : Row k) :
+private def Quotient.codeRow {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (row : Row k) :
     Option (Row q.entryCount) :=
   if varies row then
     match q.rules.find? (fun r => decide (r.original = row)) with
@@ -1055,9 +1156,9 @@ private def Quotient.codeRow {p : Program k} {s : Summary k} (q : Quotient p s) 
       else some (rule.representative.1,[])
   else some (row.1,[])
 
-private theorem Quotient.codeRow_exact {p : Program k} {s : Summary k} (q : Quotient p s) (row : Row k)
+private theorem Quotient.codeRow_exact {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (row : Row k)
     (code : Row q.entryCount) (found : q.codeRow row = some code) :
-    (∀ t, q.Compatible t → ∀ v, t.Accepts v → readRow (q.samples v).get code = readRow v row) ∧
+    (∀ next, q.CompatibleOn next → ∀ v, next v → readRow (q.samples v).get code = readRow v row) ∧
     (varies code = true → ∃ slot : Fin q.entryCount, code = (false,[slot])) := by
   unfold Quotient.codeRow at found
   split at found
@@ -1096,7 +1197,7 @@ private theorem Quotient.codeRow_exact {p : Program k} {s : Summary k} (q : Quot
     rw [inactive_read row v constant]
     simp [readRow]
 
-private theorem Quotient.codeRow_isSome {p : Program k} {s : Summary k} (q : Quotient p s) (row : Row k) :
+private theorem Quotient.codeRow_isSome {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (row : Row k) :
     (q.codeRow row).isSome = true ↔ varies row = false ∨ row ∈ p.cachedRows := by
   by_cases dynamic : varies row = true
   · have member : row ∈ p.cachedRows ↔ ∃ rule ∈ q.rules, rule.original = row := by
@@ -1132,17 +1233,17 @@ private theorem Quotient.codeRow_isSome {p : Program k} {s : Summary k} (q : Quo
 
 /-- Ordered syntax using shared class names. The same compiled syntax is valid under any
     boundary that preserves its dictionary of row rewrites. -/
-structure Quotient.Indexed {p : Program k} {s : Summary k} (q : Quotient p s) where
+structure Quotient.Indexed {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) where
   source : Program k
   private body : Program q.entryCount
   private width_eq : body.width = source.width
   private height_eq : body.height = source.height
-  private same : ∀ t, q.Compatible t → ∀ v, t.Accepts v → ∀ i, i < source.width →
+  private same : ∀ next, q.CompatibleOn next → ∀ v, next v → ∀ i, i < source.width →
     body.read (q.samples v).get i = source.read v i
   private singleton : ∀ i, i < body.width → varies (body.tree.rowAt i) = true →
     ∃ slot : Fin q.entryCount, body.tree.rowAt i = (false,[slot])
 
-private def Quotient.indexRow {p : Program k} {s : Summary k} (q : Quotient p s) (row : Row k) : Option q.Indexed :=
+private def Quotient.indexRow {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (row : Row k) : Option q.Indexed :=
   match found : q.codeRow row with
   | none => none
   | some code =>
@@ -1150,13 +1251,13 @@ private def Quotient.indexRow {p : Program k} {s : Summary k} (q : Quotient p s)
     some ⟨Program.row row,Program.row code,rfl,rfl,fun t fits v admitted _ _ => exact.1 t fits v admitted,
       fun _ _ live => exact.2 live⟩
 
-private theorem Quotient.indexRow_isSome {p : Program k} {s : Summary k} (q : Quotient p s) (row : Row k) :
+private theorem Quotient.indexRow_isSome {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (row : Row k) :
     (q.indexRow row).isSome = true ↔ varies row = false ∨ row ∈ p.cachedRows := by
   rw [← q.codeRow_isSome]
   unfold Quotient.indexRow
   split <;> simp_all
 
-def Quotient.Indexed.join {p : Program k} {s : Summary k} {q : Quotient p s} (left right : q.Indexed) : q.Indexed := by
+def Quotient.Indexed.join {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted} (left right : q.Indexed) : q.Indexed := by
   refine ⟨left.source.join right.source,left.body.join right.body,by simp [left.width_eq,right.width_eq],
     by simp [left.height_eq,right.height_eq],?_,?_⟩
   · intro t compatible v legal i bound
@@ -1185,7 +1286,7 @@ def Quotient.Indexed.join {p : Program k} {s : Summary k} {q : Quotient p s} (le
       rw [Tree.at_right _ _ _ _ skips] at live ⊢
       exact right.singleton (i-left.body.width) (by omega) live
 
-private def Quotient.Indexed.fold {p : Program k} {s : Summary k} (q : Quotient p s) :
+private def Quotient.Indexed.fold {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) :
     NamedBalancedFold.Tree (Row k) → Option q.Indexed
   | .leaf row => q.indexRow row
   | .fork l r => do
@@ -1194,10 +1295,10 @@ private def Quotient.Indexed.fold {p : Program k} {s : Summary k} (q : Quotient 
       return left.join right
 
 /-- Compile an explicit ordered segment once. Repeating a compiled segment only links its roots. -/
-def Quotient.indexRows {p : Program k} {s : Summary k} (q : Quotient p s) (rows : List (Row k)) : Option q.Indexed :=
+def Quotient.indexRows {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (rows : List (Row k)) : Option q.Indexed :=
   (NamedBalancedFold.balanced rows).bind (Quotient.Indexed.fold q)
 
-private theorem Quotient.Indexed.fold_exact {p : Program k} {s : Summary k} (q : Quotient p s)
+private theorem Quotient.Indexed.fold_exact {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted)
     (tree : NamedBalancedFold.Tree (Row k)) :
     ((fold q tree).isSome = true ↔ ∀ row ∈ tree.flat, varies row = false ∨ row ∈ p.cachedRows) ∧
       ∀ recovered, fold q tree = some recovered → recovered.source.flatten = tree.flat := by
@@ -1229,7 +1330,7 @@ private theorem Quotient.Indexed.fold_exact {p : Program k} {s : Summary k} (q :
           change left.source.flatten++right.source.flatten = l.flat++r.flat
           rw [il.2 _ hl,ir.2 _ hr]
 
-theorem Quotient.indexRows_flatten {p : Program k} {s : Summary k} (q : Quotient p s) (rows : List (Row k))
+theorem Quotient.indexRows_flatten {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (rows : List (Row k))
     (term : q.Indexed) (found : q.indexRows rows = some term) : term.source.flatten = rows := by
   have order := NamedBalancedFold.balanced_flat rows
   cases shaped : NamedBalancedFold.balanced rows with
@@ -1240,7 +1341,7 @@ theorem Quotient.indexRows_flatten {p : Program k} {s : Summary k} (q : Quotient
     apply (Quotient.Indexed.fold_exact q tree).2
     simpa [Quotient.indexRows,shaped] using found
 
-theorem Quotient.indexRows_isSome {p : Program k} {s : Summary k} (q : Quotient p s) (rows : List (Row k)) :
+theorem Quotient.indexRows_isSome {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (rows : List (Row k)) :
     (q.indexRows rows).isSome = true ↔ rows ≠ [] ∧ ∀ row ∈ rows, varies row = false ∨ row ∈ p.cachedRows := by
   have order := NamedBalancedFold.balanced_flat rows
   cases shaped : NamedBalancedFold.balanced rows with
@@ -1259,12 +1360,12 @@ theorem Quotient.indexRows_isSome {p : Program k} {s : Summary k} (q : Quotient 
       exact nonemptyTree tree
     simpa [Quotient.indexRows,shaped,nonempty,flat] using (Quotient.Indexed.fold_exact q tree).1
 
-def Quotient.Indexed.repeatPow2 {p : Program k} {s : Summary k} {q : Quotient p s} (term : q.Indexed) :
+def Quotient.Indexed.repeatPow2 {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted} (term : q.Indexed) :
     Nat → q.Indexed
   | 0 => term
   | n+1 => let half := repeatPow2 term n; half.join half
 
-theorem Quotient.Indexed.repeatPow2_source {p : Program k} {s : Summary k} {q : Quotient p s} (term : q.Indexed)
+theorem Quotient.Indexed.repeatPow2_source {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted} (term : q.Indexed)
     (n : Nat) : (term.repeatPow2 n).source = term.source.repeatPow2 n := by
   induction n with
   | zero => rfl
@@ -1273,10 +1374,10 @@ theorem Quotient.Indexed.repeatPow2_source {p : Program k} {s : Summary k} {q : 
       (term.source.repeatPow2 n).join (term.source.repeatPow2 n)
     rw [ih]
 
-def Quotient.Indexed.entryCount {p : Program k} {s : Summary k} {q : Quotient p s} (term : q.Indexed) : Nat :=
+def Quotient.Indexed.entryCount {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted} (term : q.Indexed) : Nat :=
   term.body.entryCount
 
-theorem Quotient.Indexed.entryCount_le {p : Program k} {s : Summary k} {q : Quotient p s} (term : q.Indexed) :
+theorem Quotient.Indexed.entryCount_le {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted} (term : q.Indexed) :
     term.entryCount ≤ q.entryCount := by
   have subset (row : Row q.entryCount) (present : row ∈ term.body.cachedRows) :
       row ∈ List.ofFn (fun slot : Fin q.entryCount => (false,[slot])) := by
@@ -1288,30 +1389,30 @@ theorem Quotient.Indexed.entryCount_le {p : Program k} {s : Summary k} {q : Quot
   simpa only [Program.cachedRows_length,List.length_ofFn,Quotient.Indexed.entryCount] using
     nodup_length_of_subset _ _ term.body.cachedRows_nodup subset
 
-def Quotient.Indexed.firstDifference {p : Program k} {s t : Summary k} {q : Quotient p s} (term : q.Indexed)
-    (_ : q.Compatible t) {v w : Fin k → Bool} (_ : t.Accepts v) (_ : t.Accepts w) (lo hi : Nat) : Option Nat :=
+def Quotient.Indexed.firstDifference {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} (term : q.Indexed)
+    (_ : q.CompatibleOn next) {v w : Fin k → Bool} (_ : next v) (_ : next w) (lo hi : Nat) : Option Nat :=
   let left := q.samples v
   let right := q.samples w
   term.body.firstDifference left.get right.get lo hi
 
-def Quotient.Indexed.differenceVisits {p : Program k} {s t : Summary k} {q : Quotient p s} (term : q.Indexed)
-    (_ : q.Compatible t) {v w : Fin k → Bool} (_ : t.Accepts v) (_ : t.Accepts w) (lo hi : Nat) : Nat :=
+def Quotient.Indexed.differenceVisits {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} (term : q.Indexed)
+    (_ : q.CompatibleOn next) {v w : Fin k → Bool} (_ : next v) (_ : next w) (lo hi : Nat) : Nat :=
   let left := q.samples v
   let right := q.samples w
   term.body.differenceVisits left.get right.get lo hi
 
-theorem Quotient.Indexed.differenceVisits_le {p : Program k} {s t : Summary k} {q : Quotient p s} (term : q.Indexed)
-    (compatible : q.Compatible t) {v w : Fin k → Bool} (left : t.Accepts v) (right : t.Accepts w) (lo hi : Nat) :
+theorem Quotient.Indexed.differenceVisits_le {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} (term : q.Indexed)
+    (compatible : q.CompatibleOn next) {v w : Fin k → Bool} (left : next v) (right : next w) (lo hi : Nat) :
     term.differenceVisits compatible left right lo hi ≤ term.source.height := by
   rw [← term.height_eq]
   exact (term.body.difference_exact (q.samples v).get (q.samples w).get lo hi).2
 
-theorem Quotient.Indexed.firstDifference_exact {p : Program k} {s t : Summary k} {q : Quotient p s} (term : q.Indexed)
-    (compatible : q.Compatible t) {v w : Fin k → Bool} (left : t.Accepts v) (right : t.Accepts w) (lo hi : Nat) :
+theorem Quotient.Indexed.firstDifference_exact {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} (term : q.Indexed)
+    (compatible : q.CompatibleOn next) {v w : Fin k → Bool} (left : next v) (right : next w) (lo hi : Nat) :
     term.firstDifference compatible left right lo hi = term.source.firstDifference v w lo hi := by
   have compiled := (term.body.difference_exact (q.samples v).get (q.samples w).get lo hi).1
   rw [term.width_eq] at compiled
-  exact (compiled.congr (term.same t compatible v left) (term.same t compatible w right)).unique
+  exact (compiled.congr (term.same next compatible v left) (term.same next compatible w right)).unique
     (term.source.difference_exact v w lo hi).1
 
 theorem Program.ofRows_readList (rows : List (Row k)) (p : Program k) (v : Fin k → Bool)

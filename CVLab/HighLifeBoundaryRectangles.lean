@@ -342,6 +342,14 @@ theorem Index.feasible (p : Index k m) :
     · exact (p.noNewConflict_exact.mp ok) ⟨l,r,p.base.propagateOn first entry,joined,
         p.base.propagateOff last exit⟩
 
+theorem Index.consistent_exact (p : Index k m) (prior : Bool)
+    (known : prior = true ↔ ∃ v, p.base.Accepts v) :
+    (prior && p.noNewConflict) = p.view.materialize.consistent := by
+  have same : (prior && p.noNewConflict) = true ↔ p.view.materialize.consistent = true := by
+    rw [Bool.and_eq_true_iff,known,← p.feasible,p.view.materialize_closed.consistent_exact]
+    exact exists_congr (fun v => (p.view.materialize_accepts v).symm)
+  cases a : (prior && p.noNewConflict) <;> cases b : p.view.materialize.consistent <;> simp_all
+
 /-- The caller supplies a checked feasibility bit for the already compiled base.
     If construction succeeds, the returned least assignment reads one port at a time. -/
 def Index.choose (p : Index k m) (baseFeasible : Bool) : Option (Fin k → Bool) :=
@@ -566,15 +574,8 @@ theorem compile_consistent (s : Summary k) (closed : s.Closed) (edges : List (Ed
     (s.consistent && (compile (ClosedView.ofSummary s closed) edges).noNewConflict) =
       (insertBatch s closed (arrowClauses edges)).next.consistent := by
   let p := compile (ClosedView.ofSummary s closed) edges
-  have prior : (∃ v, p.base.Accepts v) ↔ s.consistent = true := closed.consistent_exact.symm
-  have after : (∃ v, p.view.Accepts v) ↔ p.view.materialize.consistent = true :=
-    (exists_congr p.view.materialize_accepts).symm.trans p.view.materialize_closed.consistent_exact.symm
-  rw [compile_dense] at after
-  have same := ((p.feasible.trans (and_congr prior Iff.rfl)).trans Bool.and_eq_true_iff.symm).symm
-    |>.trans after
-  change (s.consistent && p.noNewConflict) = _
-  cases old : (s.consistent && p.noNewConflict) <;>
-    cases new : (insertBatch s closed (arrowClauses edges)).next.consistent <;> simp_all
+  exact (p.consistent_exact s.consistent closed.consistent_exact).trans
+    (congrArg Summary.consistent (compile_dense s closed edges))
 
 theorem compile_portChanged (s : Summary k) (closed : s.Closed) (edges : List (Edge k)) (i : Fin k) :
     (compile (ClosedView.ofSummary s closed) edges).portChanged i =

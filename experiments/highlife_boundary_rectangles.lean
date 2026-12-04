@@ -1,8 +1,9 @@
-import CVLab.HighLifeBoundaryRectangles
+import CVLab.HighLifeCompactWitnessCache
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 open CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 open CVLab.HighLifeRowBlocks.Clause.BoundaryInsertion (insertBatch)
+open CVLab.HighLifeRowBlocks.Clause.WitnessWindow (Row Quotient BoundaryChanges)
 
 private def graph (mask : Nat) : List (Clause (Fin 3)) :=
   (([.arrow 0 1,.arrow 0 2,.arrow 1 0,.arrow 1 2,.arrow 2 0,.arrow 2 1] : List (Clause (Fin 3))).zipIdx).filterMap
@@ -55,6 +56,45 @@ private def checkSmall : IO Unit := do
             throw (IO.userError s!"incorrect change predicate at graph {mask}, port {i}")
         count := count + 1
   IO.println s!"{count} batches matched dense insertion and cold closure, including nested compilation, exact masks and least witnesses."
+
+private def checkSiblingCaches : IO Unit := do
+  let rows : List (Row 3) := [(false,[0]),(false,[1]),(false,[2]),(false,[0,1]),(false,[0,2]),(false,[1,2])]
+  let some program := WitnessWindow.Program.ofRows rows | throw (IO.userError "missing witness program")
+  let pins : List (List (Clause (Fin 3))) := [[],[.pin 0 true,.pin 2 false],[.reject]]
+  let batches : List (List (Edge 3)) :=
+    [[],[(0,1)],[(1,0)],[(0,1),(1,2)],[(2,1),(1,2)],[(1,0),(0,1),(2,0)]]
+  let mut tested := 0
+  let mut rejected := 0
+  for mask in List.range 64 do
+    for seed in pins do
+      let initial := summarize (graph mask ++ seed) id
+      let closed := summarize_closed (graph mask ++ seed) id
+      let base := ClosedView.ofSummary initial closed
+      let prior := initial.consistent
+      have known : prior = true ↔ ∃ v, base.Accepts v := closed.consistent_exact
+      for before in batches do
+        let old := compile base before
+        let oldDense := old.view.materialize
+        let compact := old.prepareCache program prior known
+        let dense := Quotient.prepare program oldDense old.view.materialize_closed
+        unless compact.entryCount == dense.entryCount do
+          throw (IO.userError s!"different initial dictionary for graph {mask}")
+        for after in batches do
+          let next := compile base after
+          let nextDense := next.view.materialize
+          let warm := old.retargetSibling next rfl compact prior known
+          let all := compact.retarget nextDense next.view.materialize_closed
+          let masks := (BoundaryChanges.detect base.materialize oldDense).reverse.compose
+            (BoundaryChanges.detect base.materialize nextDense)
+          let reference := dense.retargetAffected old.view.materialize_closed next.view.materialize_closed masks
+          unless warm.1.isSome == all.isSome && warm.1.isSome == reference.1.isSome &&
+              warm.2 == reference.2 && warm.1.map (·.entryCount) == reference.1.map (·.entryCount) do
+            throw (IO.userError s!"sibling cache mismatch at graph {mask}, {repr before} to {repr after}")
+          tested := tested + 1
+          if warm.1.isNone then rejected := rejected + 1
+  unless rejected > 0 do
+    throw (IO.userError "sibling cases did not cover stale rewrites")
+  IO.println s!"{tested} sibling cache checks matched both dense references, including {rejected} rejected stale dictionaries."
 
 private def starPaths (n : Nat) (i j : Fin (2*(n+1))) : Bool :=
   (i == j) || (decide (i.val ≤ n) && decide (j.val = n)) ||
@@ -156,6 +196,47 @@ private def checkWide : IO Unit := do
         throw (IO.userError s!"incorrect rectangle entry at ({i},{j})")
   IO.println s!"One arrow represents a {half} by {half} rectangle. All 64 sampled paths and eight row predicates matched."
 
+private theorem splitStars_constant (n : Nat) (b : Bool) : (splitStars n).Accepts (fun _ => b) :=
+  ⟨rfl,by intro _ impossible; contradiction,by intro _ impossible; contradiction,fun _ _ _ on => on⟩
+
+private theorem constant_after_stars {n m : Nat} (p : Index (2*(n+1)) m) (same : p.base = splitStars n) (b : Bool) :
+    p.view.Accepts (fun _ => b) :=
+  (p.accepts (fun _ => b)).mpr ⟨same.symm ▸ splitStars_constant n b,fun _ on => on⟩
+
+private def checkWideCache : IO Unit := do
+  let half : Nat := 2^128
+  let n := half - 1
+  let base := splitStars n
+  let center := (bridge n).1
+  let dst := (bridge n).2
+  let leaf (i : Fin 10) : Fin (2*(n+1)) := ⟨i.val+1,by have bound := i.isLt; omega⟩
+  let rows : List (Row (2*(n+1))) :=
+    (List.finRange 8).map fun i => (false,[center,leaf ⟨i.val,by omega⟩])
+  let some program := WitnessWindow.Program.ofRows rows | throw (IO.userError "missing wide witness program")
+  let old := compile base [(leaf 9,dst)]
+  let next := compile base [(leaf 7,dst)]
+  have known : true = true ↔ ∃ v, old.base.Accepts v :=
+    ⟨fun _ => ⟨fun _ => false,splitStars_constant n false⟩,fun _ => rfl⟩
+  let cached := old.prepareCache program true known
+  let some unit := cached.indexRows rows | throw (IO.userError "missing wide indexed dictionary")
+  let repeated := unit.repeatPow2 128
+  let width := repeated.source.width
+  let warm := old.retargetSibling next rfl cached true known
+  if success : warm.1.isSome = true then
+    have compatible := (old.retargetSibling_isSome next rfl cached true known).mp success
+    have zero := constant_after_stars next rfl false
+    have one := constant_after_stars next rfl true
+    let first := repeated.firstDifference compatible zero one (width-3) width
+    let visits := repeated.differenceVisits compatible zero one (width-3) width
+    unless cached.entryCount == 1 && warm.2 == 1 &&
+        width == 8*2^128 && first == some (width-3) && visits == 132 do
+      throw (IO.userError s!"unexpected wide cache results {cached.entryCount}, {warm.2}, {first}, {visits}")
+    IO.println s!"Across 2^129 ports and 8*2^128 outputs a sibling transfer rechecked {warm.2} of 8 rewrites. Remote first difference visited {visits} nodes."
+  else
+    throw (IO.userError "a valid wide dictionary was rejected")
+
 def main : IO Unit := do
   checkSmall
+  checkSiblingCaches
   checkWide
+  checkWideCache

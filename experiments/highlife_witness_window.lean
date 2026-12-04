@@ -121,7 +121,7 @@ private def quotientRows : List (Row 10) := (List.finRange 8).map fun i => (fals
 private def quotientArrows : List (Clause (Fin 10)) :=
   (List.finRange 8).map fun i => .arrow ⟨i.val+1,by omega⟩ 0
 
-private def checkedDifference {p : Program 10} {s : Summary 10} (q : Quotient p s)
+private def checkedDifference {p : Program 10} (s : Summary 10) (q : Quotient p s.Accepts)
     (left right lo hi : Nat) : IO (Option Nat) := do
   let x := pinSource left
   let y := pinSource right
@@ -152,10 +152,10 @@ private def checkQuotient : IO Unit := do
   let rebuilt := Quotient.prepare p relaxed (summarize_closed _ _)
   let some diagnosis := q.refute relaxed (summarize_closed _ _)
     | throw (IO.userError "the failed retarget lacked a refutation")
-  let hit ← checkedDifference moved 512 515 (span-3) span
-  let noDiff ← checkedDifference narrowed 1 3 0 span
-  let oldHit ← checkedDifference q 0 3 0 span
-  let recoveredHit ← checkedDifference rebuilt 0 4 0 span
+  let hit ← checkedDifference changed moved 512 515 (span-3) span
+  let noDiff ← checkedDifference narrow narrowed 1 3 0 span
+  let oldHit ← checkedDifference old q 0 3 0 span
+  let recoveredHit ← checkedDifference relaxed rebuilt 0 4 0 span
   unless span == 8*(2^128 : Nat) && p.entryCount == 8 && q.entryCount == 1 && moved.entryCount == 1 &&
       narrowed.entryCount == 1 && fresh.entryCount == 0 && rejected.isNone && oldHit == some 0 &&
       rebuilt.entryCount == 8 && recoveredHit == some 1 &&
