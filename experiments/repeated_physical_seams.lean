@@ -60,6 +60,40 @@ private def huge : IO Unit := do
         throw (IO.userError "the long-time marker did not agree with the threshold")
   IO.println s!"{state.program.nodes} node uses represented {state.baseCount} base arcs and 2^128+3 added occurrences. Checked six ordinal boundaries and 14 markers at time 2^128+3."
 
+private def retirements : IO Unit := do
+  let runs : List (SeamRun widths) := [⟨forward,1⟩,⟨backward,1⟩,⟨forward,1⟩]
+  let some initial := prepareRepeated [] prizes runs | throw (IO.userError "retirement fixture was rejected")
+  let some kept := initial.retire 0 | throw (IO.userError "the first forward seam should be active")
+  let some freed := kept.retire 2 | throw (IO.userError "the last forward seam should be active")
+  let some fork := initial.retire 2 | throw (IO.userError "the parent branch lost an ordinal")
+  unless initial.value == 1 && kept.value == 1 && freed.value == 2 && fork.value == 1 &&
+      kept.value == (solve [backward,forward] prizes).value && freed.value == (solve [backward] prizes).value &&
+      kept.activeSeams.length == 2 && freed.activeSeams.length == 1 && freed.count == initial.count &&
+      (freed.seamArcAt 0).map (·.capacity) == some 0 && (freed.seamArcAt 1).map (·.capacity) == some 3 &&
+      (freed.seamArcAt 2).map (·.capacity) == some 0 && (initial.seamArcAt 0).map (·.capacity) == some 3 &&
+      (kept.retire 0).isNone && (kept.retire 3).isNone do
+    throw (IO.userError "retirement lost an appearance identity or changed a still-required implication")
+  for rule in [life,highLife] do
+    let expected := evolve rule 3 ((IndependentGliderQueries.grid widths freed.threshold.val).decode 0)
+    for lane in List.finRange 2 do
+      for row in List.range 7 do
+        let p := Glider.marker 3 lane.val row
+        unless freed.cellAt 3 p == expected p do
+          throw (IO.userError "the retired constraint changed the interpretation of a marker")
+    unless freed.cellAt 3 (Glider.marker 3 0 3) && !freed.cellAt 3 (Glider.marker 3 1 3) do
+      throw (IO.userError "the new maximizing witness should violate the retired forward implication")
+  let span := 2^128
+  let some big := prepareRepeated [] prizes [⟨backward,span⟩,⟨forward,2⟩]
+    | throw (IO.userError "large retirement fixture was rejected")
+  let some first := big.retire span | throw (IO.userError "lost the first large ordinal")
+  let some last := first.retire (span+1) | throw (IO.userError "lost the second large ordinal")
+  unless big.value == 1 && first.value == 1 && last.value == 2 && (last.retire span).isNone &&
+      (last.seamArcAt (span-1)).map (·.capacity) == some 3 && (last.seamArcAt span).map (·.capacity) == some 0 do
+    throw (IO.userError "a 128-bit retirement changed a neighboring occurrence or the optimum")
+  IO.println "Retiring one of two forward seams kept value 1. Retiring the last raised it to 2, with all 14 evolved marker checks passing under both rules."
+  IO.println "The same two retirements succeeded beyond 2^128 original ordinals without expanding the schedule."
+
 def main : IO Unit := do
   small
   huge
+  retirements
