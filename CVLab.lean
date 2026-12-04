@@ -41,6 +41,7 @@ import CVLab.HighLifeRowCostPath
 import CVLab.HighLifeWitnessWindow
 import CVLab.HighLifeBoundaryInsert
 import CVLab.HighLifeBoundaryRectangles
+import CVLab.HighLifeBoundaryClassDirectory
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.BinaryCutPolarity
 import CVLab.StencilLayoutExamples

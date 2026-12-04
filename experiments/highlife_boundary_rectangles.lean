@@ -1,4 +1,5 @@
 import CVLab.HighLifeCompactWitnessCache
+import CVLab.HighLifeBoundaryClassDirectory
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 open CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
@@ -167,6 +168,16 @@ private def identityPorts (k : Nat) : ClosedView k where
 
 private abbrev fourPortIdentity := identityPorts 4
 
+private theorem identity_classes (k : Nat) : (identityPorts k).PreservesClasses Fin.val := by
+  intro i j reach
+  exact congrArg Fin.val (beq_iff_eq.mp (show (i == j) = true from reach))
+
+private def runDirectory {base : ClosedView k} {classify : Fin k → Nat} {m : Nat}
+    (p : ClassDirectory base classify m) (stays : base.PreservesClasses classify) (edges : List (Edge k)) :
+    Sigma (ClassDirectory base classify) × Nat :=
+  edges.foldl (fun ((state,count) : Sigma (ClassDirectory base classify) × Nat) edge =>
+    (⟨state.1+1,state.2.push stays edge⟩,count+state.2.baseReads edge)) (⟨m,p⟩,0)
+
 private def formerBatch : List (Edge 4) := [(1,2),(0,3)]
 
 private theorem append_changes_old_row_with_no_prefix_reads :
@@ -240,6 +251,17 @@ private def splitStars (n : Nat) : ClosedView (2*(n+1)) where
       · exact .inr (.inr ⟨right,endAt⟩)
   propagateOn := by intro _ _ impossible _; contradiction
   propagateOff := by intro _ _ impossible _; contradiction
+
+private def starClass (n : Nat) (i : Fin (2*(n+1))) : Nat := if i.val ≤ n then 0 else 1
+
+private theorem star_classes (n : Nat) : (splitStars n).PreservesClasses (starClass n) := by
+  intro i j hit
+  rcases (starPaths_true n i j).mp hit with rfl | ⟨both,center⟩ | ⟨center,both⟩
+  · rfl
+  · simp [starClass,both,center]
+  · have iOut : ¬ i.val ≤ n := by omega
+    have jOut : ¬ j.val ≤ n := by omega
+    simp [starClass,iOut,jOut]
 
 private def bridge (n : Nat) : Edge (2*(n+1)) := (⟨n,by omega⟩,⟨n+1,by omega⟩)
 
@@ -395,7 +417,9 @@ private def checkWidePush : IO Unit := do
   let warm := old.push edge
   let symbolic := old.pushView edge
   let cold := compile base (edges ++ [edge])
-  let stream := (compile base []).pushViews (edges ++ [edge])
+  let (directory,setupReads) := runDirectory (ClassDirectory.empty base (starClass n)) (star_classes n) edges
+  let appended := directory.2.push (star_classes n) edge
+  let stream := appended.index
   let width := edges.length+1
   let ordinal (i : Fin width) : Fin (edges ++ [edge]).length := i.cast (by simp [width])
   let keys := List.finRange width
@@ -407,13 +431,16 @@ private def checkWidePush : IO Unit := do
       keep.all (fun i => warm.edges.get i.castSucc == old.edges.get i) &&
       warm.edges.get (Fin.last edges.length) == edge &&
       symbolic.linkBits == 64^2+128 && symbolic.linkProbe ⟨0,by decide⟩ ⟨1,by decide⟩ == (true,1) &&
-      stream.1 == width && stream.2.linkDepth == width && (List.finRange stream.1).all (fun i =>
-        (List.finRange stream.1).all (fun j => stream.2.link i j)) &&
-      stream.2.reaches edge.1 edge.2 &&
+      directory.1+1 == width && stream.linkDepth == width && (List.finRange (directory.1+1)).all (fun i =>
+        (List.finRange (directory.1+1)).all (fun j => stream.link i j)) &&
+      setupReads == 0 && directory.2.classCounts == (1,1) && directory.2.index.linkBits == 0 &&
+      directory.2.baseReads edge == 128 && stream.linkBits == 128 &&
+      stream.reaches edge.1 edge.2 &&
       !old.reaches edge.1 edge.2 && warm.reaches edge.1 edge.2 do
     throw (IO.userError s!"one new arrow did not connect the whole auxiliary matrix, changed {changed} old cells")
   IO.println s!"One append changed {changed} old auxiliary bits across 2^129 ports. The update schedules {2*edges.length} base reads and {width^2} output cells. Fresh compilation schedules {width^2} base reads and {width^3} pivot cells."
   IO.println "The symbolic update retained the old matrix and stored 128 new bits. The newly connected pair was found at the first node."
+  IO.println "The class directory skipped both directions of the first 64 arrows. The bridge used the full 128 base reads and retained 128 link bits."
 
 private def checkHistory : IO Unit := do
   let base := identityPorts (2^129)
@@ -432,11 +459,38 @@ private def checkHistory : IO Unit := do
     let ids := [0,1,2,m/2,m-1].filterMap fun i => if h : i < m then some (⟨i,h⟩ : Fin m) else none
     ids.all fun i => ids.all (fun j => index.link i j == (i == j))
   let denseHistory := ((List.range 97).map fun j => (j+2)^2).sum
-  unless chain.1 == 98 && bounded.1 == 17 && chain.2.linkBits == 9508 && denseHistory == 318548 &&
+  unless chain.1 == 98 && bounded.1 == 17 && chain.2.linkBits == 4 && denseHistory == 318548 &&
       endpoint chain.2 && endpoint bounded.2 &&
       sample chain.2 == (false,97) && sample bounded.2 == (false,7) && sample bounded.2.checkpoint == (false,1) do
     throw (IO.userError "an isolated chain had the wrong read, depth, or storage count")
   IO.println s!"The 96-step view retains {chain.2.linkBits} link bits. Keeping each dense prefix would retain {denseHistory} bits. One negative pair used 97 visits. On the 15-step prefix with a depth limit of eight, it used 7 visits."
+
+private def checkClassDirectory : IO Unit := do
+  let base := identityPorts (2^129)
+  let stays := identity_classes (2^129)
+  let arrows : List (Edge (2^129)) := (List.finRange 512).map fun i =>
+    let port : Fin (2^129) := ⟨i.val,by have bound := i.isLt; omega⟩
+    (port,port)
+  let (built,reads) := runDirectory (ClassDirectory.empty base Fin.val) stays arrows
+  let state := built.2
+  let oneSide : Edge (2^129) := (512,0)
+  let duplicate : Edge (2^129) := (0,0)
+  let branch := state.push stays oneSide
+  let repeated := state.push stays duplicate
+  unless built.1 == 512 && reads == 0 && state.index.linkBits == 0 && state.classCounts == (512,512) &&
+      state.skipIncoming oneSide && !state.skipOutgoing oneSide &&
+      state.baseReads oneSide == 512 && branch.index.linkBits == 512 &&
+      state.baseReads duplicate == 1024 && repeated.index.linkBits == 1024 &&
+      !state.index.reaches oneSide.1 oneSide.2 && branch.index.reaches oneSide.1 oneSide.2 do
+    throw (IO.userError "class directory missed a shared endpoint or scheduled extra reads")
+  if h : 0 < built.1 then
+    let first : Fin built.1 := ⟨0,h⟩
+    let last := Fin.last built.1
+    unless !branch.index.link first.castSucc last && branch.index.link last first.castSucc &&
+        repeated.index.link first.castSucc last && repeated.index.link last first.castSucc do
+      throw (IO.userError "class directory changed the direction of a link")
+  IO.println "512 distinct self-loops used zero base path reads and zero link bits, versus 261632 scheduled reads without the directory."
+  IO.println "A one-direction branch used 512 reads and 512 link bits. A duplicate in a sibling used both directions."
 
 def main : IO Unit := do
   checkSmall
@@ -447,3 +501,4 @@ def main : IO Unit := do
   checkForkPrefixes
   checkWidePush
   checkHistory
+  checkClassDirectory
