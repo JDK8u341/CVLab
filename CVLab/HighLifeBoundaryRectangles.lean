@@ -267,8 +267,8 @@ def Index.linkBits (p : Index k m) : Nat := p.links.bits
 theorem Index.linkProbe_spec (p : Index k m) (i j : Fin m) :
     (p.linkProbe i j).1 = p.link i j ∧ (p.linkProbe i j).2 ≤ p.linkDepth+1 := p.links.probe_spec i j
 
-@[simp] theorem Index.pushView_depth (p : Index k m) (edge : Edge k) :
-    (p.pushView edge).linkDepth = p.linkDepth+1 := rfl
+theorem Index.pushView_depth_le (p : Index k m) (edge : Edge k) :
+    (p.pushView edge).linkDepth ≤ p.linkDepth+1 := p.links.pushBorders_depth_le _ _
 
 theorem Index.pushWithEmpty_bits_le (p : Index k m) (edge : Edge k) (skipIn skipOut : Bool)
     (inSound : skipIn = true → ∀ i, p.incoming edge i = false)

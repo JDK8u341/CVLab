@@ -5,6 +5,7 @@ open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 open CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 open CVLab.HighLifeRowBlocks.Clause.BoundaryInsertion (insertBatch)
 open CVLab.HighLifeRowBlocks.Clause.WitnessWindow (Row Quotient BoundaryChanges)
+open CVLab.FiniteReachability (View)
 
 private def graph (mask : Nat) : List (Clause (Fin 3)) :=
   (([.arrow 0 1,.arrow 0 2,.arrow 1 0,.arrow 1 2,.arrow 2 0,.arrow 2 1] : List (Clause (Fin 3))).zipIdx).filterMap
@@ -431,7 +432,7 @@ private def checkWidePush : IO Unit := do
       keep.all (fun i => warm.edges.get i.castSucc == old.edges.get i) &&
       warm.edges.get (Fin.last edges.length) == edge &&
       symbolic.linkBits == 64^2+128 && symbolic.linkProbe ⟨0,by decide⟩ ⟨1,by decide⟩ == (true,1) &&
-      directory.1+1 == width && stream.linkDepth == width && (List.finRange (directory.1+1)).all (fun i =>
+      directory.1+1 == width && stream.linkDepth == 2 && (List.finRange (directory.1+1)).all (fun i =>
         (List.finRange (directory.1+1)).all (fun j => stream.link i j)) &&
       setupReads == 0 && directory.2.classCounts == (1,1) && directory.2.index.linkBits == 0 &&
       directory.2.baseReads edge == 128 && stream.linkBits == 128 &&
@@ -451,6 +452,7 @@ private def checkHistory : IO Unit := do
   let chain := root.pushViews arrows
   let bounded := (arrows.take 15).foldl (fun (state : Sigma (Index (2^129))) edge =>
     ⟨state.1+1,state.2.pushBounded edge 8⟩) ⟨2,root⟩
+  let capped := root.pushBounded (2,2) 0
   let sample {m : Nat} (index : Index (2^129) m) : Bool × Nat :=
     if h : 1 < m then
       index.linkProbe ⟨0,Nat.lt_trans (by decide) h⟩ ⟨1,h⟩
@@ -460,10 +462,37 @@ private def checkHistory : IO Unit := do
     ids.all fun i => ids.all (fun j => index.link i j == (i == j))
   let denseHistory := ((List.range 97).map fun j => (j+2)^2).sum
   unless chain.1 == 98 && bounded.1 == 17 && chain.2.linkBits == 4 && denseHistory == 318548 &&
-      endpoint chain.2 && endpoint bounded.2 &&
-      sample chain.2 == (false,97) && sample bounded.2 == (false,7) && sample bounded.2.checkpoint == (false,1) do
+      chain.2.linkDepth == 1 && bounded.2.linkDepth == 1 && capped.linkDepth == 0 &&
+      endpoint chain.2 && endpoint bounded.2 && endpoint capped &&
+      sample chain.2 == (false,2) && sample bounded.2 == (false,2) && sample capped == (false,1) do
     throw (IO.userError "an isolated chain had the wrong read, depth, or storage count")
-  IO.println s!"The 96-step view retains {chain.2.linkBits} link bits. Keeping each dense prefix would retain {denseHistory} bits. One negative pair used 97 visits. On the 15-step prefix with a depth limit of eight, it used 7 visits."
+  IO.println s!"The 96 isolated appends retained {chain.2.linkBits} link bits and coalesced into one node. The negative query used 2 visits instead of 97. Keeping each dense prefix would retain {denseHistory} link bits."
+
+private def checkIsolatedInterval : IO Unit := do
+  let root : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
+  let extra := 2^128-1
+  let giant := root.isolated extra
+  let left : Fin (2+extra+1) := ⟨0,by decide⟩
+  let second : Fin (2+extra+1) := ⟨1,by decide⟩
+  let firstTail : Fin (2+extra+1) := ⟨2,by decide⟩
+  let last := Fin.last (2+extra)
+  let grown := giant.addIsolated
+  unless giant.depth == 1 && giant.bits == 4 && grown.depth == 1 && grown.bits == 4 &&
+      giant.probe left second == (true,2) && giant.probe second left == (false,2) &&
+      giant.probe left firstTail == (false,1) && giant.probe firstTail left == (false,1) &&
+      giant.probe firstTail last == (false,1) && giant.probe last last == (true,1) &&
+      grown.probe last.castSucc last.castSucc == (true,1) &&
+      grown.probe last.castSucc (Fin.last (2+extra+1)) == (false,1) do
+    throw (IO.userError "wrong ordinal identity or visit count in a symbolic isolated interval")
+  let finite := root.isolated 3
+  let nested := (root.isolated 1).isolated 1
+  let seed : Vector Bool 6 := Vector.ofFn fun i => i.val == 1 || i.val == 4
+  unless (List.finRange 6).all (fun i => (List.finRange 6).all fun j => finite.read i j == nested.read i j) do
+    throw (IO.userError "coalescing two isolated intervals changed an ordinal")
+  unless (finite.act false seed).toArray == #[true,true,false,false,true,false] &&
+      (finite.act true seed).toArray == #[false,true,false,false,true,false] do
+    throw (IO.userError "the isolated interval changed either direction of Boolean propagation")
+  IO.println "A single node denotes 2^128 distinct isolated ordinals. Tail and crossing queries used one visit and old-prefix queries used two."
 
 private def checkClassDirectory : IO Unit := do
   let base := identityPorts (2^129)
@@ -477,7 +506,8 @@ private def checkClassDirectory : IO Unit := do
   let duplicate : Edge (2^129) := (0,0)
   let branch := state.push stays oneSide
   let repeated := state.push stays duplicate
-  unless built.1 == 512 && reads == 0 && state.index.linkBits == 0 && state.classCounts == (512,512) &&
+  unless built.1 == 512 && reads == 0 && state.index.linkBits == 0 && state.index.linkDepth == 1 &&
+      state.classCounts == (512,512) && branch.index.linkDepth == 2 && repeated.index.linkDepth == 2 &&
       state.skipIncoming oneSide && !state.skipOutgoing oneSide &&
       state.baseReads oneSide == 512 && branch.index.linkBits == 512 &&
       state.baseReads duplicate == 1024 && repeated.index.linkBits == 1024 &&
@@ -501,4 +531,5 @@ def main : IO Unit := do
   checkForkPrefixes
   checkWidePush
   checkHistory
+  checkIsolatedInterval
   checkClassDirectory

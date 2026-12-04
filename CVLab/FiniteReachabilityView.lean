@@ -24,20 +24,30 @@ def Border.toVector : Border n → Vector Bool n
 @[simp] theorem Border.get_toVector (border : Border n) (i : Fin n) :
     border.toVector.get i = border.get i := by cases border <;> simp [toVector,get,Vector.get]
 
-/-- A checkpoint or one vertex added to a previous version, with its closed incoming and outgoing links. -/
+/-- A checkpoint, a vertex with closed borders, or a suffix of mutually isolated vertices. -/
 inductive View : Nat → Type where
   | dense {n : Nat} (paths : Matrix n) : View n
   | node {n : Nat} (old : View n) (into out : Border n) : View (n+1)
+  | isolated {n : Nat} (old : View n) (extra : Nat) : View (n+extra+1)
 
 private def changed (into out : Border n) (i j : Fin (n+1)) : Sum Bool (Fin n × Fin n) :=
   Fin.lastCases (Fin.lastCases (.inl true) (fun b => .inl (out.get b)) j)
     (fun a => Fin.lastCases (.inl (into.get a))
       (fun b => if into.get a && out.get b then .inl true else .inr (a,b)) j) i
 
+private def isolatedStep (start : Nat) (i j : Fin n) : Sum Bool (Fin start × Fin start) :=
+  if hi : i.val < start then
+    if hj : j.val < start then .inr (⟨i.val,hi⟩,⟨j.val,hj⟩) else .inl false
+  else .inl (i == j)
+
 def View.read : {n : Nat} → View n → Fin n → Fin n → Bool
   | _, .dense paths, i, j => paths.read i j
   | _, .node old into out, i, j =>
     match changed into out i j with
+    | .inl bit => bit
+    | .inr (a,b) => old.read a b
+  | _, @isolated m old _, i, j =>
+    match isolatedStep m i j with
     | .inl bit => bit
     | .inr (a,b) => old.read a b
 
@@ -50,15 +60,23 @@ def View.probe : {n : Nat} → View n → Fin n → Fin n → Bool × Nat
     | .inr (a,b) =>
       let prior := old.probe a b
       (prior.1,prior.2+1)
+  | _, @isolated m old _, i, j =>
+    match isolatedStep m i j with
+    | .inl bit => (bit,1)
+    | .inr (a,b) =>
+      let prior := old.probe a b
+      (prior.1,prior.2+1)
 
 def View.depth : {n : Nat} → View n → Nat
   | _, .dense _ => 0
   | _, .node old _ _ => old.depth+1
+  | _, .isolated old _ => old.depth+1
 
 /-- Number of Boolean entries in the current checkpoint and the linked updates. -/
 def View.bits : {n : Nat} → View n → Nat
   | n, .dense _ => n*n
   | _, .node old into out => old.bits+into.slots+out.slots
+  | _, .isolated old _ => old.bits
 
 theorem View.probe_spec (view : View n) (i j : Fin n) :
     (view.probe i j).1 = view.read i j ∧ (view.probe i j).2 ≤ view.depth+1 := by
@@ -71,6 +89,64 @@ theorem View.probe_spec (view : View n) (i j : Fin n) :
     · rename_i a b hit
       obtain ⟨value,bound⟩ := ih a b
       exact ⟨value,Nat.succ_le_succ bound⟩
+  | isolated old extra ih =>
+    simp only [probe,read,depth]
+    split
+    · exact ⟨rfl,by omega⟩
+    · rename_i a b hit
+      obtain ⟨value,bound⟩ := ih a b
+      exact ⟨value,Nat.succ_le_succ bound⟩
+
+theorem View.isolated_read (old : View n) (extra : Nat) (i j : Fin (n+extra+1)) :
+    (old.isolated extra).read i j =
+      (if hi : i.val < n then if hj : j.val < n then old.read ⟨i.val,hi⟩ ⟨j.val,hj⟩ else false else i == j) := by
+  by_cases hi : i.val < n
+  · by_cases hj : j.val < n <;> simp [read,isolatedStep,hi,hj]
+  · simp [read,isolatedStep,hi]
+
+theorem View.isolated_read_true (old : View n) (extra : Nat) (i j : Fin (n+extra+1)) :
+    (old.isolated extra).read i j = true ↔
+      (∃ (hi : i.val < n) (hj : j.val < n), old.read ⟨i.val,hi⟩ ⟨j.val,hj⟩ = true) ∨
+        (n ≤ i.val ∧ i = j) := by
+  rw [isolated_read]
+  by_cases hi : i.val < n
+  · by_cases hj : j.val < n <;> simp [hi,hj,Nat.not_le.mpr hi]
+  · simp [hi,Nat.le_of_not_lt hi]
+
+/-- Coalesce independently specified adjacent runs without identifying any ordinals. -/
+theorem View.isolated_concat (old : View n) (a b : Nat) (i j : Fin (n+a+1+b+1)) :
+    ((old.isolated a).isolated b).read i j =
+      (old.isolated (a+1+b)).read (i.cast (by omega)) (j.cast (by omega)) := by
+  apply Bool.eq_iff_iff.mpr
+  rw [isolated_read_true,isolated_read_true]
+  have inMiddle (value : Nat) (hi : value < n) : value < n+a+1 := by omega
+  constructor
+  · rintro (⟨hi,hj,hit⟩ | ⟨after,same⟩)
+    · rcases (old.isolated_read_true a _ _).mp hit with ⟨u,v,oldPath⟩ | ⟨after,same⟩
+      · exact .inl ⟨u,v,oldPath⟩
+      · exact .inr ⟨after,Fin.ext (congrArg (fun q : Fin (n+a+1) => q.val) same)⟩
+    · exact .inr ⟨Nat.le_trans (Nat.le_add_right n (a+1)) after,congrArg _ same⟩
+  · rintro (⟨hi,hj,hit⟩ | ⟨after,same⟩)
+    · exact .inl ⟨inMiddle i.val hi,inMiddle j.val hj,(old.isolated_read_true a _ _).mpr (.inl ⟨hi,hj,hit⟩)⟩
+    · have equal : i = j := Fin.ext (congrArg (fun q : Fin (n+(a+1+b)+1) => q.val) same)
+      subst j
+      by_cases inside : i.val < n+a+1
+      · exact .inl ⟨inside,inside,(old.isolated_read_true a _ _).mpr (.inr ⟨after,rfl⟩)⟩
+      · exact .inr ⟨Nat.le_of_not_lt inside,rfl⟩
+
+theorem View.isolated_probe_old (old : View n) (extra : Nat) (i j : Fin (n+extra+1))
+    (hi : i.val < n) (hj : j.val < n) :
+    (old.isolated extra).probe i j =
+      let prior := old.probe ⟨i.val,hi⟩ ⟨j.val,hj⟩
+      (prior.1,prior.2+1) := by simp [probe,isolatedStep,hi,hj]
+
+theorem View.isolated_probe_tail (old : View n) (extra : Nat) (i j : Fin (n+extra+1))
+    (hi : n ≤ i.val) : (old.isolated extra).probe i j = (i == j,1) := by
+  simp [probe,isolatedStep,Nat.not_lt.mpr hi]
+
+theorem View.isolated_probe_cross (old : View n) (extra : Nat) (i j : Fin (n+extra+1))
+    (hi : i.val < n) (hj : n ≤ j.val) : (old.isolated extra).probe i j = (false,1) := by
+  simp [probe,isolatedStep,hi,Nat.not_lt.mpr hj]
 
 private theorem getOfFn (f : Fin n → α) (i : Fin n) : (Vector.ofFn f).get i = f i := by
   simp [Vector.get]
@@ -102,6 +178,11 @@ private def View.fullRow : {n : Nat} → View n → Fin n → Vector Bool n
         (Vector.ofFn fun b => prior.get b || out.get b).push true
       else prior.push false
     else out.toVector.push true
+  | _, @isolated m old _, i =>
+    if hi : i.val < m then
+      let prior := old.fullRow ⟨i.val,hi⟩
+      Vector.ofFn fun j => if hj : j.val < m then prior.get ⟨j.val,hj⟩ else false
+    else Vector.ofFn fun j => i == j
 
 private theorem getPush (row : Vector Bool n) (b : Bool) (i : Fin n) :
     (row.push b).get i.castSucc = row.get i := Vector.getElem_push_lt i.isLt
@@ -131,19 +212,46 @@ private theorem View.fullRow_exact (view : View n) (i j : Fin n) :
         cases bit : into.get i <;>
           simp only [fullRow,dif_pos inside,lower,bit,Bool.false_eq_true,if_false,if_true,getPush,node_old,
             Bool.false_and,Bool.true_and,Bool.or_false,getOfFn,ih]
+  | @isolated m old extra ih =>
+    rw [isolated_read]
+    by_cases hi : i.val < m
+    · by_cases hj : j.val < m <;> simp [fullRow,hi,hj,getOfFn,ih]
+    · simp [fullRow,hi,getOfFn]
 
 def View.materialize : View n → Matrix n
   | .dense paths => paths
   | .node old into out => Vector.ofFn (old.node into out).fullRow
+  | .isolated old extra => Vector.ofFn (old.isolated extra).fullRow
 
 @[simp] theorem View.materialize_read (view : View n) (i j : Fin n) :
     view.materialize.read i j = view.read i j := by
   cases view
   · rfl
   · simp only [materialize,Matrix.read,getOfFn,fullRow_exact]
+  · simp only [materialize,Matrix.read,getOfFn,fullRow_exact]
 
 private def orient (reverse : Bool) (read : Fin n → Fin n → Bool) (i j : Fin n) : Bool :=
   if reverse then read j i else read i j
+
+private theorem isolated_orient (reverse : Bool) (old : View n) (extra : Nat) (i j : Fin (n+extra+1)) :
+    orient reverse (old.isolated extra).read i j =
+      (if hi : i.val < n then
+        if hj : j.val < n then orient reverse old.read ⟨i.val,hi⟩ ⟨j.val,hj⟩ else false
+        else i == j) := by
+  cases reverse
+  · exact old.isolated_read extra i j
+  · by_cases hi : i.val < n <;> by_cases hj : j.val < n <;>
+      simp only [orient,if_true,View.isolated_read,hi,hj,dif_pos,dif_neg]
+    · apply Bool.eq_false_iff.mpr
+      intro equal
+      exact hj ((congrArg Fin.val (beq_iff_eq.mp equal : j = i)).symm ▸ hi)
+    · symm
+      apply Bool.eq_false_iff.mpr
+      intro equal
+      exact hi ((congrArg Fin.val (beq_iff_eq.mp equal : i = j)).symm ▸ hj)
+    · apply Bool.eq_iff_iff.mpr
+      exact ⟨fun equal => beq_iff_eq.mpr (beq_iff_eq.mp equal).symm,
+        fun equal => beq_iff_eq.mpr (beq_iff_eq.mp equal).symm⟩
 
 private def Border.anyWith (border : Border n) (selected : Fin n → Bool) : Bool :=
   match border with
@@ -183,6 +291,9 @@ private def View.actFrom (reverse : Bool) (seed : Array Bool) : {n : Nat} →
     let atLast := seedRead seed fits (Fin.last m) || exit.anyWith (fun j => seedRead seed fits j.castSucc)
     let before := old.actFrom reverse seed (Nat.le_of_succ_le fits)
     pushAct before entry atLast
+  | _, @isolated m old extra, fits =>
+    let prior := old.actFrom reverse seed (Nat.le_trans (Nat.le_add_right m (extra+1)) fits)
+    Vector.ofFn fun i => if hi : i.val < m then prior.get ⟨i.val,hi⟩ else seedRead seed fits i
 
 private theorem any_last (test : Fin (n+1) → Bool) :
     (List.finRange (n+1)).any test = ((List.finRange n).any (fun i => test i.castSucc) || test (Fin.last n)) := by
@@ -224,6 +335,26 @@ private theorem View.actFrom_exact (reverse : Bool) (view : View n) (seed : Arra
         simp only [actFrom,if_true,pushAct_old,Border.anyWith_exact,any_last,orient,ih,prefixRead,
           node_old,node_out,commute,any_distribute]
         simp [Bool.and_or_distrib_left,Bool.or_assoc,Bool.or_left_comm,Bool.or_comm]
+  | @isolated m old extra ih =>
+    have allFin {a : Nat} (j : Fin a) : j ∈ List.finRange a := List.mem_ofFn.mpr ⟨j,rfl⟩
+    let incl : m ≤ m+extra+1 := Nat.le_add_right m (extra+1)
+    by_cases hi : i.val < m
+    · rw [actFrom,getOfFn,dif_pos hi,ih]
+      apply Bool.eq_iff_iff.mpr
+      simp only [List.any_eq_true,allFin,true_and,Bool.and_eq_true_iff,isolated_orient,hi,dif_pos]
+      constructor
+      · rintro ⟨j,path,selected⟩
+        let j' := j.castLE incl
+        have lower : j'.val < m := j.isLt
+        exact ⟨j',by simpa only [dif_pos lower] using path,selected⟩
+      · rintro ⟨j,path,selected⟩
+        by_cases hj : j.val < m
+        · exact ⟨⟨j.val,hj⟩,by simpa only [dif_pos hj] using path,selected⟩
+        · simp [hj] at path
+    · rw [actFrom,getOfFn,dif_neg hi]
+      apply Bool.eq_iff_iff.mpr
+      simp only [List.any_eq_true,allFin,true_and,Bool.and_eq_true_iff,isolated_orient,dif_neg hi,beq_iff_eq]
+      exact ⟨fun selected => ⟨i,rfl,selected⟩,fun ⟨_,rfl,selected⟩ => selected⟩
 
 /-- Apply the relation, or its transpose, to a Boolean vector by sharing work across all rows. -/
 def View.act (reverse : Bool) (view : View n) (seed : Vector Bool n) : Vector Bool n :=
@@ -263,9 +394,97 @@ private theorem View.closeSeed_exact (view : View n) (reverse : Bool) (seed : Bo
         inactive (List.any_eq_true.mpr ⟨j,List.mem_ofFn.mpr ⟨j,rfl⟩,on⟩)
       simp [View.act_exact,Border.get,Border.toVector,zero]
 
-/-- Closing one more vertex retains only the two new vectors. -/
+/-- Extend the rightmost isolated interval, or start it at the next ordinal. -/
+def View.addIsolated : {n : Nat} → View n → View (n+1)
+  | _, .isolated old extra => old.isolated (extra+1)
+  | _, old => old.isolated 0
+
+private theorem View.addIsolated_old (view : View n) (i j : Fin n) :
+    view.addIsolated.read i.castSucc j.castSucc = view.read i j := by
+  have insideI : i.castSucc.val < n := i.isLt
+  have insideJ : j.castSucc.val < n := j.isLt
+  cases view with
+  | dense paths =>
+    change ((View.dense paths).isolated 0).read i.castSucc j.castSucc = _
+    rw [isolated_read,dif_pos insideI,dif_pos insideJ]
+    rfl
+  | node old into out =>
+    change ((old.node into out).isolated 0).read i.castSucc j.castSucc = _
+    rw [isolated_read,dif_pos insideI,dif_pos insideJ]
+    rfl
+  | @isolated m old extra =>
+    simp only [addIsolated,isolated_read]
+    have eq : (i.castSucc == j.castSucc) = (i == j) := Bool.eq_iff_iff.mpr
+      ⟨fun same => beq_iff_eq.mpr (Fin.ext
+          (congrArg (fun a : Fin (m+extra+1+1) => a.val) (beq_iff_eq.mp same))),
+        fun same => beq_iff_eq.mpr (congrArg Fin.castSucc (beq_iff_eq.mp same))⟩
+    have hi : i.castSucc.val = i.val := rfl
+    have hj : j.castSucc.val = j.val := rfl
+    simp only [hi,hj,eq]
+
+private theorem View.isolated_lastBit (reverse : Bool) (old : View n) (extra : Nat) (i : Fin (n+extra+1)) :
+    orient reverse (old.isolated extra).read i (Fin.last (n+extra)) = (i == Fin.last (n+extra)) := by
+  have final : ¬ (Fin.last (n+extra)).val < n := Nat.not_lt.mpr (Nat.le_add_right n extra)
+  rw [isolated_orient]
+  by_cases hi : i.val < n
+  · rw [dif_pos hi,dif_neg final]
+    symm
+    apply Bool.eq_false_iff.mpr
+    intro same
+    exact final ((congrArg Fin.val (beq_iff_eq.mp same : i = Fin.last (n+extra))) ▸ hi)
+  · rw [dif_neg hi]
+
+private theorem View.addIsolated_lastBit (reverse : Bool) (view : View n) (i : Fin (n+1)) :
+    orient reverse view.addIsolated.read i (Fin.last n) = (i == Fin.last n) := by
+  cases view with
+  | dense paths => exact isolated_lastBit reverse (.dense paths) 0 i
+  | node old into out => exact isolated_lastBit reverse (.node old into out) 0 i
+  | isolated old extra => exact isolated_lastBit reverse old (extra+1) i
+
+private theorem View.addIsolated_exact (view : View n) (i j : Fin (n+1)) :
+    view.addIsolated.read i j = (view.node .zero .zero).read i j := by
+  have different (i : Fin n) : (i.castSucc == Fin.last n) = false := Bool.eq_false_iff.mpr fun same =>
+    (Nat.ne_of_lt i.isLt) (congrArg Fin.val (beq_iff_eq.mp same : i.castSucc = Fin.last n))
+  induction i using Fin.lastCases with
+  | last =>
+    induction j using Fin.lastCases with
+    | last => simpa only [node_last,beq_self_eq_true] using view.addIsolated_lastBit false (Fin.last n)
+    | cast j => simpa only [node_out,Border.get,different] using view.addIsolated_lastBit true j.castSucc
+  | cast i =>
+    induction j using Fin.lastCases with
+    | last => simpa only [node_into,Border.get,different] using view.addIsolated_lastBit false i.castSucc
+    | cast j => simpa only [node_old,Border.get,Bool.false_and,Bool.or_false] using view.addIsolated_old i j
+
+private def View.joinBorders (view : View n) (into out : Border n) : View (n+1) :=
+  match into,out with
+  | .zero,.zero => view.addIsolated
+  | _,_ => view.node into out
+
+private theorem View.joinBorders_read (view : View n) (into out : Border n) (i j : Fin (n+1)) :
+    (view.joinBorders into out).read i j = (view.node into out).read i j := by
+  cases into <;> cases out <;> simp only [joinBorders,addIsolated_exact]
+
+theorem View.addIsolated_bits (view : View n) : view.addIsolated.bits = view.bits := by
+  cases view <;> rfl
+
+theorem View.addIsolated_depth (view : View n) (extra : Nat) :
+    (view.isolated extra).addIsolated.depth = (view.isolated extra).depth := rfl
+
+private theorem View.joinBorders_bits (view : View n) (into out : Border n) :
+    (view.joinBorders into out).bits = view.bits+into.slots+out.slots := by
+  cases into <;> cases out <;> simp [joinBorders,addIsolated_bits,bits,Border.slots]
+
+/-- Add one ordinal, merging contiguous isolated ordinals. -/
 def View.pushBorders (view : View n) (enter leave : Border n) : View (n+1) :=
-  view.node (view.closeSeed false enter) (view.closeSeed true leave)
+  view.joinBorders (view.closeSeed false enter) (view.closeSeed true leave)
+
+theorem View.pushBorders_depth_le (view : View n) (enter leave : Border n) :
+    (view.pushBorders enter leave).depth ≤ view.depth+1 := by
+  unfold pushBorders
+  generalize view.closeSeed false enter = left
+  generalize view.closeSeed true leave = right
+  cases left <;> cases right <;> simp only [joinBorders,depth,Nat.le_refl]
+  cases view <;> simp [addIsolated,depth]
 
 theorem View.pushBorders_read (view : View n) (enter leave : Border n) (i j : Fin (n+1)) :
     (view.pushBorders enter leave).read i j =
@@ -285,14 +504,14 @@ theorem View.pushBorders_read (view : View n) (enter leave : Border n) (i j : Fi
   induction i using Fin.lastCases with
   | last =>
     induction j using Fin.lastCases with
-    | last => simp [pushBorders]
-    | cast j => simpa only [pushBorders,node_out,closeSeed_exact] using out j
+    | last => simp [pushBorders,joinBorders_read]
+    | cast j => simpa only [pushBorders,joinBorders_read,node_out,closeSeed_exact] using out j
   | cast i =>
     induction j using Fin.lastCases with
-    | last => simpa only [pushBorders,node_into,closeSeed_exact] using into i
+    | last => simpa only [pushBorders,joinBorders_read,node_into,closeSeed_exact] using into i
     | cast j =>
       apply Bool.eq_iff_iff.mpr
-      rw [pushBorders,node_old,closeSeed_exact,closeSeed_exact,Bool.or_eq_true_iff,Bool.and_eq_true_iff,into,out,
+      rw [pushBorders,joinBorders_read,node_old,closeSeed_exact,closeSeed_exact,Bool.or_eq_true_iff,Bool.and_eq_true_iff,into,out,
         ← view.materialize_read,view.materialize.append_old]
 
 def View.push (view : View n) (enter leave : Vector Bool n) : View (n+1) :=
@@ -312,10 +531,10 @@ theorem View.pushBorders_bits_le (view : View n) (enter leave : Border n) :
     | bits raw => exact Border.slots_le _
   have left := size false enter
   have right := size true leave
-  change view.bits + (view.closeSeed false enter).slots + (view.closeSeed true leave).slots ≤ _
+  rw [pushBorders,joinBorders_bits]
   omega
 
 @[simp] theorem View.pushBorders_zero_bits (view : View n) :
-    (view.pushBorders .zero .zero).bits = view.bits := by simp [pushBorders,bits,closeSeed,Border.slots]
+    (view.pushBorders .zero .zero).bits = view.bits := by simp [pushBorders,joinBorders_bits,closeSeed,Border.slots]
 
 end CVLab.FiniteReachability
