@@ -31,9 +31,14 @@ inductive View : Nat → Type where
   | isolated {n : Nat} (old : View n) (extra : Nat) : View (n+extra+1)
 
 private def changed (into out : Border n) (i j : Fin (n+1)) : Sum Bool (Fin n × Fin n) :=
-  Fin.lastCases (Fin.lastCases (.inl true) (fun b => .inl (out.get b)) j)
-    (fun a => Fin.lastCases (.inl (into.get a))
-      (fun b => if into.get a && out.get b then .inl true else .inr (a,b)) j) i
+  if hi : i.val < n then
+    let a : Fin n := ⟨i.val,hi⟩
+    if hj : j.val < n then
+      let b : Fin n := ⟨j.val,hj⟩
+      if into.get a && out.get b then .inl true else .inr (a,b)
+    else .inl (into.get a)
+  else if hj : j.val < n then .inl (out.get ⟨j.val,hj⟩)
+  else .inl true
 
 private def isolatedStep (start : Nat) (i j : Fin n) : Sum Bool (Fin start × Fin start) :=
   if hi : i.val < start then
@@ -157,16 +162,16 @@ private theorem getOfFn (f : Fin n → α) (i : Fin n) : (Vector.ofFn f).get i =
 
 @[simp] theorem View.node_into (view : View n) (into out : Border n) (i : Fin n) :
     (view.node into out).read i.castSucc (Fin.last n) = into.get i := by
-  simp [read,changed]
+  simp [read,changed,i.isLt]
 
 @[simp] theorem View.node_out (view : View n) (into out : Border n) (j : Fin n) :
     (view.node into out).read (Fin.last n) j.castSucc = out.get j := by
-  simp [read,changed]
+  simp [read,changed,j.isLt]
 
 theorem View.node_old (view : View n) (into out : Border n) (i j : Fin n) :
     (view.node into out).read i.castSucc j.castSucc = (view.read i j || (into.get i && out.get j)) := by
   cases hit : (into.get i && out.get j) <;>
-    simp only [read,changed,Fin.lastCases_castSucc,hit,Bool.false_eq_true,if_false,if_true,Bool.or_false,Bool.or_true]
+    simp [read,changed,i.isLt,j.isLt,hit]
 
 private def View.fullRow : {n : Nat} → View n → Fin n → Vector Bool n
   | _, .dense paths, i => paths.get i

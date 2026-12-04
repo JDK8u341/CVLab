@@ -562,7 +562,7 @@ private theorem SourceMemo.request_zero {read : Fin k → Bool} (memo : SourceMe
   unfold request
   split <;> rename_i cached <;> simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,cached]
 
-private structure SourceMemo.Batch {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) where
+structure SourceMemo.Batch {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) where
   values : List Bool
   exact : values = keys.map read
   next : SourceMemo read
@@ -571,7 +571,7 @@ private structure SourceMemo.Batch {read : Fin k → Bool} (memo : SourceMemo re
   membership : ∀ j, next.contains j = true ↔ memo.contains j = true ∨ j ∈ keys
   bounded : reads ≤ keys.length
 
-private def SourceMemo.batch {read : Fin k → Bool} (memo : SourceMemo read) :
+def SourceMemo.batch {read : Fin k → Bool} (memo : SourceMemo read) :
     (keys : List (Fin k)) → memo.Batch keys
   | [] => ⟨[],rfl,memo,0,by simp,fun _ => by simp,by simp⟩
   | i::keys =>
@@ -589,6 +589,49 @@ private def SourceMemo.batch {read : Fin k → Bool} (memo : SourceMemo read) :
         have tail := rest.bounded
         simp only [List.length_cons]
         omega⟩
+
+/-- Each requested key absent from the starting cache costs one read, regardless of multiplicity. -/
+def SourceMemo.FreshReads {read : Fin k → Bool} (memo : SourceMemo read)
+    (keys : List (Fin k)) (reads : Nat) : Prop :=
+  ∃ misses : List (Fin k), misses.Nodup ∧ misses.length = reads ∧
+    ∀ j, j ∈ misses ↔ j ∈ keys ∧ memo.contains j = false
+
+theorem SourceMemo.batch_freshReads {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) :
+    memo.FreshReads keys (memo.batch keys).reads := by
+  induction keys generalizing memo with
+  | nil => exact ⟨[],by simp,by simp [batch],by simp⟩
+  | cons i keys ih =>
+    let first := memo.request i
+    obtain ⟨misses,unique,count,member⟩ := ih first.next
+    simp only [batch]
+    change memo.FreshReads (i :: keys) (first.reads+(first.next.batch keys).reads)
+    have missing (j : Fin k) : first.next.contains j = false ↔ memo.contains j = false ∧ j ≠ i := by
+      simp only [Bool.eq_false_iff,Ne,first.keys,not_or]
+    by_cases cached : memo.contains i = true
+    · have zero := (memo.request_zero i).mpr cached
+      change first.reads = 0 at zero
+      refine ⟨misses,unique,by rwa [zero,Nat.zero_add],?_⟩
+      intro j
+      rw [member,missing,List.mem_cons]
+      by_cases same : j = i
+      · subst j
+        simp [cached]
+      · simp [same]
+    · have one : first.reads = 1 := by
+        unfold first request
+        split
+        · rename_i found
+          exact (cached (by simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,found])).elim
+        · rfl
+      refine ⟨i :: misses,List.nodup_cons.mpr ⟨?_,unique⟩,?_,?_⟩
+      · simp [member,missing]
+      · rw [List.length_cons,count,one,Nat.add_comm]
+      · intro j
+        rw [List.mem_cons,member,missing,List.mem_cons]
+        by_cases same : j = i
+        · subst j
+          simp [Bool.eq_false_iff.mpr cached]
+        · simp [same]
 
 private theorem SourceMemo.batch_zero {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) :
     (memo.batch keys).reads = 0 ↔ ∀ j ∈ keys, memo.contains j = true := by

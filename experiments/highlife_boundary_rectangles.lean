@@ -477,12 +477,18 @@ private def checkIsolatedInterval : IO Unit := do
   let firstTail : Fin (2+extra+1) := ⟨2,by decide⟩
   let last := Fin.last (2+extra)
   let grown := giant.addIsolated
+  let newest := Fin.last (2+extra+1)
+  let separate := giant.node .zero .zero
   unless giant.depth == 1 && giant.bits == 4 && grown.depth == 1 && grown.bits == 4 &&
       giant.probe left second == (true,2) && giant.probe second left == (false,2) &&
       giant.probe left firstTail == (false,1) && giant.probe firstTail left == (false,1) &&
       giant.probe firstTail last == (false,1) && giant.probe last last == (true,1) &&
       grown.probe last.castSucc last.castSucc == (true,1) &&
-      grown.probe last.castSucc (Fin.last (2+extra+1)) == (false,1) do
+      grown.probe last.castSucc newest == (false,1) &&
+      separate.probe left.castSucc second.castSucc == (true,3) &&
+      separate.probe firstTail.castSucc newest == (false,1) &&
+      separate.probe newest left.castSucc == (false,1) &&
+      separate.probe newest newest == (true,1) do
     throw (IO.userError "wrong ordinal identity or visit count in a symbolic isolated interval")
   let finite := root.isolated 3
   let nested := (root.isolated 1).isolated 1
@@ -493,6 +499,7 @@ private def checkIsolatedInterval : IO Unit := do
       (finite.act true seed).toArray == #[false,true,false,false,true,false] do
     throw (IO.userError "the isolated interval changed either direction of Boolean propagation")
   IO.println "A single node denotes 2^128 distinct isolated ordinals. Tail and crossing queries used one visit and old-prefix queries used two."
+  IO.println "The ordinary append node over that symbolic width classified old and fresh ordinals by direct comparisons."
 
 private def checkClassDirectory : IO Unit := do
   let base := identityPorts (2^129)
@@ -535,6 +542,8 @@ private def checkClassOccurrences : IO Unit := do
   let miss : Edge 6 := (4,5)
   let hits := twice.push stays edge
   let isolated := twice.push stays miss
+  let sharedHits := twice.pushMemo stays edge (SourceMemo.empty _) (SourceMemo.empty _)
+  let sharedMiss := twice.pushMemo stays miss (SourceMemo.empty _) (SourceMemo.empty _)
   let cold := compile base [(0,3),(0,3),(0,1),(3,5)]
   let coldMiss := compile base [(0,3),(0,3),(0,1),(4,5)]
   let sameLinks (warm cold : Index 6 4) := (List.finRange 4).all fun i =>
@@ -546,9 +555,47 @@ private def checkClassOccurrences : IO Unit := do
       hits.index.reaches 0 5 && !twice.index.reaches 0 5 &&
       isolated.index.linkBits == twice.index.linkBits &&
       isolated.index.linkDepth == twice.index.linkDepth &&
-      sameLinks hits.index cold && sameLinks isolated.index coldMiss do
+      sharedHits.incomingReads == 1 && sharedHits.outgoingReads == 0 &&
+      sharedMiss.incomingReads == 1 && sharedMiss.outgoingReads == 0 &&
+      sharedMiss.directory.index.linkBits == twice.index.linkBits &&
+      sameLinks hits.index cold && sameLinks isolated.index coldMiss &&
+      sameLinks sharedHits.directory.index cold && sameLinks sharedMiss.directory.index coldMiss do
     throw (IO.userError "class bucket lost a duplicate occurrence, changed a path, or stored an all-zero seed")
   IO.println "Two repeated arrows retained ordinals [1, 0] in their bucket. Both reached the new arrow on one branch. The all-miss sibling performed the same two probes and added no link bits."
+
+private def checkMemoAppend : IO Unit := do
+  let base := identityPorts (2^129)
+  let tag (i : Fin (2^129)) := i.val/8
+  let stays : base.PreservesClasses tag := by
+    intro i j path
+    exact congrArg tag (beq_iff_eq.mp (show (i == j) = true from path))
+  let old : List (Edge (2^129)) := List.replicate 128 (0,8) ++
+    List.replicate 96 (1,9) ++ List.replicate 32 (0,10)
+  let (built,setupReads) := runDirectory (ClassDirectory.empty base tag) stays old
+  let p := built.2
+  let bridge : Edge (2^129) := (8,0)
+  let result := p.pushMemo stays bridge (SourceMemo.empty _) (SourceMemo.empty _)
+  let sibling := p.pushMemo stays (8,1) result.incomingNext (SourceMemo.empty _)
+  let grown := (p.push stays (0,11)).pushMemo stays bridge result.incomingNext result.outgoingNext
+  let keys := List.finRange (built.1+1)
+  let ordinary := (p.push stays bridge).index
+  let shared := result.directory.index
+  unless built.1 == 256 && setupReads == 0 && p.baseReads bridge == 512 &&
+      result.incomingReads == 3 && result.outgoingReads == 2 &&
+      result.incomingNext.size == 3 && result.outgoingNext.size == 2 &&
+      result.incomingNext.contains 10 && result.outgoingNext.contains 1 &&
+      keys.all (fun i => shared.edges.get i == ordinary.edges.get i &&
+        keys.all (fun j => shared.link i j == ordinary.link i j)) &&
+      shared.linkBits == 512 && shared.reaches 8 10 && !shared.reaches 0 9 &&
+      sibling.incomingReads == 0 && sibling.outgoingReads == 2 &&
+      sibling.directory.index.reaches 0 9 && !sibling.directory.index.reaches 8 10 &&
+      grown.incomingReads == 1 && grown.outgoingReads == 0 &&
+      grown.incomingNext.size == 4 && grown.outgoingNext.size == 2 &&
+      grown.incomingNext.contains 11 && !result.incomingNext.contains 11 &&
+      grown.directory.index.reaches 8 11 && !shared.reaches 8 11 do
+    throw (IO.userError "memo append merged occurrences or reused an incorrect directed base read")
+  IO.println "256 old arrows used 5 distinct base reads instead of 512 occurrence reads. Every ordinal and link matched ordinary append."
+  IO.println "A sibling reused its whole incoming cache. Adding a distinct endpoint caused exactly one new base read while the extended closure gained a new path."
 
 def main : IO Unit := do
   checkSmall
@@ -562,3 +609,4 @@ def main : IO Unit := do
   checkIsolatedInterval
   checkClassDirectory
   checkClassOccurrences
+  checkMemoAppend

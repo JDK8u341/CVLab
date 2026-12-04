@@ -187,11 +187,13 @@ private theorem foldHits_get (hits : List (Fin m)) (vec : Vector Bool m) (i : Fi
         vec.get i = true ∨ i = j ∨ i ∈ hits
       simp [Vector.getElem_set_ne j.isLt i.isLt different.symm,same,Vector.get]
 
-/-- Probe the shortlisted occurrences once each. Allocate a dense seed only after a true result. -/
-private def sampleBorder (candidates : List (Fin m)) (read : Fin m → Bool) : Border m :=
-  match candidates.filter read with
+private def borderOfHits : List (Fin m) → Border m
   | [] => .zero
   | i :: hits => .bits ((i :: hits).foldl setHit (Vector.replicate m false))
+
+/-- Probe the shortlisted occurrences once each. Allocate a dense seed only after a true result. -/
+private def sampleBorder (candidates : List (Fin m)) (read : Fin m → Bool) : Border m :=
+  borderOfHits (candidates.filter read)
 
 private theorem sampleBorder_exact (candidates : List (Fin m)) (read : Fin m → Bool)
     (cover : ∀ i, read i = true → i ∈ candidates) (i : Fin m) : (sampleBorder candidates read).get i = read i := by
@@ -202,7 +204,7 @@ private theorem sampleBorder_exact (candidates : List (Fin m)) (read : Fin m →
   cases found : candidates.filter read with
   | nil =>
     rw [found] at hit
-    simpa [sampleBorder,found,Border.get] using hit
+    simpa [sampleBorder,found,borderOfHits,Border.get] using hit
   | cons j hits =>
     rw [found] at hit
     rw [sampleBorder,found]
@@ -219,7 +221,7 @@ private theorem sampleBorder_zero (candidates : List (Fin m)) (read : Fin m → 
     rw [List.eq_nil_iff_forall_not_mem]
     simp only [List.mem_filter]
     exact fun i ⟨member,hit⟩ => by rw [miss i member] at hit; contradiction
-  simp [sampleBorder,noHits]
+  simp [sampleBorder,noHits,borderOfHits]
 
 /-- Scheduled base path reads, counted separately from closure storage and propagation. -/
 def ClassDirectory.baseReads (p : ClassDirectory base classify m) (edge : Edge k) : Nat :=
@@ -234,15 +236,20 @@ theorem ClassDirectory.baseReads_le (p : ClassDirectory base classify m) (edge :
   rw [p.baseReads_eq edge,Nat.two_mul]
   exact Nat.add_le_add (p.ends.indices_length_le _) (p.starts.indices_length_le _)
 
+private def ClassDirectory.pushSampled (p : ClassDirectory base classify m) (edge : Edge k)
+    (enter leave : Border m) (inSound : ∀ i, enter.get i = p.index.incoming edge i)
+    (outSound : ∀ i, leave.get i = p.index.outgoing edge i) : ClassDirectory base classify (m+1) :=
+  let updated := p.index.pushWithBorders edge enter leave inSound outSound
+  ⟨updated,p.base_eq,p.starts.extend _ (fun i => by simp [updated]),
+    p.ends.extend _ (fun i => by simp [updated])⟩
+
 def ClassDirectory.push (p : ClassDirectory base classify m)
     (stays : base.PreservesClasses classify) (edge : Edge k) : ClassDirectory base classify (m+1) :=
-  let updated := p.index.pushWithBorders edge
+  p.pushSampled edge
     (sampleBorder (p.incomingCandidates edge) (p.index.incoming edge))
     (sampleBorder (p.outgoingCandidates edge) (p.index.outgoing edge))
     (sampleBorder_exact _ _ (p.incoming_covered stays edge))
     (sampleBorder_exact _ _ (p.outgoing_covered stays edge))
-  ⟨updated,p.base_eq,p.starts.extend _ (fun i => by simp [updated]),
-    p.ends.extend _ (fun i => by simp [updated])⟩
 
 theorem ClassDirectory.push_exact (p : ClassDirectory base classify m)
     (stays : base.PreservesClasses classify) (edge : Edge k) :
@@ -293,6 +300,82 @@ theorem ClassDirectory.push_no_payload (p : ClassDirectory base classify m)
 /-- Class key counts are independent of the number of logical ports. -/
 def ClassDirectory.classCounts (p : ClassDirectory base classify m) : Nat × Nat :=
   (p.starts.table.size,p.ends.table.size)
+
+private def selectedHits (ordinals : List (Fin m)) (bits : List Bool) : List (Fin m) :=
+  (ordinals.zip bits).filterMap fun (i,bit) => if bit then some i else none
+
+private theorem selectedHits_map (ordinals : List (Fin m)) (read : Fin m → Bool) :
+    selectedHits ordinals (ordinals.map read) = ordinals.filter read := by
+  induction ordinals with
+  | nil => rfl
+  | cons i rest ih =>
+    cases bit : read i <;> simp [selectedHits,List.filter_cons,bit,← ih]
+
+/-- Physical source ports of the incoming probes, in occurrence order with repeats. -/
+def ClassDirectory.incomingKeys (p : ClassDirectory base classify m) (edge : Edge k) : List (Fin k) :=
+  (p.incomingCandidates edge).map fun i => (p.index.edges.get i).2
+
+/-- Physical destination ports of the outgoing probes, in occurrence order with repeats. -/
+def ClassDirectory.outgoingKeys (p : ClassDirectory base classify m) (edge : Edge k) : List (Fin k) :=
+  (p.outgoingCandidates edge).map fun i => (p.index.edges.get i).1
+
+/-- The two input caches are indexed by the fixed endpoint and direction of their base read. -/
+structure ClassDirectory.MemoAppend (p : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (edge : Edge k)
+    (incoming : SourceMemo (fun i => base.reaches i edge.1)) (outgoing : SourceMemo (base.reaches edge.2)) where
+  directory : ClassDirectory base classify (m+1)
+  incomingNext : SourceMemo (fun i => base.reaches i edge.1)
+  outgoingNext : SourceMemo (base.reaches edge.2)
+  incomingReads : Nat
+  outgoingReads : Nat
+  exact : directory = p.push stays edge
+  incomingFresh : incoming.FreshReads (p.incomingKeys edge) incomingReads
+  outgoingFresh : outgoing.FreshReads (p.outgoingKeys edge) outgoingReads
+  incomingGrowth : incomingNext.size = incoming.size+incomingReads
+  outgoingGrowth : outgoingNext.size = outgoing.size+outgoingReads
+  incomingMembership : ∀ i, incomingNext.contains i = true ↔ incoming.contains i = true ∨ i ∈ p.incomingKeys edge
+  outgoingMembership : ∀ i, outgoingNext.contains i = true ↔ outgoing.contains i = true ∨ i ∈ p.outgoingKeys edge
+  bounded : incomingReads+outgoingReads ≤ p.baseReads edge
+
+private theorem ClassDirectory.pushSampled_eq (p : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (edge : Edge k)
+    (enter leave : Border m) (inSound : ∀ i, enter.get i = p.index.incoming edge i)
+    (outSound : ∀ i, leave.get i = p.index.outgoing edge i)
+    (inSame : enter = sampleBorder (p.incomingCandidates edge) (p.index.incoming edge))
+    (outSame : leave = sampleBorder (p.outgoingCandidates edge) (p.index.outgoing edge)) :
+    p.pushSampled edge enter leave inSound outSound = p.push stays edge := by
+  subst enter
+  subst leave
+  rfl
+
+/-- Reuse true and false base reads by physical endpoint and replay them at every occurrence. -/
+def ClassDirectory.pushMemo (p : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (edge : Edge k)
+    (incoming : SourceMemo (fun i => base.reaches i edge.1)) (outgoing : SourceMemo (base.reaches edge.2)) :
+    p.MemoAppend stays edge incoming outgoing :=
+  let before := incoming.batch (p.incomingKeys edge)
+  let after := outgoing.batch (p.outgoingKeys edge)
+  let enter := borderOfHits (selectedHits (p.incomingCandidates edge) before.values)
+  let leave := borderOfHits (selectedHits (p.outgoingCandidates edge) after.values)
+  have inSame : enter = sampleBorder (p.incomingCandidates edge) (p.index.incoming edge) := by
+    unfold Index.incoming
+    simp only [enter,before,SourceMemo.Batch.exact,incomingKeys,List.map_map,Function.comp_def,
+      sampleBorder,selectedHits_map,p.base_eq]
+  have outSame : leave = sampleBorder (p.outgoingCandidates edge) (p.index.outgoing edge) := by
+    unfold Index.outgoing
+    simp only [leave,after,SourceMemo.Batch.exact,outgoingKeys,List.map_map,Function.comp_def,
+      sampleBorder,selectedHits_map,p.base_eq]
+  let inSound := fun i => (congrArg (fun border : Border m => border.get i) inSame).trans
+    (sampleBorder_exact _ _ (p.incoming_covered stays edge) i)
+  let outSound := fun i => (congrArg (fun border : Border m => border.get i) outSame).trans
+    (sampleBorder_exact _ _ (p.outgoing_covered stays edge) i)
+  ⟨p.pushSampled edge enter leave inSound outSound,
+    before.next,after.next,before.reads,after.reads,p.pushSampled_eq stays edge _ _ _ _ inSame outSame,
+    incoming.batch_freshReads _,outgoing.batch_freshReads _,before.growth,after.growth,
+    before.membership,after.membership,by
+      rw [p.baseReads_eq edge]
+      have bound := Nat.add_le_add before.bounded after.bounded
+      simpa [incomingKeys,outgoingKeys] using bound⟩
 
 private def candidatePaths (hidden : Option (Fin m)) (i j : Fin (m+1)) : Bool :=
   (i == j) || (hidden.any fun a => (i == a.castSucc) && (j == Fin.last m))
