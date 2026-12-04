@@ -1,8 +1,11 @@
 import CVLab.HighLifeBoundaryInsert
+import CVLab.FiniteReachabilityAppend
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
 variable {k m : Nat}
+
+open FiniteReachability (Matrix)
 
 /-- A closed boundary with total entry readers. Its implementation can be dense or symbolic. -/
 structure ClosedView (k : Nat) where
@@ -86,28 +89,191 @@ private theorem transitions_exact (base : ClosedView k) (edges : Vector (Edge k)
 structure Index (k m : Nat) where
   base : ClosedView k
   edges : Vector (Edge k) m
-  private links : Summary m
-  private exactLinks : links = summarize (transitions base edges) id
+  private links : Matrix m
+  private exactLinks : ∀ i j, links.read i j = true ↔ Between (transitions base edges) i j
+
+/-- Read a path between inserted arrow occurrences. -/
+def Index.link (p : Index k m) (i j : Fin m) : Bool := p.links.read i j
 
 /-- Read just the old paths from the targets of the inserted arrows to their sources. -/
 def compile (base : ClosedView k) (edges : List (Edge k)) : Index k edges.length :=
   let ports : Vector (Edge k) edges.length := ⟨edges.toArray,by simp⟩
-  ⟨base,ports,summarize (transitions base ports) id,rfl⟩
+  ⟨base,ports,(summarize (transitions base ports) id).paths,
+    fun i j => summarize_reaches (transitions base ports) id i j⟩
 
-private theorem Index.linksClosed (p : Index k m) : p.links.Closed := p.exactLinks ▸ summarize_closed _ _
+private theorem Index.linkRefl (p : Index k m) (i : Fin m) : p.links.read i i = true :=
+  (p.exactLinks i i).mpr .refl
+
+private theorem Index.linkTrans (p : Index k m) {i j l : Fin m}
+    (left : p.links.read i j = true) (right : p.links.read j l = true) : p.links.read i l = true :=
+  (p.exactLinks i l).mpr (((p.exactLinks i j).mp left).trans ((p.exactLinks j l).mp right))
 
 private theorem Index.step (p : Index k m) (i j : Fin m)
-    (bridge : p.base.reaches (p.edges.get i).2 (p.edges.get j).1 = true) : p.links.reaches i j = true := by
-  rw [p.exactLinks,summarize_reaches]
+    (bridge : p.base.reaches (p.edges.get i).2 (p.edges.get j).1 = true) : p.links.read i j = true := by
+  apply (p.exactLinks i j).mpr
   exact .step .refl ((transitions_exact p.base p.edges i j).mpr bridge)
+
+private theorem edge_push_old (edges : Vector (Edge k) m) (edge : Edge k) (i : Fin m) :
+    (edges.push edge).get i.castSucc = edges.get i := Vector.getElem_push_lt i.isLt
+
+private theorem edge_push_last (edges : Vector (Edge k) m) (edge : Edge k) :
+    (edges.push edge).get (Fin.last m) = edge := Vector.getElem_push_eq
+
+private theorem vector_get_ofFn {n : Nat} (f : Fin n → α) (i : Fin n) :
+    (Vector.ofFn f).get i = f i := by simp [Vector.get]
+
+private def Index.enter (p : Index k m) (edge : Edge k) : Vector Bool m :=
+  Vector.ofFn fun i => p.base.reaches (p.edges.get i).2 edge.1
+
+private def Index.leave (p : Index k m) (edge : Edge k) : Vector Bool m :=
+  Vector.ofFn fun i => p.base.reaches edge.2 (p.edges.get i).1
+
+private theorem Index.appendLinks_exact (p : Index k m) (edge : Edge k) (i j : Fin (m+1)) :
+    (p.links.append (p.enter edge) (p.leave edge)).read i j = true ↔
+      Between (transitions p.base (p.edges.push edge)) i j := by
+  let updated := p.links.append (p.enter edge) (p.leave edge)
+  let clauses := transitions p.base (p.edges.push edge)
+  change updated.read i j = true ↔ Between clauses i j
+  have carry {a b : Fin m} (path : Between (transitions p.base p.edges) a b) :
+      Between clauses a.castSucc b.castSucc := by
+    induction path with
+    | refl => exact .refl
+    | @step c d before arc ih =>
+      apply ih.step
+      apply (transitions_exact p.base (p.edges.push edge) _ _).mpr
+      simpa only [edge_push_old] using (transitions_exact p.base p.edges c d).mp arc
+  have enters (a : Fin m) (bit : (p.enter edge).get a = true) :
+      Between clauses a.castSucc (Fin.last m) := by
+    apply Between.step .refl
+    apply (transitions_exact p.base _ _ _).mpr
+    simpa only [edge_push_old,edge_push_last,enter,vector_get_ofFn] using bit
+  have leaves (a : Fin m) (bit : (p.leave edge).get a = true) :
+      Between clauses (Fin.last m) a.castSucc := by
+    apply Between.step .refl
+    apply (transitions_exact p.base _ _ _).mpr
+    simpa only [edge_push_old,edge_push_last,leave,vector_get_ofFn] using bit
+  have inPath (a : Fin m) (valid : updated.read a.castSucc (Fin.last m) = true) :
+      Between clauses a.castSucc (Fin.last m) := by
+    obtain ⟨b,ab,on⟩ := (p.links.append_in _ _ a).mp valid
+    exact (carry ((p.exactLinks a b).mp ab)).trans (enters b on)
+  have outPath (b : Fin m) (valid : updated.read (Fin.last m) b.castSucc = true) :
+      Between clauses (Fin.last m) b.castSucc := by
+    obtain ⟨a,on,ab⟩ := (p.links.append_out _ _ b).mp valid
+    exact (leaves a on).trans (carry ((p.exactLinks a b).mp ab))
+  have direct (a b : Fin (m+1)) (arc : .arrow a b ∈ clauses) : updated.read a b = true := by
+    have bit := (transitions_exact p.base (p.edges.push edge) a b).mp arc
+    induction a using Fin.lastCases with
+    | last =>
+      induction b using Fin.lastCases with
+      | last => exact p.links.append_last _ _
+      | cast b =>
+        apply (p.links.append_out _ _ b).mpr
+        exact ⟨b,by simpa only [edge_push_old,edge_push_last,leave,vector_get_ofFn] using bit,p.linkRefl b⟩
+    | cast a =>
+      induction b using Fin.lastCases with
+      | last =>
+        apply (p.links.append_in _ _ a).mpr
+        exact ⟨a,p.linkRefl a,by simpa only [edge_push_old,edge_push_last,enter,vector_get_ofFn] using bit⟩
+      | cast b =>
+        apply (p.links.append_old _ _ a b).mpr
+        exact .inl (p.step a b (by simpa only [edge_push_old] using bit))
+  constructor
+  · intro hit
+    induction i using Fin.lastCases with
+    | last =>
+      induction j using Fin.lastCases with
+      | last => exact .refl
+      | cast b => exact outPath b hit
+    | cast a =>
+      induction j using Fin.lastCases with
+      | last => exact inPath a hit
+      | cast b =>
+        rcases (p.links.append_old _ _ a b).mp hit with old | ⟨before,after⟩
+        · exact carry ((p.exactLinks a b).mp old)
+        · exact (inPath a before).trans (outPath b after)
+  · intro path
+    induction path with
+    | refl => exact p.links.append_refl _ _ p.linkRefl _
+    | @step a b prior arc ih =>
+      exact p.links.append_trans _ _ p.linkTrans ih (direct a b arc)
+
+/-- Append a new occurrence, preserving the ordinal of every prior occurrence. -/
+def Index.push (p : Index k m) (edge : Edge k) : Index k (m+1) :=
+  ⟨p.base,p.edges.push edge,p.links.append (p.enter edge) (p.leave edge),p.appendLinks_exact edge⟩
+
+@[simp] theorem Index.push_old (p : Index k m) (edge : Edge k) (i : Fin m) :
+    (p.push edge).edges.get i.castSucc = p.edges.get i := edge_push_old _ _ _
+
+@[simp] theorem Index.push_last (p : Index k m) (edge : Edge k) :
+    (p.push edge).edges.get (Fin.last m) = edge := edge_push_last _ _
+
+private theorem Index.ext_base_edges {p q : Index k m} (base : p.base = q.base) (edges : p.edges = q.edges) :
+    p = q := by
+  have links : p.links = q.links := by
+    apply Vector.ext
+    intro i hi
+    apply Vector.ext
+    intro j hj
+    change p.links.read ⟨i,hi⟩ ⟨j,hj⟩ = q.links.read ⟨i,hi⟩ ⟨j,hj⟩
+    apply Bool.eq_iff_iff.mpr
+    rw [p.exactLinks,q.exactLinks,base,edges]
+  cases p
+  cases q
+  cases base
+  cases edges
+  cases links
+  rfl
+
+/-- Full index equality with a fresh compilation, including endpoint identities. -/
+theorem compile_push (base : ClosedView k) (edges : List (Edge k)) (edge : Edge k) :
+    HEq ((compile base edges).push edge) (compile base (edges ++ [edge])) := by
+  let p := (compile base edges).push edge
+  let q := compile base (edges ++ [edge])
+  have ordinals : (edges ++ [edge]).length = edges.length+1 := by simp
+  have ext {a b : Nat} (p : Index k a) (q : Index k b) (size : a = b)
+      (base : p.base = q.base) (data : p.edges.toArray = q.edges.toArray) : HEq p q := by
+    cases size
+    apply heq_of_eq
+    apply Index.ext_base_edges base
+    exact Vector.toArray_inj.mp data
+  apply ext p q ordinals.symm rfl
+  simp [p,q,Index.push,compile]
+
+theorem Index.push_link_all (p : Index k m) (edge : Edge k)
+    (enter : ∀ i, p.base.reaches (p.edges.get i).2 edge.1 = true)
+    (leave : ∀ i, p.base.reaches edge.2 (p.edges.get i).1 = true) (i j : Fin m) :
+    (p.push edge).link i.castSucc j.castSucc = true :=
+  p.links.append_all_old _ _ p.linkRefl (by simpa only [Index.enter,vector_get_ofFn] using enter)
+    (by simpa only [Index.leave,vector_get_ofFn] using leave) i j
+
+/-- Apply the same incremental update throughout an ordered stream of arrows. -/
+def Index.pushAll (p : Index k m) (edges : List (Edge k)) : Sigma (Index k) :=
+  edges.foldl (fun state edge => ⟨state.1+1,state.2.push edge⟩) ⟨m,p⟩
+
+theorem compile_pushAll (base : ClosedView k) (prior added : List (Edge k)) :
+    (compile base prior).pushAll added = ⟨(prior ++ added).length,compile base (prior ++ added)⟩ := by
+  induction added generalizing prior with
+  | nil =>
+    exact congrArg (fun edges => (⟨edges.length,compile base edges⟩ : Sigma (Index k)))
+      (List.append_nil prior).symm
+  | cons edge tail ih =>
+    have prefixEq :
+        (⟨prior.length+1,(compile base prior).push edge⟩ : Sigma (Index k)) =
+          ⟨(prior ++ [edge]).length,compile base (prior ++ [edge])⟩ :=
+      Sigma.ext (by simp) (compile_push base prior edge)
+    unfold Index.pushAll
+    rw [List.foldl_cons,prefixEq]
+    exact (ih (prior ++ [edge])).trans
+      (congrArg (fun edges => (⟨edges.length,compile base edges⟩ : Sigma (Index k)))
+        (List.append_assoc prior [edge] tail))
 
 private def Index.through (p : Index k m) (left right : Vector Bool m) : Bool :=
   (List.finRange m).any fun i => left.get i &&
-    (List.finRange m).any (fun j => p.links.reaches i j && right.get j)
+    (List.finRange m).any (fun j => p.links.read i j && right.get j)
 
 private theorem Index.through_true (p : Index k m) (left right : Fin m → Bool) :
     p.through (Vector.ofFn left) (Vector.ofFn right) = true ↔
-      ∃ i j, left i = true ∧ p.links.reaches i j = true ∧ right j = true := by
+      ∃ i j, left i = true ∧ p.links.read i j = true ∧ right j = true := by
   have getOfFn (f : Fin m → Bool) (i : Fin m) : (Vector.ofFn f).get i = f i := by simp [Vector.get]
   simp only [through,List.any_eq_true,mem_finRange,true_and,Bool.and_eq_true_iff,getOfFn]
   constructor
@@ -122,7 +288,7 @@ def Index.reaches (p : Index k m) (x y : Fin k) : Bool :=
 
 theorem Index.reaches_true (p : Index k m) (x y : Fin k) : p.reaches x y = true ↔
     p.base.reaches x y = true ∨ ∃ i j, p.base.reaches x (p.edges.get i).1 = true ∧
-      p.links.reaches i j = true ∧ p.base.reaches (p.edges.get j).2 y = true := by
+      p.links.read i j = true ∧ p.base.reaches (p.edges.get j).2 y = true := by
   rw [reaches,Bool.or_eq_true_iff,p.through_true]
 
 structure PreparedRow (k m : Nat) where
@@ -132,7 +298,7 @@ structure PreparedRow (k m : Nat) where
 
 private def Index.prepareFrom (p : Index k m) (x : Fin k) (entries : Vector Bool m) : PreparedRow k m :=
   let exits := Vector.ofFn fun j =>
-    (List.finRange m).any fun i => entries.get i && p.links.reaches i j
+    (List.finRange m).any fun i => entries.get i && p.links.read i j
   ⟨p,x,exits⟩
 
 /-- Cache the reachable inserted exits when several queries share a source. -/
@@ -289,7 +455,7 @@ theorem Index.contains (p : Index k m) {x y : Fin k} (existing : p.base.reaches 
     p.reaches x y = true := (p.reaches_true x y).mpr (.inl existing)
 
 theorem Index.inserted (p : Index k m) (i : Fin m) : p.reaches (p.edges.get i).1 (p.edges.get i).2 = true :=
-  (p.reaches_true _ _).mpr (.inr ⟨i,i,p.base.refl _,p.linksClosed.refl i,p.base.refl _⟩)
+  (p.reaches_true _ _).mpr (.inr ⟨i,i,p.base.refl _,p.linkRefl i,p.base.refl _⟩)
 
 theorem Index.refl (p : Index k m) (i : Fin k) : p.reaches i i = true := p.contains (p.base.refl i)
 
@@ -301,7 +467,7 @@ theorem Index.trans (p : Index k m) {x y z : Fin k} (xy : p.reaches x y = true) 
   · exact .inl (p.base.trans before after)
   · exact .inr ⟨l,r,p.base.trans before start,more,leave⟩
   · exact .inr ⟨i,j,entry,joined,p.base.trans ending after⟩
-  · exact .inr ⟨i,r,entry,p.linksClosed.trans (p.linksClosed.trans joined (p.step j l (p.base.trans ending start))) more,leave⟩
+  · exact .inr ⟨i,r,entry,p.linkTrans (p.linkTrans joined (p.step j l (p.base.trans ending start))) more,leave⟩
 
 /-- Any transitive relation that contains the base and the requested arrows contains the indexed relation. -/
 theorem Index.least (p : Index k m) (read : Fin k → Fin k → Bool)
@@ -318,9 +484,7 @@ theorem Index.least (p : Index k m) (read : Fin k → Fin k → Bool)
         (extendsEdges dst)
   rcases (p.reaches_true x y).mp connected with existing | ⟨i,j,entry,joined,out⟩
   · exact extendsBase existing
-  · have walk : Between (transitions p.base p.edges) i j := by
-      rw [p.exactLinks,summarize_reaches] at joined
-      exact joined
+  · have walk := (p.exactLinks i j).mp joined
     exact transitive (transitive (extendsBase entry) (follow walk)) (extendsBase out)
 
 private theorem Index.preserves (p : Index k m) (v : Fin k → Bool)
@@ -448,7 +612,7 @@ def Index.noNewConflict (p : Index k m) : Bool :=
 
 private theorem Index.noNewConflict_exact (p : Index k m) :
     p.noNewConflict = true ↔ ¬ ∃ i j, p.base.positive (p.edges.get i).1 = true ∧
-      p.links.reaches i j = true ∧ p.base.negative (p.edges.get j).2 = true := by
+      p.links.read i j = true ∧ p.base.negative (p.edges.get j).2 = true := by
   rw [noNewConflict,Bool.not_eq_true',Bool.eq_false_iff,Ne,p.through_true]
 
 theorem Index.feasible (p : Index k m) :
@@ -524,7 +688,7 @@ theorem compile_single_reaches (base : ClosedView k) (src dst x y : Fin k) :
     simp
   rw [p.reaches_true]
   change (_ ∨ ∃ i j, base.reaches x (p.edges.get i).1 = true ∧
-    p.links.reaches i j = true ∧ base.reaches (p.edges.get j).2 y = true) ↔ _
+    p.links.read i j = true ∧ base.reaches (p.edges.get j).2 y = true) ↔ _
   constructor
   · rintro (old | ⟨i,j,start,_,finish⟩)
     · exact .inl old
@@ -534,7 +698,7 @@ theorem compile_single_reaches (base : ClosedView k) (src dst x y : Fin k) :
       exact .inr ⟨start,finish⟩
   · rintro (old | ⟨start,finish⟩)
     · exact .inl old
-    · refine .inr ⟨first,first,?_,p.linksClosed.refl first,?_⟩
+    · refine .inr ⟨first,first,?_,p.linkRefl first,?_⟩
       · simpa only [p,compile_edge,only] using start
       · simpa only [p,compile_edge,only] using finish
 
@@ -739,5 +903,13 @@ theorem compile_append (base : ClosedView k) (left right : List (Edge k)) :
   exact (batch_append base.materialize base.materialize_closed (arrowClauses left) (arrowClauses right)).trans
     (congrArg (fun clauses => (insertBatch base.materialize base.materialize_closed clauses).next)
       (by simp only [arrowClauses,List.map_append]))
+
+theorem compile_push_view (base : ClosedView k) (edges : List (Edge k)) (edge : Edge k) :
+    ((compile base edges).push edge).view = (compile base (edges ++ [edge])).view := by
+  have same {a b : Nat} (size : a = b) (p : Index k a) (q : Index k b) (eq : HEq p q) :
+      p.view = q.view := by
+    cases size
+    exact congrArg Index.view (eq_of_heq eq)
+  exact same (by simp) _ _ (compile_push base edges edge)
 
 end CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles

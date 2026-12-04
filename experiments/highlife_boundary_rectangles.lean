@@ -63,6 +63,34 @@ private def checkSmall : IO Unit := do
         count := count + 1
   IO.println s!"{count} batches matched dense insertion and cold closure, including nested compilation, exact masks and least witnesses."
 
+private def checkPush : IO Unit := do
+  let edits : List (List (Edge 3)) :=
+    [[],[(0,1)],[(0,1),(1,2)],[(2,1),(2,1),(1,2)],[(1,0),(0,0),(1,2),(2,0)]]
+  let pins : List (List (Clause (Fin 3))) := [[],[.pin 0 true,.pin 2 false],[.reject]]
+  let mut cases := 0
+  for mask in List.range 64 do
+    for seed in pins do
+      let clauses := graph mask ++ seed
+      let base := ClosedView.ofSummary (summarize clauses id) (summarize_closed clauses id)
+      for edges in edits do
+        let old := compile base edges
+        for src in List.finRange 3 do
+          for dst in List.finRange 3 do
+            let edge := (src,dst)
+            let warm := old.push edge
+            let fresh := compile base (edges ++ [edge])
+            let ordinal (i : Fin (edges.length+1)) : Fin (edges ++ [edge]).length := i.cast (by simp)
+            let positions := List.finRange (edges.length+1)
+            let linksMatch := positions.all fun i =>
+              warm.edges.get i == fresh.edges.get (ordinal i) &&
+                positions.all (fun j => warm.link i j == fresh.link (ordinal i) (ordinal j))
+            unless linksMatch && agreePorts warm.view fresh.view.materialize &&
+                warm.view.conflict == fresh.view.conflict && warm.noNewConflict == fresh.noNewConflict &&
+                warm.edges.get (Fin.last edges.length) == edge do
+              throw (IO.userError s!"append disagreed with fresh closure at graph {mask} and edge {repr edge}")
+            cases := cases+1
+  IO.println s!"{cases} single appends matched fresh endpoint closures, all ordinals, fixed values and port paths."
+
 private def checkSiblingCaches : IO Unit := do
   let rows : List (Row 3) := [(false,[0]),(false,[1]),(false,[2]),(false,[0,1]),(false,[0,2]),(false,[1,2])]
   let some program := WitnessWindow.Program.ofRows rows | throw (IO.userError "missing witness program")
@@ -347,9 +375,40 @@ private def checkForkPrefixes : IO Unit := do
     throw (IO.userError "unexpected prefix cache counts")
   IO.println s!"Twelve symbolic sibling rows used {warmReads} base prefix reads including their shared setup, versus {coldReads} independently."
 
+private def checkWidePush : IO Unit := do
+  let half : Nat := 2^128
+  let n := half-1
+  let base := splitStars n
+  let left (i : Fin 64) : Fin (2*(n+1)) := ⟨i.val,by have bound := i.isLt; omega⟩
+  let right (i : Fin 64) : Fin (2*(n+1)) := ⟨half+i.val+1,by have bound := i.isLt; omega⟩
+  let edges : List (Edge (2*(n+1))) := (List.finRange 64).map fun i => (right i,left i)
+  let old := compile base edges
+  let edge := bridge n
+  let warm := old.push edge
+  let cold := compile base (edges ++ [edge])
+  let stream := (compile base []).pushAll (edges ++ [edge])
+  let width := edges.length+1
+  let ordinal (i : Fin width) : Fin (edges ++ [edge]).length := i.cast (by simp [width])
+  let keys := List.finRange width
+  let keep := List.finRange edges.length
+  let changed := (keep.map fun i =>
+    (keep.filter fun j => old.link i j != warm.link i.castSucc j.castSucc).length).sum
+  unless changed == 64*63 && keys.all (fun i => keys.all fun j =>
+      warm.link i j && warm.link i j == cold.link (ordinal i) (ordinal j)) &&
+      keep.all (fun i => warm.edges.get i.castSucc == old.edges.get i) &&
+      warm.edges.get (Fin.last edges.length) == edge &&
+      stream.1 == width && (List.finRange stream.1).all (fun i =>
+        (List.finRange stream.1).all (fun j => stream.2.link i j)) &&
+      stream.2.reaches edge.1 edge.2 &&
+      !old.reaches edge.1 edge.2 && warm.reaches edge.1 edge.2 do
+    throw (IO.userError s!"one new arrow did not connect the whole auxiliary matrix, changed {changed} old cells")
+  IO.println s!"One append changed {changed} old auxiliary bits across 2^129 ports. The update schedules {2*edges.length} base reads and {width^2} output cells. Fresh compilation schedules {width^2} base reads and {width^3} pivot cells."
+
 def main : IO Unit := do
   checkSmall
+  checkPush
   checkSiblingCaches
   checkWide
   checkWideCache
   checkForkPrefixes
+  checkWidePush
