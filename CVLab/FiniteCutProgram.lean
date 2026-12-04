@@ -1,5 +1,6 @@
 import CVLab.FiniteCutCompact
 import CVLab.FiniteCutDetour
+import CVLab.NamedBalancedFold
 
 namespace CVLab.FiniteCapacityFlow
 
@@ -64,23 +65,77 @@ theorem decode_bounded (program : ArcProgram n count) : ∀ a ∈ program.decode
 private theorem decode_cast {u v : Nat} (h : u = v) (program : ArcProgram n u) :
     (h ▸ program : ArcProgram n v).decode = program.decode := by cases h; rfl
 
-private def fromList : (arcs : List WeightedArc) → (remaining : Nat) → arcs.length = remaining →
-    (∀ a ∈ arcs, a.bounded n) → {program : ArcProgram n remaining // program.decode = arcs}
-  | [],remaining,length,_ => by
-    subst remaining
-    exact ⟨.empty,rfl⟩
-  | a::rest,remaining,length,bounded => by
-    have room : rest.length = remaining-1 := by simp at length; omega
-    let tail := fromList rest (remaining-1) room (fun a used => bounded a (List.mem_cons_of_mem _ used))
-    let joined := (ArcProgram.copies 1 a (bounded a List.mem_cons_self)).join tail.val
-    have size : 1+(remaining-1) = remaining := by simp only [List.length_cons] at length; omega
-    refine ⟨size ▸ joined,?_⟩
-    rw [decode_cast size joined]
-    simp [joined,decode,tail.property]
+/-- A physical arc and its logical multiplicity. The endpoints are already checked. -/
+structure Run (n : Nat) where
+  count : Nat
+  arc : WeightedArc
+  bounded : arc.bounded n
 
-/-- Lift an existing explicit inventory without recalculating each suffix length. -/
+def Run.expand (run : Run n) : List WeightedArc := List.replicate run.count run.arc
+
+private abbrev Packed (n : Nat) := Σ count, ArcProgram n count
+
+private def packRun (run : Run n) : Packed n := ⟨run.count,.copies run.count run.arc run.bounded⟩
+
+private def joinPacked (left right : Packed n) : Packed n := ⟨left.1+right.1,left.2.join right.2⟩
+
+/-- Pair adjacent runs in rounds. Logical multiplicities stay inside leaves. -/
+def balance (runs : List (Run n)) : Σ count, ArcProgram n count :=
+  match NamedBalancedFold.balanced runs with
+  | none => ⟨0,.empty⟩
+  | some tree => tree.fold joinPacked packRun
+
+theorem balance_decode (runs : List (Run n)) : (balance runs).2.decode = runs.flatMap Run.expand := by
+  have order := NamedBalancedFold.balanced_flat runs
+  unfold balance
+  split
+  · rename_i missing
+    simp [missing] at order
+    subst runs
+    rfl
+  · rename_i tree hit
+    have leaves : tree.flat = runs := by simpa [hit] using order
+    have shape := tree.fold_map joinPacked packRun (fun p : Packed n => p.2.decode) List.append (fun _ _ => rfl)
+    change (tree.fold joinPacked packRun).2.decode = _
+    dsimp only at shape
+    rw [shape,tree.fold_append,leaves]
+    rfl
+
+theorem balance_height (runs : List (Run n)) : (balance runs).2.height ≤ NamedBalancedFold.levels runs.length+1 := by
+  unfold balance
+  split
+  · change 1 ≤ NamedBalancedFold.levels runs.length+1
+    omega
+  · rename_i tree hit
+    have localBound := tree.fold_height_bound joinPacked packRun (fun p : Packed n => p.2.height)
+      (fun _ _ => rfl) 1 (fun _ _ => Nat.le_refl 1)
+    have bound := NamedBalancedFold.balanced_height runs tree hit
+    exact Nat.le_trans localBound (by omega)
+
+private def singleRuns (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) : List (Run n) :=
+  arcs.pmap (fun a h => ⟨1,a,h⟩) bounded
+
+private theorem singleRuns_decode (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
+    (singleRuns arcs bounded).flatMap Run.expand = arcs := by
+  simp [singleRuns,List.flatMap_def,List.map_pmap,Run.expand,Function.comp_def]
+  exact List.flatMap_singleton' arcs
+
+/-- Lift an explicit ordered inventory into a balanced arc tree. -/
 def ofArcs (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
-    {program : ArcProgram n arcs.length // program.decode = arcs} := fromList arcs arcs.length rfl bounded
+    {program : ArcProgram n arcs.length // program.decode = arcs} := by
+  let built := balance (singleRuns arcs bounded)
+  have ordered : built.2.decode = arcs := (balance_decode _).trans (singleRuns_decode arcs bounded)
+  have count : built.1 = arcs.length := built.2.length_decode.symm.trans (congrArg List.length ordered)
+  exact ⟨count ▸ built.2,(decode_cast count built.2).trans ordered⟩
+
+theorem ofArcs_height (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
+    (ofArcs arcs bounded).val.height ≤ NamedBalancedFold.levels arcs.length+1 := by
+  have cast {a b : Nat} (eq : a = b) (p : ArcProgram n a) : (eq ▸ p : ArcProgram n b).height = p.height := by
+    cases eq
+    rfl
+  dsimp only [ofArcs]
+  rw [cast]
+  simpa [singleRuns,List.length_pmap] using balance_height (singleRuns arcs bounded)
 
 /-- Read a logical occurrence by following only the branch that contains its original ordinal. -/
 def read : {count : Nat} → ArcProgram n count → Nat → Option WeightedArc

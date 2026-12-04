@@ -120,8 +120,30 @@ private def retirementIndex : IO Unit := do
     throw (IO.userError "retirement membership leaked across branches")
   IO.println s!"256 retirements over 2^128+2 positions preserved source height {root.program.source.height} and all ten measured path lengths {oldVisits}."
 
+private def manyRuns : IO Unit := do
+  let span : Nat := 2^128
+  let blocks := 2048
+  let runs : List (SeamRun widths) :=
+    (List.replicate blocks ()).flatMap fun _ => [⟨forward,span⟩,⟨missing,0⟩,⟨backward,1⟩]
+  let some state := prepareRepeated [] prizes runs | throw (IO.userError "the many-run fixture was rejected")
+  let pair := fun i => (state.seamArcAt i).map (fun a => (a.tail,a.head,a.capacity))
+  let height := state.program.source.height
+  let count := blocks*(span+1)
+  unless height == 14 && state.count == state.baseCount+count && state.value == 1 && (pair count).isNone do
+    throw (IO.userError "the balanced compiler changed the optimum, length or height")
+  for b in List.range blocks do
+    let start := b*(span+1)
+    unless pair start == some (7,8,3) && pair (start+span-1) == some (7,8,3) && pair (start+span) == some (8,7,3) do
+      throw (IO.userError "balancing moved an occurrence across a run boundary")
+  let some last := state.retire (count-1) | throw (IO.userError "the final occurrence lost its ordinal")
+  unless last.program.source.height == height && last.value == 1 &&
+      (last.seamArcAt (count-1)).map (·.capacity) == some 0 && (last.seamArcAt (count-2)).map (·.capacity) == some 3 do
+    throw (IO.userError "a balanced retirement changed a neighboring run or the tree height")
+  IO.println s!"{blocks*2} nonempty runs compiled to height {height}. Checked {blocks*3} ordinal boundaries and the final retirement."
+
 def main : IO Unit := do
   small
   huge
   retirements
   retirementIndex
+  manyRuns

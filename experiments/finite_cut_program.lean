@@ -95,7 +95,24 @@ private def sharedLarge : IO Unit := do
     throw (IO.userError "persistent edits changed an unrelated occurrence or a cold-start value")
   IO.println "A tree of 11 node uses shared one run and represented 2^129+4 occurrences. Four warm decreases exercised independent ordinals, a fork, and the covered path."
 
+private def balancedExplicit : IO Unit := do
+  for count in [0,1,2,7,257,2049] do
+    let arcs : List WeightedArc := (List.range count).map fun i => ⟨0,1,i⟩
+    let encoded := ArcProgram.ofArcs (n := 2) arcs (by
+      intro a used
+      obtain ⟨i,_,rfl⟩ := List.mem_map.mp used
+      simp [WeightedArc.bounded])
+    let h := CVLab.NamedBalancedFold.levels count+1
+    unless encoded.val.height == h && decide (encoded.val.decode = arcs) &&
+        (encoded.val.read count).isNone do
+      throw (IO.userError "the balanced explicit inventory changed order or exceeded its height bound")
+    for i in List.range count do
+      unless encoded.val.readVisits i ≤ h && (encoded.val.read i).map (·.capacity) == some i do
+        throw (IO.userError "an original arc ordinal changed after balancing")
+  IO.println "Ordered explicit inventories of up to 2,049 arcs matched every original ordinal at logarithmic height."
+
 def main : IO Unit := do
   checkSmall
   benchmark
   sharedLarge
+  balancedExplicit

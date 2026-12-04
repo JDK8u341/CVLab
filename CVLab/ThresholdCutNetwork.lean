@@ -2476,36 +2476,61 @@ theorem SeamRun.legal_support (seams : List (Seam widths)) (runs : List (SeamRun
     rw [List.mem_append,List.mem_append,mem_expand]
   exact ⟨fun h e used => h e ((same e).mpr used),fun h e used => h e ((same e).mp used)⟩
 
+private theorem expand_nonempty_seamRuns (runs : List (SeamRun widths)) :
+    SeamRun.expand (runs.filter fun r => 0 < r.count) = SeamRun.expand runs := by
+  induction runs with
+  | nil => rfl
+  | cons r rest ih =>
+    by_cases used : 0 < r.count
+    · simp only [List.filter_cons,decide_eq_true used,if_true]
+      change List.replicate r.count r.seam ++ SeamRun.expand (rest.filter fun x => 0 < x.count) =
+        List.replicate r.count r.seam ++ SeamRun.expand rest
+      rw [ih]
+    · have zero : r.count = 0 := by omega
+      simp only [List.filter_cons,zero,Nat.lt_irrefl,decide_false,if_false]
+      change SeamRun.expand (rest.filter fun x => 0 < x.count) = List.replicate r.count r.seam ++ SeamRun.expand rest
+      simpa [zero] using ih
+
 private def compileSeamRuns (seams : List (Seam widths)) (prizes : List (Prize widths))
     (index : NameIndex (names seams prizes) (fun p => (names seams prizes).idxOf p+2))
-    (weight : Nat) (weight_eq : weight = totalPrize prizes+1) :
-    (runs : List (SeamRun widths)) → RetainsSeams seams prizes (SeamRun.support runs) →
-      Σ count, {p : ArcProgram ((names seams prizes).length+2) count //
-        p.decode = editArcs seams prizes (SeamRun.expand runs)}
-  | [],_ => ⟨0,.empty,rfl⟩
-  | r::rest,retained => by
-    have tailOK : RetainsSeams seams prizes (SeamRun.support rest) := by
-      intro e used
-      apply retained e
-      obtain ⟨r,here,same⟩ := List.mem_filterMap.mp used
-      exact List.mem_filterMap.mpr ⟨r,List.mem_cons_of_mem _ here,same⟩
-    let tail := compileSeamRuns seams prizes index weight weight_eq rest tailOK
-    by_cases used : 0 < r.count
-    · let e := r.seam
-      have present : e ∈ SeamRun.support (r::rest) := by simp [e,SeamRun.support,used]
-      have ends := retained e present
-      let arrow : Arrow m := (.cut (e.src,e.trigger.val+1),.cut (e.dst,e.target.val+1))
-      let a := Arrow.arcUsing (Node.readIndex index) weight arrow
-      have same : a = Arrow.arc (names seams prizes) (totalPrize prizes+1) arrow := by
-        simp [a,arrow,Arrow.arc,Node.readIndex,Node.index,index.read_eq _ ends.1,index.read_eq _ ends.2,weight_eq]
-      have bounded : a.bounded ((names seams prizes).length+2) := by
-        rw [same]
-        exact ⟨Node.index_lt (v := .cut (e.src,e.trigger.val+1)) ends.1,
-          Node.index_lt (v := .cut (e.dst,e.target.val+1)) ends.2⟩
-      refine ⟨r.count+tail.1,(ArcProgram.copies r.count a bounded).join tail.2.val,?_⟩
-      simp [ArcProgram.decode,SeamRun.expand,editArcs,seamArrows,same,arrow,e,tail.2.property]
-    · have zero : r.count = 0 := by omega
-      exact ⟨tail.1,tail.2.val,by simpa [SeamRun.expand,zero] using tail.2.property⟩
+    (weight : Nat) (weight_eq : weight = totalPrize prizes+1)
+    (runs : List (SeamRun widths)) (retained : RetainsSeams seams prizes (SeamRun.support runs)) :
+    {arcs : List (ArcProgram.Run ((names seams prizes).length+2)) //
+      arcs.flatMap ArcProgram.Run.expand = editArcs seams prizes (SeamRun.expand runs) ∧
+      arcs.length = (runs.filter fun r => 0 < r.count).length} := by
+  let nonempty := runs.filter fun r => 0 < r.count
+  let arrow := fun (e : Seam widths) => ((.cut (e.src,e.trigger.val+1),.cut (e.dst,e.target.val+1)) : Arrow m)
+  let address := Node.readIndex index
+  have endpoints (r : SeamRun widths) (used : r ∈ nonempty) :
+      (arrow r.seam).1.present (names seams prizes) ∧ (arrow r.seam).2.present (names seams prizes) := by
+    obtain ⟨here,positive⟩ := List.mem_filter.mp used
+    exact retained r.seam (List.mem_filterMap.mpr ⟨r,here,if_pos (of_decide_eq_true positive)⟩)
+  have arc_eq (r : SeamRun widths) (used : r ∈ nonempty) :
+      Arrow.arcUsing address weight (arrow r.seam) = Arrow.arc (names seams prizes) weight (arrow r.seam) := by
+    have ends := endpoints r used
+    simp [Arrow.arc,address,Node.readIndex_exact index _ ends.1,Node.readIndex_exact index _ ends.2]
+  let one (r : SeamRun widths) (used : r ∈ nonempty) : ArcProgram.Run ((names seams prizes).length+2) :=
+    ⟨r.count,Arrow.arcUsing address weight (arrow r.seam),by
+      rw [arc_eq r used]
+      exact ⟨Node.index_lt (endpoints r used).1,Node.index_lt (endpoints r used).2⟩⟩
+  let arcs : List (ArcProgram.Run ((names seams prizes).length+2)) := nonempty.pmap one (fun _ used => used)
+  refine ⟨arcs,?_,List.length_pmap⟩
+  have ordered :
+      arcs.map ArcProgram.Run.expand =
+        nonempty.map (fun r => List.replicate r.count (Arrow.arc (names seams prizes) weight (arrow r.seam))) := by
+    dsimp only [arcs]
+    rw [List.map_pmap]
+    have eq (r : SeamRun widths) (used : r ∈ nonempty) :
+        (one r used : ArcProgram.Run ((names seams prizes).length+2)).expand =
+          List.replicate r.count (Arrow.arc (names seams prizes) weight (arrow r.seam)) := by
+      change List.replicate r.count (Arrow.arcUsing address weight (arrow r.seam)) = _
+      rw [arc_eq r used]
+    simp only [eq,List.pmap_eq_map]
+  rw [List.flatMap_def,ordered]
+  change nonempty.flatMap (fun r => List.replicate r.count (Arrow.arc (names seams prizes) weight (arrow r.seam))) = _
+  rw [weight_eq]
+  rw [← expand_nonempty_seamRuns runs]
+  simp [editArcs,seamArrows,SeamRun.expand,List.map_map,List.map_flatMap,Function.comp_def,arrow,nonempty]
 
 private abbrev SeamSlot (widths : Fin m → Nat) := Seam widths × Bool
 
@@ -2582,6 +2607,8 @@ structure RepeatedSeamCheckpoint (seams : List (Seam widths)) (prizes : List (Pr
   baseCount_eq : baseCount = (compile seams prizes).arcs.length
   count : Nat
   program : ArcProgram.Retirement size count
+  heightBound : program.source.height ≤
+    max (NamedBalancedFold.levels baseCount) (NamedBalancedFold.levels (runs.filter fun r => 0 < r.count).length)+2
   inventory : program.decode = (compile seams prizes).arcs ++ (seamSlots runs baseCount program.retired).map (slotArc seams prizes)
   flow : Session size program.decode 0 1
   retained : RetainsSeams seams prizes (SeamRun.support runs)
@@ -2597,18 +2624,30 @@ private def prepareRepeatedChecked (seams : List (Seam widths)) (prizes : List (
     exact compile_bounded seams prizes
   let base := ArcProgram.ofArcs graph.arcs bounded
   let total := totalPrize prizes
-  let added := compileSeamRuns seams prizes index (total+1) rfl runs retained
-  let program := base.val.join added.2.val
+  let runsCompiled := compileSeamRuns seams prizes index (total+1) rfl runs retained
+  let added := ArcProgram.balance runsCompiled.val
+  let program := base.val.join added.2
   have exactInventory : (ArcProgram.Retirement.initial program).decode = (compile seams prizes).arcs ++
       (seamSlots runs graph.arcs.length (ArcProgram.Retirement.initial program).retired).map (slotArc seams prizes) := by
     rw [ArcProgram.Retirement.decode_initial]
-    change base.val.decode ++ added.2.val.decode = (compile seams prizes).arcs ++
+    change base.val.decode ++ added.2.decode = (compile seams prizes).arcs ++
       (seamSlots runs graph.arcs.length ∅).map (slotArc seams prizes)
-    rw [base.property,added.2.property,same,seamSlots_empty]
+    rw [base.property,show added.2.decode = _ from (ArcProgram.balance_decode _).trans runsCompiled.property.1,
+      same,seamSlots_empty]
     simp [List.map_map,Function.comp_def,editArcs,seamArrows,slotArc]
   let seed := program.start (source := 0) (sink := 1) (by simp) (by simp) (by decide)
+  have leftHeight := ArcProgram.ofArcs_height graph.arcs bounded
+  have rightHeight : added.2.height ≤ NamedBalancedFold.levels (runs.filter fun r => 0 < r.count).length+1 := by
+    simpa only [runsCompiled.property.2] using ArcProgram.balance_height runsCompiled.val
+  have height : program.height ≤
+      max (NamedBalancedFold.levels graph.arcs.length) (NamedBalancedFold.levels (runs.filter fun r => 0 < r.count).length)+2 := by
+    change max base.val.height added.2.height+1 ≤ _
+    apply Nat.succ_le_succ
+    apply Nat.max_le.mpr
+    exact ⟨Nat.le_trans leftHeight (Nat.add_le_add_right (Nat.le_max_left _ _) 1),
+      Nat.le_trans rightHeight (Nat.add_le_add_right (Nat.le_max_right _ _) 1)⟩
   refine ⟨index,graph.vertexCount,rfl,total,rfl,graph.arcs.length,congrArg (fun g => g.arcs.length) same,_,
-    ArcProgram.Retirement.initial program,exactInventory,?_,retained⟩
+    ArcProgram.Retirement.initial program,height,exactInventory,?_,retained⟩
   exact (ArcProgram.Retirement.decode_initial program).symm ▸ seed
 
 /-- Check the finite set of named endpoints and solve without enumerating the repeated seams. -/
@@ -2773,6 +2812,11 @@ theorem cellAt_respects (state : RepeatedSeamCheckpoint seams prizes runs) (time
 def seamArcAt (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) : Option WeightedArc :=
   state.program.read (state.baseCount+i)
 
+theorem seamArcAt_visits_le (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) :
+    state.program.source.readVisits (state.baseCount+i) ≤
+      max (NamedBalancedFold.levels state.baseCount) (NamedBalancedFold.levels (runs.filter fun r => 0 < r.count).length)+2 :=
+  Nat.le_trans (state.program.source.readVisits_le _) state.heightBound
+
 theorem seamArcAt_exact (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) :
     state.seamArcAt i = ((state.slots ())[i]?).map (slotArc seams prizes) := by
   have endBase : (compile seams prizes).arcs.length ≤ state.baseCount+i := by rw [← state.baseCount_eq]; omega
@@ -2820,6 +2864,7 @@ private def retireAt (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat
     simp [ArcProgram.Retirement.mark,seamSlots_insert]
   exact { state with
     program := next.program
+    heightBound := by rw [exactProgram]; exact state.heightBound
     inventory := inventory
     flow := next.flow }
 
