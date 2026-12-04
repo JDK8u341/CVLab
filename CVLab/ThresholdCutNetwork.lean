@@ -3,6 +3,7 @@ import CVLab.ThresholdPieceAntichain
 import CVLab.FiniteCutDetour
 import CVLab.FiniteCutExtend
 import CVLab.CutOccurrenceIndex
+import CVLab.ThresholdNameIndex
 
 namespace CVLab.ThresholdCuts
 
@@ -29,8 +30,6 @@ def Prize.earned (a : Prize widths) (t : Thresholds widths) : Nat :=
 def reward (prizes : List (Prize widths)) (t : Thresholds widths) : Nat := (prizes.map (·.earned t)).sum
 
 def totalPrize (prizes : List (Prize widths)) : Nat := (prizes.map Prize.weight).sum
-
-abbrev CutName (m : Nat) := Fin m × Nat
 
 inductive Node (m : Nat) where
   | source
@@ -1100,66 +1099,10 @@ theorem SeamHistory.reservedValue_exact (initial : List (Seam widths))
 
 open FiniteCapacityFlow.CutReuse (bridgeArcs SourceSide)
 
-/-- An interior coordinate and its two consecutive distinct retained cutoffs on the same lane. -/
-structure NameGap (known : List (CutName m)) where
-  lane : Fin m
-  middle : Nat
-  lower : Nat
-  upper : Nat
-  lower_mem : (lane,lower) ∈ known
-  upper_mem : (lane,upper) ∈ known
-  lower_lt : lower < middle
-  upper_gt : middle < upper
-  noInterior : ∀ p, (lane,p) ∈ known → p ≤ lower ∨ upper ≤ p
-
 abbrev CutGap (seams : List (Seam widths)) (prizes : List (Prize widths)) := NameGap (names seams prizes)
-
-theorem NameGap.fresh {known : List (CutName m)} (gap : NameGap known) : (gap.lane,gap.middle) ∉ known := by
-  intro used
-  have outside := gap.noInterior gap.middle used
-  have lo := gap.lower_lt
-  have hi := gap.upper_gt
-  omega
 
 theorem CutGap.fresh (gap : CutGap seams prizes) : (gap.lane,gap.middle) ∉ names seams prizes :=
   NameGap.fresh gap
-
-/-- Validate a proposed bracket against the complete current name table. -/
-def NameGap.check (known : List (CutName m)) (lane : Fin m) (middle lower upper : Nat) :
-    Option (NameGap known) := by
-  let distinct := known.all fun p => p.1 != lane || p.2 ≤ lower || upper ≤ p.2
-  if lo : lower < middle then
-    if hi : middle < upper then
-      if left : known.contains (lane,lower) = true then
-        if right : known.contains (lane,upper) = true then
-          if checked : distinct = true then
-            have contains := List.all_eq_true.mp checked
-            exact some ⟨lane,middle,lower,upper,by simpa using left,by simpa using right,lo,hi,
-              fun p present => by simpa using contains (lane,p) present⟩
-          else exact none
-        else exact none
-      else exact none
-    else exact none
-  else exact none
-
-theorem NameGap.check_isSome (known : List (CutName m)) (lane : Fin m) (middle lower upper : Nat) :
-    (NameGap.check known lane middle lower upper).isSome = true ↔
-      lower < middle ∧ middle < upper ∧ (lane,lower) ∈ known ∧ (lane,upper) ∈ known ∧
-        (∀ p, (lane,p) ∈ known → p ≤ lower ∨ upper ≤ p) := by
-  have distinct : (known.all fun p => p.1 != lane || p.2 ≤ lower || upper ≤ p.2) = true ↔
-      (∀ p, (lane,p) ∈ known → p ≤ lower ∨ upper ≤ p) := by
-    rw [List.all_eq_true]
-    constructor
-    · intro h p used
-      simpa using h (lane,p) used
-    · rintro h ⟨i,p⟩ used
-      by_cases same : i = lane
-      · subst i
-        simpa using h p used
-      · simp [same]
-  by_cases lo : lower < middle <;> by_cases hi : middle < upper <;>
-    by_cases left : (lane,lower) ∈ known <;> by_cases right : (lane,upper) ∈ known <;>
-    simp [NameGap.check,lo,hi,left,right,distinct]
 
 /-- Check a proposed bracket by reading the cached names on its track. -/
 def SeamHistory.checkCutGap (history : SeamHistory seams prizes previous) (lane : Fin m) (middle lower upper : Nat) :
@@ -1783,6 +1726,15 @@ def NamedSession.threshold (state : NamedSession seams prizes active) :
   unfold NamedSession.value
   omega
 
+theorem NamedSession.threshold_reads (state : NamedSession seams prizes active) (p : CutName m)
+    (present : p ∈ state.keys) :
+    state.flow.run.cut.reached (state.address p) = true ↔ (state.threshold.val p.1).val < p.2 := by
+  have bound : arcCost (state.arcs ()) state.flow.run.cut.reached ≤ state.total := by
+    dsimp only [arcCost]
+    rw [← state.flow.minimum_eq]
+    exact state.top
+  exact (state.deserialize _ state.flow.terminal bound).property.2.1 p present
+
 theorem NamedSession.value_exact (state : NamedSession seams prizes active) : state.value = (solve active prizes).value := by
   let best := solve active prizes
   let decoded := state.threshold
@@ -2205,25 +2157,107 @@ private theorem NamedSession.refineReplacing_total (state : NamedSession seams p
     (gap : NameGap state.keys) (pos : Nat) (selected : (state.arcs ())[pos]? = some (state.shortcut gap)) :
     (state.refineReplacing gap pos selected).val.total = state.total := rfl
 
-private theorem NamedSession.append_inventory (state : NamedSession seams prizes active) (more : List (Seam widths))
-    (next : NamedSession seams prizes (active++more)) (found : state.append more = some next) :
-    next.arcs () = state.arcs ()++more.map state.seamEdge ∧ next.total = state.total := by
-  unfold NamedSession.append at found
-  dsimp only at found
-  split at found
-  · obtain rfl := (Option.some.inj found).symm
-    exact ⟨rfl,rfl⟩
-  · contradiction
+-- Keep just the inventory closure and decoder that the old state already shared.
+@[noinline] private def retainInventory (arcs : Unit → List WeightedArc) : Unit → List WeightedArc := arcs
 
-/-- A reusable named checkpoint carrying every occurrence at its fixed hard capacity. -/
+@[noinline] private def transportDecoder {α : Type} {accept : (Nat → Bool) → Prop}
+    {oldSpec newSpec : (Nat → Bool) → α → Prop}
+    (input : ∀ side, SourceSide 0 1 side → accept side → {t // oldSpec side t}) (shape : oldSpec = newSpec) :
+    ∀ side, SourceSide 0 1 side → accept side → {t // newSpec side t} :=
+  Eq.mp (congrArg (fun spec => ∀ side, SourceSide 0 1 side → accept side → {t : α // spec side t}) shape) input
+
+-- Only the reader for an existing name changes representation. The decoder itself is transported unchanged.
+@[noinline] private def NamedSession.withNameIndex (state : NamedSession seams prizes active)
+    (index : NameIndex state.keys state.address) : NamedSession seams prizes active := by
+  let read := retainAddress index.read
+  have same (p : CutName m) (used : p ∈ state.keys) : read p = state.address p := index.read_eq p used
+  have agrees (side : Nat → Bool) (t : Thresholds widths) :
+      CutReading state.keys read side t ↔ CutReading state.keys state.address side t := by
+    constructor <;> intro h p used <;> have readBit := h p used
+    · simpa only [same p used] using readBit
+    · rw [same p used]
+      exact readBit
+  refine { state with
+    address := read
+    addressBound := ?_
+    addressIdentity := ?_
+    arcs := retainInventory state.arcs
+    serialize := ?_
+    deserialize := ?_ }
+  · intro p used
+    rw [same p used]
+    exact state.addressBound p used
+  · intro p used q other equal
+    rw [same p used,same q other] at equal
+    exact state.addressIdentity p used q other equal
+  · intro t legal
+    obtain ⟨side,valid,bits,cost⟩ := state.serialize t legal
+    exact ⟨side,valid,(agrees side t).mpr bits,cost⟩
+  · have shape :
+        (fun side t => Legal active t ∧ CutReading state.keys state.address side t ∧
+          arcCost (state.arcs ()) side+reward prizes t = state.total) =
+        (fun side t => Legal active t ∧ CutReading state.keys read side t ∧
+          arcCost (state.arcs ()) side+reward prizes t = state.total) := by
+      funext side t
+      exact propext (and_congr Iff.rfl (and_congr (agrees side t).symm Iff.rfl))
+    exact transportDecoder state.deserialize shape
+
+/-- A named checkpoint with persistent ordered coordinates and hard-arc occurrences. -/
 structure IndexedNamedSession (seams : List (Seam widths)) (prizes : List (Prize widths))
     (active : List (Seam widths)) where
   state : NamedSession seams prizes active
   directory : OccurrenceIndex state.arcs (state.total+1)
+  coordinates : NameIndex state.keys state.address
 
-/-- Materialize the old inventory once. Descendant edits use the persistent directory. -/
+private def IndexedNamedSession.attach (state : NamedSession seams prizes active)
+    (directory : OccurrenceIndex state.arcs (state.total+1)) (index : NameIndex state.keys state.address) :
+    IndexedNamedSession seams prizes active :=
+  ⟨state.withNameIndex index,directory,index.rebase rfl index.read_eq⟩
+
+/-- Initialize the name and arc directories. Descendant edits share both indexes. -/
 def NamedSession.indexShortcuts (state : NamedSession seams prizes active) : IndexedNamedSession seams prizes active :=
-  ⟨state,OccurrenceIndex.build (state.total+1) (state.arcs ())⟩
+  IndexedNamedSession.attach state (OccurrenceIndex.build (state.total+1) (state.arcs ()))
+    (NameIndex.build (retainAddress state.address) state.keys)
+
+/-- Accept a fresh interior coordinate using just the ordered index on its lane. -/
+def IndexedNamedSession.findGap (indexed : IndexedNamedSession seams prizes active) (i : Fin m) (c : Nat) :
+    Option {gap : NameGap indexed.state.keys // gap.lane = i ∧ gap.middle = c} := indexed.coordinates.findGap i c
+
+/-- Read a retained cutoff bit directly from the stored cut. Unnamed queries have no indexed bit. -/
+def IndexedNamedSession.cutBit (indexed : IndexedNamedSession seams prizes active) (p : CutName m) : Option Bool :=
+  if indexed.coordinates.contains p then some (indexed.state.flow.run.cut.reached (indexed.coordinates.read p))
+  else none
+
+theorem IndexedNamedSession.cutBit_exact (indexed : IndexedNamedSession seams prizes active) (p : CutName m) :
+    indexed.cutBit p = if p ∈ indexed.state.keys then some (decide ((indexed.state.threshold.val p.1).val < p.2))
+      else none := by
+  unfold IndexedNamedSession.cutBit
+  by_cases present : p ∈ indexed.state.keys
+  · rw [if_pos ((indexed.coordinates.contains_exact p).mpr present),if_pos present,
+      indexed.coordinates.read_eq p present]
+    congr 1
+    apply Bool.eq_iff_iff.mpr
+    simpa using indexed.state.threshold_reads p present
+  · have missing : indexed.coordinates.contains p ≠ true := fun h => present ((indexed.coordinates.contains_exact p).mp h)
+    rw [if_neg missing,if_neg present]
+
+theorem IndexedNamedSession.findGap_isSome (indexed : IndexedNamedSession seams prizes active) (i : Fin m) (c : Nat) :
+    (indexed.findGap i c).isSome = true ↔ 0 < c ∧ c ≤ widths i ∧ (i,c) ∉ indexed.state.keys := by
+  let state := indexed.state
+  have anchor (p : Nat) (endAt : p = 0 ∨ p = widths i+1) : (i,p) ∈ state.keys := by
+    apply state.originalKeys
+    apply List.mem_append_left
+    apply List.mem_append_left
+    exact List.mem_flatMap.mpr ⟨i,mem_finRange i,by simpa using endAt⟩
+  rw [findGap,NameIndex.findGap_isSome]
+  constructor
+  · rintro ⟨fresh,⟨a,_,al⟩,⟨b,listed,br⟩⟩
+    have top := state.cutBound (i,b) listed
+    change b ≤ widths i+1 at top
+    exact ⟨by omega,by omega,fresh⟩
+  · rintro ⟨positive,inside,fresh⟩
+    exact ⟨fresh,⟨0,anchor 0 (.inl rfl),positive⟩,
+      ⟨widths i+1,anchor _ (.inr rfl),Nat.lt_succ_of_le inside⟩⟩
 
 /-- Find the newest positive occurrence of the exact shortcut. -/
 def IndexedNamedSession.lookup (indexed : IndexedNamedSession seams prizes active)
@@ -2243,7 +2277,9 @@ def IndexedNamedSession.refine (indexed : IndexedNamedSession seams prizes activ
   let state := indexed.state
   let next := state.refine gap
   let directory := indexed.directory.extend (state.bridgeEdges gap)
-  exact ⟨next,directory.rebase (state.refine_inventory gap).symm⟩
+  let coordinates := indexed.coordinates.insert (gap.lane,gap.middle) next.address
+    (fun key old _ => state.refine_address gap key old)
+  exact IndexedNamedSession.attach next (directory.rebase (state.refine_inventory gap).symm) coordinates
 
 /-- Replace just the newest matching shortcut, and index both new arcs using the old count. -/
 def IndexedNamedSession.refineReplacing (indexed : IndexedNamedSession seams prizes active)
@@ -2253,14 +2289,20 @@ def IndexedNamedSession.refineReplacing (indexed : IndexedNamedSession seams pri
   match found : indexed.lookup gap with
   | none => exact none
   | some entry =>
-    let next := (state.refineReplacing gap entry.val entry.property).val
+    let worked := state.refineReplacing gap entry.val entry.property
+    let next := worked.val
     have head : (indexed.directory.buckets.getD (shortcut.tail,shortcut.head) []).head? = some entry.val :=
       indexed.directory.lookup_head shortcut.tail shortcut.head found
     let retired := indexed.directory.retireHead shortcut.tail shortcut.head entry.val head (Nat.zero_lt_succ _)
     let directory := (retired.extend (state.bridgeEdges gap)).rebase
       (state.refineReplacing_inventory gap entry.val entry.property).symm
     have total := state.refineReplacing_total gap entry.val entry.property
-    exact some ⟨next,congrArg (·+1) total.symm ▸ directory⟩
+    let coordinates := indexed.coordinates.insert (gap.lane,gap.middle) next.address (fun p used _ => by
+      change (state.refineReplacing gap entry.val entry.property).val.address p = _
+      rw [worked.property.2.2.1]
+      exact state.refine_address gap p used)
+    exact some (IndexedNamedSession.attach next (congrArg (·+1) total.symm ▸ directory)
+      (coordinates.rebase worked.property.2.1.symm (fun _ _ => rfl)))
 
 theorem IndexedNamedSession.refineReplacing_isSome (indexed : IndexedNamedSession seams prizes active)
     (gap : NameGap indexed.state.keys) :
@@ -2274,12 +2316,28 @@ theorem IndexedNamedSession.refineReplacing_isSome (indexed : IndexedNamedSessio
 def IndexedNamedSession.append (indexed : IndexedNamedSession seams prizes active) (more : List (Seam widths)) :
     Option (IndexedNamedSession seams prizes (active++more)) := by
   let state := indexed.state
-  match found : state.append more with
-  | none => exact none
-  | some next =>
-    have info := state.append_inventory more next found
-    let directory := (indexed.directory.extend (more.map state.seamEdge)).rebase info.1.symm
-    exact some ⟨next,congrArg (·+1) info.2.symm ▸ directory⟩
+  let has := indexed.coordinates.contains
+  let fits := more.all fun e => has (e.src,e.trigger.val+1) && has (e.dst,e.target.val+1)
+  if yes : fits = true then
+    have named : NamedSeams state.keys more := by simpa [fits,has,NamedSeams,List.all_eq_true] using yes
+    let next := state.appendChecked more named
+    let directory := indexed.directory.extend (more.map state.seamEdge)
+    exact some (IndexedNamedSession.attach next directory indexed.coordinates)
+  else exact none
+
+theorem IndexedNamedSession.append_isSome (indexed : IndexedNamedSession seams prizes active) (more : List (Seam widths)) :
+    (indexed.append more).isSome = true ↔ NamedSeams indexed.state.keys more := by
+  unfold IndexedNamedSession.append
+  dsimp only
+  split
+  · rename_i yes
+    simpa [NamedSeams,List.all_eq_true] using yes
+  · rename_i no
+    constructor
+    · intro impossible
+      cases impossible
+    · intro ready
+      exact False.elim (no (by simpa [NamedSeams,List.all_eq_true] using ready))
 
 open ThresholdSeamClosure.GroupBudget
 open IndependentChainConditionalBudget (Layout Port)

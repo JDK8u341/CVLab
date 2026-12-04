@@ -757,21 +757,46 @@ private def longIndexedRefinement : IO Unit := do
   let base := (prepareHistory [] prizes).toNamed.indexShortcuts
   let mut indexed := base
   for i in List.range 64 do
-    let some gap := indexed.state.checkGap 0 (i+2) (i+1) (span+1)
+    let some found := indexed.findGap 0 (i+2)
       | throw (IO.userError "missing gap on the indexed branch")
+    let gap := found.val
     let some entry := indexed.lookup gap | throw (IO.userError "the new shortcut did not enter the directory")
     let some next := indexed.refineReplacing gap | throw (IO.userError "indexed refinement failed")
-    unless (i == 0 || entry.val == base.directory.count + 2*i-1) &&
+    unless gap.lower == i+1 && gap.upper == span+1 && (i == 0 || entry.val == base.directory.count + 2*i-1) &&
         next.directory.count == base.directory.count + 2*(i+1) &&
         next.directory.buckets.size == base.directory.buckets.size+i+1 &&
-        next.state.value == base.state.value && next.state.augmentations == 0 do
+        next.state.value == base.state.value && next.state.augmentations == 0 &&
+        next.state.address (0,i+2) == indexed.state.size && (next.findGap 0 (i+2)).isNone do
       throw (IO.userError "indexed replacement renumbered an occurrence or rebuilt the old flow")
     indexed := next
   let seam : Seam widths := ⟨0,⟨64,by decide⟩,0,⟨0,by decide⟩⟩
   let some next := indexed.append [seam] | throw (IO.userError "the last indexed name could not be used")
-  unless (next.state.threshold.val 0).val == 65 && next.state.value == (solve [seam] prizes).value do
+  let threshold := (next.state.threshold.val 0).val
+  unless threshold == 65 && next.state.value == (solve [seam] prizes).value &&
+      next.state.keys.all (fun p => next.cutBit p == some (decide (threshold < p.2))) &&
+      (next.cutBit (0,66)).isNone do
     throw (IO.userError "indexed edits did not preserve the jointly decoded threshold")
   IO.println "64 indexed replacements added 64 live pairs and preserved the final threshold 65 without replaying arc history."
+
+private def orderedBrackets : IO Unit := do
+  let queryPoints := List.range 19 ++ [span-1,span,span+1,span+2]
+  let readings : List (CutName 3) := [(0,0),(1,14),(0,3),(0,span+1),(1,3),(0,3),(1,4),(0,11)]
+  let addr := fun (p : CutName 3) => p.1.val * (span+12) + p.2
+  let index := NameIndex.build addr readings
+  for i in List.finRange 3 do
+    let lane := (readings.filter (fun p => p.1 == i)).map Prod.snd
+    for c in queryPoints do
+      let expected : Option (Nat × Nat) := if lane.contains c then none else do
+        let lower ← (lane.filter (fun p => p < c)).max?
+        let upper ← (lane.filter (fun p => c < p)).min?
+        return (lower,upper)
+      let actual := (index.findGap i c).map (fun g => (g.val.lower,g.val.upper))
+      unless actual == expected && index.contains (i,c) == lane.contains c do
+        throw (IO.userError s!"ordered bracket differs from flat reference on lane {i.val} at {c}")
+  for p in readings do
+    unless index.read p == addr p do
+      throw (IO.userError "an equal coordinate on another lane changed its address")
+  IO.println "69 ordered bracket queries matched a flat reference across duplicate names, an empty lane, and 128-bit gaps."
 
 end CVLab.ThresholdCuts
 
@@ -811,3 +836,4 @@ def main : IO Unit := do
   refineAndRemoveShortcut span
   successiveReplacements
   longIndexedRefinement
+  orderedBrackets
