@@ -590,6 +590,11 @@ private def checkClassOccurrences : IO Unit := do
   let tail := committed.deferPush stays (5,2)
   let planned := tail.schedule (deferred.schedule (.start deferred.closure.old))
   let coldChain := compile base [(0,3),(0,3),(0,1),(3,5),(5,2)]
+  let allPairs := (List.finRange 5).flatMap fun i => (List.finRange 5).map fun j => (i,j)
+  let memoRun := (DeferredClosure.Session.empty planned).queryManyMemo allPairs
+  unless memoRun.values == allPairs.map (fun (i,j) => coldChain.link i j) &&
+      memoRun.next.entries == memoRun.work.misses && memoRun.work.pairHits > 0 do
+    throw (IO.userError "the parent pair cache changed a certified cold-compiled path")
   let mut cache := DeferredClosure.Session.empty planned
   for i in List.finRange 5 do
     for j in List.finRange 5 do
@@ -698,6 +703,58 @@ private def checkDeferredSession : IO Unit := do
   IO.println "A warmed parent supplied a true prefix read to two siblings. The differing supports gave different answers."
   IO.println "Sixteen distinct tail queries still used 16 root pair probes. Their 32 cache entries had no hits."
 
+private def appendEmpty (p : DeferredClosure n) : (depth : Nat) → DeferredClosure (n+depth)
+  | 0 => p
+  | depth+1 => (appendEmpty p depth).append [] []
+
+private def checkPriorPairMemo : IO Unit := do
+  let extra := 2^128-1
+  let root : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (j.val ≤ i.val))
+  let base : DeferredClosure (2+extra+1) := .start (root.isolated extra)
+  let a : Fin (2+extra+1) := 0
+  let b : Fin (2+extra+1) := 1
+  let parent := base.append [b] [a]
+  let fresh := (DeferredClosure.Session.empty parent).queryMemo a.castSucc b.castSucc
+  let replay := fresh.next.queryMemo a.castSucc b.castSucc
+  let plain := (DeferredClosure.Session.empty parent).queryMany (List.replicate 128 (a.castSucc,b.castSucc))
+  let memo := (DeferredClosure.Session.empty parent).queryManyMemo (List.replicate 128 (a.castSucc,b.castSucc))
+  let leftSibling := (fresh.next.extend [] []).queryMemo a.castSucc.castSucc b.castSucc.castSucc
+  let rightSibling := (fresh.next.extend [a.castSucc] [b.castSucc]).queryMemo a.castSucc.castSucc b.castSucc.castSucc
+  let ordered := (DeferredClosure.Session.empty (base.append [] [])).queryManyMemo
+    [(a.castSucc,b.castSucc),(b.castSucc,a.castSucc),(a.castSucc,b.castSucc)]
+  unless !fresh.value && fresh.work.rootPairs == 1 && fresh.work.pairMisses == 1 && fresh.work.pairHits == 1 &&
+      !replay.value && replay.work.rootPairs == 0 && replay.work.pairHits == 1 && replay.work.misses == 0 &&
+      plain.values == memo.values && plain.work.rootPairs == 129 && plain.work.pairHits == 0 &&
+      memo.work.rootPairs == 1 && memo.work.pairMisses == 1 && memo.work.pairHits == 128 &&
+      memo.next.entries == 2 && !leftSibling.value && leftSibling.work.rootPairs == 0 &&
+      leftSibling.work.pairHits == 1 && rightSibling.value && fresh.next.entries == 2 &&
+      ordered.values == [false,true,false] && ordered.work.rootPairs == 2 &&
+      ordered.work.pairMisses == 2 && ordered.work.pairHits == 1 do
+    throw (IO.userError "a support scan and the fallback failed to share a directed parent pair")
+  let chain := appendEmpty base 32
+  let i : Fin (2+extra+1+32) := 0
+  let j : Fin (2+extra+1+32) := 1
+  let pairs := List.replicate 128 (i,j)
+  let plainChain := (DeferredClosure.Session.empty chain).queryMany pairs
+  let memoChain := (DeferredClosure.Session.empty chain).queryManyMemo pairs
+  unless plainChain.values == List.replicate 128 false && plainChain.values == memoChain.values &&
+      plainChain.work.rootPairs == 128 && plainChain.next.entries == 0 &&
+      memoChain.work.rootPairs == 1 && memoChain.work.pairMisses == 32 &&
+      memoChain.work.pairHits == 127 && memoChain.next.entries == 32 do
+    throw (IO.userError "deep fallback failed to reuse the first parent pair")
+  let checkpoint : View 32 := .dense (Vector.ofFn fun src => Vector.ofFn fun dst => src == dst)
+  let oneLayer := (DeferredClosure.start checkpoint).append [] []
+  let distinct := (List.finRange 32).flatMap fun i => (List.finRange 32).map fun j => (i.castSucc,j.castSucc)
+  let plainDistinct := (DeferredClosure.Session.empty oneLayer).queryMany distinct
+  let memoDistinct := (DeferredClosure.Session.empty oneLayer).queryManyMemo distinct
+  unless plainDistinct.values == memoDistinct.values && plainDistinct.work.rootPairs == 1024 &&
+      memoDistinct.work.rootPairs == 1024 && memoDistinct.work.pairHits == 0 &&
+      memoDistinct.work.pairMisses == 1024 && memoDistinct.next.entries == 1024 do
+    throw (IO.userError "distinct directed keys unexpectedly shared an entry")
+  IO.println "One support scan and its fallback shared the same false directed pair. Across 128 requests root probes fell from 129 to 1, with one extra pair entry."
+  IO.println "Through 32 empty append layers, 128 repeated queries used one root probe. The first query added 32 pair entries and the rest hit the first parent table."
+  IO.println "A cold sweep over 1024 distinct pairs saved no root probes and cached all 1024 pairs."
+
 def main : IO Unit := do
   checkSmall
   checkPush
@@ -713,3 +770,4 @@ def main : IO Unit := do
   checkClassOccurrences
   checkMemoAppend
   checkDeferredSession
+  checkPriorPairMemo

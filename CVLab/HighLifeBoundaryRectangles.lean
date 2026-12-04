@@ -582,32 +582,33 @@ theorem Index.prepareRow_exact (p : Index k m) (x y : Fin k) :
       fun ⟨i,j,start,link,finish⟩ => ⟨j,⟨i,link,start⟩,finish⟩⟩
   cases a : (p.prepareRow x).read y <;> cases b : p.reaches x y <;> simp_all
 
-/-- Memoized prefixes depend only on the base reader at one source, so they survive a branch change. -/
-structure SourceMemo (read : Fin k → Bool) where
-  private table : Std.TreeMap (Fin k) Bool
+/-- Exact Boolean results for a fixed reader on ordered keys. -/
+structure SourceMemo {α : Type u} [Ord α] (read : α → Bool) where
+  private table : Std.TreeMap α Bool
   private sound : ∀ i b, table[i]? = some b → b = read i
 
-def SourceMemo.empty (read : Fin k → Bool) : SourceMemo read :=
+@[inline] def SourceMemo.empty {α : Type u} [Ord α] [Std.TransOrd α] (read : α → Bool) : SourceMemo read :=
   ⟨∅,by simp⟩
 
-def SourceMemo.size {read : Fin k → Bool} (memo : SourceMemo read) : Nat := memo.table.size
+@[inline] def SourceMemo.size {α : Type u} [Ord α] {read : α → Bool} (memo : SourceMemo read) : Nat :=
+  memo.table.size
 
-def SourceMemo.contains {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) : Bool := memo.table.contains i
+@[inline] def SourceMemo.contains {α : Type u} [Ord α] {read : α → Bool} (memo : SourceMemo read) (i : α) : Bool := memo.table.contains i
 
 /-- Look up a certified bit without evaluating the associated reader on a miss. -/
-def SourceMemo.lookup {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) :
+@[inline] def SourceMemo.lookup {α : Type u} [Ord α] {read : α → Bool} (memo : SourceMemo read) (i : α) :
     Option {b : Bool // b = read i} :=
   match found : memo.table[i]? with
   | some b => some ⟨b,memo.sound i b found⟩
   | none => none
 
-theorem SourceMemo.lookup_none {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) :
+theorem SourceMemo.lookup_none {α : Type u} [Ord α] [Std.TransOrd α] {read : α → Bool} (memo : SourceMemo read) (i : α) :
     memo.lookup i = none ↔ memo.contains i = false := by
   unfold lookup
   split <;> rename_i found <;> simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,found]
 
 /-- Store a computed value, whose proof may come from an incremental evaluation. -/
-def SourceMemo.record {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k)
+@[inline] def SourceMemo.record {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α] {read : α → Bool} (memo : SourceMemo read) (i : α)
     (b : Bool) (exact : b = read i) : SourceMemo read :=
   ⟨memo.table.insert i b,fun j c found => by
     rw [Std.TreeMap.getElem?_insert] at found
@@ -617,12 +618,31 @@ def SourceMemo.record {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin 
       exact (Option.some.inj found).symm.trans (exact.trans (congrArg read eq))
     · exact memo.sound _ _ found⟩
 
-theorem SourceMemo.record_size {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k)
+theorem SourceMemo.record_size {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (i : α)
     (b : Bool) (exact : b = read i) (missing : memo.lookup i = none) :
     (memo.record i b exact).size = memo.size+1 := by
   have absent := (memo.lookup_none i).mp missing
   change memo.table.contains i = false at absent
   simp [record,size,Std.TreeMap.size_insert,absent]
+
+theorem SourceMemo.lookup_record {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (i : α) (b : Bool) (exact : b = read i) :
+    (memo.record i b exact).lookup i = some ⟨b,exact⟩ := by
+  unfold lookup
+  split
+  · rename_i found
+    simpa [record] using found.symm
+  · rename_i impossible
+    simp [record] at impossible
+
+theorem SourceMemo.size_le {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (keys : List α) (covers : ∀ j, j ∈ keys) :
+    memo.size ≤ keys.length := by
+  classical
+  have unique : memo.table.keys.Nodup := (Std.TreeMap.distinct_keys (t := memo.table)).imp
+    (fun different equal => different (Std.compare_eq_iff_eq.mpr equal))
+  simpa [size] using nodup_length_of_subset memo.table.keys keys unique (fun j _ => covers j)
 
 private structure SourceMemo.Request {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) where
   value : Bool
