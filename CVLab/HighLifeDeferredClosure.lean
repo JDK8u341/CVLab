@@ -1,5 +1,5 @@
 import CVLab.HighLifeBoundaryRectangles
-import CVLab.FiniteReachabilitySeparated
+import CVLab.FiniteReachabilityOneWay
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
@@ -12,23 +12,27 @@ inductive DeferredClosure : Nat → Type where
   | start {n : Nat} (view : View n) : DeferredClosure n
   | append {n : Nat} (old : DeferredClosure n) (enter leave : List (Fin n)) : DeferredClosure (n+1)
   | isolated {n : Nat} (old : DeferredClosure n) (extra : Nat) : DeferredClosure (n+extra+1)
-  | separated {n m : Nat} (left : DeferredClosure n) (right : DeferredClosure m) : DeferredClosure (n+m)
+  | oneWay {n m : Nat} (left : DeferredClosure n) (right : DeferredClosure m)
+      (bridges : List (Fin n × Fin m)) : DeferredClosure (n+m)
+
+def DeferredClosure.separated (left : DeferredClosure n) (right : DeferredClosure m) : DeferredClosure (n+m) :=
+  .oneWay left right []
 
 def DeferredClosure.read : {n : Nat} → DeferredClosure n → Fin n → Fin n → Bool
   | _, .start view => view.read
   | _, .append old enter leave => readAppended old.read enter leave
   | _, .isolated old _ => readIsolated old.read
-  | _, .separated left right => readSeparated left.read right.read
+  | _, .oneWay left right bridges => readOneWay left.read right.read bridges
 
 /-- Interpret each support as a seed and build the ordinary eager view. -/
 def DeferredClosure.toView : {n : Nat} → DeferredClosure n → View n
   | _, .start view => view
   | _, .append old enter leave => (⟨old.toView,enter,leave⟩ : SupportAppend _).toView
   | _, .isolated old extra => old.toView.isolated extra
-  | _, .separated left right =>
+  | _, .oneWay left right bridges =>
     let l := left.toView
     let r := right.toView
-    .dense (Vector.ofFn fun i => Vector.ofFn fun j => readSeparated l.read r.read i j)
+    .dense (Vector.ofFn fun i => Vector.ofFn fun j => readOneWay l.read r.read bridges i j)
 
 theorem DeferredClosure.toView_read (p : DeferredClosure n) : p.toView.read = p.read := by
   induction p with
@@ -44,7 +48,7 @@ theorem DeferredClosure.toView_read (p : DeferredClosure n) : p.toView.read = p.
     funext i j
     change readIsolated old.toView.read i j = readIsolated old.read i j
     rw [ih]
-  | separated left right leftExact rightExact =>
+  | oneWay left right bridges leftExact rightExact =>
     funext i j
     simp [toView,read,View.read,Matrix.read,Vector.get,leftExact,rightExact]
 
@@ -59,7 +63,7 @@ theorem DeferredClosure.addIsolated_read (p : DeferredClosure n) (i j : Fin (n+1
   cases p with
   | start => rfl
   | append => rfl
-  | separated => rfl
+  | oneWay => rfl
   | isolated old extra =>
     exact (readIsolated_join (by omega) old.read i j).symm
 
@@ -88,7 +92,8 @@ theorem DeferredClosure.pushSeparated_read (left : DeferredClosure n) (right : D
   · rename_i into out hin hout
     have intoExact := (rightSupport?_some enter into).mp hin
     have outExact := (rightSupport?_some leave out).mp hout
-    rw [← intoExact,← outExact,read]
+    rw [← intoExact,← outExact]
+    simp only [separated,read,readOneWay_empty]
     change readSeparated left.read (right.push into out).read i j =
       readAppended (readSeparated left.read right.read) _ _ i j
     rw [show (right.push into out).read = readAppended right.read into out from funext fun a => funext fun b =>
@@ -96,12 +101,36 @@ theorem DeferredClosure.pushSeparated_read (left : DeferredClosure n) (right : D
     exact (readAppended_separated left.read right.read into out i j).symm
   · exact (left.separated right).push_read enter leave i j
 
+/-- Record a forward bridge as a sparse edge into the fresh right ordinal.
+    Other support shapes retain the ordinary full append. -/
+def DeferredClosure.pushOneWay (left : DeferredClosure n) (right : DeferredClosure m)
+    (bridges : List (Fin n × Fin m)) (enter leave : List (Fin (n+m))) : DeferredClosure (n+m+1) :=
+  match leftSupport? (n := n) (m := m) enter,rightSupport? (n := n) (m := m) leave with
+  | some into,some out => .oneWay (n := n) (m := m+1) left (right.push [] out) (bridgeAppend bridges into)
+  | _,_ => (left.oneWay right bridges).push enter leave
+
+theorem DeferredClosure.pushOneWay_read (left : DeferredClosure n) (right : DeferredClosure m)
+    (bridges : List (Fin n × Fin m)) (enter leave : List (Fin (n+m))) (i j : Fin (n+m+1)) :
+    (left.pushOneWay right bridges enter leave).read i j =
+      readAppended (left.oneWay right bridges).read enter leave i j := by
+  unfold pushOneWay
+  split
+  · rename_i into out hin hout
+    have intoExact := (leftSupport?_some enter into).mp hin
+    have outExact := (rightSupport?_some leave out).mp hout
+    rw [← intoExact,← outExact]
+    simp only [read]
+    rw [show (right.push [] out).read = readAppended right.read [] out from funext fun a => funext fun b =>
+      right.push_read [] out a b]
+    exact (readAppended_oneWay left.read right.read bridges into out i j).symm
+  · exact (left.oneWay right bridges).push_read enter leave i j
+
 /-- Compress empty-support appends throughout an existing expression in a single pass. -/
 def DeferredClosure.compact : {n : Nat} → DeferredClosure n → DeferredClosure n
   | _, .start view => .start view
   | _, .append old enter leave => old.compact.push enter leave
   | _, .isolated old extra => old.compact.isolated extra
-  | _, .separated left right => left.compact.separated right.compact
+  | _, .oneWay left right bridges => left.compact.oneWay right.compact bridges
 
 theorem DeferredClosure.compact_read (p : DeferredClosure n) : p.compact.read = p.read := by
   induction p with
@@ -114,7 +143,7 @@ theorem DeferredClosure.compact_read (p : DeferredClosure n) : p.compact.read = 
     funext i j
     change readIsolated old.compact.read i j = readIsolated old.read i j
     rw [ih]
-  | separated left right leftExact rightExact =>
+  | oneWay left right bridges leftExact rightExact =>
     funext i j
     simp [compact,read,leftExact,rightExact]
 
@@ -141,6 +170,19 @@ theorem Index.DeferredAppend.scheduleSeparated_read {k : Nat} {p : Index k (n+m)
     (agree : (left.separated right).read = p.link) (i j : Fin (n+m+1)) :
     (edit.scheduleSeparated left right).read i j = (p.pushView edge).link i j := by
   rw [scheduleSeparated,DeferredClosure.pushSeparated_read,agree]
+  exact edit.link_exact i j
+
+/-- Use one-way routing on certified boundary supports. -/
+def Index.DeferredAppend.scheduleOneWay {k : Nat} {p : Index k (n+m)} {edge : Edge k}
+    (edit : p.DeferredAppend edge) (left : DeferredClosure n) (right : DeferredClosure m)
+    (bridges : List (Fin n × Fin m)) : DeferredClosure (n+m+1) :=
+  left.pushOneWay right bridges edit.enter edit.leave
+
+theorem Index.DeferredAppend.scheduleOneWay_read {k : Nat} {p : Index k (n+m)} {edge : Edge k}
+    (edit : p.DeferredAppend edge) (left : DeferredClosure n) (right : DeferredClosure m)
+    (bridges : List (Fin n × Fin m)) (agree : (left.oneWay right bridges).read = p.link)
+    (i j : Fin (n+m+1)) : (edit.scheduleOneWay left right bridges).read i j = (p.pushView edge).link i j := by
+  rw [scheduleOneWay,DeferredClosure.pushOneWay_read,agree]
   exact edit.link_exact i j
 
 variable {limit : Option Nat}
@@ -223,14 +265,18 @@ inductive DeferredClosure.Session (limit : Option Nat) : {n : Nat} → DeferredC
       Session limit (.append old enter leave)
   | isolated {n : Nat} {old : DeferredClosure n} {extra : Nat} (prior : Session limit old) :
       Session limit (.isolated old extra)
-  | separated {n m : Nat} {left : DeferredClosure n} {right : DeferredClosure m}
-      (l : Session limit left) (r : Session limit right) : Session limit (.separated left right)
+  | oneWay {n m : Nat} {left : DeferredClosure n} {right : DeferredClosure m} {bridges : List (Fin n × Fin m)}
+      (l : Session limit left) (r : Session limit right) : Session limit (.oneWay left right bridges)
+
+def DeferredClosure.Session.separated {left : DeferredClosure n} {right : DeferredClosure m}
+    (l : left.Session limit) (r : right.Session limit) : (left.separated right).Session limit :=
+  .oneWay l r
 
 def DeferredClosure.Session.withPairLimit (limit : Option Nat) : {n : Nat} → (p : DeferredClosure n) → p.Session limit
   | _, .start view => .start view
   | _, .append old _ _ => .append (withPairLimit limit old) (SourceMemo.empty _) (SourceMemo.empty _) (PairMemo.empty _ limit)
   | _, .isolated old _ => .isolated (withPairLimit limit old)
-  | _, .separated left right => .separated (withPairLimit limit left) (withPairLimit limit right)
+  | _, .oneWay left right _ => .oneWay (withPairLimit limit left) (withPairLimit limit right)
 
 def DeferredClosure.Session.empty (p : DeferredClosure n) : p.Session none :=
   withPairLimit none p
@@ -241,7 +287,7 @@ def DeferredClosure.Session.addIsolated :
   | _, _, .start view => .isolated (.start view)
   | _, _, .append prior incoming outgoing pairs => .isolated (.append prior incoming outgoing pairs)
   | _, _, .isolated prior => .isolated prior
-  | _, _, .separated l r => .isolated (.separated l r)
+  | _, _, .oneWay l r => .isolated (.oneWay l r)
 
 /-- Preserve existing caches when adding a sparse layer or growing an isolated suffix. -/
 def DeferredClosure.Session.extend {p : DeferredClosure n} (session : p.Session limit) :
@@ -262,23 +308,36 @@ def DeferredClosure.Session.extendSeparated {left : DeferredClosure n} {right : 
   | some _,none => by
     simpa only [pushSeparated,hin,hout] using (Session.separated l r).extend enter leave
 
+/-- Share the left session when recording a forward bridge on the right. -/
+def DeferredClosure.Session.extendOneWay {left : DeferredClosure n} {right : DeferredClosure m}
+    (l : left.Session limit) (r : right.Session limit) (bridges : List (Fin n × Fin m))
+    (enter leave : List (Fin (n+m))) : (left.pushOneWay right bridges enter leave).Session limit :=
+  match hin : leftSupport? (n := n) (m := m) enter,hout : rightSupport? (n := n) (m := m) leave with
+  | some into,some out => by
+    simpa only [pushOneWay,hin,hout] using
+      Session.oneWay (bridges := bridgeAppend bridges into) l (r.extend [] out)
+  | none,_ => by
+    simpa only [pushOneWay,hin] using (Session.oneWay (bridges := bridges) l r).extend enter leave
+  | some _,none => by
+    simpa only [pushOneWay,hin,hout] using (Session.oneWay (bridges := bridges) l r).extend enter leave
+
 def DeferredClosure.Session.entries : {n : Nat} → {p : DeferredClosure n} → p.Session limit → Nat
   | _, _, .start _ => 0
   | _, _, .append prior incoming outgoing pairs => prior.entries+incoming.size+outgoing.size+pairs.size
   | _, _, .isolated prior => prior.entries
-  | _, _, .separated l r => l.entries+r.entries
+  | _, _, .oneWay l r => l.entries+r.entries
 
 def DeferredClosure.layers : {n : Nat} → DeferredClosure n → Nat
   | _, .start _ => 0
   | _, .append old _ _ => old.layers+1
   | _, .isolated old _ => old.layers+1
-  | _, .separated left right => left.layers+right.layers+1
+  | _, .oneWay left right _ => left.layers+right.layers+1
 
 def DeferredClosure.Session.pairEntries : {n : Nat} → {p : DeferredClosure n} → p.Session limit → Nat
   | _, _, .start _ => 0
   | _, _, .append prior _ _ pairs => prior.pairEntries+pairs.size
   | _, _, .isolated prior => prior.pairEntries
-  | _, _, .separated l r => l.pairEntries+r.pairEntries
+  | _, _, .oneWay l r => l.pairEntries+r.pairEntries
 
 theorem DeferredClosure.Session.pairEntries_le {p : DeferredClosure n} {cap : Nat}
     (session : p.Session (some cap)) : session.pairEntries ≤ p.layers*cap := by
@@ -290,7 +349,7 @@ theorem DeferredClosure.Session.pairEntries_le {p : DeferredClosure n} {cap : Na
   | isolated prior ih =>
     simp only [pairEntries,layers,Nat.add_mul,Nat.one_mul]
     exact Nat.le_trans ih (Nat.le_add_right _ _)
-  | separated l r il ir =>
+  | oneWay l r il ir =>
     simp only [layers,pairEntries,Nat.add_mul,Nat.one_mul]
     exact Nat.le_trans (Nat.add_le_add il ir) (Nat.le_add_right _ _)
 
@@ -299,7 +358,7 @@ theorem DeferredClosure.Session.pairEntries_le {p : DeferredClosure n} {cap : Na
   | start => rfl
   | append old enter leave ih => simpa [withPairLimit,entries,SourceMemo.empty,SourceMemo.size] using ih
   | isolated old extra ih => exact ih
-  | separated left right il ir => simp [withPairLimit,entries,il,ir]
+  | oneWay left right bridges il ir => simp [withPairLimit,entries,il,ir]
 
 @[simp] theorem DeferredClosure.Session.empty_entries (p : DeferredClosure n) : (Session.empty p).entries = 0 :=
   Session.withPairLimit_entries p
@@ -331,14 +390,14 @@ def DeferredClosure.Session.compact :
   | _, _, .append (enter := []) (leave := _ :: _) prior incoming outgoing pairs =>
     rebindAppend prior.compact incoming outgoing pairs
   | _, _, .isolated prior => .isolated prior.compact
-  | _, _, .separated l r => .separated l.compact r.compact
+  | _, _, .oneWay l r => .oneWay l.compact r.compact
 
 theorem DeferredClosure.Session.compact_entries_le {p : DeferredClosure n} (session : p.Session limit) :
     session.compact.entries ≤ session.entries := by
   induction session with
   | start => exact Nat.le_refl _
   | isolated prior ih => exact ih
-  | separated l r il ir => exact Nat.add_le_add il ir
+  | oneWay l r il ir => exact Nat.add_le_add il ir
   | @append width old enter leave prior incoming outgoing pairs ih =>
     cases enter <;> cases leave <;> simp [compact,rebindAppend,entries]
     · omega
@@ -352,7 +411,7 @@ def DeferredClosure.capacityWith (limit : Option Nat) : {n : Nat} → DeferredCl
   | _, .append (n := width) old _ _ =>
     old.capacityWith limit+width+width+(limit.map (min (width*width))).getD (width*width)
   | _, .isolated old _ => old.capacityWith limit
-  | _, .separated left right => left.capacityWith limit+right.capacityWith limit
+  | _, .oneWay left right _ => left.capacityWith limit+right.capacityWith limit
 
 def DeferredClosure.capacity (p : DeferredClosure n) : Nat := p.capacityWith none
 
@@ -380,7 +439,7 @@ theorem DeferredClosure.Session.entries_le_capacityWith {p : DeferredClosure n} 
     | none => exact finite
     | some cap => exact Nat.le_min.mpr ⟨finite,pairs.bounded cap rfl⟩
   | isolated prior ih => exact ih
-  | separated l r il ir => exact Nat.add_le_add il ir
+  | oneWay l r il ir => exact Nat.add_le_add il ir
 
 theorem DeferredClosure.Session.entries_le_capacity {p : DeferredClosure n} (session : p.Session none) :
     session.entries ≤ p.capacity := session.entries_le_capacityWith
@@ -626,27 +685,85 @@ private def DeferredClosure.Result.visitLayer {p : DeferredClosure n} {state : p
     (result : DeferredClosure.Result state bit) : DeferredClosure.Result state bit :=
   { result with work := { result.work with layerVisits := result.work.layerVisits+1 } }
 
-private def querySeparated {left : DeferredClosure n} {right : DeferredClosure m}
+private structure BridgeRead {left : DeferredClosure n} {right : DeferredClosure m}
+    (l : left.Session limit) (r : right.Session limit) (expected : Bool) where
+  value : Bool
+  leftNext : left.Session limit
+  rightNext : right.Session limit
+  work : DeferredClosure.Work
+  exact : value = expected
+  growth : leftNext.entries+rightNext.entries+work.evicted = l.entries+r.entries+work.misses
+
+private def queryBridge {left : DeferredClosure n} {right : DeferredClosure m}
     (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit)
+    (l : left.Session limit) (r : right.Session limit) (i a : Fin n) (b j : Fin m) :
+    BridgeRead l r (left.read i a && right.read b j) :=
+  let first := fetchLeft l i a
+  if hit : first.value then
+    let last := fetchRight r b j
+    ⟨last.value,first.next,last.next,first.work.plus last.work,
+      by simpa [← first.exact,hit] using last.exact,by
+        simp only [DeferredClosure.Work.plus]
+        have leftSize := first.growth
+        have rightSize := last.growth
+        omega⟩
+  else
+    ⟨false,first.next,r,first.work,by simp [← first.exact,hit],by
+      have size := first.growth
+      omega⟩
+
+private theorem queryBridge_skip_right {left : DeferredClosure n} {right : DeferredClosure m}
+    (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit)
+    (l : left.Session limit) (r : right.Session limit) (i a : Fin n) (b j : Fin m)
+    (miss : left.read i a = false) :
+    let found := queryBridge fetchLeft fetchRight l r i a b j
+    found.rightNext = r ∧ found.work = (fetchLeft l i a).work := by
+  have absent := (fetchLeft l i a).exact.trans miss
+  simp [queryBridge,absent]
+
+private def scanBridges {left : DeferredClosure n} {right : DeferredClosure m}
+    (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit) (i : Fin n) (j : Fin m) :
+    (bridges : List (Fin n × Fin m)) → (l : left.Session limit) → (r : right.Session limit) →
+      BridgeRead l r (bridgeBit left.read right.read bridges i j)
+  | [], l, r => ⟨false,l,r,.zero,rfl,by simp [DeferredClosure.Work.zero]⟩
+  | (a,b) :: rest, l, r =>
+    let first := queryBridge fetchLeft fetchRight l r i a b j
+    if hit : first.value then
+      ⟨true,first.leftNext,first.rightNext,first.work,by simp [← first.exact,hit],first.growth⟩
+    else
+      let tail := scanBridges fetchLeft fetchRight i j rest first.leftNext first.rightNext
+      ⟨tail.value,tail.leftNext,tail.rightNext,first.work.plus tail.work,
+        by simpa [← first.exact,hit] using tail.exact,by
+          simp only [DeferredClosure.Work.plus]
+          have headSize := first.growth
+          have tailSize := tail.growth
+          omega⟩
+
+private def queryOneWay {left : DeferredClosure n} {right : DeferredClosure m}
+    (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit) (bridges : List (Fin n × Fin m))
     (l : left.Session limit) (r : right.Session limit) (i j : Fin (n+m)) :
-    DeferredClosure.Result (DeferredClosure.Session.separated l r) (readSeparated left.read right.read i j) :=
+    DeferredClosure.Result (DeferredClosure.Session.oneWay (bridges := bridges) l r)
+      (readOneWay left.read right.read bridges i j) :=
   match hi : splitOrdinal i,hj : splitOrdinal j with
   | .inl a,.inl b =>
     let result := fetchLeft l a b
-    ⟨result.value,.separated result.next r,result.work,by
-      simpa [readSeparated,hi,hj] using result.exact,by
+    ⟨result.value,.oneWay result.next r,result.work,by
+      simpa [readOneWay,hi,hj] using result.exact,by
       simp only [DeferredClosure.Session.entries]
       have growth := result.growth
       omega⟩
   | .inr a,.inr b =>
     let result := fetchRight r a b
-    ⟨result.value,.separated l result.next,result.work,by
-      simpa [readSeparated,hi,hj] using result.exact,by
+    ⟨result.value,.oneWay l result.next,result.work,by
+      simpa [readOneWay,hi,hj] using result.exact,by
       simp only [DeferredClosure.Session.entries]
       have growth := result.growth
       omega⟩
-  | .inl _,.inr _ => ⟨false,.separated l r,.zero,by simp [readSeparated,hi,hj],by simp [DeferredClosure.Work.zero]⟩
-  | .inr _,.inl _ => ⟨false,.separated l r,.zero,by simp [readSeparated,hi,hj],by simp [DeferredClosure.Work.zero]⟩
+  | .inl a,.inr b =>
+    let result := scanBridges fetchLeft fetchRight a b bridges l r
+    ⟨result.value,.oneWay result.leftNext result.rightNext,result.work,
+      by simpa [readOneWay,hi,hj] using result.exact,result.growth⟩
+  | .inr _,.inl _ => ⟨false,.oneWay l r,.zero,by simp [readOneWay,hi,hj],by simp [DeferredClosure.Work.zero]⟩
 
 /-- Evaluate an entry, threading only the caches reached by the query. -/
 private def DeferredClosure.Session.run (useMemo : Bool) : {n : Nat} → {p : DeferredClosure n} → Fetch p limit
@@ -658,9 +775,9 @@ private def DeferredClosure.Session.run (useMemo : Bool) : {n : Nat} → {p : De
       ⟨prior,pairs⟩ incoming outgoing i j).visitLayer
   | _, _, .isolated (old := old) (extra := extra) prior, i, j =>
     (queryIsolated (fun state a b => run useMemo (p := old) state a b) extra prior i j).visitLayer
-  | _, _, .separated (left := left) (right := right) l r, i, j =>
-    (querySeparated (fun state a b => run useMemo (p := left) state a b)
-      (fun state a b => run useMemo (p := right) state a b) l r i j).visitLayer
+  | _, _, .oneWay (left := left) (right := right) (bridges := bridges) l r, i, j =>
+    (queryOneWay (fun state a b => run useMemo (p := left) state a b)
+      (fun state a b => run useMemo (p := right) state a b) bridges l r i j).visitLayer
 
 def DeferredClosure.Session.query {p : DeferredClosure n} : Fetch p limit := Session.run false
 
@@ -681,13 +798,13 @@ theorem DeferredClosure.Session.queryMemo_isolated_tail {p : DeferredClosure n} 
   · by_cases hi : i.val < n <;>
       simp [queryMemo,run,queryIsolated,Result.visitLayer,hi,Nat.not_lt.mpr hj,Work.zero]
 
-theorem DeferredClosure.Session.queryMemo_separated_left {left : DeferredClosure n} {right : DeferredClosure m}
-    (l : left.Session limit) (r : right.Session limit) (i j : Fin n) :
-    ((Session.separated l r).queryMemo (i.castAdd m) (j.castAdd m)).work =
+theorem DeferredClosure.Session.queryMemo_oneWay_left {left : DeferredClosure n} {right : DeferredClosure m}
+    (l : left.Session limit) (r : right.Session limit) (bridges : List (Fin n × Fin m)) (i j : Fin n) :
+    ((Session.oneWay (bridges := bridges) l r).queryMemo (i.castAdd m) (j.castAdd m)).work =
       { (l.queryMemo i j).work with layerVisits := (l.queryMemo i j).work.layerVisits+1 } := by
   have hi := splitOrdinal_left (m := m) i
   have hj := splitOrdinal_left (m := m) j
-  simp only [queryMemo,run,querySeparated,Result.visitLayer]
+  simp only [queryMemo,run,queryOneWay,Result.visitLayer]
   split
   · rename_i a b atA atB
     have aEq : a = i := Sum.inl.inj (atA.symm.trans hi)
@@ -699,13 +816,46 @@ theorem DeferredClosure.Session.queryMemo_separated_left {left : DeferredClosure
   · simp_all
   · simp_all
 
+theorem DeferredClosure.Session.queryMemo_oneWay_right {left : DeferredClosure n} {right : DeferredClosure m}
+    (l : left.Session limit) (r : right.Session limit) (bridges : List (Fin n × Fin m)) (i j : Fin m) :
+    ((Session.oneWay (bridges := bridges) l r).queryMemo (i.natAdd n) (j.natAdd n)).work =
+      { (r.queryMemo i j).work with layerVisits := (r.queryMemo i j).work.layerVisits+1 } := by
+  have hi := splitOrdinal_right (n := n) i
+  have hj := splitOrdinal_right (n := n) j
+  simp only [queryMemo,run,queryOneWay,Result.visitLayer]
+  split
+  · simp_all
+  · rename_i a b atA atB
+    have aEq : a = i := Sum.inr.inj (atA.symm.trans hi)
+    have bEq : b = j := Sum.inr.inj (atB.symm.trans hj)
+    subst a
+    subst b
+    rfl
+  · simp_all
+  · simp_all
+
+theorem DeferredClosure.Session.queryMemo_oneWay_reverse {left : DeferredClosure n} {right : DeferredClosure m}
+    (l : left.Session limit) (r : right.Session limit) (bridges : List (Fin n × Fin m)) (i : Fin m) (j : Fin n) :
+    ((Session.oneWay (bridges := bridges) l r).queryMemo (i.natAdd n) (j.castAdd m)).work =
+      {Work.zero with layerVisits := 1} := by
+  have hi := splitOrdinal_right (n := n) i
+  have hj := splitOrdinal_left (m := m) j
+  simp only [queryMemo,run,queryOneWay,Result.visitLayer]
+  split <;> simp_all [Work.zero]
+
+theorem DeferredClosure.Session.queryMemo_separated_left {left : DeferredClosure n} {right : DeferredClosure m}
+    (l : left.Session limit) (r : right.Session limit) (i j : Fin n) :
+    ((Session.separated l r).queryMemo (i.castAdd m) (j.castAdd m)).work =
+      { (l.queryMemo i j).work with layerVisits := (l.queryMemo i j).work.layerVisits+1 } :=
+  queryMemo_oneWay_left l r [] i j
+
 theorem DeferredClosure.Session.queryMemo_separated_cross {left : DeferredClosure n} {right : DeferredClosure m}
     (l : left.Session limit) (r : right.Session limit) (i : Fin n) (j : Fin m) :
     ((Session.separated l r).queryMemo (i.castAdd m) (j.natAdd n)).work = {Work.zero with layerVisits := 1} := by
   have hi := splitOrdinal_left (m := m) i
   have hj := splitOrdinal_right (n := n) j
-  simp only [queryMemo,run,querySeparated,Result.visitLayer]
-  split <;> simp_all [Work.zero]
+  simp only [separated,queryMemo,run,queryOneWay,Result.visitLayer]
+  split <;> simp_all [Work.zero,scanBridges]
 
 theorem DeferredClosure.Session.query_eager {p : DeferredClosure n} (state : p.Session limit) (i j : Fin n) :
     (state.query i j).value = p.toView.read i j := by

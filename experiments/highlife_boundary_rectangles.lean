@@ -782,6 +782,85 @@ private def checkCertifiedSeparation : IO Unit := do
     throw (IO.userError "the certified local change or bridge disagreed with a fresh boundary compilation")
   IO.println "The certified right-local append and later crossing bridge matched all 41 cold-compiled path entries."
 
+private def repeatBridge (p : DeferredClosure n) (src outlet : Fin n) :
+    (depth : Nat) → DeferredClosure (n+depth)
+  | 0 => p
+  | depth+1 => (repeatBridge p src outlet depth).append [src.castAdd depth] [outlet.castAdd depth]
+
+private def repeatRightExit (p : DeferredClosure n) (outlet : Fin n) :
+    (depth : Nat) → DeferredClosure (n+depth)
+  | 0 => p
+  | depth+1 => (repeatRightExit p outlet depth).append [] [outlet.castAdd depth]
+
+private def checkOneWayHistory : IO Unit := do
+  let root : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
+  let left : DeferredClosure 2 := .start root
+  let right : DeferredClosure 2 := .start root
+  let flat := repeatBridge (left.separated right) 0 2 8
+  let shortBridges : List (Fin 2 × Fin 10) := (List.finRange 8).map fun i =>
+    (0,⟨2+i.val,by have bound := i.isLt; omega⟩)
+  let short := left.oneWay (repeatRightExit right 0 8) shortBridges
+  let rightTail := repeatRightExit right 0 24
+  let bridges : List (Fin 2 × Fin 26) := (List.finRange 24).map fun i =>
+    (0,⟨2+i.val,by have bound := i.isLt; omega⟩)
+  let routed := left.oneWay rightTail bridges
+  let ordinary := (DeferredClosure.Session.empty flat).queryMemo 1 1
+  let warm := DeferredClosure.Session.empty routed
+  let fast := (DeferredClosure.Session.empty short).queryMemo 1 1
+  let rightOnly := warm.queryMemo 2 3
+  let miss := warm.queryMemo 1 3
+  let hit := warm.queryMemo 0 3
+  let reverse := warm.queryMemo 3 0
+  unless ordinary.value && fast.value && ordinary.work.layerVisits > 8 &&
+      fast.work.layerVisits == 1 && fast.work.rootPairs == 1 && fast.next.entries == 0 &&
+      rightOnly.value && rightOnly.work.layerVisits == 25 && rightOnly.work.rootPairs == 1 &&
+      !miss.value && miss.work.layerVisits == 1 && miss.work.rootPairs == 24 &&
+      hit.value && !reverse.value && reverse.work.rootPairs == 0 && reverse.work.layerVisits == 1 do
+    throw (IO.userError "the directed cut entered an unrelated block or changed a cached path")
+  let small := left.oneWay (repeatRightExit right 0 3) [(0,2),(0,3),(0,4)]
+  let reference := (repeatBridge (left.separated right) 0 2 3).toView
+  let pairs := (List.finRange 7).flatMap fun i => (List.finRange 7).map fun j => (i,j)
+  let compared := (DeferredClosure.Session.empty small).queryManyMemo pairs
+  unless compared.values == pairs.map (fun (i,j) => reference.read i j) do
+    throw (IO.userError "one-way bridge list disagreed with the unpartitioned reference")
+  IO.println s!"Eight forward bridges reduced a left query from {ordinary.work.layerVisits} visits to {fast.work.layerVisits}. With 24 bridges, a failed left entrance read no part of the right history."
+
+private def checkCertifiedOneWay : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let dir := ClassDirectory.empty base Fin.val
+  let p := ((((dir.push stays (0,1)).push stays (6,7)).push stays (2,3)).push stays (3,4))
+  let left : DeferredClosure 2 := .start (compile base [(0,1),(6,7)]).linkView
+  let right : DeferredClosure 2 := .start (compile base [(2,3),(3,4)]).linkView
+  let first := p.deferPush stays (1,2)
+  let plan1 := first.scheduleOneWay (n := 2) (m := 2) left right []
+  let right1 := right.push [] [0]
+  let p1 := p.commitPush (1,2) first
+  let second := p1.deferPush stays (7,3)
+  let plan2 := second.scheduleOneWay (n := 2) (m := 3) left right1 [(0,2)]
+  let right2 := right1.push [] [1]
+  let p2 := p1.commitPush (7,3) second
+  let back := p2.deferPush stays (4,6)
+  let plan3 := back.scheduleOneWay (n := 2) (m := 4) left right2 [(0,2),(1,3)]
+  let ref1 : Index 8 5 := compile base [(0,1),(6,7),(2,3),(3,4),(1,2)]
+  let ref2 : Index 8 6 := compile base [(0,1),(6,7),(2,3),(3,4),(1,2),(7,3)]
+  let ref3 : Index 8 7 := compile base [(0,1),(6,7),(2,3),(3,4),(1,2),(7,3),(4,6)]
+  let correct {w : Nat} (p : DeferredClosure w) (cold : Index 8 w) : Bool :=
+    let pairs := (List.finRange w).flatMap fun i => (List.finRange w).map fun j => (i,j)
+    let outcome := (DeferredClosure.Session.empty p).queryManyMemo pairs
+    outcome.values == pairs.map (fun (i,j) => cold.link i j)
+  let l := DeferredClosure.Session.empty left
+  let r := DeferredClosure.Session.empty right
+  let live := l.extendOneWay r [] [0] [2]
+  unless correct plan1 ref1 && correct plan2 ref2 && correct plan3 ref3 &&
+      (first.enter.map Fin.val) == [0] && (first.leave.map Fin.val) == [2] &&
+      (second.enter.map Fin.val) == [1] && (second.leave.map Fin.val) == [3] &&
+      (back.enter.map Fin.val) == [3] && (back.leave.map Fin.val) == [1] &&
+      (live.queryMemo 0 3).value && (live.queryMemo 0 0).work.layerVisits == 1 &&
+      !plan2.read 0 1 && plan3.read 0 1 do
+    throw (IO.userError "the two forward bridges or the reverse fallback changed a certified path")
+  IO.println "Two certified forward updates and a reverse fallback matched all 110 cold-compiled paths. The reverse bridge connected two old left ordinals."
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -933,4 +1012,6 @@ def main : IO Unit := do
   checkDeferredIsolated
   checkSeparatedHistory
   checkCertifiedSeparation
+  checkOneWayHistory
+  checkCertifiedOneWay
   checkPriorPairMemo
