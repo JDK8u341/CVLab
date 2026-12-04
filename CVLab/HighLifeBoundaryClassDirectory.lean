@@ -168,52 +168,35 @@ theorem ClassDirectory.outgoing_covered (p : ClassDirectory base classify m)
   apply stays
   simpa only [Index.outgoing,p.base_eq] using hit
 
-private def setHit (vec : Vector Bool m) (i : Fin m) : Vector Bool m :=
-  vec.set i.val true i.isLt
-
-private theorem foldHits_get (hits : List (Fin m)) (vec : Vector Bool m) (i : Fin m) :
-    (hits.foldl setHit vec).get i = true ↔ vec.get i = true ∨ i ∈ hits := by
-  induction hits generalizing vec with
-  | nil => simp
-  | cons j hits ih =>
-    rw [List.foldl_cons,ih,List.mem_cons]
-    by_cases same : i = j
-    · subst j
-      change (vec.set i.val true i.isLt)[i.val] = true ∨ i ∈ hits ↔
-        vec.get i = true ∨ i = i ∨ i ∈ hits
-      simp
-    · have different : i.val ≠ j.val := fun eq => same (Fin.ext eq)
-      change (vec.set j.val true j.isLt)[i.val] = true ∨ i ∈ hits ↔
-        vec.get i = true ∨ i = j ∨ i ∈ hits
-      simp [Vector.getElem_set_ne j.isLt i.isLt different.symm,same,Vector.get]
-
 private def borderOfHits : List (Fin m) → Border m
   | [] => .zero
-  | i :: hits => .bits ((i :: hits).foldl setHit (Vector.replicate m false))
+  | i :: hits => .bits (supportVector (i :: hits))
+
+private theorem borderOfHits_get (hits : List (Fin m)) (i : Fin m) :
+    (borderOfHits hits).get i = hits.contains i := by
+  cases hits with
+  | nil => rfl
+  | cons j hits => exact supportVector_get (j :: hits) i
+
+private theorem borderOfHits_exact (hits : List (Fin m)) (read : Fin m → Bool)
+    (exact : ∀ i, i ∈ hits ↔ read i = true) (i : Fin m) :
+    (borderOfHits hits).get i = read i := by
+  rw [borderOfHits_get]
+  exact Bool.eq_iff_iff.mpr (List.contains_iff_mem.trans (exact i))
 
 /-- Probe the shortlisted occurrences once each. Allocate a dense seed only after a true result. -/
 private def sampleBorder (candidates : List (Fin m)) (read : Fin m → Bool) : Border m :=
   borderOfHits (candidates.filter read)
 
+private theorem filteredSupport_exact (candidates : List (Fin m)) (read : Fin m → Bool)
+    (cover : ∀ i, read i = true → i ∈ candidates) (i : Fin m) :
+    i ∈ candidates.filter read ↔ read i = true := by
+  rw [List.mem_filter]
+  exact ⟨And.right,fun yes => ⟨cover i yes,yes⟩⟩
+
 private theorem sampleBorder_exact (candidates : List (Fin m)) (read : Fin m → Bool)
-    (cover : ∀ i, read i = true → i ∈ candidates) (i : Fin m) : (sampleBorder candidates read).get i = read i := by
-  have hit : i ∈ candidates.filter read ↔ read i = true := by
-    rw [List.mem_filter]
-    exact ⟨And.right,fun yes => ⟨cover i yes,yes⟩⟩
-  apply Bool.eq_iff_iff.mpr
-  cases found : candidates.filter read with
-  | nil =>
-    rw [found] at hit
-    simpa [sampleBorder,found,borderOfHits,Border.get] using hit
-  | cons j hits =>
-    rw [found] at hit
-    rw [sampleBorder,found]
-    change ((j :: hits).foldl setHit (Vector.replicate m false)).get i = true ↔ read i = true
-    rw [foldHits_get]
-    have empty : (Vector.replicate m false).get i = false := by
-      change (Vector.replicate m false)[i.val] = false
-      exact Vector.getElem_replicate i.isLt
-    simpa only [empty,Bool.false_eq_true,false_or] using hit
+    (cover : ∀ i, read i = true → i ∈ candidates) (i : Fin m) : (sampleBorder candidates read).get i = read i :=
+  borderOfHits_exact _ read (filteredSupport_exact candidates read cover) i
 
 private theorem sampleBorder_zero (candidates : List (Fin m)) (read : Fin m → Bool)
     (miss : ∀ i ∈ candidates, read i = false) : sampleBorder candidates read = .zero := by
@@ -236,6 +219,14 @@ theorem ClassDirectory.baseReads_le (p : ClassDirectory base classify m) (edge :
   rw [p.baseReads_eq edge,Nat.two_mul]
   exact Nat.add_le_add (p.ends.indices_length_le _) (p.starts.indices_length_le _)
 
+/-- Prepare only direct hit ordinals for point queries on the new auxiliary closure. -/
+def ClassDirectory.deferPush (p : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (edge : Edge k) : p.index.DeferredAppend edge :=
+  ⟨(p.incomingCandidates edge).filter (p.index.incoming edge),
+    (p.outgoingCandidates edge).filter (p.index.outgoing edge),
+    filteredSupport_exact _ _ (p.incoming_covered stays edge),
+    filteredSupport_exact _ _ (p.outgoing_covered stays edge)⟩
+
 private def ClassDirectory.pushSampled (p : ClassDirectory base classify m) (edge : Edge k)
     (enter leave : Border m) (inSound : ∀ i, enter.get i = p.index.incoming edge i)
     (outSound : ∀ i, leave.get i = p.index.outgoing edge i) : ClassDirectory base classify (m+1) :=
@@ -243,21 +234,27 @@ private def ClassDirectory.pushSampled (p : ClassDirectory base classify m) (edg
   ⟨updated,p.base_eq,p.starts.extend _ (fun i => by simp [updated]),
     p.ends.extend _ (fun i => by simp [updated])⟩
 
+/-- Resume eager directory updates using the already sampled hit lists. -/
+def ClassDirectory.commitPush (p : ClassDirectory base classify m) (edge : Edge k)
+    (edit : p.index.DeferredAppend edge) : ClassDirectory base classify (m+1) :=
+  p.pushSampled edge (borderOfHits edit.enter) (borderOfHits edit.leave)
+    (borderOfHits_exact _ _ edit.enter_exact) (borderOfHits_exact _ _ edit.leave_exact)
+
 def ClassDirectory.push (p : ClassDirectory base classify m)
     (stays : base.PreservesClasses classify) (edge : Edge k) : ClassDirectory base classify (m+1) :=
-  p.pushSampled edge
-    (sampleBorder (p.incomingCandidates edge) (p.index.incoming edge))
-    (sampleBorder (p.outgoingCandidates edge) (p.index.outgoing edge))
-    (sampleBorder_exact _ _ (p.incoming_covered stays edge))
-    (sampleBorder_exact _ _ (p.outgoing_covered stays edge))
+  p.commitPush edge (p.deferPush stays edge)
+
+theorem ClassDirectory.commitPush_exact (p : ClassDirectory base classify m) (edge : Edge k)
+    (edit : p.index.DeferredAppend edge) :
+    (p.commitPush edge edit).index.view = (p.index.pushView edge).view := by
+  unfold commitPush pushSampled
+  exact p.index.pushWithBorders_view edge _ _
+    (borderOfHits_exact _ _ edit.enter_exact) (borderOfHits_exact _ _ edit.leave_exact)
 
 theorem ClassDirectory.push_exact (p : ClassDirectory base classify m)
     (stays : base.PreservesClasses classify) (edge : Edge k) :
-    (p.push stays edge).index.view = (p.index.pushView edge).view := by
-  unfold push
-  exact p.index.pushWithBorders_view edge _ _
-    (sampleBorder_exact _ _ (p.incoming_covered stays edge))
-    (sampleBorder_exact _ _ (p.outgoing_covered stays edge))
+    (p.push stays edge).index.view = (p.index.pushView edge).view :=
+  p.commitPush_exact edge (p.deferPush stays edge)
 
 theorem ClassDirectory.push_checkpoint (p : ClassDirectory base classify m)
     (stays : base.PreservesClasses classify) (edge : Edge k) :

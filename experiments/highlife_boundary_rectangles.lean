@@ -5,7 +5,7 @@ open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 open CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 open CVLab.HighLifeRowBlocks.Clause.BoundaryInsertion (insertBatch)
 open CVLab.HighLifeRowBlocks.Clause.WitnessWindow (Row Quotient BoundaryChanges)
-open CVLab.FiniteReachability (View)
+open CVLab.FiniteReachability (View SupportAppend)
 
 private def graph (mask : Nat) : List (Clause (Fin 3)) :=
   (([.arrow 0 1,.arrow 0 2,.arrow 1 0,.arrow 1 2,.arrow 2 0,.arrow 2 1] : List (Clause (Fin 3))).zipIdx).filterMap
@@ -501,6 +501,37 @@ private def checkIsolatedInterval : IO Unit := do
   IO.println "A single node denotes 2^128 distinct isolated ordinals. Tail and crossing queries used one visit and old-prefix queries used two."
   IO.println "The ordinary append node over that symbolic width classified old and fresh ordinals by direct comparisons."
 
+private def checkSparseAppend : IO Unit := do
+  let root : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
+  let extra := 2^128-1
+  let old := root.isolated extra
+  let left : Fin (2+extra+1) := 0
+  let right : Fin (2+extra+1) := 1
+  let firstTail : Fin (2+extra+1) := 2
+  let lastTail := Fin.last (2+extra)
+  let fresh := Fin.last (2+extra+1)
+  let edit : SupportAppend (2+extra+1) := ⟨old,[right],[lastTail]⟩
+  let first := old.probeSupport false left [right,lastTail]
+  let late := old.probeSupport true lastTail [left,lastTail]
+  let absent := old.probeSupport false firstTail edit.enter
+  unless edit.enter.length == 1 && edit.leave.length == 1 &&
+      first.value && first.pairs == 1 && first.visits == 2 &&
+      late.value && late.pairs == 2 && late.visits == 2 &&
+      !absent.value && absent.pairs == 1 && absent.visits == 1 &&
+      edit.read left.castSucc fresh && edit.read fresh lastTail.castSucc &&
+      edit.read left.castSucc lastTail.castSucc && !old.read left lastTail &&
+      !edit.read firstTail.castSucc fresh && !edit.read fresh firstTail.castSucc &&
+      !edit.read lastTail.castSucc left.castSucc && edit.read fresh fresh do
+    throw (IO.userError "sparse append lost a support ordinal or used the wrong probe count")
+  let full : View 64 := .dense (Vector.replicate 64 (Vector.replicate 64 true))
+  let fan : SupportAppend 64 := ⟨full,[0],[0]⟩
+  let fullBorders := (List.finRange 64).all fun i =>
+    fan.read i.castSucc (Fin.last 64) && fan.read (Fin.last 64) i.castSucc
+  unless fullBorders do
+    throw (IO.userError "a singleton support did not reach all 64 ordinals")
+  IO.println "Two hit ordinals described an append over 2^128 isolated ordinals and a two-ordinal prefix. Support reads used one or two old pair probes."
+  IO.println "In a fully connected reference each singleton support gave a 64-entry closed border."
+
 private def checkClassDirectory : IO Unit := do
   let base := identityPorts (2^129)
   let stays := identity_classes (2^129)
@@ -542,12 +573,19 @@ private def checkClassOccurrences : IO Unit := do
   let miss : Edge 6 := (4,5)
   let hits := twice.push stays edge
   let isolated := twice.push stays miss
+  let deferred := twice.deferPush stays edge
+  let deferredMiss := twice.deferPush stays miss
+  let committed := twice.commitPush edge deferred
+  let committedMiss := twice.commitPush miss deferredMiss
   let sharedHits := twice.pushMemo stays edge (SourceMemo.empty _) (SourceMemo.empty _)
   let sharedMiss := twice.pushMemo stays miss (SourceMemo.empty _) (SourceMemo.empty _)
   let cold := compile base [(0,3),(0,3),(0,1),(3,5)]
   let coldMiss := compile base [(0,3),(0,3),(0,1),(4,5)]
   let sameLinks (warm cold : Index 6 4) := (List.finRange 4).all fun i =>
     (List.finRange 4).all fun j => warm.link i j == cold.link i j
+  let sameDeferred {next : Edge 6} (edit : twice.index.DeferredAppend next) (reference : Index 6 4) :=
+    (List.finRange 4).all fun i => edit.edgeAt i == reference.edges.get i &&
+      (List.finRange 4).all fun j => edit.link i j == reference.link i j
   unless (twice.incomingCandidates edge).map Fin.val == [1,0] &&
       (twice.incomingCandidates miss).map Fin.val == [1,0] &&
       twice.baseReads edge == 2 && twice.baseReads miss == 2 &&
@@ -558,6 +596,13 @@ private def checkClassOccurrences : IO Unit := do
       sharedHits.incomingReads == 1 && sharedHits.outgoingReads == 0 &&
       sharedMiss.incomingReads == 1 && sharedMiss.outgoingReads == 0 &&
       sharedMiss.directory.index.linkBits == twice.index.linkBits &&
+      deferred.enter.map Fin.val == [1,0] && deferred.leave.isEmpty &&
+      deferredMiss.enter.isEmpty && deferredMiss.leave.isEmpty &&
+      sameDeferred deferred cold && sameDeferred deferredMiss coldMiss &&
+      sameLinks deferred.commit cold && (deferred.commit.pushView (5,2)).reaches 0 2 &&
+      sameLinks committed.index cold && sameLinks committedMiss.index coldMiss &&
+      committedMiss.index.linkBits == twice.index.linkBits &&
+      (committed.push stays (5,2)).index.reaches 0 2 &&
       sameLinks hits.index cold && sameLinks isolated.index coldMiss &&
       sameLinks sharedHits.directory.index cold && sameLinks sharedMiss.directory.index coldMiss do
     throw (IO.userError "class bucket lost a duplicate occurrence, changed a path, or stored an all-zero seed")
@@ -607,6 +652,7 @@ def main : IO Unit := do
   checkWidePush
   checkHistory
   checkIsolatedInterval
+  checkSparseAppend
   checkClassDirectory
   checkClassOccurrences
   checkMemoAppend

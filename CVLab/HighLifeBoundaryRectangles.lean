@@ -5,7 +5,7 @@ namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
 variable {k m : Nat}
 
-open FiniteReachability (Border View)
+open FiniteReachability (Border View SupportAppend supportVector_eq)
 
 /-- A closed boundary with total entry readers. Its implementation can be dense or symbolic. -/
 structure ClosedView (k : Nat) where
@@ -338,6 +338,72 @@ theorem Index.pushWithEmpty_zero_bits (p : Index k m) (edge : Edge k) (skipIn sk
 
 @[simp] theorem Index.pushView_last (p : Index k m) (edge : Edge k) :
     (p.pushView edge).edges.get (Fin.last m) = edge := edge_push_last _ _
+
+/-- Certified direct hit lists for an append whose closed borders are read on demand. -/
+structure Index.DeferredAppend (p : Index k m) (edge : Edge k) where
+  enter : List (Fin m)
+  leave : List (Fin m)
+  enter_exact : ∀ i, i ∈ enter ↔ p.incoming edge i = true
+  leave_exact : ∀ i, i ∈ leave ↔ p.outgoing edge i = true
+
+def Index.DeferredAppend.closure {p : Index k m} {edge : Edge k}
+    (edit : p.DeferredAppend edge) : SupportAppend m :=
+  ⟨p.links,edit.enter,edit.leave⟩
+
+def Index.DeferredAppend.link {p : Index k m} {edge : Edge k}
+    (edit : p.DeferredAppend edge) (i j : Fin (m+1)) : Bool :=
+  edit.closure.read i j
+
+def Index.DeferredAppend.edgeAt {p : Index k m} {edge : Edge k}
+    (_edit : p.DeferredAppend edge) (i : Fin (m+1)) : Edge k :=
+  if old : i.val < m then p.edges.get ⟨i.val,old⟩ else edge
+
+theorem Index.DeferredAppend.edgeAt_exact {p : Index k m} {edge : Edge k}
+    (edit : p.DeferredAppend edge) (i : Fin (m+1)) : edit.edgeAt i = (p.pushView edge).edges.get i := by
+  induction i using Fin.lastCases with
+  | last => simp [edgeAt]
+  | cast i => simp [edgeAt,i.isLt]
+
+private theorem vector_of_support (support : List (Fin m)) (read : Fin m → Bool)
+    (exact : ∀ i, i ∈ support ↔ read i = true) :
+    (Vector.ofFn fun i => support.contains i) = Vector.ofFn read := by
+  apply Vector.ext
+  intro i bound
+  change (Vector.ofFn fun i => support.contains i).get ⟨i,bound⟩ = (Vector.ofFn read).get ⟨i,bound⟩
+  rw [vector_get_ofFn,vector_get_ofFn]
+  exact Bool.eq_iff_iff.mpr (List.contains_iff_mem.trans (exact _))
+
+theorem Index.DeferredAppend.link_exact {p : Index k m} {edge : Edge k}
+    (edit : p.DeferredAppend edge) (i j : Fin (m+1)) :
+    edit.link i j = (p.pushView edge).link i j := by
+  rw [link,SupportAppend.read_eq_append]
+  change (p.links.materialize.append (Vector.ofFn fun i => edit.enter.contains i)
+    (Vector.ofFn fun i => edit.leave.contains i)).read i j = _
+  rw [vector_of_support edit.enter _ edit.enter_exact,vector_of_support edit.leave _ edit.leave_exact,
+    ← p.links.push_read]
+  rfl
+
+/-- Commit deferred probes to the eager representation while preserving the endpoints. -/
+def Index.DeferredAppend.commit {p : Index k m} {edge : Edge k}
+    (edit : p.DeferredAppend edge) : Index k (m+1) :=
+  ⟨p.base,p.edges.push edge,edit.closure.toView,fun i j => by
+    rw [SupportAppend.toView_read]
+    change edit.link i j = true ↔ _
+    rw [edit.link_exact]
+    exact (p.pushView edge).exactLinks i j⟩
+
+theorem Index.DeferredAppend.commit_exact {p : Index k m} {edge : Edge k}
+    (edit : p.DeferredAppend edge) : edit.commit = p.pushView edge := by
+  unfold commit
+  change ⟨p.base,p.edges.push edge,edit.closure.toView,_⟩ = p.pushView edge
+  have same : edit.closure.toView = (p.pushView edge).links := by
+    unfold closure SupportAppend.toView
+    dsimp only
+    rw [supportVector_eq,supportVector_eq,vector_of_support edit.enter _ edit.enter_exact,
+      vector_of_support edit.leave _ edit.leave_exact]
+    rfl
+  simp only [same]
+  rfl
 
 @[simp] theorem Index.push_old (p : Index k m) (edge : Edge k) (i : Fin m) :
     (p.push edge).edges.get i.castSucc = p.edges.get i := edge_push_old _ _ _

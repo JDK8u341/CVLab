@@ -30,14 +30,14 @@ inductive View : Nat → Type where
   | node {n : Nat} (old : View n) (into out : Border n) : View (n+1)
   | isolated {n : Nat} (old : View n) (extra : Nat) : View (n+extra+1)
 
-private def changed (into out : Border n) (i j : Fin (n+1)) : Sum Bool (Fin n × Fin n) :=
+@[inline] private def changed (into out : Fin n → Bool) (i j : Fin (n+1)) : Sum Bool (Fin n × Fin n) :=
   if hi : i.val < n then
     let a : Fin n := ⟨i.val,hi⟩
     if hj : j.val < n then
       let b : Fin n := ⟨j.val,hj⟩
-      if into.get a && out.get b then .inl true else .inr (a,b)
-    else .inl (into.get a)
-  else if hj : j.val < n then .inl (out.get ⟨j.val,hj⟩)
+      if into a && out b then .inl true else .inr (a,b)
+    else .inl (into a)
+  else if hj : j.val < n then .inl (out ⟨j.val,hj⟩)
   else .inl true
 
 private def isolatedStep (start : Nat) (i j : Fin n) : Sum Bool (Fin start × Fin start) :=
@@ -48,7 +48,7 @@ private def isolatedStep (start : Nat) (i j : Fin n) : Sum Bool (Fin start × Fi
 def View.read : {n : Nat} → View n → Fin n → Fin n → Bool
   | _, .dense paths, i, j => paths.read i j
   | _, .node old into out, i, j =>
-    match changed into out i j with
+    match changed into.get out.get i j with
     | .inl bit => bit
     | .inr (a,b) => old.read a b
   | _, @isolated m old _, i, j =>
@@ -60,7 +60,7 @@ def View.read : {n : Nat} → View n → Fin n → Fin n → Bool
 def View.probe : {n : Nat} → View n → Fin n → Fin n → Bool × Nat
   | _, .dense paths, i, j => (paths.read i j,1)
   | _, .node old into out, i, j =>
-    match changed into out i j with
+    match changed into.get out.get i j with
     | .inl bit => (bit,1)
     | .inr (a,b) =>
       let prior := old.probe a b
@@ -525,6 +525,168 @@ def View.push (view : View n) (enter leave : Vector Bool n) : View (n+1) :=
 theorem View.push_read (view : View n) (enter leave : Vector Bool n) (i j : Fin (n+1)) :
     (view.push enter leave).read i j = (view.materialize.append enter leave).read i j :=
   view.pushBorders_read (.bits enter) (.bits leave) i j
+
+private def setHit (vec : Vector Bool n) (i : Fin n) : Vector Bool n :=
+  vec.set i.val true i.isLt
+
+private theorem foldHits_get (hits : List (Fin n)) (vec : Vector Bool n) (i : Fin n) :
+    (hits.foldl setHit vec).get i = true ↔ vec.get i = true ∨ i ∈ hits := by
+  induction hits generalizing vec with
+  | nil => simp
+  | cons j hits ih =>
+    rw [List.foldl_cons,ih,List.mem_cons]
+    by_cases same : i = j
+    · subst j
+      change (vec.set i.val true i.isLt)[i.val] = true ∨ i ∈ hits ↔
+        vec.get i = true ∨ i = i ∨ i ∈ hits
+      simp
+    · have different : i.val ≠ j.val := fun eq => same (Fin.ext eq)
+      change (vec.set j.val true j.isLt)[i.val] = true ∨ i ∈ hits ↔
+        vec.get i = true ∨ i = j ∨ i ∈ hits
+      simp [Vector.getElem_set_ne j.isLt i.isLt different.symm,same,Vector.get]
+
+/-- Materialize a support list by setting its entries in one zero vector. -/
+def supportVector (support : List (Fin n)) : Vector Bool n :=
+  support.foldl setHit (Vector.replicate n false)
+
+theorem supportVector_get (support : List (Fin n)) (i : Fin n) :
+    (supportVector support).get i = support.contains i := by
+  apply Bool.eq_iff_iff.mpr
+  rw [supportVector,foldHits_get,List.contains_iff_mem]
+  have empty : (Vector.replicate n false).get i = false := by
+    change (Vector.replicate n false)[i.val] = false
+    exact Vector.getElem_replicate i.isLt
+  simp only [empty,Bool.false_eq_true,false_or]
+
+theorem supportVector_eq (support : List (Fin n)) :
+    supportVector support = Vector.ofFn (fun i => support.contains i) := by
+  apply Vector.ext
+  intro i bound
+  change (supportVector support).get ⟨i,bound⟩ = (Vector.ofFn (fun j => support.contains j)).get ⟨i,bound⟩
+  rw [supportVector_get,getOfFn]
+
+/-- Read the Boolean action at one ordinal by probing only the selected ordinals. -/
+def View.readSupport (view : View n) (reverse : Bool) (support : List (Fin n)) (i : Fin n) : Bool :=
+  support.any fun j => orient reverse view.read i j
+
+theorem View.readSupport_exact (view : View n) (reverse : Bool) (support : List (Fin n)) (i : Fin n) :
+    view.readSupport reverse support i =
+      (view.act reverse (Vector.ofFn (fun j => support.contains j))).get i := by
+  rw [view.act_exact]
+  apply Bool.eq_iff_iff.mpr
+  have allFin (j : Fin n) : j ∈ List.finRange n := List.mem_ofFn.mpr ⟨j,rfl⟩
+  simp only [readSupport,List.any_eq_true,allFin,true_and,Bool.and_eq_true_iff,getOfFn,List.contains_iff_mem]
+  exact ⟨fun ⟨j,member,bit⟩ => ⟨j,bit,member⟩,fun ⟨j,bit,member⟩ => ⟨j,member,bit⟩⟩
+
+theorem View.readSupport_singleton (view : View n) (support i : Fin n) :
+    view.readSupport false [support] i = view.read i support ∧
+    view.readSupport true [support] i = view.read support i := by
+  simp [readSupport,orient]
+
+theorem View.readSupport_isolated (old : View n) (extra : Nat) (reverse : Bool)
+    (support : List (Fin (n+extra+1))) (i : Fin (n+extra+1)) (tail : n ≤ i.val) :
+    (old.isolated extra).readSupport reverse support i = support.contains i := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [readSupport,List.any_eq_true,isolated_orient,dif_neg (Nat.not_lt.mpr tail),beq_iff_eq,
+    List.contains_iff_mem]
+  exact ⟨fun ⟨_,found,rfl⟩ => found,fun found => ⟨i,found,rfl⟩⟩
+
+structure SupportProbe where
+  value : Bool
+  pairs : Nat
+  visits : Nat
+
+/-- Count actual pair probes and old version visits until the first true result. -/
+def View.probeSupport (view : View n) (reverse : Bool) (i : Fin n) :
+    List (Fin n) → SupportProbe
+  | [] => ⟨false,0,0⟩
+  | j :: support =>
+    let visit := if reverse then view.probe j i else view.probe i j
+    if visit.1 then ⟨true,1,visit.2⟩
+    else
+      let tail := view.probeSupport reverse i support
+      ⟨tail.value,tail.pairs+1,tail.visits+visit.2⟩
+
+theorem View.probeSupport_spec (view : View n) (reverse : Bool) (i : Fin n) (support : List (Fin n)) :
+    let found := view.probeSupport reverse i support
+    found.value = view.readSupport reverse support i ∧
+      found.pairs ≤ support.length ∧ found.visits ≤ found.pairs*(view.depth+1) := by
+  induction support with
+  | nil => simp [probeSupport,readSupport]
+  | cons j rest ih =>
+    let visit := if reverse then view.probe j i else view.probe i j
+    have spec : visit.1 = orient reverse view.read i j ∧ visit.2 ≤ view.depth+1 := by
+      cases reverse
+      · exact view.probe_spec i j
+      · exact view.probe_spec j i
+    have step : view.probeSupport reverse i (j :: rest) =
+        if visit.1 then ⟨true,1,visit.2⟩ else
+          let tail := view.probeSupport reverse i rest
+          ⟨tail.value,tail.pairs+1,tail.visits+visit.2⟩ := rfl
+    dsimp only
+    rw [step]
+    simp only [readSupport,List.any_cons,List.length_cons]
+    rcases ih with ⟨value,pairs,visits⟩
+    cases observed : visit.1
+    · have first : orient reverse view.read i j = false := spec.1.symm.trans observed
+      simp only [observed,Bool.false_eq_true,if_false,first,Bool.false_or,Nat.add_mul,Nat.one_mul]
+      exact ⟨value,Nat.succ_le_succ pairs,Nat.add_le_add visits spec.2⟩
+    · have first : orient reverse view.read i j = true := spec.1.symm.trans observed
+      simpa [observed,first] using spec.2
+
+/-- One deferred append over a shared closure, storing only direct hit ordinals. -/
+structure SupportAppend (n : Nat) where
+  old : View n
+  enter : List (Fin n)
+  leave : List (Fin n)
+
+def SupportAppend.read (p : SupportAppend n) (i j : Fin (n+1)) : Bool :=
+  match changed (p.old.readSupport false p.enter) (p.old.readSupport true p.leave) i j with
+  | .inl bit => bit
+  | .inr (a,b) => p.old.read a b
+
+/-- The lazy append has the same entries as the existing dense append. -/
+theorem SupportAppend.read_eq_append (p : SupportAppend n) (i j : Fin (n+1)) :
+    p.read i j = (p.old.materialize.append (Vector.ofFn (fun t => p.enter.contains t))
+      (Vector.ofFn (fun t => p.leave.contains t))).read i j := by
+  rw [← p.old.push_read]
+  simp only [View.push,View.pushBorders,View.joinBorders_read,View.read,SupportAppend.read]
+  have enter : p.old.readSupport false p.enter =
+      (p.old.closeSeed false (.bits (Vector.ofFn (fun t => p.enter.contains t)))).get := by
+    funext t
+    rw [p.old.closeSeed_exact,p.old.readSupport_exact]
+    rfl
+  have leave : p.old.readSupport true p.leave =
+      (p.old.closeSeed true (.bits (Vector.ofFn (fun t => p.leave.contains t)))).get := by
+    funext t
+    rw [p.old.closeSeed_exact,p.old.readSupport_exact]
+    rfl
+  rw [enter,leave]
+
+@[simp] theorem SupportAppend.read_last (p : SupportAppend n) :
+    p.read (Fin.last n) (Fin.last n) = true := by simp [read,changed]
+
+@[simp] theorem SupportAppend.read_into (p : SupportAppend n) (i : Fin n) :
+    p.read i.castSucc (Fin.last n) = p.old.readSupport false p.enter i := by
+  simp [read,changed,i.isLt]
+
+@[simp] theorem SupportAppend.read_out (p : SupportAppend n) (j : Fin n) :
+    p.read (Fin.last n) j.castSucc = p.old.readSupport true p.leave j := by
+  simp [read,changed,j.isLt]
+
+theorem SupportAppend.read_old (p : SupportAppend n) (i j : Fin n) :
+    p.read i.castSucc j.castSucc =
+      (p.old.read i j || (p.old.readSupport false p.enter i && p.old.readSupport true p.leave j)) := by
+  cases hit : (p.old.readSupport false p.enter i && p.old.readSupport true p.leave j) <;>
+    simp [read,changed,i.isLt,j.isLt,hit]
+
+/-- Switch to the eager border representation when many reads or another append are needed. -/
+def SupportAppend.toView (p : SupportAppend n) : View (n+1) :=
+  p.old.push (supportVector p.enter) (supportVector p.leave)
+
+@[simp] theorem SupportAppend.toView_read (p : SupportAppend n) (i j : Fin (n+1)) :
+    p.toView.read i j = p.read i j := by
+  rw [toView,p.old.push_read,supportVector_eq,supportVector_eq,p.read_eq_append]
 
 theorem Border.slots_le (border : Border n) : border.slots ≤ n := by cases border <;> simp [slots]
 
