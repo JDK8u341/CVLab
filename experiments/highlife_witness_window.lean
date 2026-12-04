@@ -170,9 +170,84 @@ private def checkQuotient : IO Unit := do
     throw (IO.userError "an edit invalidated the wrong quotient or moved a far difference")
   IO.println "On 8*2^128 outputs, 8 syntax rows became one semantic cache entry. Reversing an irrelevant pin reused it, relaxing implications produced a refutation, and tightening enabled a fresh zero-entry cache."
 
+private def checkIndexed : IO Unit := do
+  let some period := Program.ofRows quotientRows | throw (IO.userError "the indexed period could not compile")
+  let oldRules := .pin 9 false :: quotientArrows
+  let movedRules := .pin 9 true :: quotientArrows
+  let partialRules := .pin 8 false :: oldRules
+  let relaxedRules : List (Clause (Fin 10)) := [.pin 9 false]
+  let forcedRules := .pin 0 true :: oldRules
+  let old := summarize oldRules id
+  let moved := summarize movedRules id
+  let limited := summarize partialRules id
+  let relaxed := summarize relaxedRules id
+  let forced := summarize forcedRules id
+  let impossible := summarize (.reject :: oldRules) id
+  let q := Quotient.prepare period old (summarize_closed _ _)
+  let some unit := q.indexRows quotientRows | throw (IO.userError "indexed rows from the source were rejected")
+  let p := unit.repeatPow2 128
+  let width := p.source.width
+  let shifted := BoundaryChanges.detect old moved
+  let localEdit := BoundaryChanges.detect old limited
+  let loosened := BoundaryChanges.detect old relaxed
+  let fullGuard := q.retargetAffected (summarize_closed _ _) (summarize_closed _ _) shifted
+  let partialGuard := q.retargetAffected (summarize_closed _ _) (summarize_closed _ _) localEdit
+  let failedGuard := q.retargetAffected (summarize_closed _ _) (summarize_closed _ _) loosened
+  let unknownModels := q.retargetAffected (summarize_closed _ _) (summarize_closed _ _)
+    (BoundaryChanges.detect old impossible)
+  let constant := Quotient.prepare period forced (summarize_closed _ _)
+  let some fixed := constant.indexRows quotientRows | throw (IO.userError "the zero-class index was rejected")
+  let x : Fin 10 → Bool := pinSource 512
+  let y : Fin 10 → Bool := pinSource 515
+  if compatible : fullGuard.1.isSome = true then
+    have reuse : q.Compatible moved := (q.retargetAffected_isSome (summarize_closed _ _)
+      (summarize_closed _ _) shifted).mp compatible
+    if legal : moved.check x = true ∧ moved.check y = true then
+      let a := (moved.check_exact x).mp legal.1
+      let b := (moved.check_exact y).mp legal.2
+      let hit := p.firstDifference reuse a b (width-3) width
+      let visits := p.differenceVisits reuse a b (width-3) width
+      unless width == 8*(2^128 : Nat) && p.entryCount == 1 && p.source.entryCount == 8 &&
+          fixed.entryCount == 0 && (q.indexRows [(false,[9])]).isNone && (q.indexRows []).isNone &&
+          fullGuard.2 == 0 && partialGuard.2 == 1 && partialGuard.1.isSome &&
+          unknownModels.2 == 8 && unknownModels.1.isSome &&
+          failedGuard.2 == 8 && failedGuard.1.isNone && hit == some (width-3) && visits == 132 &&
+          hit == p.source.firstDifference x y (width-3) width do
+        throw (IO.userError "the shared class index or the affected-port guard changed a result or a work count")
+      IO.println s!"On 8*2^128 outputs, the far query visited {visits} nodes with at most one class per table. The edits selected {fullGuard.2}, {partialGuard.2}, and {failedGuard.2} of 8 substitutions for revalidation."
+    else
+      throw (IO.userError "an admissible input pair was rejected after moving a pin")
+  else
+    throw (IO.userError "an unobserved port should not invalidate the class dictionary")
+
+private def checkIndexedSmall : IO Unit := do
+  let rows : List (Row 3) := [(false,[0,1]),(true,[]),(false,[2]),(false,[0]),(false,[]),(false,[0,1])]
+  let some base := Program.ofRows rows | throw (IO.userError "the mixed six-row index did not compile")
+  let boundary := summarize ([.arrow 1 0] : List (Clause (Fin 3))) id
+  let q := Quotient.prepare base boundary (summarize_closed _ _)
+  let some checked := q.indexRows rows | throw (IO.userError "mixed rows failed class lookup")
+  unless checked.entryCount == 2 do throw (IO.userError "the two independent classes were merged")
+  let mut cases := 0
+  for a in List.range 8 do
+    for b in List.range 8 do
+      let x := pinSource a
+      let y := pinSource b
+      if legal : boundary.check x = true ∧ boundary.check y = true then
+        let fitsX := (boundary.check_exact x).mp legal.1
+        let fitsY := (boundary.check_exact y).mp legal.2
+        for lo in List.range 8 do
+          for hi in List.range 8 do
+            let wanted := base.firstDifference x y lo hi
+            unless checked.firstDifference q.compatible_self fitsX fitsY lo hi == wanted do
+              throw (IO.userError "a two-class window changed its first difference")
+            cases := cases+1
+  IO.println s!"{cases} windows with two distinct class names, four constant or repeated occurrences, and constrained boundaries matched the raw source."
+
 def main : IO Unit := do
   checkSmall
   checkShared
   checkWide
   checkEquivalence
   checkQuotient
+  checkIndexed
+  checkIndexedSmall
