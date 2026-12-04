@@ -1556,6 +1556,14 @@ max(T, M if k > 1 else 0, (F − s)₊, floor((T + F + (k − 1) M + 1) / (k + 1
 
 `compileNumbered` 用编号表解析有向弧端点。Lean 证明结果与 `compile` 的整个图相等，包括顶点槽数、重复弧、弧顺序及权重。`prepareIndexed` 在冷启动编译后保留同一张编号表供读出和编辑，并证明与先使用参考编译器、再安装编号表得到的检查点相等。`prepareIndexed_threshold` 进一步证明它与原命名检查点逐轨返回相同阈值。已动态细化的检查点可使用通用 `indexShortcuts`，其地址由现场记录给出。[编译和检查点等价](../CVLab/ThresholdCutNetwork.lean)
 
-设 $N$ 是名字出现总数，$L$ 是轨道数，$K_i$ 是第 $i$ 轨的不同名字数，$K=\sum_i K_i$，$A$ 是弧出现数。编号使用 $O(N(1+\log(L+1)+\log(K+1)))$ 次键操作，保存 $O(L+K)$ 条树记录。弧端点使用 $O(A(1+\log(L+1)+\log(K+1)))$ 次键操作。在旧构造中，每次线性定位最坏要检查 $N$ 个名字。轨号、坐标、权重和地址的位长另计。构造仍需存放 $N$ 个名字出现与 $A$ 条逻辑弧。整理同轨相邻点还须逐轨过滤全表，计 $O(LN)$ 次轨号比较，再对各轨排序。求割和初始解码查询分别沿用稀疏流算法与单轨树搜索。编译时间的改进只覆盖编号和弧端点解析，显式输出窗口或点阵仍需按请求写出所有格点。[索引与编译](../CVLab/ThresholdCutNetwork.lean)
+设 $N$ 是名字出现总数，$L$ 是轨道数，$K_i$ 是第 $i$ 轨的不同名字数，$K=\sum_i K_i$，$A$ 是弧出现数。编号使用 $O(N(1+\log(L+1)+\log(K+1)))$ 次键操作，保存 $O(L+K)$ 条树记录。弧端点使用 $O(A(1+\log(L+1)+\log(K+1)))$ 次键操作。在旧构造中，每次线性定位最坏要检查 $N$ 个名字。轨号、坐标、权重和地址的位长另计。构造仍需存放 $N$ 个名字出现与 $A$ 条逻辑弧。仅索引弧端点的版本 `compileIndexedEndpoints` 仍逐轨过滤全表，计 $O(LN)$ 次轨号比较，再对各轨排序。求割和初始解码查询分别沿用稀疏流算法与单轨树搜索。显式输出窗口或点阵仍需按请求写出所有格点。[索引与编译](../CVLab/ThresholdCutNetwork.lean)
 
 256 个小图逐弧核对，涵盖接缝掩码、重复名字和零权重，也对照了穷举阈值最优解。单轨的相邻区间以 $2^{128}$ 为步长，逐弧核对 515、2051、8195 条弧。在一次 `lake env lean --run experiments/threshold_cut_projection.lean` 中，三组纯编译计时分别从约 18.7 ms、291 ms、4.61 s 降到 2.0 ms、10.3 ms、47 ms。计时覆盖编号及弧表构造，求割与点阵查询另计。Life 与 HighLife 的双轨接缝回归也从共享编号表的入口启动。[重现实验](../experiments/threshold_cut_projection.lean) · [两规则回归](../experiments/threshold_shared_quota.lean)
+
+## 同步归集各轨切点出现
+
+`NameIndex.numberedWithLanes` 在首次出现编号的同一循环中，把每个切点写入以轨号索引的数组。每轨先以逆序累积，读出时恢复原顺序。`LaneOccurrences.read_exact` 证明每轨读数等于把原表逐项按该轨筛选后的完整列表。编号树和单独编号产生的树也完全相等。重复切点仍生成原来的自环或平行弧，弧出现序号保持可用。`compileNumbered` 和 `prepareIndexed` 都使用新入口，继续满足原图与联合阈值的等价定理。[单遍构造与轨道语义](../CVLab/ThresholdNameIndex.lean) · [编译及检查点等价](../CVLab/ThresholdCutNetwork.lean)
+
+设第 $i$ 轨有 $n_i$ 个切点出现，则分组时执行 $N=\sum_i n_i$ 次数组更新，随后反转所有列表共读写 $O(N)$ 项。采用独占数组时，分组和取组开销合计为 $O(L+N)$，代替先前的 $O(LN)$ 过滤项。检查生成的 C，可见尾循环传递独占数组，每个切点只做一次数组设置。分组临时保留 $L$ 个数组槽和 $N$ 个列表项，随后释放。各轨仍独立排序，比较量级为 $O(\sum_i n_i\log(n_i+1))$。首次出现编号、弧端点查询和逐弧输出成本另计，任意精度参数的位长仍计入。最终逻辑弧表大小仍为 $A$，求割和窗口查询仍使用原有算法。[编译实现](../CVLab/ThresholdCutNetwork.lean)
+
+回归覆盖 0、1、64、256、1,024 条轨道。各轨重复两个区间端点，并通过接缝引用邻轨的同坐标。所有弧逐项相等。在最终版本的一次解释执行中，64、256、1,024 轨的编译分别从约 6.4、63.9、860 ms 降至 3.5、17.4、83 ms。两条路径均用树解析弧端点，计时包括编号、排序和弧表构造，求割和读出另计。另以 Life 与 HighLife 核对从新入口编译、细化和追加后得到的第三代标记。[多轨编译对照](../experiments/threshold_cut_projection.lean) · [两规则回归](../experiments/threshold_shared_quota.lean)

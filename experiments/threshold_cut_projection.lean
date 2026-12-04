@@ -69,13 +69,38 @@ private def numberedCompilation : IO Unit := do
     let start ← IO.monoNanosNow
     let original ← IO.mkRef (compile [] prizes)
     let middle ← IO.monoNanosNow
-    let numbered ← IO.mkRef (compileNumbered [] prizes)
+    let numbered ← IO.mkRef (compileIndexedEndpoints [] prizes)
     let stop ← IO.monoNanosNow
     let reference ← original.get
     let actual ← numbered.get
     unless actual.vertexCount == reference.vertexCount && decide (actual.arcs = reference.arcs) do
       throw (IO.userError "numbered compilation changed the original arc list across long coordinate spans")
     IO.println s!"{actual.arcs.length} arcs over intervals of length 2^128. List and numbered compilation respectively took {(middle-start)/1000} and {(stop-middle)/1000} µs."
+
+private abbrev parallelWidths (count : Nat) : Fin count → Nat := fun _ => span+2
+
+private def groupedCompilation : IO Unit := do
+  for count in [0,1,64,256,1024] do
+    let lanes := List.finRange count
+    let seams : List (Seam (parallelWidths count)) := lanes.map fun i => by
+      have room : 0 < (parallelWidths count) i := by change 0 < span+2; decide
+      let next : Fin count := ⟨(i.val+1)%count,Nat.mod_lt _ (Nat.zero_lt_of_lt i.isLt)⟩
+      exact ⟨i,⟨0,room⟩,next,⟨0,room⟩⟩
+    let prizes : List (Prize (parallelWidths count)) := lanes.flatMap fun i =>
+      let same : Prize (parallelWidths count) :=
+        ⟨i,1,span+1,Nat.succ_le_succ (Nat.le_succ_of_le (Nat.le_succ span)),by decide,1⟩
+      [same,same]
+    let start ← IO.monoNanosNow
+    let reference ← IO.mkRef (compileIndexedEndpoints seams prizes)
+    let middle ← IO.monoNanosNow
+    let grouped ← IO.mkRef (compileNumbered seams prizes)
+    let stop ← IO.monoNanosNow
+    let original ← reference.get
+    let actual ← grouped.get
+    unless actual.vertexCount == 8*count+2 && actual.vertexCount == original.vertexCount &&
+        actual.arcs.length == 14*count && decide (actual.arcs = original.arcs) do
+      throw (IO.userError s!"grouping changed arc identity or order on {count} lanes")
+    IO.println s!"{count} lanes and {actual.arcs.length} identical arcs. Repeated lane scans took {(middle-start)/1000} µs; batched grouping took {(stop-middle)/1000} µs."
 
 private def longWidths : Fin 1 → Nat := fun _ => 64*span
 
@@ -814,8 +839,11 @@ private def orderedBrackets : IO Unit := do
   let addr := fun (p : CutName 3) => p.1.val * (span+12) + p.2
   let index := NameIndex.build addr readings
   let numbered := NameIndex.numbered readings span
+  let (grouped,buckets) := NameIndex.numberedWithLanes readings span
   for i in List.finRange 3 do
     let lane := (readings.filter (fun p => p.1 == i)).map Prod.snd
+    unless buckets.read i == lane do
+      throw (IO.userError s!"grouped occurrences lost names or changed their order on lane {i.val}")
     for c in queryPoints do
       let expected : Option (Nat × Nat) := if lane.contains c then none else do
         let lower ← (lane.filter (fun p => p < c)).max?
@@ -825,7 +853,7 @@ private def orderedBrackets : IO Unit := do
       unless actual == expected && index.contains (i,c) == lane.contains c do
         throw (IO.userError s!"ordered bracket differs from flat reference on lane {i.val} at {c}")
       let first := if lane.contains c then readings.idxOf (i,c)+span else 0
-      unless numbered.read (i,c) == first do
+      unless numbered.read (i,c) == first && grouped.read (i,c) == first do
         throw (IO.userError s!"numbered name differs from first occurrence on lane {i.val} at {c}")
       let last := frontier lane (fun p => decide (c < p))
       unless index.lastFalse (fun v => decide (addr (i,c) < v)) i == last do
@@ -846,6 +874,7 @@ def main : IO Unit := do
   IO.println s!"Four cuts per track recovered representative thresholds 0, 1, and {c}. The seam accepted (0, 1) and rejected (0, {c})."
   exhaustive
   numberedCompilation
+  groupedCompilation
   long
   reverseArc
   largeSparse

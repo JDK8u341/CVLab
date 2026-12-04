@@ -137,9 +137,11 @@ private def fixedArrows (widths : Fin m → Nat) : List (Arrow m) :=
 private def seamArrows (seams : List (Seam widths)) : List (Arrow m) :=
   seams.map (fun e => (.cut (e.src,e.trigger.val+1),.cut (e.dst,e.target.val+1)))
 
+private abbrev hardArrowsWithCuts (seams : List (Seam widths)) (positions : Fin m → List Nat) : List (Arrow m) :=
+  fixedArrows widths ++ seamArrows seams ++ (List.finRange m).flatMap (fun i => nextArrows i (positions i))
+
 private def hardArrows (seams : List (Seam widths)) (prizes : List (Prize widths)) : List (Arrow m) :=
-  fixedArrows widths ++ seamArrows seams ++
-    (List.finRange m).flatMap (fun i => nextArrows i (cuts (names seams prizes) i))
+  hardArrowsWithCuts seams (cuts (names seams prizes))
 
 private theorem next_in_names (vertices : List (CutName m)) (i : Fin m) (positions : List Nat)
     (inside : ∀ p ∈ positions, (i,p) ∈ vertices) (a : Arrow m) (used : a ∈ nextArrows i positions) :
@@ -310,15 +312,18 @@ private theorem Node.readIndex_exact {vertices : List (CutName m)}
   | cut p => exact index.read_eq p used
 
 private def compileUsingNames (seams : List (Seam widths)) (prizes : List (Prize widths))
-    (vertices : List (CutName m)) (index : NameIndex vertices (fun p => vertices.idxOf p+2)) : CutGraph :=
+    (vertices : List (CutName m)) (index : NameIndex vertices (fun p => vertices.idxOf p+2))
+    (positions : Fin m → List Nat) : CutGraph :=
   let address := Node.readIndex index
-  let hard := (hardArrows seams prizes).map (Arrow.arcUsing address (totalPrize prizes+1))
+  let hard := (hardArrowsWithCuts seams positions).map (Arrow.arcUsing address (totalPrize prizes+1))
   let soft := prizes.flatMap (Prize.arcsUsing address)
   ⟨vertices.length+2,hard++soft⟩
 
 private theorem compileUsingNames_eq (seams : List (Seam widths)) (prizes : List (Prize widths))
-    (index : NameIndex (names seams prizes) (fun p => (names seams prizes).idxOf p+2)) :
-    compileUsingNames seams prizes (names seams prizes) index = compile seams prizes := by
+    (index : NameIndex (names seams prizes) (fun p => (names seams prizes).idxOf p+2))
+    (positions : Fin m → List Nat) (exactPositions : positions = cuts (names seams prizes)) :
+    compileUsingNames seams prizes (names seams prizes) index positions = compile seams prizes := by
+  subst positions
   let vertices := names seams prizes
   have exactArc (a : Arrow m) (w : Nat) (left : a.1.present vertices) (right : a.2.present vertices) :
       a.arcUsing (Node.readIndex index) w = a.arc vertices w := by
@@ -341,15 +346,37 @@ private theorem compileUsingNames_eq (seams : List (Seam widths)) (prizes : List
     rw [exactArc (.source,.cut (a.lane,a.hi)) _ trivial (upper_mem seams prizes a used),
       exactArc (.cut (a.lane,a.lo),.sink) _ (lower_mem seams prizes a used) trivial]
   dsimp only [compileUsingNames,compile]
+  change CutGraph.mk (vertices.length+2)
+    ((hardArrows seams prizes).map (Arrow.arcUsing (Node.readIndex index) (totalPrize prizes+1)) ++
+      prizes.flatMap (Prize.arcsUsing (Node.readIndex index))) = _
   rw [hard,soft]
 
-/-- Compile the original arc inventory using one numbered pass over the names for endpoint lookup. -/
+/-- Resolve endpoints with the numbered index and arrange each lane by scanning the name list.
+This isolates the cost of lane grouping when comparing with `compileNumbered`. -/
+def compileIndexedEndpoints (seams : List (Seam widths)) (prizes : List (Prize widths)) : CutGraph :=
+  let vertices := names seams prizes
+  compileUsingNames seams prizes vertices (NameIndex.numbered vertices 2) (cuts vertices)
+
+theorem compileIndexedEndpoints_eq (seams : List (Seam widths)) (prizes : List (Prize widths)) :
+    compileIndexedEndpoints seams prizes = compile seams prizes := compileUsingNames_eq seams prizes _ _ rfl
+
+private def groupedCuts {vertices : List (CutName m)} (occurrences : LaneOccurrences vertices) (i : Fin m) : List Nat :=
+  (occurrences.read i).mergeSort (fun a b => decide (a ≤ b))
+
+private theorem groupedCuts_eq {vertices : List (CutName m)} (occurrences : LaneOccurrences vertices) :
+    groupedCuts occurrences = cuts vertices := by
+  funext i
+  unfold groupedCuts cuts
+  rw [occurrences.read_exact]
+
+/-- Compile the original arc inventory using one pass to number and group the cut names. -/
 def compileNumbered (seams : List (Seam widths)) (prizes : List (Prize widths)) : CutGraph :=
   let vertices := names seams prizes
-  compileUsingNames seams prizes vertices (NameIndex.numbered vertices 2)
+  let (index,occurrences) := NameIndex.numberedWithLanes vertices 2
+  compileUsingNames seams prizes vertices index (groupedCuts occurrences)
 
 theorem compileNumbered_eq (seams : List (Seam widths)) (prizes : List (Prize widths)) :
-    compileNumbered seams prizes = compile seams prizes := compileUsingNames_eq seams prizes _
+    compileNumbered seams prizes = compile seams prizes := compileUsingNames_eq seams prizes _ _ (groupedCuts_eq _)
 
 private theorem pair_length (xs : List α) (left right : α → β) :
     (xs.flatMap (fun x => [left x,right x])).length = 2*xs.length := by
@@ -2351,19 +2378,22 @@ def SeamHistory.toIndexed (history : SeamHistory seams prizes previous) :
 def prepareIndexed (seams : List (Seam widths)) (prizes : List (Prize widths)) :
     IndexedNamedSession seams prizes (seams++[]) :=
   let vertices := names seams prizes
-  let index := NameIndex.numbered vertices 2
-  let graph := compileUsingNames seams prizes vertices index
-  let history := startHistory seams prizes vertices rfl graph (compileUsingNames_eq seams prizes index)
+  let (index,occurrences) := NameIndex.numberedWithLanes vertices 2
+  let graph := compileUsingNames seams prizes vertices index (groupedCuts occurrences)
+  let history := startHistory seams prizes vertices rfl graph (compileUsingNames_eq seams prizes index _ (groupedCuts_eq occurrences))
   history.indexKnown index
 
 theorem prepareIndexed_eq_toIndexed (seams : List (Seam widths)) (prizes : List (Prize widths)) :
     prepareIndexed seams prizes = (prepareHistory seams prizes).toIndexed := by
-  have same (graph : CutGraph) (eq : graph = compile seams prizes) :
-      (startHistory seams prizes (names seams prizes) rfl graph eq).indexKnown
-        (NameIndex.numbered (names seams prizes) 2) = (prepareHistory seams prizes).toIndexed := by
+  have same (graph : CutGraph) (eq : graph = compile seams prizes)
+      (index : NameIndex (names seams prizes) (fun p => (names seams prizes).idxOf p+2)) :
+      (startHistory seams prizes (names seams prizes) rfl graph eq).indexKnown index =
+        (prepareHistory seams prizes).indexKnown index := by
     subst graph
     rfl
-  exact same _ _
+  dsimp only [prepareIndexed,SeamHistory.toIndexed]
+  rw [same,NameIndex.numberedWithLanes_index]
+  rfl
 
 private theorem NamedSession.withNameIndex_threshold (state : NamedSession seams prizes active)
     (index : NameIndex state.keys state.address) : (state.withNameIndex index).threshold.val = state.threshold.val := by

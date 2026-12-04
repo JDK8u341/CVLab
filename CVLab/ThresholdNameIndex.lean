@@ -218,14 +218,16 @@ private theorem locate_remember (lanes : LaneTables) (p q : CutName m) (address 
     cases old : locate lanes p <;> simp [old,locate_store]
   · split <;> simp [same,locate_store]
 
-private def numberFrom : List (CutName m) → Nat → LaneTables → LaneTables
-  | [],_,lanes => lanes
-  | p::rest,next,lanes => numberFrom rest (next+1) (remember lanes p next)
+private def numberFrom (push : α → CutName m → α) :
+    List (CutName m) → Nat → LaneTables → α → LaneTables × α
+  | [],_,lanes,pending => (lanes,pending)
+  | p::rest,next,lanes,pending => numberFrom push rest (next+1) (remember lanes p next) (push pending p)
 
-private theorem locate_numberFrom (keys : List (CutName m)) (start : Nat) (lanes : LaneTables) (p : CutName m) :
-    locate (numberFrom keys start lanes) p =
+private theorem locate_numberFrom (push : α → CutName m → α) (keys : List (CutName m)) (start : Nat)
+    (lanes : LaneTables) (pending : α) (p : CutName m) :
+    locate (numberFrom push keys start lanes pending).1 p =
       (locate lanes p).or (if p ∈ keys then some (keys.idxOf p+start) else none) := by
-  induction keys generalizing start lanes with
+  induction keys generalizing start lanes pending with
   | nil => simp [numberFrom]
   | cons q rest ih =>
     rw [numberFrom,ih,locate_remember]
@@ -234,21 +236,90 @@ private theorem locate_numberFrom (keys : List (CutName m)) (start : Nat) (lanes
       cases old : locate lanes p <;> simp [old]
     · simp [same,Ne.symm same,List.idxOf_cons,cond_eq_if,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
 
-/-- Read the names once, assigning the original list position plus the starting offset.
-Repeated names keep their first address without shifting the addresses of later names. -/
-def NameIndex.numbered (keys : List (CutName m)) (start : Nat) :
-    NameIndex keys (fun p => keys.idxOf p+start) := by
-  let lanes := numberFrom keys start ∅
-  have read (p : CutName m) : locate lanes p = if p ∈ keys then some (keys.idxOf p+start) else none := by
-    simpa [lanes,locate] using locate_numberFrom keys start ∅ p
-  refine ⟨lanes,?_,?_⟩
+private theorem numberFrom_fold (push : α → CutName m → α) (keys : List (CutName m))
+    (start : Nat) (lanes : LaneTables) (pending : α) :
+    (numberFrom push keys start lanes pending).2 = keys.foldl push pending := by
+  induction keys generalizing start lanes pending with
+  | nil => rfl
+  | cons p rest ih => exact ih (start+1) (remember lanes p start) (push pending p)
+
+private theorem numberFrom_tables (push : α → CutName m → α) (keys : List (CutName m))
+    (start : Nat) (lanes : LaneTables) (pending : α) :
+    (numberFrom push keys start lanes pending).1 = (numberFrom (α := Unit) (fun _ _ => ()) keys start lanes ()).1 := by
+  induction keys generalizing start lanes pending with
+  | nil => rfl
+  | cons p rest ih => exact ih (start+1) (remember lanes p start) (push pending p)
+
+@[inline] private def numberedScan (keys : List (CutName m)) (start : Nat) (push : α → CutName m → α) (init : α) :
+    NameIndex keys (fun p => keys.idxOf p+start) × {out : α // out = keys.foldl push init} := by
+  let result := numberFrom push keys start ∅ init
+  have read (p : CutName m) : locate result.1 p = if p ∈ keys then some (keys.idxOf p+start) else none := by
+    simpa [result,locate] using locate_numberFrom push keys start ∅ init p
+  refine ⟨⟨result.1,?_,?_⟩,⟨result.2,numberFrom_fold push keys start ∅ init⟩⟩
   · intro i p
     rw [TreeMap.mem_iff_isSome_getElem?]
-    change (locate lanes (i,p)).isSome = true ↔ (i,p) ∈ keys
+    change (locate result.1 (i,p)).isSome = true ↔ (i,p) ∈ keys
     by_cases used : (i,p) ∈ keys <;> simp [read,used]
   · intro i p used
-    change locate lanes (i,p) = _
+    change locate result.1 (i,p) = _
     simp [read,used]
+
+/-- Read names once, assigning the original list position plus the starting offset.
+Repeated names keep their first address without shifting later names. -/
+def NameIndex.numbered (keys : List (CutName m)) (start : Nat) :
+    NameIndex keys (fun p => keys.idxOf p+start) := (numberedScan keys start (fun (_ : Unit) _ => ()) ()).1
+
+private abbrev LaneLists (m : Nat) := Vector (List Nat) m
+
+private def consOccurrence (rows : LaneLists m) (p : CutName m) : LaneLists m :=
+  rows.set p.1.val (p.2 :: rows.get p.1) p.1.isLt
+
+private theorem consOccurrence_get (rows : LaneLists m) (p : CutName m) (i : Fin m) :
+    (consOccurrence rows p).get i = if p.1 = i then p.2 :: rows.get i else rows.get i := by
+  by_cases same : p.1 = i
+  · simp [consOccurrence,same,Vector.get]
+  · rw [if_neg same]
+    exact Vector.getElem_set_ne p.1.isLt i.isLt (fun h => same (Fin.ext h))
+
+private theorem foldOccurrences_get (keys : List (CutName m)) (rows : LaneLists m) (i : Fin m) :
+    (keys.foldl consOccurrence rows).get i =
+      ((keys.filter fun p => p.1 == i).map Prod.snd).reverse ++ rows.get i := by
+  induction keys generalizing rows with
+  | nil => simp
+  | cons p rest ih =>
+    by_cases same : p.1 = i <;> simp [ih,consOccurrence_get,same,List.filter_cons]
+
+/-- Occurrences are grouped by lane while retaining duplicates and their original order. -/
+structure LaneOccurrences (keys : List (CutName m)) where
+  private reversed : LaneLists m
+  private agrees : ∀ i, reversed.get i = ((keys.filter fun p => p.1 == i).map Prod.snd).reverse
+
+def LaneOccurrences.read (occurrences : LaneOccurrences keys) (i : Fin m) : List Nat :=
+  (occurrences.reversed.get i).reverse
+
+theorem LaneOccurrences.read_exact (occurrences : LaneOccurrences keys) (i : Fin m) :
+    occurrences.read i = (keys.filter fun p => p.1 == i).map Prod.snd := by
+  rw [read,occurrences.agrees,List.reverse_reverse]
+
+/-- Number distinct cut names and group every occurrence during the same scan. -/
+def NameIndex.numberedWithLanes (keys : List (CutName m)) (start : Nat) :
+    NameIndex keys (fun p => keys.idxOf p+start) × LaneOccurrences keys := by
+  let initial : LaneLists m := Vector.replicate m []
+  let result := numberedScan keys start consOccurrence initial
+  refine ⟨result.1,⟨result.2.val,fun i => ?_⟩⟩
+  rw [result.2.property,foldOccurrences_get]
+  have empty : initial.get i = [] := Vector.getElem_replicate i.isLt
+  rw [empty,List.append_nil]
+
+theorem NameIndex.numberedWithLanes_index (keys : List (CutName m)) (start : Nat) :
+    (NameIndex.numberedWithLanes keys start).1 = NameIndex.numbered keys start := by
+  have same (a b : NameIndex keys (fun p => keys.idxOf p+start)) (h : a.lanes = b.lanes) : a = b := by
+    cases a
+    cases b
+    cases h
+    rfl
+  apply same
+  exact numberFrom_tables consOccurrence keys start ∅ (Vector.replicate m [])
 
 /-- Share the trees across an unchanged name set and address function. -/
 @[inline] def NameIndex.rebase (index : NameIndex keys addr) {other : List (CutName m)} {read : CutName m → Nat}
