@@ -248,6 +248,69 @@ private def checkComposedPatches : IO Unit := do
     throw (IO.userError "composing revisions lost a surviving write or retained a canceled witness difference")
   IO.println s!"Composed three revisions over 2^128 factors. A partial undo retained the two distant differences. The full undo had {left.rebuilt} edited occurrences in its trace and no witness difference after one visit."
 
+private def checkSiblingPatches : IO Unit := do
+  let groups := [[],[dark],[],[]]
+  let light : Goal := ⟨0,1,true,2⟩
+  let edits : List (List (Nat × List Goal)) :=
+    [[],[(1,[light])],[(1,[])],[(2,[dark]),(1,[light])],[(2,[light]),(2,[dark])]]
+  let some base := Path.prepare groups | throw (IO.userError "failed to compile the sibling test base")
+  let mut cases := []
+  for batch in edits do
+    let some fork := Path.patchGroups base batch | throw (IO.userError "failed to make a sibling revision")
+    let some reference := Path.prepare (CostPath.replay groups batch)
+      | throw (IO.userError "failed to rebuild a sibling reference")
+    cases := (fork,reference)::cases
+  let mut checked := 0
+  for (left,lref) in cases do
+    for (right,rref) in cases do
+      let (comparison,visits) := left.betweenWithVisits right
+      let backward := comparison.reverse
+      let swapped := right.between left
+      let common := left.siblingOverlap right
+      unless visits ≤ 1+2*common && comparison.rebuilt+common == left.rebuilt+right.rebuilt do
+        throw (IO.userError "sibling construction did not reuse the disjoint subtraces")
+      for (a,b) in [(false,false),(false,true),(true,false),(true,true)] do
+        for (c,d) in [(false,false),(false,true),(true,false),(true,true)] do
+          for lo in List.range 6 do
+            for hi in List.range 6 do
+              let direct := (List.range base.width).find? fun i => lo ≤ i && i < hi &&
+                lref.canonicalLetter a b (i+1) != rref.canonicalLetter c d (i+1)
+              unless comparison.firstDifference a b c d lo hi == direct &&
+                  backward.firstDifference c d a b lo hi == direct &&
+                  swapped.firstDifference c d a b lo hi == direct &&
+                  comparison.differenceVisits a b c d lo hi ≤ base.height do
+                throw (IO.userError "sibling or reverse comparison disagreed with the rebuilt reference")
+              checked := checked+1
+  IO.println s!"{checked} sibling windows matched rebuilt references in both directions across empty, disjoint, and overlapping batches."
+
+private def checkLongSiblingPatches : IO Unit := do
+  let span : Nat := 2^128
+  let base := (CostPath.Program.edge zero).repeatBits (List.replicate 128 false)
+  let light : Goal := ⟨0,1,true,1⟩
+  let far := span-4
+  let some left := Path.patchGroups base [(10,[light]),(20,[light])]
+    | throw (IO.userError "failed to edit the left half")
+  let some right := Path.patchGroups base [(far,[light]),(far+1,[light])]
+    | throw (IO.userError "failed to edit the right half")
+  let some empty := Path.patchGroups base [] | throw (IO.userError "failed to open an empty sibling")
+  let (comparison,buildVisits) := left.betweenWithVisits right
+  let (reverseOnly,reverseVisits) := left.betweenWithVisits empty
+  let leftVisits := comparison.differenceVisits false false false false 0 span
+  let rightVisits := comparison.differenceVisits false false false false (span/2) span
+  let origin : Int := -(span : Int)
+  let marker (i : Nat) : Point := (0,4*(origin+((i+1 : Nat) : Int))+1)
+  let markersMatch := ([span,span+1,span+2,span+3] : List Nat).all fun t =>
+    Path.canonicalCellAt left.next origin t (marker far) != Path.canonicalCellAt right.next origin t (marker far) &&
+    Path.canonicalCellAt left.next origin t (marker (far-1)) == Path.canonicalCellAt right.next origin t (marker (far-1))
+  unless buildVisits == 3 && reverseVisits == 1 && leftVisits == 129 && rightVisits == 129 &&
+      left.siblingOverlap right == 1 && comparison.rebuilt+1 == left.rebuilt+right.rebuilt &&
+      Path.firstChangedBlock comparison 0 span == some 10 &&
+      Path.firstChangedBlock comparison (span/2) span == some far &&
+      (Path.firstChangedBlock comparison 21 (span/2)).isNone &&
+      Path.firstChangedBlock reverseOnly 0 span == some 10 && markersMatch do
+    throw (IO.userError "the long sibling comparison failed address, work, or physical marker checks")
+  IO.println s!"Across 2^128 factors, traces of {left.rebuilt} and {right.rebuilt} rebuilt nodes needed {buildVisits} construction visits and {rightVisits} query visits. The empty-sibling comparison took {reverseVisits} construction visit."
+
 private def checkPropagatingPatch : IO Unit := do
   let span : Nat := 2^128
   let base := Path.Propagation.chain (List.replicate 128 false)
@@ -270,4 +333,6 @@ def main : IO Unit := do
   checkPatches
   checkSharedPatch
   checkComposedPatches
+  checkSiblingPatches
+  checkLongSiblingPatches
   checkPropagatingPatch
