@@ -93,7 +93,35 @@ private def retirements : IO Unit := do
   IO.println "Retiring one of two forward seams kept value 1. Retiring the last raised it to 2, with all 14 evolved marker checks passing under both rules."
   IO.println "The same two retirements succeeded beyond 2^128 original ordinals without expanding the schedule."
 
+private def retirementIndex : IO Unit := do
+  let span : Nat := 2^128
+  let some root := prepareRepeated [] prizes [⟨forward,span⟩,⟨backward,2⟩]
+    | throw (IO.userError "the indexed history fixture was rejected")
+  let ordinals := (List.range 128).flatMap fun i => [i,span-1-i]
+  let probes := [0,127,128,span/2,span-129,span-128,span-1,span,span+1,span+2]
+  let visits := fun (state : RepeatedSeamCheckpoint ([] : List (Seam widths)) prizes [⟨forward,span⟩,⟨backward,2⟩]) =>
+    probes.map (fun i => state.program.source.readVisits (state.baseCount+i))
+  let oldVisits := visits root
+  let mut branch := root
+  for i in ordinals do
+    let some next := branch.retire i | throw (IO.userError "a distinct original ordinal was rejected")
+    unless visits next == oldVisits && next.program.source.height == root.program.source.height &&
+        next.program.retired.size == branch.program.retired.size+1 && next.value == root.value do
+      throw (IO.userError "an edit changed the original query paths or stored the wrong retired keys")
+    branch := next
+  for i in probes do
+    let expected := if ordinals.contains i then some 0 else (root.seamArcAt i).map (·.capacity)
+    unless (branch.seamArcAt i).map (·.capacity) == expected do
+      throw (IO.userError "the overlay changed a live or absent ordinal")
+  let some fork := root.retire (span/2) | throw (IO.userError "an independent branch lost a live ordinal")
+  unless root.program.retired.size == 0 && branch.program.retired.size == 256 && fork.program.retired.size == 1 &&
+      (branch.seamArcAt (span/2)).map (·.capacity) == some 3 && (fork.seamArcAt 0).map (·.capacity) == some 3 &&
+      (branch.retire 0).isNone do
+    throw (IO.userError "retirement membership leaked across branches")
+  IO.println s!"256 retirements over 2^128+2 positions preserved source height {root.program.source.height} and all ten measured path lengths {oldVisits}."
+
 def main : IO Unit := do
   small
   huge
   retirements
+  retirementIndex

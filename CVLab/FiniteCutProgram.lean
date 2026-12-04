@@ -47,6 +47,10 @@ def nodes : {count : Nat} → ArcProgram n count → Nat
   | _,.empty | _,.copies _ _ _ => 1
   | _,.join left right => left.nodes+right.nodes+1
 
+def height : {count : Nat} → ArcProgram n count → Nat
+  | _,.empty | _,.copies _ _ _ => 1
+  | _,.join left right => max left.height right.height+1
+
 theorem decode_bounded (program : ArcProgram n count) : ∀ a ∈ program.decode, a.bounded n := by
   induction program with
   | empty => simp [decode]
@@ -83,6 +87,24 @@ def read : {count : Nat} → ArcProgram n count → Nat → Option WeightedArc
   | _,.empty,_ => none
   | _,.copies count arc _,i => if i < count then some arc else none
   | _,.join (leftCount := leftCount) left right,i => if i < leftCount then left.read i else right.read (i-leftCount)
+
+/-- The number of arc-tree nodes visited by the branch choices of `read`. -/
+def readVisits : {count : Nat} → ArcProgram n count → Nat → Nat
+  | _,.empty,_ | _,.copies _ _ _,_ => 1
+  | _,.join (leftCount := leftCount) left right,i =>
+    1 + (if i < leftCount then left.readVisits i else right.readVisits (i-leftCount))
+
+theorem readVisits_le (program : ArcProgram n count) (i : Nat) : program.readVisits i ≤ program.height := by
+  induction program generalizing i with
+  | empty | copies => simp [readVisits,height]
+  | @join l r left right ihl ihr =>
+    by_cases leftSide : i < l
+    · simp only [readVisits,height,if_pos leftSide]
+      have le := Nat.le_trans (ihl i) (Nat.le_max_left left.height right.height)
+      omega
+    · simp only [readVisits,height,if_neg leftSide]
+      have le := Nat.le_trans (ihr (i-l)) (Nat.le_max_right left.height right.height)
+      omega
 
 theorem read_exact (program : ArcProgram n count) (i : Nat) : program.read i = program.decode[i]? := by
   induction program generalizing i with
@@ -323,6 +345,113 @@ theorem Checkpoint.minimum_exact {source sink : Nat} (state : Checkpoint n count
   rw [← state.flow.minimum_exact] at less
   rw [← cold.minimum_exact] at more
   exact Nat.le_antisymm more less
+
+/-- Preserve the original path to every occurrence and keep retired ordinals in a separate tree. -/
+structure Retirement (n count : Nat) where
+  source : ArcProgram n count
+  retired : Std.TreeSet Nat
+
+namespace Retirement
+
+def initial (program : ArcProgram n count) : Retirement n count := ⟨program,∅⟩
+
+def nodes (program : Retirement n count) : Nat := program.source.nodes
+
+def overlay (retired : Std.TreeSet Nat) (i : Nat) (arc : WeightedArc) : WeightedArc :=
+  if retired.contains i then {arc with capacity := 0} else arc
+
+def decode (program : Retirement n count) : List WeightedArc :=
+  program.source.decode.zipIdx.map fun (arc,i) => overlay program.retired i arc
+
+theorem decode_initial (program : ArcProgram n count) : (initial program).decode = program.decode := by
+  simp [initial,decode,overlay,List.zipIdx_map_fst]
+
+@[simp] theorem length_decode (program : Retirement n count) : program.decode.length = count := by simp [decode]
+
+def read (program : Retirement n count) (i : Nat) : Option WeightedArc :=
+  (program.source.read i).map (overlay program.retired i)
+
+theorem read_exact (program : Retirement n count) (i : Nat) : program.read i = program.decode[i]? := by
+  simp only [read,decode,ArcProgram.read_exact,List.getElem?_map,List.getElem?_zipIdx,Option.map_map,Function.comp_def,Nat.zero_add]
+
+theorem not_retired_of_positive (program : Retirement n count) (i : Nat) (arc : WeightedArc)
+    (readArc : program.read i = some arc) (positive : 0 < arc.capacity) : program.retired.contains i = false := by
+  cases marked : program.retired.contains i with
+  | false => rfl
+  | true =>
+    cases source : program.source.read i with
+    | none => simp [read,source] at readArc
+    | some a =>
+      have same : {a with capacity := 0} = arc := by simpa [read,overlay,source,marked] using readArc
+      simp [← same] at positive
+
+def mark (program : Retirement n count) (i : Nat) : Retirement n count :=
+  ⟨program.source,program.retired.insert i⟩
+
+theorem mark_read (program : Retirement n count) (i j : Nat) :
+    (program.mark i).read j = if i = j then (program.read j).map (fun a => {a with capacity := 0}) else program.read j := by
+  by_cases same : i = j
+  · subst j
+    have marked : (program.retired.insert i).contains i = true := Std.TreeSet.contains_insert_self
+    cases hit : program.source.read i <;> by_cases old : program.retired.contains i <;>
+      simp [mark,read,overlay,marked,old,hit]
+  · have unchanged : (program.retired.insert i).contains j = program.retired.contains j := by
+      simp [Std.TreeSet.contains_insert,Nat.compare_eq_eq,same,Ne.symm same]
+    simp only [mark,read,if_neg same]
+    congr 1
+    funext a
+    simp [overlay,unchanged]
+
+theorem mark_decode (program : Retirement n count) (i : Nat) (a : WeightedArc) (found : program.read i = some a) :
+    (program.mark i).decode = program.decode.set i {a with capacity := 0} := by
+  apply List.ext_getElem?
+  intro j
+  rw [← read_exact,mark_read]
+  by_cases same : i = j
+  · subst j
+    have inside := (List.getElem?_eq_some_iff.mp ((program.read_exact i).symm.trans found)).choose
+    simp [found,List.getElem?_set_self inside]
+  · simp [same,List.getElem?_set_ne same,read_exact]
+
+/-- A warm residual tied to the overlay's exact, ordered inventory. -/
+structure Checkpoint (n count source sink : Nat) where
+  program : Retirement n count
+  flow : Session n program.decode source sink
+
+-- Do not let the compiler evaluate the reference inventory while creating a thunk.
+@[noinline] private def decodeLater (program : Retirement n count) (_ : Unit) : List WeightedArc := program.decode
+
+/-- Retire a checked occurrence through the sparse decrease solver. The original tree is reused. -/
+def Checkpoint.retireAt {source sink : Nat} (state : Checkpoint n count source sink) (i : Nat) (arc : WeightedArc)
+    (found : state.program.read i = some arc) :
+    { next : Checkpoint n count source sink // next.program = state.program.mark i } := by
+  let next := state.program.mark i
+  have read := (state.program.read_exact i).symm.trans found
+  have selected := List.getElem?_eq_some_iff.mp read
+  have bounded := state.flow.bounded arc (List.mem_iff_getElem?.mpr ⟨i,read⟩)
+  have same := state.program.mark_decode i arc found
+  have capacity (u v : Nat) : (Network.ofArcs n state.program.decode).capacity u v =
+      (Network.ofArcs n next.decode).capacity u v + (Network.ofArcs n [arc]).capacity u v := by
+    rw [same]
+    simpa only [Nat.sub_self] using (DecreaseEdit.atIndex _ ⟨i,selected.choose⟩ arc selected.choose_spec arc.capacity
+      (Nat.le_refl _) state.flow.bounded).capacity u v
+  have reducedBounded : ∀ a ∈ next.decode, a.bounded n := by
+    intro a used
+    obtain ⟨j,exactAt⟩ := List.mem_iff_getElem?.mp used
+    rw [same] at exactAt
+    by_cases sameIndex : i = j
+    · subst j
+      have inside := selected.choose
+      rw [List.getElem?_set_self inside] at exactAt
+      exact (Option.some.inj exactAt) ▸ bounded
+    · rw [List.getElem?_set_ne sameIndex] at exactAt
+      exact state.flow.bounded a (List.mem_iff_getElem?.mpr ⟨j,exactAt⟩)
+  let edit : DecreaseEdit n state.program.decode next.decode := ⟨arc,bounded,reducedBounded,by simp,capacity⟩
+  let before : Thunk (List WeightedArc) := ⟨decodeLater state.program⟩
+  let after : Thunk (List WeightedArc) := ⟨decodeLater next⟩
+  exact ⟨⟨next,state.flow.decreaseDeferred before after edit⟩,rfl⟩
+
+end Retirement
 
 end ArcProgram
 end CVLab.FiniteCapacityFlow

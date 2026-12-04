@@ -2517,8 +2517,32 @@ private def slotArc (seams : List (Seam widths)) (prizes : List (Prize widths)) 
   Arrow.arc (names seams prizes) (if s.2 then totalPrize prizes+1 else 0)
     (.cut (e.src,e.trigger.val+1),.cut (e.dst,e.target.val+1))
 
-@[noinline] private def initialSeamSlots (runs : List (SeamRun widths)) (_ : Unit) : List (SeamSlot widths) :=
-  (SeamRun.expand runs).map fun e => (e,true)
+private def seamSlots (runs : List (SeamRun widths)) (base : Nat) (retired : Std.TreeSet Nat) : List (SeamSlot widths) :=
+  ((SeamRun.expand runs).zipIdx base).map fun (seam,i) => (seam,!retired.contains i)
+
+private theorem seamSlots_get (runs : List (SeamRun widths)) (base : Nat) (retired : Std.TreeSet Nat) (i : Nat) :
+    (seamSlots runs base retired)[i]? = ((SeamRun.expand runs)[i]?).map (fun e => (e,!retired.contains (base+i))) := by
+  simp [seamSlots,List.getElem?_zipIdx,Nat.add_comm,Function.comp_def]
+
+private theorem seamSlots_empty (runs : List (SeamRun widths)) (base : Nat) :
+    seamSlots runs base ∅ = (SeamRun.expand runs).map fun e => (e,true) := by
+  apply List.ext_getElem?
+  intro i
+  simp [seamSlots_get]
+
+private theorem seamSlots_insert (runs : List (SeamRun widths)) (base : Nat) (retired : Std.TreeSet Nat) (i : Nat) :
+    seamSlots runs base (retired.insert (base+i)) = (seamSlots runs base retired).modify i (fun s => (s.1,false)) := by
+  apply List.ext_getElem?
+  intro j
+  rw [seamSlots_get,List.getElem?_modify,seamSlots_get]
+  by_cases same : i = j
+  · subst j
+    simp [Std.TreeSet.contains_insert_self,Option.map_map,Function.comp_def]
+  · have other : base+i ≠ base+j := fun e => same (Nat.add_left_cancel e)
+    have keep : (retired.insert (base+i)).contains (base+j) = retired.contains (base+j) := by
+      have ord : compare (base+i) (base+j) ≠ .eq := fun e => other (Nat.compare_eq_eq.mp e)
+      simp [Std.TreeSet.contains_insert,ord]
+    simp [same,keep]
 
 private theorem slotArcs_active (seams : List (Seam widths)) (prizes : List (Prize widths))
     (slots : List (SeamSlot widths)) (retained : RetainsSeams seams prizes (slots.map Prod.fst)) :
@@ -2557,10 +2581,8 @@ structure RepeatedSeamCheckpoint (seams : List (Seam widths)) (prizes : List (Pr
   baseCount : Nat
   baseCount_eq : baseCount = (compile seams prizes).arcs.length
   count : Nat
-  program : ArcProgram size count
-  slots : Unit → List (SeamSlot widths)
-  originalSlots : (slots ()).map Prod.fst = SeamRun.expand runs
-  inventory : program.decode = (compile seams prizes).arcs ++ (slots ()).map (slotArc seams prizes)
+  program : ArcProgram.Retirement size count
+  inventory : program.decode = (compile seams prizes).arcs ++ (seamSlots runs baseCount program.retired).map (slotArc seams prizes)
   flow : Session size program.decode 0 1
   retained : RetainsSeams seams prizes (SeamRun.support runs)
 
@@ -2577,12 +2599,17 @@ private def prepareRepeatedChecked (seams : List (Seam widths)) (prizes : List (
   let total := totalPrize prizes
   let added := compileSeamRuns seams prizes index (total+1) rfl runs retained
   let program := base.val.join added.2.val
-  refine ⟨index,graph.vertexCount,rfl,total,rfl,graph.arcs.length,congrArg (fun g => g.arcs.length) same,_,program,
-    initialSeamSlots runs,?_,?_,program.start (by simp) (by simp) (by decide),retained⟩
-  · simp [initialSeamSlots,List.map_map,Function.comp_def]
-  · change base.val.decode ++ added.2.val.decode = _
-    rw [base.property,added.2.property,same]
-    simp [initialSeamSlots,List.map_map,Function.comp_def,editArcs,seamArrows,slotArc]
+  have exactInventory : (ArcProgram.Retirement.initial program).decode = (compile seams prizes).arcs ++
+      (seamSlots runs graph.arcs.length (ArcProgram.Retirement.initial program).retired).map (slotArc seams prizes) := by
+    rw [ArcProgram.Retirement.decode_initial]
+    change base.val.decode ++ added.2.val.decode = (compile seams prizes).arcs ++
+      (seamSlots runs graph.arcs.length ∅).map (slotArc seams prizes)
+    rw [base.property,added.2.property,same,seamSlots_empty]
+    simp [List.map_map,Function.comp_def,editArcs,seamArrows,slotArc]
+  let seed := program.start (source := 0) (sink := 1) (by simp) (by simp) (by decide)
+  refine ⟨index,graph.vertexCount,rfl,total,rfl,graph.arcs.length,congrArg (fun g => g.arcs.length) same,_,
+    ArcProgram.Retirement.initial program,exactInventory,?_,retained⟩
+  exact (ArcProgram.Retirement.decode_initial program).symm ▸ seed
 
 /-- Check the finite set of named endpoints and solve without enumerating the repeated seams. -/
 def prepareRepeated (seams : List (Seam widths)) (prizes : List (Prize widths)) (runs : List (SeamRun widths)) :
@@ -2610,6 +2637,14 @@ namespace RepeatedSeamCheckpoint
 
 variable {runs : List (SeamRun widths)}
 
+/-- Explicit slot list with original seam identities and their current live bits. -/
+def slots (state : RepeatedSeamCheckpoint seams prizes runs) (_ : Unit) : List (SeamSlot widths) :=
+  seamSlots runs state.baseCount state.program.retired
+
+theorem originalSlots (state : RepeatedSeamCheckpoint seams prizes runs) :
+    (state.slots ()).map Prod.fst = SeamRun.expand runs := by
+  simp [slots,seamSlots,List.map_map,Function.comp_def,List.zipIdx_map_fst]
+
 /-- Explicit reference schedule for diagnostics. Queries and edits use the compressed program. -/
 def activeSeams (state : RepeatedSeamCheckpoint seams prizes runs) : List (Seam widths) := activeSlots (state.slots ())
 
@@ -2619,16 +2654,14 @@ theorem prepare_active (state : RepeatedSeamCheckpoint seams prizes runs)
   dsimp only at ready
   split at ready
   · obtain rfl := Option.some.inj ready
-    change activeSlots ((SeamRun.expand runs).map fun e => (e,true)) = _
-    simp [activeSlots,List.filterMap_map,Function.comp_def]
+    change activeSlots (seamSlots runs _ ∅) = _
+    simp [seamSlots_empty,activeSlots,List.filterMap_map,Function.comp_def]
   · contradiction
 
 theorem count_exact (state : RepeatedSeamCheckpoint seams prizes runs) :
     state.count = state.baseCount + (runs.map (·.count)).sum := by
   have size := congrArg List.length state.inventory
-  have logical := congrArg List.length state.originalSlots
-  simp only [List.length_map,SeamRun.length_expand] at logical
-  simpa [state.baseCount_eq,logical] using size
+  simpa [state.baseCount_eq,seamSlots,SeamRun.length_expand] using size
 
 private theorem retainsExpanded (state : RepeatedSeamCheckpoint seams prizes runs) :
     RetainsSeams seams prizes (SeamRun.expand runs) :=
@@ -2661,7 +2694,9 @@ private theorem cutCost_exact (state : RepeatedSeamCheckpoint seams prizes runs)
   calc
     _ = (Network.ofArcs n state.program.decode).cutCost side :=
       congrArg (fun size => (Network.ofArcs size state.program.decode).cutCost side) state.size_eq
-    _ = _ := by rw [state.inventory,eq]
+    _ = _ := by
+      rw [state.inventory]
+      exact congrArg (fun net : Network => net.cutCost side) eq
 
 private theorem minimum_reward (state : RepeatedSeamCheckpoint seams prizes runs) (t : Thresholds widths)
     (legal : Legal (seams++state.activeSeams) t) : state.flow.minimum+reward prizes t ≤ totalPrize prizes := by
@@ -2740,16 +2775,15 @@ def seamArcAt (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) : Opt
 
 theorem seamArcAt_exact (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) :
     state.seamArcAt i = ((state.slots ())[i]?).map (slotArc seams prizes) := by
-  rw [seamArcAt,state.program.read_exact,state.inventory,state.baseCount_eq,
-    List.getElem?_append_right (Nat.le_add_right _ _),Nat.add_sub_cancel_left]
+  have endBase : (compile seams prizes).arcs.length ≤ state.baseCount+i := by rw [← state.baseCount_eq]; omega
+  have pos : state.baseCount+i-(compile seams prizes).arcs.length = i := by
+    rw [← state.baseCount_eq,Nat.add_sub_cancel_left]
+  rw [seamArcAt,state.program.read_exact,state.inventory,List.getElem?_append_right endBase,pos]
   exact List.getElem?_map
-
-@[noinline] private def retireSlot (slots : Unit → List (SeamSlot widths)) (i : Nat) (_ : Unit) : List (SeamSlot widths) :=
-  (slots ()).modify i (fun s => (s.1,false))
 
 private theorem erasedArc (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) (a : WeightedArc)
     (found : state.seamArcAt i = some a) :
-    ((retireSlot state.slots i ()).map (slotArc seams prizes)) =
+    (((state.slots ()).modify i (fun s => (s.1,false))).map (slotArc seams prizes)) =
       ((state.slots ()).map (slotArc seams prizes)).set i {a with capacity := 0} := by
   rw [state.seamArcAt_exact] at found
   cases hit : (state.slots ())[i]? with
@@ -2764,42 +2798,28 @@ private theorem erasedArc (state : RepeatedSeamCheckpoint seams prizes runs) (i 
     · subst j
       have mapped : i < ((state.slots ()).map (slotArc seams prizes)).length := by simpa using inside
       rw [List.getElem?_set_self mapped]
-      simp [retireSlot,hit,slotArc,Arrow.arc,Arrow.arcUsing]
-    · simp [retireSlot,List.getElem?_set_ne (Ne.symm same),List.getElem?_modify_ne _ _ (Ne.symm same)]
-
-private theorem retireSlot_names (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) :
-    (retireSlot state.slots i ()).map Prod.fst = SeamRun.expand runs := by
-  rw [← state.originalSlots]
-  apply List.ext_getElem?
-  intro j
-  by_cases same : j = i
-  · subst j
-    cases hit : (state.slots ())[i]? <;> simp [retireSlot,hit]
-  · simp [retireSlot,List.getElem?_modify_ne _ _ (Ne.symm same)]
+      simp [hit,slotArc,Arrow.arc,Arrow.arcUsing]
+    · simp [List.getElem?_set_ne (Ne.symm same),List.getElem?_modify_ne _ _ (Ne.symm same)]
 
 private def arcCheckpoint (state : RepeatedSeamCheckpoint seams prizes runs) :
-    ArcProgram.Checkpoint state.size state.count 0 1 := ⟨state.program,state.flow⟩
+    ArcProgram.Retirement.Checkpoint state.size state.count 0 1 := ⟨state.program,state.flow⟩
 
 private def retireAt (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) (a : WeightedArc)
     (found : state.seamArcAt i = some a) : RepeatedSeamCheckpoint seams prizes runs := by
-  let edit := state.arcCheckpoint.decrease (state.baseCount+i) a.capacity
-  have succeeds : edit.isSome = true := (state.arcCheckpoint.decrease_isSome _ _).mpr ⟨a,found,Nat.le_refl _⟩
-  let next := edit.get succeeds
-  have success : edit = some next := by simp [next]
-  have inventory : next.program.decode = (compile seams prizes).arcs ++ (retireSlot state.slots i ()).map
-      (slotArc seams prizes) := by
-    obtain ⟨old,hit,_,inventory⟩ := state.arcCheckpoint.decrease_inventory _ _ _ success
-    have equal : old = a := Option.some.inj (hit.symm.trans found)
-    subst old
-    change next.program.decode = state.program.decode.set (state.baseCount+i)
-      {a with capacity := a.capacity-a.capacity} at inventory
-    rw [Nat.sub_self,state.inventory,state.baseCount_eq,
-      List.set_append_right _ _ (Nat.le_add_right _ _),Nat.add_sub_cancel_left,← state.erasedArc i a found] at inventory
-    exact inventory
+  let edit := state.arcCheckpoint.retireAt (state.baseCount+i) a found
+  let next := edit.val
+  have exactProgram : next.program = state.program.mark (state.baseCount+i) := edit.property
+  have inventory : next.program.decode = (compile seams prizes).arcs ++
+      (seamSlots runs state.baseCount next.program.retired).map (slotArc seams prizes) := by
+    have endBase : (compile seams prizes).arcs.length ≤ state.baseCount+i := by rw [← state.baseCount_eq]; omega
+    have pos : state.baseCount+i-(compile seams prizes).arcs.length = i := by
+      rw [← state.baseCount_eq,Nat.add_sub_cancel_left]
+    have erased := state.erasedArc i a found
+    simp only [slots] at erased
+    rw [exactProgram,state.program.mark_decode _ a found,state.inventory,List.set_append_right _ _ endBase,pos,← erased]
+    simp [ArcProgram.Retirement.mark,seamSlots_insert]
   exact { state with
     program := next.program
-    slots := retireSlot state.slots i
-    originalSlots := state.retireSlot_names i
     inventory := inventory
     flow := next.flow }
 
@@ -2827,6 +2847,27 @@ theorem retire_isSome (state : RepeatedSeamCheckpoint seams prizes runs) (i : Na
   · rename_i a found
     by_cases positive : 0 < a.capacity <;> simp [found,positive]
 
+/-- Each edit preserves all original query paths and inserts exactly one retired key. -/
+theorem retire_index (state next : RepeatedSeamCheckpoint seams prizes runs) (i : Nat)
+    (done : state.retire i = some next) : next.program.source.height = state.program.source.height ∧
+    (∀ j, next.program.source.readVisits (next.baseCount+j) = state.program.source.readVisits (state.baseCount+j)) ∧
+    next.program.retired.size = state.program.retired.size+1 := by
+  unfold retire at done
+  split at done
+  · contradiction
+  · split at done
+    · obtain rfl := Option.some.inj done
+      rename_i a found positive
+      let changed := state.arcCheckpoint.retireAt (state.baseCount+i) a found
+      have exactProgram : changed.val.program = state.program.mark (state.baseCount+i) := changed.property
+      have absent := state.program.not_retired_of_positive (state.baseCount+i) a found positive
+      change changed.val.program.source.height = state.program.source.height ∧
+        (∀ j, changed.val.program.source.readVisits (state.baseCount+j) = state.program.source.readVisits (state.baseCount+j)) ∧
+          changed.val.program.retired.size = state.program.retired.size+1
+      rw [exactProgram]
+      simp [ArcProgram.Retirement.mark,Std.TreeSet.size_insert,absent]
+    · contradiction
+
 theorem retire_slots (state next : RepeatedSeamCheckpoint seams prizes runs) (i j : Nat)
     (done : state.retire i = some next) :
     (next.slots ())[j]? = if i = j then ((state.slots ())[j]?).map (fun s => (s.1,false)) else (state.slots ())[j]? := by
@@ -2835,8 +2876,13 @@ theorem retire_slots (state next : RepeatedSeamCheckpoint seams prizes runs) (i 
   · contradiction
   · split at done
     · obtain rfl := Option.some.inj done
-      change (retireSlot state.slots i ())[j]? = _
-      by_cases same : i = j <;> simp [retireSlot,List.getElem?_modify,same]
+      rename_i a found _
+      have exactProgram := (state.arcCheckpoint.retireAt (state.baseCount+i) a found).property
+      change (seamSlots runs state.baseCount
+        (state.arcCheckpoint.retireAt (state.baseCount+i) a found).val.program.retired)[j]? = _
+      rw [exactProgram]
+      simp only [ArcProgram.Retirement.mark,seamSlots_insert,List.getElem?_modify]
+      by_cases same : i = j <;> simp [same,slots,arcCheckpoint]
     · contradiction
 
 theorem retire_arc (state next : RepeatedSeamCheckpoint seams prizes runs) (i j : Nat)
