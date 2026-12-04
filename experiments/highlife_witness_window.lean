@@ -88,7 +88,91 @@ private def checkWide : IO Unit := do
     throw (IO.userError "the wide boundary lost independent inputs or confused observational equivalence")
   IO.println "The 12-port example kept all 12 input identities and two readout descriptions, with no valuation-pair table."
 
+private def graph (mask : Nat) : List (Clause (Fin 3)) :=
+  (([.arrow 0 1,.arrow 0 2,.arrow 1 0,.arrow 1 2,.arrow 2 0,.arrow 2 1] : List (Clause (Fin 3))).zipIdx).filterMap
+    fun (edge,i) => if mask.testBit i then some edge else none
+
+private def checkEquivalence : IO Unit := do
+  let cases : List (List (Clause (Fin 3))) := [[],[.pin 0 true],[.pin 2 false],[.pin 0 true,.pin 2 false],[.reject]]
+  let assignments := (List.range 8).map (pinSource (k := 3))
+  let rows : List (Row 3) := (true,[]) :: (List.range 8).map fun mask => (false,(List.finRange 3).filter (pinSource mask))
+  let mut checked := 0
+  for links in List.range 64 do
+    for pins in cases do
+      let source := graph links ++ pins
+      let boundary := summarize source id
+      let legal := assignments.filter fun v => source.all (eval v)
+      for left in rows do
+        for right in rows do
+          unless rowImplies boundary left right == legal.all (fun v => !readRow v left || readRow v right) &&
+              rowsEquivalent boundary left right == legal.all (fun v => readRow v left == readRow v right) do
+            throw (IO.userError "the closure test disagreed with the complete boundary reference")
+          match rowRefutation boundary (summarize_closed source id) left right with
+          | none =>
+            unless rowsEquivalent boundary left right do throw (IO.userError "a missing refutation hid a difference")
+          | some witness =>
+            unless boundary.check witness.value && readRow witness.value left != readRow witness.value right do
+              throw (IO.userError "the distinguishing boundary was inadmissible or failed to distinguish the rows")
+          checked := checked+1
+  IO.println s!"{checked} row pairs matched the implication and equivalence references, including pins, cycles, and incompatible boundaries. Failed equivalence checks returned legal separating assignments."
+
+private def quotientRows : List (Row 10) := (List.finRange 8).map fun i => (false,[0,⟨i.val+1,by omega⟩])
+
+private def quotientArrows : List (Clause (Fin 10)) :=
+  (List.finRange 8).map fun i => .arrow ⟨i.val+1,by omega⟩ 0
+
+private def checkedDifference {p : Program 10} {s : Summary 10} (q : Quotient p s)
+    (left right lo hi : Nat) : IO (Option Nat) := do
+  let x := pinSource left
+  let y := pinSource right
+  if admissible : s.check x = true ∧ s.check y = true then
+    return q.firstDifference ((s.check_exact x).mp admissible.1) ((s.check_exact y).mp admissible.2) lo hi
+  else
+    throw (IO.userError "the quotient comparison test used an unadmitted assignment")
+
+private def checkQuotient : IO Unit := do
+  let some period := Program.ofRows quotientRows | throw (IO.userError "the quotient period could not compile")
+  let p := period.repeatPow2 128
+  let span := p.width
+  let oldClauses := .pin 9 false :: quotientArrows
+  let newClauses := .pin 9 true :: quotientArrows
+  let narrowClauses := .pin 0 true :: oldClauses
+  let relaxedClauses : List (Clause (Fin 10)) := [.pin 9 false]
+  let old := summarize oldClauses id
+  let changed := summarize newClauses id
+  let narrow := summarize narrowClauses id
+  let relaxed := summarize relaxedClauses id
+  let q := Quotient.prepare p old (summarize_closed _ _)
+  let some moved := q.retarget changed (summarize_closed _ _)
+    | throw (IO.userError "an irrelevant pin edit should retain all cached equivalences")
+  let some narrowed := q.retarget narrow (summarize_closed _ _)
+    | throw (IO.userError "a narrower boundary should retain all cached equivalences")
+  let fresh := Quotient.prepare p narrow (summarize_closed _ _)
+  let rejected := q.retarget relaxed (summarize_closed _ _)
+  let rebuilt := Quotient.prepare p relaxed (summarize_closed _ _)
+  let some diagnosis := q.refute relaxed (summarize_closed _ _)
+    | throw (IO.userError "the failed retarget lacked a refutation")
+  let hit ← checkedDifference moved 512 515 (span-3) span
+  let noDiff ← checkedDifference narrowed 1 3 0 span
+  let oldHit ← checkedDifference q 0 3 0 span
+  let recoveredHit ← checkedDifference rebuilt 0 4 0 span
+  unless span == 8*(2^128 : Nat) && p.entryCount == 8 && q.entryCount == 1 && moved.entryCount == 1 &&
+      narrowed.entryCount == 1 && fresh.entryCount == 0 && rejected.isNone && oldHit == some 0 &&
+      rebuilt.entryCount == 8 && recoveredHit == some 1 &&
+      hit == some (span-3) && noDiff.isNone && old.check (pinSource 0) && !old.check (pinSource 512) &&
+      changed.check (pinSource 512) && !changed.check (pinSource 0) &&
+      relaxed.check (pinSource 2) && p.firstDifference (pinSource 0) (pinSource 2) 0 span == some 0 &&
+      relaxed.check (pinSource 4) && !old.check (pinSource 4) &&
+      !readRow (pinSource 4) ((false,[0,1]) : Row 10) && p.firstDifference (pinSource 0) (pinSource 4) 0 span == some 1 &&
+      relaxed.check diagnosis.witness.value &&
+      readRow diagnosis.witness.value diagnosis.original != readRow diagnosis.witness.value diagnosis.representative &&
+      (q.refute changed (summarize_closed _ _)).isNone do
+    throw (IO.userError "an edit invalidated the wrong quotient or moved a far difference")
+  IO.println "On 8*2^128 outputs, 8 syntax rows became one semantic cache entry. Reversing an irrelevant pin reused it, relaxing implications produced a refutation, and tightening enabled a fresh zero-entry cache."
+
 def main : IO Unit := do
   checkSmall
   checkShared
   checkWide
+  checkEquivalence
+  checkQuotient

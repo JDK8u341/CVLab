@@ -10,6 +10,101 @@ abbrev Row (k : Nat) := Bool × List (Fin k)
 def readRow (v : Fin k → Bool) (row : Row k) : Bool :=
   row.1 || row.2.any v
 
+private theorem readRow_true (v : Fin k → Bool) (row : Row k) :
+    readRow v row = true ↔ row.1 = true ∨ ∃ i ∈ row.2, v i = true := by
+  simp [readRow,List.any_eq_true]
+
+private theorem available_row_off (s : Summary k) (closed : s.Closed) (right : Row k)
+    (nonempty : s.consistent = true) (unforced : s.rowFixed right.1 right.2 = false) :
+    s.Accepts (s.available right.2) ∧ readRow (s.available right.2) right = false := by
+  obtain ⟨seed,legal⟩ := closed.consistent_exact.mp nonempty
+  have baseOff : right.1 = false := (Bool.or_eq_false_iff.mp unforced).1
+  have clear : ∀ i ∈ right.2, s.positive.get i = false := by
+    intro i listed
+    apply Bool.eq_false_iff.mpr
+    intro pin
+    exact Bool.noConfusion (unforced.symm.trans (Bool.or_eq_true_iff.mpr (.inr (List.any_eq_true.mpr ⟨i,listed,pin⟩))))
+  obtain ⟨largestFits,off⟩ := closed.available_accepts legal right.2 clear
+  refine ⟨largestFits,Bool.eq_false_iff.mpr ?_⟩
+  intro on
+  rcases (readRow_true _ _).mp on with start | ⟨i,listed,hit⟩
+  · exact Bool.noConfusion (baseOff.symm.trans start)
+  · exact Bool.noConfusion ((off i listed).symm.trans hit)
+
+/-- Check implication using the greatest legal valuation that leaves the right row false. -/
+def rowImplies (s : Summary k) (left right : Row k) : Bool :=
+  !s.consistent || s.rowFixed right.1 right.2 || !readRow (s.available right.2) left
+
+theorem rowImplies_exact (s : Summary k) (closed : s.Closed) (left right : Row k) :
+    rowImplies s left right = true ↔ ∀ v, s.Accepts v → readRow v left = true → readRow v right = true := by
+  by_cases nonempty : s.consistent = true
+  · by_cases fixed : s.rowFixed right.1 right.2 = true
+    · simp only [rowImplies,nonempty,fixed,Bool.not_true,Bool.false_or,Bool.true_or,true_iff]
+      intro v fits _
+      simp only [Summary.rowFixed,Bool.or_eq_true_iff,List.any_eq_true] at fixed
+      rcases fixed with on | ⟨i,listed,pinned⟩
+      · exact (readRow_true _ _).mpr (.inl on)
+      · exact (readRow_true _ _).mpr (.inr ⟨i,listed,fits.2.1 i pinned⟩)
+    · have unforced := Bool.eq_false_iff.mpr fixed
+      obtain ⟨largestFits,rightOff⟩ := available_row_off s closed right nonempty unforced
+      simp only [rowImplies,nonempty,unforced,Bool.not_true,Bool.false_or,Bool.not_eq_true']
+      constructor
+      · intro never v fits input
+        apply Bool.ne_false_iff.mp
+        intro out
+        have largestOn : readRow (s.available right.2) left = true := by
+          apply (readRow_true _ _).mpr
+          rcases (readRow_true _ _).mp input with on | ⟨i,listed,hit⟩
+          · exact .inl on
+          · have absent : ∀ j ∈ right.2, v j = false := by
+              intro j used
+              apply Bool.eq_false_iff.mpr
+              intro high
+              exact Bool.noConfusion (out.symm.trans ((readRow_true _ _).mpr (.inr ⟨j,used,high⟩)))
+            exact .inr ⟨i,listed,s.available_largest fits right.2 absent i hit⟩
+        exact Bool.noConfusion (never.symm.trans largestOn)
+      · intro all
+        exact Bool.eq_false_iff.mpr (fun high => Bool.noConfusion (rightOff.symm.trans (all _ largestFits high)))
+  · simp only [rowImplies,Bool.eq_false_iff.mpr nonempty,Bool.not_false,Bool.true_or,true_iff]
+    exact fun v fits _ => (nonempty (closed.consistent_exact.mpr ⟨v,fits⟩)).elim
+
+def rowsEquivalent (s : Summary k) (left right : Row k) : Bool :=
+  rowImplies s left right && rowImplies s right left
+
+theorem rowsEquivalent_exact (s : Summary k) (closed : s.Closed) (left right : Row k) :
+    rowsEquivalent s left right = true ↔ ∀ v, s.Accepts v → readRow v left = readRow v right := by
+  rw [rowsEquivalent,Bool.and_eq_true_iff,rowImplies_exact s closed,rowImplies_exact s closed]
+  exact ⟨fun ⟨forward,back⟩ v fits => Bool.eq_iff_iff.mpr ⟨forward v fits,back v fits⟩,
+    fun eq => ⟨fun v fits hit => (eq v fits).symm ▸ hit,fun v fits hit => eq v fits ▸ hit⟩⟩
+
+private theorem rowImplies_failure (s : Summary k) (closed : s.Closed) (left right : Row k)
+    (failed : rowImplies s left right = false) :
+    s.Accepts (s.available right.2) ∧ readRow (s.available right.2) left = true ∧
+      readRow (s.available right.2) right = false := by
+  simp only [rowImplies,Bool.or_eq_false_iff,Bool.not_eq_false'] at failed
+  obtain ⟨fits,off⟩ := available_row_off s closed right failed.1.1 failed.1.2
+  exact ⟨fits,failed.2,off⟩
+
+/-- An executable assignment on which two readouts differ. -/
+structure RowRefutation (s : Summary k) (left right : Row k) where
+  value : Fin k → Bool
+  admissible : s.Accepts value
+  different : readRow value left ≠ readRow value right
+
+def rowRefutation (s : Summary k) (closed : s.Closed) (left right : Row k) : Option (RowRefutation s left right) :=
+  if forward : rowImplies s left right then
+    if backward : rowImplies s right left then none else
+      have failure := rowImplies_failure s closed right left (Bool.eq_false_iff.mpr backward)
+      some ⟨s.available left.2,failure.1,fun eq => Bool.noConfusion (failure.2.2.symm.trans (eq.trans failure.2.1))⟩
+  else
+    have failure := rowImplies_failure s closed left right (Bool.eq_false_iff.mpr forward)
+    some ⟨s.available right.2,failure.1,fun eq => Bool.noConfusion (failure.2.1.symm.trans (eq.trans failure.2.2))⟩
+
+theorem rowRefutation_isSome (s : Summary k) (closed : s.Closed) (left right : Row k) :
+    (rowRefutation s closed left right).isSome = true ↔ rowsEquivalent s left right = false := by
+  by_cases leftCheck : rowImplies s left right = true <;> by_cases rightCheck : rowImplies s right left = true <;>
+    simp [rowRefutation,rowsEquivalent,leftCheck,rightCheck,Bool.eq_false_iff.mpr]
+
 private def varies (row : Row k) : Bool := !row.1 && !row.2.isEmpty
 
 private theorem varies_of_diff {row : Row k} {v w : Fin k → Bool} (different : readRow v row ≠ readRow w row) :
@@ -357,11 +452,14 @@ theorem Program.signature_exact (p : Program k) (v w : Fin k → Bool) :
     obtain ⟨pos,inside,atRow⟩ := (p.tree.last_entries p.good).1 _ _ present
     simpa only [Program.read,Tree.read,atRow] using same (entry.2-1) (by change entry.2-1 < p.tree.width; omega)
 
-private def Program.search (p : Program k) (v w : Fin k → Bool) (lo hi : Nat) : Option Nat × Nat :=
-  if hi ≤ lo || p.tree.last v w ≤ lo then (none,1)
+private def Program.searchFrom (p : Program k) (v w : Fin k → Bool) (last : Unit → Nat) (lo hi : Nat) : Option Nat × Nat :=
+  if hi ≤ lo || last () ≤ lo then (none,1)
   else
     let (i,visits) := p.tree.seek v w lo
     (if i < hi then some i else none,visits)
+
+private def Program.search (p : Program k) (v w : Fin k → Bool) (lo hi : Nat) : Option Nat × Nat :=
+  p.searchFrom v w (fun () => p.tree.last v w) lo hi
 
 def Program.firstDifference (p : Program k) (v w : Fin k → Bool) (lo hi : Nat) : Option Nat :=
   (p.search v w lo hi).1
@@ -372,7 +470,7 @@ def Program.differenceVisits (p : Program k) (v w : Fin k → Bool) (lo hi : Nat
 theorem Program.difference_exact (p : Program k) (v w : Fin k → Bool) (lo hi : Nat) :
     FirstDifference (p.read v) (p.read w) p.width lo hi (p.firstDifference v w lo hi) ∧
       p.differenceVisits v w lo hi ≤ p.height := by
-  unfold Program.firstDifference Program.differenceVisits Program.search
+  unfold Program.firstDifference Program.differenceVisits Program.search Program.searchFrom
   by_cases empty : hi ≤ lo
   · simp only [empty,decide_true,Bool.true_or,ite_true]
     exact ⟨fun _ _ _ _ => by omega,p.tree.height_pos⟩
@@ -393,6 +491,238 @@ theorem Program.firstDifference_congr (p : Program k) {a b c d : Fin k → Bool}
     p.firstDifference a b lo hi = p.firstDifference c d lo hi :=
   ((p.difference_exact a b lo hi).1.congr ((p.signature_exact a c).mp left)
     ((p.signature_exact b d).mp right)).unique (p.difference_exact c d lo hi).1
+
+private structure RowRewrite (k : Nat) where
+  original : Row k
+  representative : Row k
+  lastIndex : Nat
+
+private def RowRewrite.entry (rule : RowRewrite k) : Row k × Nat := (rule.original,rule.lastIndex)
+
+private def compileRewrites (s : Summary k) (seen : List (Row k)) : LastTable k → List (RowRewrite k)
+  | [] => []
+  | (row,i)::rest =>
+    match seen.find? (rowsEquivalent s row) with
+    | some rep => ⟨row,rep,i⟩ :: compileRewrites s seen rest
+    | none => ⟨row,row,i⟩ :: compileRewrites s (row::seen) rest
+
+private def RewritesValid (s : Summary k) (rules : List (RowRewrite k)) : Prop :=
+  ∀ rule ∈ rules, ∀ v, s.Accepts v → readRow v rule.original = readRow v rule.representative
+
+private theorem compileRewrites_exact (s : Summary k) (closed : s.Closed) (seen : List (Row k))
+    (table : LastTable k) :
+    (compileRewrites s seen table).map RowRewrite.entry = table ∧ RewritesValid s (compileRewrites s seen table) := by
+  induction table generalizing seen with
+  | nil => simp [compileRewrites,RewritesValid]
+  | cons entry rest ih =>
+    obtain ⟨row,i⟩ := entry
+    cases found : seen.find? (rowsEquivalent s row) with
+    | none =>
+      obtain ⟨tail,valid⟩ := ih (row::seen)
+      rw [compileRewrites,found]
+      refine ⟨by simp [RowRewrite.entry,tail],?_⟩
+      intro rule listed v fits
+      rcases List.mem_cons.mp listed with rfl | remain
+      · rfl
+      · exact valid rule remain v fits
+    | some rep =>
+      obtain ⟨tail,valid⟩ := ih seen
+      rw [compileRewrites,found]
+      refine ⟨by simp [RowRewrite.entry,tail],?_⟩
+      intro rule listed v fits
+      rcases List.mem_cons.mp listed with rfl | remain
+      · exact (rowsEquivalent_exact s closed row rep).mp (List.find?_some found) v fits
+      · exact valid rule remain v fits
+
+private def insertLast (row : Row k) (i : Nat) : LastTable k → LastTable k
+  | [] => [(row,i)]
+  | (other,j)::tail =>
+    if row = other then (other,max i j)::tail else (other,j)::insertLast row i tail
+
+private theorem latest_insertLast (v w : Fin k → Bool) (row : Row k) (i : Nat) (table : LastTable k) :
+    latest v w (insertLast row i table) = max (if readRow v row = readRow w row then 0 else i) (latest v w table) := by
+  induction table with
+  | nil => rfl
+  | cons entry tail ih =>
+    obtain ⟨other,j⟩ := entry
+    by_cases same : row = other
+    · subst other
+      by_cases equal : readRow v row = readRow w row
+      · simp [insertLast,latest,equal]
+      · simp [insertLast,latest,equal,Nat.max_assoc]
+    · simp only [insertLast,if_neg same,latest,ih]
+      ac_rfl
+
+private theorem insertLast_size (row : Row k) (i : Nat) (table : LastTable k) :
+    (insertLast row i table).length ≤ table.length+1 := by
+  induction table with
+  | nil => exact Nat.le_refl 1
+  | cons entry tail ih =>
+    obtain ⟨other,j⟩ := entry
+    simp only [insertLast]
+    split <;> simp_all <;> omega
+
+private def compressRewrites : List (RowRewrite k) → LastTable k
+  | [] => []
+  | rule::rest =>
+    let tail := compressRewrites rest
+    if varies rule.representative then insertLast rule.representative rule.lastIndex tail else tail
+
+private theorem compressRewrites_size (rules : List (RowRewrite k)) :
+    (compressRewrites rules).length ≤ rules.length := by
+  induction rules with
+  | nil => exact Nat.le_refl 0
+  | cons head tail ih =>
+    simp only [compressRewrites,List.length_cons]
+    split
+    · exact Nat.le_trans (insertLast_size _ _ _) (Nat.succ_le_succ ih)
+    · omega
+
+private theorem latest_compressRewrites (s : Summary k) (rules : List (RowRewrite k)) (valid : RewritesValid s rules)
+    (v w : Fin k → Bool) (goodV : s.Accepts v) (goodW : s.Accepts w) :
+    latest v w (compressRewrites rules) = latest v w (rules.map RowRewrite.entry) := by
+  induction rules with
+  | nil => rfl
+  | cons head rest ih =>
+    have sameV := valid head (by simp) v goodV
+    have sameW := valid head (by simp) w goodW
+    have tail := ih (fun rule listed => valid rule (List.mem_cons_of_mem _ listed))
+    by_cases dynamic : varies head.representative = true
+    · simp only [compressRewrites,if_pos dynamic,latest_insertLast,tail,List.map_cons,RowRewrite.entry,latest,sameV,sameW]
+    · have equal : readRow v head.representative = readRow w head.representative :=
+        Decidable.byContradiction fun unequal => dynamic (varies_of_diff unequal)
+      simp only [compressRewrites,if_neg dynamic,tail,List.map_cons,RowRewrite.entry,latest,sameV,sameW,equal,if_true,Nat.zero_max]
+
+/-- A compressed root comparison cache retains its row rewrites for later boundary validation. -/
+structure Quotient (p : Program k) (s : Summary k) where
+  private rules : List (RowRewrite k)
+  private ordered : rules.map RowRewrite.entry = p.tree.table
+  private valid : RewritesValid s rules
+  private table : LastTable k
+  private cache_exact : table = compressRewrites rules
+
+def Quotient.prepare (p : Program k) (s : Summary k) (closed : s.Closed) : Quotient p s :=
+  let constants : List (Row k) := [(false,[]),(true,[])]
+  let rules := compileRewrites s constants p.tree.table
+  have checked := compileRewrites_exact s closed constants p.tree.table
+  ⟨rules,checked.1,checked.2,compressRewrites rules,rfl⟩
+
+def Quotient.entryCount {p : Program k} {s : Summary k} (q : Quotient p s) : Nat := q.table.length
+
+theorem Quotient.entryCount_le {p : Program k} {s : Summary k} (q : Quotient p s) :
+    q.entryCount ≤ p.entryCount := by
+  have count := congrArg List.length q.ordered
+  rw [List.length_map] at count
+  simpa [Quotient.entryCount,Program.entryCount,q.cache_exact,← count] using compressRewrites_size q.rules
+
+/-- A proved restriction of admissible inputs reuses both cached structures. -/
+def Quotient.restrict {p : Program k} {s t : Summary k} (q : Quotient p s)
+    (subset : ∀ v, t.Accepts v → s.Accepts v) : Quotient p t :=
+  ⟨q.rules,q.ordered,fun row mem v fits => q.valid row mem v (subset v fits),q.table,q.cache_exact⟩
+
+@[simp] theorem Quotient.restrict_count {p : Program k} {s t : Summary k} (q : Quotient p s)
+    (subset : ∀ v, t.Accepts v → s.Accepts v) : (q.restrict subset).entryCount = q.entryCount := rfl
+
+private theorem checkRewrites_exact (s : Summary k) (closed : s.Closed) (rules : List (RowRewrite k)) :
+    (rules.all (fun rule => rowsEquivalent s rule.original rule.representative)) = true ↔ RewritesValid s rules := by
+  simp only [RewritesValid,List.all_eq_true,rowsEquivalent_exact s closed]
+
+/-- The cached choices of representatives still agree on every input of the replacement boundary. -/
+def Quotient.Compatible {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) : Prop :=
+  RewritesValid t q.rules
+
+theorem Quotient.compatible_of_subset {p : Program k} {s t : Summary k} (q : Quotient p s)
+    (subset : ∀ v, t.Accepts v → s.Accepts v) : q.Compatible t :=
+  fun row listed v fits => q.valid row listed v (subset v fits)
+
+/-- Check each cached row rewrite under a replacement boundary, without replaying the program. -/
+def Quotient.retarget {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) (closed : t.Closed) :
+    Option (Quotient p t) :=
+  if ok : q.rules.all (fun rule => rowsEquivalent t rule.original rule.representative) then
+    some ⟨q.rules,q.ordered,(checkRewrites_exact t closed _).mp ok,q.table,q.cache_exact⟩
+  else none
+
+theorem Quotient.retarget_isSome {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) (closed : t.Closed) :
+    (q.retarget t closed).isSome = true ↔ q.Compatible t := by
+  unfold Quotient.Compatible
+  rw [← checkRewrites_exact t closed]
+  unfold Quotient.retarget
+  split <;> simp_all
+
+theorem Quotient.retarget_count {p : Program k} {s t : Summary k} (q : Quotient p s) (closed : t.Closed)
+    (next : Quotient p t) (found : q.retarget t closed = some next) : next.entryCount = q.entryCount := by
+  unfold Quotient.retarget at found
+  split at found
+  · obtain rfl := Option.some.inj found
+    rfl
+  · contradiction
+
+/-- A failed reuse check identifies the cached substitution and a legal input that distinguishes it. -/
+structure Quotient.Refutation {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) where
+  original : Row k
+  representative : Row k
+  witness : RowRefutation t original representative
+  private used : ∃ rule ∈ q.rules, rule.original = original ∧ rule.representative = representative
+
+def Quotient.refute {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) (closed : t.Closed) :
+    Option (q.Refutation t) :=
+  match found : q.rules.find? (fun rule => !rowsEquivalent t rule.original rule.representative) with
+  | none => none
+  | some rule => (rowRefutation t closed rule.original rule.representative).map fun witness =>
+    ⟨rule.original,rule.representative,witness,⟨rule,List.mem_of_find?_eq_some found,rfl,rfl⟩⟩
+
+theorem Quotient.refute_isSome {p : Program k} {s : Summary k} (q : Quotient p s) (t : Summary k) (closed : t.Closed) :
+    (q.refute t closed).isSome = true ↔ (q.retarget t closed).isSome = false := by
+  unfold Quotient.refute
+  split
+  · rename_i found
+    have all := List.find?_eq_none.mp found
+    have good : (q.retarget t closed).isSome = true := by
+      apply (q.retarget_isSome t closed).mpr
+      apply (checkRewrites_exact t closed _).mp
+      exact List.all_eq_true.mpr (fun rule listed => Bool.eq_iff_iff.mpr ⟨fun _ => rfl,
+        fun _ => by cases hit : rowsEquivalent t rule.original rule.representative <;> simp_all⟩)
+    simp [good]
+  · rename_i rule found
+    have hit := List.find?_some (p := fun entry : RowRewrite k => !rowsEquivalent t entry.original entry.representative) found
+    have bad : rowsEquivalent t rule.original rule.representative = false := by simpa only [Bool.not_eq_true'] using hit
+    have impossible : (q.retarget t closed).isSome = false := by
+      apply Bool.eq_false_iff.mpr
+      intro success
+      have all := (checkRewrites_exact t closed _).mpr ((q.retarget_isSome t closed).mp success)
+      have check := List.all_eq_true.mp all rule (List.mem_of_find?_eq_some found)
+      rw [bad] at check
+      contradiction
+    simp [impossible,(rowRefutation_isSome t closed _ _).mpr bad]
+
+private theorem Quotient.latest_exact {p : Program k} {s : Summary k} (q : Quotient p s) (v w : Fin k → Bool)
+    (left : s.Accepts v) (right : s.Accepts w) : latest v w q.table = p.tree.last v w := by
+  rw [q.cache_exact,latest_compressRewrites s q.rules q.valid v w left right,q.ordered,Tree.last]
+
+private def Quotient.search {p : Program k} {s : Summary k} (q : Quotient p s)
+    (v w : Fin k → Bool) (lo hi : Nat) : Option Nat × Nat :=
+  p.searchFrom v w (fun () => latest v w q.table) lo hi
+
+/-- The compressed cache decides the root test. A hit descends through the existing tree. -/
+def Quotient.firstDifference {p : Program k} {s : Summary k} (q : Quotient p s)
+    {v w : Fin k → Bool} (_ : s.Accepts v) (_ : s.Accepts w) (lo hi : Nat) : Option Nat :=
+  (q.search v w lo hi).1
+
+def Quotient.differenceVisits {p : Program k} {s : Summary k} (q : Quotient p s)
+    {v w : Fin k → Bool} (_ : s.Accepts v) (_ : s.Accepts w) (lo hi : Nat) : Nat :=
+  (q.search v w lo hi).2
+
+theorem Quotient.firstDifference_exact {p : Program k} {s : Summary k} (q : Quotient p s)
+    {v w : Fin k → Bool} (left : s.Accepts v) (right : s.Accepts w) (lo hi : Nat) :
+    q.firstDifference left right lo hi = p.firstDifference v w lo hi := by
+  unfold Quotient.firstDifference Quotient.search Program.firstDifference Program.search
+  rw [q.latest_exact v w left right]
+
+theorem Quotient.differenceVisits_exact {p : Program k} {s : Summary k} (q : Quotient p s)
+    {v w : Fin k → Bool} (left : s.Accepts v) (right : s.Accepts w) (lo hi : Nat) :
+    q.differenceVisits left right lo hi = p.differenceVisits v w lo hi := by
+  unfold Quotient.differenceVisits Quotient.search Program.differenceVisits Program.search
+  rw [q.latest_exact v w left right]
 
 private def Tree.flatten : Tree k → List (Row k)
   | .leaf row => [row]
