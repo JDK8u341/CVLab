@@ -78,13 +78,19 @@ private def checkPush : IO Unit := do
           for dst in List.finRange 3 do
             let edge := (src,dst)
             let warm := old.push edge
+            let symbolic := old.pushView edge
             let fresh := compile base (edges ++ [edge])
             let ordinal (i : Fin (edges.length+1)) : Fin (edges ++ [edge]).length := i.cast (by simp)
             let positions := List.finRange (edges.length+1)
             let linksMatch := positions.all fun i =>
               warm.edges.get i == fresh.edges.get (ordinal i) &&
-                positions.all (fun j => warm.link i j == fresh.link (ordinal i) (ordinal j))
+                positions.all (fun j =>
+                  let probe := symbolic.linkProbe i j
+                  warm.link i j == fresh.link (ordinal i) (ordinal j) &&
+                  symbolic.link i j == warm.link i j &&
+                  probe.1 == warm.link i j && probe.2 ≤ 2)
             unless linksMatch && agreePorts warm.view fresh.view.materialize &&
+                agreePorts symbolic.view fresh.view.materialize &&
                 warm.view.conflict == fresh.view.conflict && warm.noNewConflict == fresh.noNewConflict &&
                 warm.edges.get (Fin.last edges.length) == edge do
               throw (IO.userError s!"append disagreed with fresh closure at graph {mask} and edge {repr edge}")
@@ -147,7 +153,7 @@ private def checkSiblingCaches : IO Unit := do
   IO.println s!"{tested} sibling cache checks matched both dense references, including {rejected} rejected stale dictionaries."
   IO.println s!"Projection reduced selections in {narrower} transfers, from {oldChecks} to {newChecks} total."
 
-private def fourPortIdentity : ClosedView 4 where
+private def identityPorts (k : Nat) : ClosedView k where
   conflict := false
   positive := fun _ => false
   negative := fun _ => false
@@ -158,6 +164,8 @@ private def fourPortIdentity : ClosedView 4 where
     exact beq_iff_eq.mpr ((beq_iff_eq.mp ab).trans (beq_iff_eq.mp bc))
   propagateOn := by intro _ _ bad _; contradiction
   propagateOff := by intro _ _ bad _; contradiction
+
+private abbrev fourPortIdentity := identityPorts 4
 
 private def formerBatch : List (Edge 4) := [(1,2),(0,3)]
 
@@ -385,8 +393,9 @@ private def checkWidePush : IO Unit := do
   let old := compile base edges
   let edge := bridge n
   let warm := old.push edge
+  let symbolic := old.pushView edge
   let cold := compile base (edges ++ [edge])
-  let stream := (compile base []).pushAll (edges ++ [edge])
+  let stream := (compile base []).pushViews (edges ++ [edge])
   let width := edges.length+1
   let ordinal (i : Fin width) : Fin (edges ++ [edge]).length := i.cast (by simp [width])
   let keys := List.finRange width
@@ -394,15 +403,40 @@ private def checkWidePush : IO Unit := do
   let changed := (keep.map fun i =>
     (keep.filter fun j => old.link i j != warm.link i.castSucc j.castSucc).length).sum
   unless changed == 64*63 && keys.all (fun i => keys.all fun j =>
-      warm.link i j && warm.link i j == cold.link (ordinal i) (ordinal j)) &&
+      warm.link i j && symbolic.link i j && warm.link i j == cold.link (ordinal i) (ordinal j)) &&
       keep.all (fun i => warm.edges.get i.castSucc == old.edges.get i) &&
       warm.edges.get (Fin.last edges.length) == edge &&
-      stream.1 == width && (List.finRange stream.1).all (fun i =>
+      symbolic.linkBits == 64^2+128 && symbolic.linkProbe ⟨0,by decide⟩ ⟨1,by decide⟩ == (true,1) &&
+      stream.1 == width && stream.2.linkDepth == width && (List.finRange stream.1).all (fun i =>
         (List.finRange stream.1).all (fun j => stream.2.link i j)) &&
       stream.2.reaches edge.1 edge.2 &&
       !old.reaches edge.1 edge.2 && warm.reaches edge.1 edge.2 do
     throw (IO.userError s!"one new arrow did not connect the whole auxiliary matrix, changed {changed} old cells")
   IO.println s!"One append changed {changed} old auxiliary bits across 2^129 ports. The update schedules {2*edges.length} base reads and {width^2} output cells. Fresh compilation schedules {width^2} base reads and {width^3} pivot cells."
+  IO.println "The symbolic update retained the old matrix and stored 128 new bits. The newly connected pair was found at the first node."
+
+private def checkHistory : IO Unit := do
+  let base := identityPorts (2^129)
+  let arrows : List (Edge (2^129)) := (List.finRange 96).map fun i =>
+    let port : Fin (2^129) := ⟨i.val+2,by have bound := i.isLt; omega⟩
+    (port,port)
+  let root := compile base [(0,0),(1,1)]
+  let chain := root.pushViews arrows
+  let bounded := arrows.foldl (fun (state : Sigma (Index (2^129))) edge =>
+    ⟨state.1+1,state.2.pushBounded edge 8⟩) ⟨2,root⟩
+  let sample {m : Nat} (index : Index (2^129) m) : Bool × Nat :=
+    if h : 1 < m then
+      index.linkProbe ⟨0,Nat.lt_trans (by decide) h⟩ ⟨1,h⟩
+    else (true,0)
+  let endpoint {m : Nat} (index : Index (2^129) m) : Bool :=
+    let ids := [0,1,2,m/2,m-1].filterMap fun i => if h : i < m then some (⟨i,h⟩ : Fin m) else none
+    ids.all fun i => ids.all (fun j => index.link i j == (i == j))
+  let denseHistory := ((List.range 97).map fun j => (j+2)^2).sum
+  unless chain.1 == 98 && bounded.1 == 98 && chain.2.linkBits == 9508 && denseHistory == 318548 &&
+      endpoint chain.2 && endpoint bounded.2 &&
+      sample chain.2 == (false,97) && sample bounded.2 == (false,7) && sample chain.2.checkpoint == (false,1) do
+    throw (IO.userError "an isolated chain had the wrong read, depth, or storage count")
+  IO.println s!"The 96-step view retains {chain.2.linkBits} link bits. Keeping each dense prefix would retain {denseHistory} bits. One negative pair used 97 visits, or 7 with an eight-node history budget."
 
 def main : IO Unit := do
   checkSmall
@@ -412,3 +446,4 @@ def main : IO Unit := do
   checkWideCache
   checkForkPrefixes
   checkWidePush
+  checkHistory

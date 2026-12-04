@@ -1,11 +1,11 @@
 import CVLab.HighLifeBoundaryInsert
-import CVLab.FiniteReachabilityAppend
+import CVLab.FiniteReachabilityView
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
 variable {k m : Nat}
 
-open FiniteReachability (Matrix)
+open FiniteReachability (View)
 
 /-- A closed boundary with total entry readers. Its implementation can be dense or symbolic. -/
 structure ClosedView (k : Nat) where
@@ -89,7 +89,7 @@ private theorem transitions_exact (base : ClosedView k) (edges : Vector (Edge k)
 structure Index (k m : Nat) where
   base : ClosedView k
   edges : Vector (Edge k) m
-  private links : Matrix m
+  private links : View m
   private exactLinks : ∀ i j, links.read i j = true ↔ Between (transitions base edges) i j
 
 /-- Read a path between inserted arrow occurrences. -/
@@ -98,7 +98,7 @@ def Index.link (p : Index k m) (i j : Fin m) : Bool := p.links.read i j
 /-- Read just the old paths from the targets of the inserted arrows to their sources. -/
 def compile (base : ClosedView k) (edges : List (Edge k)) : Index k edges.length :=
   let ports : Vector (Edge k) edges.length := ⟨edges.toArray,by simp⟩
-  ⟨base,ports,(summarize (transitions base ports) id).paths,
+  ⟨base,ports,.dense (summarize (transitions base ports) id).paths,
     fun i j => summarize_reaches (transitions base ports) id i j⟩
 
 private theorem Index.linkRefl (p : Index k m) (i : Fin m) : p.links.read i i = true :=
@@ -129,9 +129,15 @@ private def Index.leave (p : Index k m) (edge : Edge k) : Vector Bool m :=
   Vector.ofFn fun i => p.base.reaches edge.2 (p.edges.get i).1
 
 private theorem Index.appendLinks_exact (p : Index k m) (edge : Edge k) (i j : Fin (m+1)) :
-    (p.links.append (p.enter edge) (p.leave edge)).read i j = true ↔
+    (p.links.push (p.enter edge) (p.leave edge)).read i j = true ↔
       Between (transitions p.base (p.edges.push edge)) i j := by
-  let updated := p.links.append (p.enter edge) (p.leave edge)
+  rw [View.push_read]
+  let paths := p.links.materialize
+  have read {a b : Fin m} : paths.read a b = p.links.read a b := p.links.materialize_read a b
+  have refl (a : Fin m) : paths.read a a = true := read.trans (p.linkRefl a)
+  have trans {a b c : Fin m} (ab : paths.read a b = true) (bc : paths.read b c = true) :
+      paths.read a c = true := read.trans (p.linkTrans (read.symm.trans ab) (read.symm.trans bc))
+  let updated := paths.append (p.enter edge) (p.leave edge)
   let clauses := transitions p.base (p.edges.push edge)
   change updated.read i j = true ↔ Between clauses i j
   have carry {a b : Fin m} (path : Between (transitions p.base p.edges) a b) :
@@ -154,29 +160,29 @@ private theorem Index.appendLinks_exact (p : Index k m) (edge : Edge k) (i j : F
     simpa only [edge_push_old,edge_push_last,leave,vector_get_ofFn] using bit
   have inPath (a : Fin m) (valid : updated.read a.castSucc (Fin.last m) = true) :
       Between clauses a.castSucc (Fin.last m) := by
-    obtain ⟨b,ab,on⟩ := (p.links.append_in _ _ a).mp valid
-    exact (carry ((p.exactLinks a b).mp ab)).trans (enters b on)
+    obtain ⟨b,ab,on⟩ := (paths.append_in _ _ a).mp valid
+    exact (carry ((p.exactLinks a b).mp (read.symm.trans ab))).trans (enters b on)
   have outPath (b : Fin m) (valid : updated.read (Fin.last m) b.castSucc = true) :
       Between clauses (Fin.last m) b.castSucc := by
-    obtain ⟨a,on,ab⟩ := (p.links.append_out _ _ b).mp valid
-    exact (leaves a on).trans (carry ((p.exactLinks a b).mp ab))
+    obtain ⟨a,on,ab⟩ := (paths.append_out _ _ b).mp valid
+    exact (leaves a on).trans (carry ((p.exactLinks a b).mp (read.symm.trans ab)))
   have direct (a b : Fin (m+1)) (arc : .arrow a b ∈ clauses) : updated.read a b = true := by
     have bit := (transitions_exact p.base (p.edges.push edge) a b).mp arc
     induction a using Fin.lastCases with
     | last =>
       induction b using Fin.lastCases with
-      | last => exact p.links.append_last _ _
+      | last => exact paths.append_last _ _
       | cast b =>
-        apply (p.links.append_out _ _ b).mpr
-        exact ⟨b,by simpa only [edge_push_old,edge_push_last,leave,vector_get_ofFn] using bit,p.linkRefl b⟩
+        apply (paths.append_out _ _ b).mpr
+        exact ⟨b,by simpa only [edge_push_old,edge_push_last,leave,vector_get_ofFn] using bit,refl b⟩
     | cast a =>
       induction b using Fin.lastCases with
       | last =>
-        apply (p.links.append_in _ _ a).mpr
-        exact ⟨a,p.linkRefl a,by simpa only [edge_push_old,edge_push_last,enter,vector_get_ofFn] using bit⟩
+        apply (paths.append_in _ _ a).mpr
+        exact ⟨a,refl a,by simpa only [edge_push_old,edge_push_last,enter,vector_get_ofFn] using bit⟩
       | cast b =>
-        apply (p.links.append_old _ _ a b).mpr
-        exact .inl (p.step a b (by simpa only [edge_push_old] using bit))
+        apply (paths.append_old _ _ a b).mpr
+        exact .inl (read.trans (p.step a b (by simpa only [edge_push_old] using bit)))
   constructor
   · intro hit
     induction i using Fin.lastCases with
@@ -188,18 +194,57 @@ private theorem Index.appendLinks_exact (p : Index k m) (edge : Edge k) (i j : F
       induction j using Fin.lastCases with
       | last => exact inPath a hit
       | cast b =>
-        rcases (p.links.append_old _ _ a b).mp hit with old | ⟨before,after⟩
-        · exact carry ((p.exactLinks a b).mp old)
+        rcases (paths.append_old _ _ a b).mp hit with old | ⟨before,after⟩
+        · exact carry ((p.exactLinks a b).mp (read.symm.trans old))
         · exact (inPath a before).trans (outPath b after)
   · intro path
     induction path with
-    | refl => exact p.links.append_refl _ _ p.linkRefl _
+    | refl => exact paths.append_refl _ _ refl _
     | @step a b prior arc ih =>
-      exact p.links.append_trans _ _ p.linkTrans ih (direct a b arc)
+      exact paths.append_trans _ _ trans ih (direct a b arc)
 
-/-- Append a new occurrence, preserving the ordinal of every prior occurrence. -/
+/-- Add an occurrence and retain the previous closure with two new vectors. -/
+def Index.pushView (p : Index k m) (edge : Edge k) : Index k (m+1) :=
+  ⟨p.base,p.edges.push edge,p.links.push (p.enter edge) (p.leave edge),p.appendLinks_exact edge⟩
+
+/-- Materialize the auxiliary matrix for later random reads. -/
+def Index.checkpoint (p : Index k m) : Index k m :=
+  ⟨p.base,p.edges,.dense p.links.materialize,fun i j => by
+    change p.links.materialize.read i j = true ↔ _
+    rw [View.materialize_read]
+    exact p.exactLinks i j⟩
+
+/-- Append a new occurrence and output the dense auxiliary checkpoint. -/
 def Index.push (p : Index k m) (edge : Edge k) : Index k (m+1) :=
-  ⟨p.base,p.edges.push edge,p.links.append (p.enter edge) (p.leave edge),p.appendLinks_exact edge⟩
+  (p.pushView edge).checkpoint
+
+@[simp] theorem Index.checkpoint_link (p : Index k m) (i j : Fin m) :
+    p.checkpoint.link i j = p.link i j := p.links.materialize_read i j
+
+def Index.linkProbe (p : Index k m) (i j : Fin m) : Bool × Nat := p.links.probe i j
+
+def Index.linkDepth (p : Index k m) : Nat := p.links.depth
+
+def Index.linkBits (p : Index k m) : Nat := p.links.bits
+
+@[simp] theorem Index.checkpoint_depth (p : Index k m) : p.checkpoint.linkDepth = 0 := rfl
+
+@[simp] theorem Index.checkpoint_bits (p : Index k m) : p.checkpoint.linkBits = m*m := rfl
+
+theorem Index.linkProbe_spec (p : Index k m) (i j : Fin m) :
+    (p.linkProbe i j).1 = p.link i j ∧ (p.linkProbe i j).2 ≤ p.linkDepth+1 := p.links.probe_spec i j
+
+@[simp] theorem Index.pushView_depth (p : Index k m) (edge : Edge k) :
+    (p.pushView edge).linkDepth = p.linkDepth+1 := by simp [pushView,linkDepth,View.push,View.depth]
+
+@[simp] theorem Index.pushView_bits (p : Index k m) (edge : Edge k) :
+    (p.pushView edge).linkBits = p.linkBits+2*m := by simp [pushView,linkBits,View.push,View.bits]
+
+@[simp] theorem Index.pushView_old (p : Index k m) (edge : Edge k) (i : Fin m) :
+    (p.pushView edge).edges.get i.castSucc = p.edges.get i := edge_push_old _ _ _
+
+@[simp] theorem Index.pushView_last (p : Index k m) (edge : Edge k) :
+    (p.pushView edge).edges.get (Fin.last m) = edge := edge_push_last _ _
 
 @[simp] theorem Index.push_old (p : Index k m) (edge : Edge k) (i : Fin m) :
     (p.push edge).edges.get i.castSucc = p.edges.get i := edge_push_old _ _ _
@@ -207,44 +252,66 @@ def Index.push (p : Index k m) (edge : Edge k) : Index k (m+1) :=
 @[simp] theorem Index.push_last (p : Index k m) (edge : Edge k) :
     (p.push edge).edges.get (Fin.last m) = edge := edge_push_last _ _
 
-private theorem Index.ext_base_edges {p q : Index k m} (base : p.base = q.base) (edges : p.edges = q.edges) :
-    p = q := by
-  have links : p.links = q.links := by
+private theorem Index.checkpoint_eq {p q : Index k m} (base : p.base = q.base) (edges : p.edges = q.edges) :
+    p.checkpoint = q.checkpoint := by
+  have links : p.links.materialize = q.links.materialize := by
     apply Vector.ext
     intro i hi
     apply Vector.ext
     intro j hj
-    change p.links.read ⟨i,hi⟩ ⟨j,hj⟩ = q.links.read ⟨i,hi⟩ ⟨j,hj⟩
+    change p.links.materialize.read ⟨i,hi⟩ ⟨j,hj⟩ = q.links.materialize.read ⟨i,hi⟩ ⟨j,hj⟩
     apply Bool.eq_iff_iff.mpr
-    rw [p.exactLinks,q.exactLinks,base,edges]
+    rw [View.materialize_read,View.materialize_read,p.exactLinks,q.exactLinks,base,edges]
   cases p
   cases q
   cases base
   cases edges
-  cases links
-  rfl
+  unfold Index.checkpoint
+  congr 1
+  exact congrArg View.dense links
 
 /-- Full index equality with a fresh compilation, including endpoint identities. -/
 theorem compile_push (base : ClosedView k) (edges : List (Edge k)) (edge : Edge k) :
     HEq ((compile base edges).push edge) (compile base (edges ++ [edge])) := by
-  let p := (compile base edges).push edge
+  let p := (compile base edges).pushView edge
   let q := compile base (edges ++ [edge])
   have ordinals : (edges ++ [edge]).length = edges.length+1 := by simp
   have ext {a b : Nat} (p : Index k a) (q : Index k b) (size : a = b)
-      (base : p.base = q.base) (data : p.edges.toArray = q.edges.toArray) : HEq p q := by
+      (base : p.base = q.base) (data : p.edges.toArray = q.edges.toArray) : HEq p.checkpoint q.checkpoint := by
     cases size
-    apply heq_of_eq
-    apply Index.ext_base_edges base
-    exact Vector.toArray_inj.mp data
+    exact heq_of_eq (Index.checkpoint_eq base (Vector.toArray_inj.mp data))
+  change HEq p.checkpoint q.checkpoint
   apply ext p q ordinals.symm rfl
-  simp [p,q,Index.push,compile]
+  simp [p,q,Index.pushView,compile]
 
 theorem Index.push_link_all (p : Index k m) (edge : Edge k)
     (enter : ∀ i, p.base.reaches (p.edges.get i).2 edge.1 = true)
     (leave : ∀ i, p.base.reaches edge.2 (p.edges.get i).1 = true) (i j : Fin m) :
-    (p.push edge).link i.castSucc j.castSucc = true :=
-  p.links.append_all_old _ _ p.linkRefl (by simpa only [Index.enter,vector_get_ofFn] using enter)
+    (p.push edge).link i.castSucc j.castSucc = true := by
+  rw [push,checkpoint_link]
+  change (p.links.push (p.enter edge) (p.leave edge)).read i.castSucc j.castSucc = true
+  rw [View.push_read]
+  exact p.links.materialize.append_all_old _ _ (fun a => (View.materialize_read _ _ _).trans (p.linkRefl a))
+    (by simpa only [Index.enter,vector_get_ofFn] using enter)
     (by simpa only [Index.leave,vector_get_ofFn] using leave) i j
+
+/-- Use a checkpoint only when retaining the new view would exceed the depth budget. -/
+def Index.pushBounded (p : Index k m) (edge : Edge k) (limit : Nat) : Index k (m+1) :=
+  let next := p.pushView edge
+  if next.linkDepth ≤ limit then next else next.checkpoint
+
+theorem Index.pushBounded_depth (p : Index k m) (edge : Edge k) (limit : Nat) :
+    (p.pushBounded edge limit).linkDepth ≤ limit := by
+  unfold pushBounded
+  dsimp only
+  split
+  · assumption
+  · simp
+
+theorem Index.pushBounded_probe_le (p : Index k m) (edge : Edge k) (limit : Nat) (i j : Fin (m+1)) :
+    ((p.pushBounded edge limit).linkProbe i j).2 ≤ limit+1 :=
+  Nat.le_trans ((p.pushBounded edge limit).linkProbe_spec i j).2
+    (Nat.succ_le_succ (p.pushBounded_depth edge limit))
 
 /-- Apply the same incremental update throughout an ordered stream of arrows. -/
 def Index.pushAll (p : Index k m) (edges : List (Edge k)) : Sigma (Index k) :=
@@ -267,20 +334,45 @@ theorem compile_pushAll (base : ClosedView k) (prior added : List (Edge k)) :
       (congrArg (fun edges => (⟨edges.length,compile base edges⟩ : Sigma (Index k)))
         (List.append_assoc prior [edge] tail))
 
+def Index.pushViews (p : Index k m) (edges : List (Edge k)) : Sigma (Index k) :=
+  edges.foldl (fun state edge => ⟨state.1+1,state.2.pushView edge⟩) ⟨m,p⟩
+
+theorem Index.pushViews_checkpoint (p : Index k m) (edges : List (Edge k)) :
+    let q := p.pushViews edges
+    (⟨q.1,q.2.checkpoint⟩ : Sigma (Index k)) = p.checkpoint.pushAll edges := by
+  induction edges generalizing m with
+  | nil => rfl
+  | cons edge rest ih =>
+    have step : (p.pushView edge).checkpoint = p.checkpoint.push edge :=
+      Index.checkpoint_eq rfl rfl
+    simp only [pushViews,List.foldl_cons,pushAll]
+    exact (ih (p.pushView edge)).trans
+      (congrArg (fun q : Index k (m+1) => q.pushAll rest) step)
+
+theorem compile_pushViews (base : ClosedView k) (prior added : List (Edge k)) :
+    let q := (compile base prior).pushViews added
+    (⟨q.1,q.2.checkpoint⟩ : Sigma (Index k)) =
+      ⟨(prior ++ added).length,compile base (prior ++ added)⟩ :=
+  ((compile base prior).pushViews_checkpoint added).trans (compile_pushAll base prior added)
+
 private def Index.through (p : Index k m) (left right : Vector Bool m) : Bool :=
-  (List.finRange m).any fun i => left.get i &&
-    (List.finRange m).any (fun j => p.links.read i j && right.get j)
+  let exits := p.links.act true left
+  (List.finRange m).any fun j => exits.get j && right.get j
+
+@[simp] private theorem Index.checkpoint_through (p : Index k m) (left right : Vector Bool m) :
+    p.checkpoint.through left right = p.through left right := by
+  simp only [through,checkpoint,View.act_materialize]
 
 private theorem Index.through_true (p : Index k m) (left right : Fin m → Bool) :
     p.through (Vector.ofFn left) (Vector.ofFn right) = true ↔
       ∃ i j, left i = true ∧ p.links.read i j = true ∧ right j = true := by
   have getOfFn (f : Fin m → Bool) (i : Fin m) : (Vector.ofFn f).get i = f i := by simp [Vector.get]
-  simp only [through,List.any_eq_true,mem_finRange,true_and,Bool.and_eq_true_iff,getOfFn]
+  simp only [through,View.act_reverse,List.any_eq_true,mem_finRange,true_and,Bool.and_eq_true_iff,getOfFn]
   constructor
-  · rintro ⟨i,a,j,b,c⟩
-    exact ⟨i,j,a,b,c⟩
+  · rintro ⟨j,⟨i,path,start⟩,endAt⟩
+    exact ⟨i,j,start,path,endAt⟩
   · rintro ⟨i,j,a,b,c⟩
-    exact ⟨i,a,j,b,c⟩
+    exact ⟨j,⟨i,b,a⟩,c⟩
 
 def Index.reaches (p : Index k m) (x y : Fin k) : Bool :=
   p.base.reaches x y || p.through (Vector.ofFn fun i => p.base.reaches x (p.edges.get i).1)
@@ -297,9 +389,7 @@ structure PreparedRow (k m : Nat) where
   private exits : Vector Bool m
 
 private def Index.prepareFrom (p : Index k m) (x : Fin k) (entries : Vector Bool m) : PreparedRow k m :=
-  let exits := Vector.ofFn fun j =>
-    (List.finRange m).any fun i => entries.get i && p.links.read i j
-  ⟨p,x,exits⟩
+  ⟨p,x,p.links.act true entries⟩
 
 /-- Cache the reachable inserted exits when several queries share a source. -/
 def Index.prepareRow (p : Index k m) (x : Fin k) : PreparedRow k m :=
@@ -314,11 +404,11 @@ theorem Index.prepareRow_exact (p : Index k m) (x y : Fin k) :
   have getOfFn (f : Fin m → Bool) (i : Fin m) : (Vector.ofFn f).get i = f i := by simp [Vector.get]
   have same : (p.prepareRow x).read y = true ↔ p.reaches x y = true := by
     rw [p.reaches_true]
-    simp only [PreparedRow.read,prepareRow,prepareFrom,Bool.or_eq_true_iff,List.any_eq_true,mem_finRange,true_and,
+    simp only [PreparedRow.read,prepareRow,prepareFrom,View.act_reverse,Bool.or_eq_true_iff,List.any_eq_true,mem_finRange,true_and,
       Bool.and_eq_true_iff,getOfFn]
     apply or_congr Iff.rfl
-    exact ⟨fun ⟨j,⟨i,start,link⟩,finish⟩ => ⟨i,j,start,link,finish⟩,
-      fun ⟨i,j,start,link,finish⟩ => ⟨j,⟨i,start,link⟩,finish⟩⟩
+    exact ⟨fun ⟨j,⟨i,link,start⟩,finish⟩ => ⟨i,j,start,link,finish⟩,
+      fun ⟨i,j,start,link,finish⟩ => ⟨j,⟨i,link,start⟩,finish⟩⟩
   cases a : (p.prepareRow x).read y <;> cases b : p.reaches x y <;> simp_all
 
 /-- Memoized prefixes depend only on the base reader at one source, so they survive a branch change. -/
@@ -570,6 +660,30 @@ def Index.view (p : Index k m) : ClosedView k :=
     fun {i j} off edge => (p.negative_true i).mpr (by
       obtain ⟨y,ending,reach⟩ := (p.negative_true j).mp off
       exact ⟨y,ending,p.trans edge reach⟩)⟩
+
+theorem Index.checkpoint_view (p : Index k m) : p.checkpoint.view = p.view := by
+  unfold view
+  congr 1
+  · funext i
+    simp only [positive,checkpoint_through]
+    rfl
+  · funext i
+    simp only [negative,checkpoint_through]
+    rfl
+  · funext i j
+    simp only [reaches,checkpoint_through]
+    rfl
+
+theorem Index.pushView_exact (p : Index k m) (edge : Edge k) :
+    (p.pushView edge).view = (p.push edge).view := ((p.pushView edge).checkpoint_view).symm
+
+theorem Index.pushBounded_exact (p : Index k m) (edge : Edge k) (limit : Nat) :
+    (p.pushBounded edge limit).view = (p.pushView edge).view := by
+  unfold pushBounded
+  dsimp only
+  split
+  · rfl
+  · exact (p.pushView edge).checkpoint_view
 
 /-- Test one port against the exact change mask without allocating that mask. -/
 def Index.portChanged (p : Index k m) (i : Fin k) : Bool :=
