@@ -156,6 +156,46 @@ theorem replaceGroup_optimal (program next : CostPath.Program) (origin : Int) (i
   apply canonical_optimal
   rw [updated,ordered,List.map_set]
 
+/-- Update physical request groups in input order, retaining their original ordinals. -/
+def patchGroups (program : CostPath.Program) (edits : List (Nat × List Goal)) :
+    Option (CostPath.Revision program) :=
+  program.patch (edits.map fun edit => (edit.1,table edit.2))
+
+theorem patchGroups_isSome (program : CostPath.Program) (edits : List (Nat × List Goal)) :
+    (patchGroups program edits).isSome = true ↔ ∀ edit ∈ edits, edit.1 < program.width := by
+  rw [patchGroups,CostPath.Program.patch_isSome]
+  constructor
+  · intro valid edit mem
+    exact valid (edit.1,table edit.2) (List.mem_map.mpr ⟨edit,mem,rfl⟩)
+  · intro valid edit mem
+    obtain ⟨original,inEdits,same⟩ := List.mem_map.mp mem
+    rw [← same]
+    exact valid original inEdits
+
+theorem patchGroups_optimal (program : CostPath.Program) (origin : Int) (edits : List (Nat × List Goal))
+    (groups : List (List Goal)) (ordered : program.flatten = groups.map table) (rev : CostPath.Revision program)
+    (done : patchGroups program edits = some rev) :
+    let changed := CostPath.replay groups edits
+    totalLoss (place (origin+1) changed) (canonicalWord rev.next origin) = minimum rev.next ∧
+    ∀ other, (frame rev.next origin).Confined other → minimum rev.next ≤ totalLoss (place (origin+1) changed) other := by
+  have updated := (program.patch_exact _ rev done).2.2.1
+  dsimp only
+  apply canonical_optimal
+  rw [updated,ordered,CostPath.replay_map]
+
+/-- Compare canonical block letters in `[lo, hi)`. Ordinal `i` owns block `origin+i+1`. -/
+def firstChangedBlock {program : CostPath.Program} (rev : CostPath.Revision program) (lo hi : Nat) : Option Nat :=
+  rev.firstDifference false false false false lo hi
+
+theorem firstChangedBlock_word {program : CostPath.Program} (rev : CostPath.Revision program)
+    (origin : Int) (lo hi : Nat) :
+    CostPath.FirstDifference (fun i : Nat => canonicalWord program origin (origin+((i+1 : Nat) : Int)))
+      (fun i : Nat => canonicalWord rev.next origin (origin+((i+1 : Nat) : Int)))
+      program.width lo hi (firstChangedBlock rev lo hi) :=
+  (rev.firstDifference_exact false false false false lo hi).congr
+    (fun i within => (canonicalWord_at program origin (i+1) (by omega)).symm)
+    (fun i within => (canonicalWord_at rev.next origin (i+1) (by rw [rev.width_eq]; omega)).symm)
+
 /-- Any finite nonempty list of blocks can be balanced, regardless of submodularity. -/
 def prepare (groups : List (List Goal)) : Option CostPath.Program :=
   CostPath.balance (groups.map table)
@@ -217,5 +257,140 @@ theorem canonicalCellAt_exact (program : CostPath.Program) (origin : Int) (time 
 theorem canonicalCellAt_of_flatten (p q : CostPath.Program) (origin : Int) (same : p.flatten = q.flatten) (time : Nat) :
     canonicalCellAt p origin time = canonicalCellAt q origin time := by
   rw [canonicalCellAt,canonicalCellAt,canonicalWord_of_flatten p q origin same]
+
+/-- On the residue-one marker column within each block, the changed positions are the same at every clock. -/
+theorem firstChangedBlock_marker {program : CostPath.Program} (rev : CostPath.Revision program)
+    (origin : Int) (time lo hi : Nat) :
+    CostPath.FirstDifference
+      (fun i : Nat => canonicalCellAt program origin time (0,4*(origin+((i+1 : Nat) : Int))+1))
+      (fun i : Nat => canonicalCellAt rev.next origin time (0,4*(origin+((i+1 : Nat) : Int))+1))
+      program.width lo hi (firstChangedBlock rev lo hi) := by
+  let x (i : Nat) := canonicalCellAt program origin time (0,4*(origin+((i+1 : Nat) : Int))+1)
+  let y (i : Nat) := canonicalCellAt rev.next origin time (0,4*(origin+((i+1 : Nat) : Int))+1)
+  let bit := decide (2 ≤ (phase (time : Int)).val)
+  have eq (i : Nat) :
+      canonicalWord program origin (origin+((i+1 : Nat) : Int)) =
+      canonicalWord rev.next origin (origin+((i+1 : Nat) : Int)) ↔ x i = y i := by
+    rw [← recover (canonicalWord program origin) (time : Int),← recover (canonicalWord rev.next origin) (time : Int)]
+    change Bool.xor (x i) bit = Bool.xor (y i) bit ↔ x i = y i
+    cases bit <;> cases x i <;> cases y i <;> decide
+  have proof := firstChangedBlock_word rev origin lo hi
+  cases h : firstChangedBlock rev lo hi with
+  | none =>
+    rw [h] at proof
+    exact fun i a b c => (eq i).mp (proof i a b c)
+  | some i =>
+    rw [h] at proof
+    obtain ⟨a,b,c,d,e⟩ := proof
+    exact ⟨a,b,c,fun same => d ((eq i).mpr same),fun j l r => (eq j).mp (e j l r)⟩
+
+namespace Propagation
+
+/-- At zero loss, the two incident letters must agree. -/
+def agree : List Goal := [⟨1,0,true,1⟩,⟨3,0,true,1⟩]
+
+/-- Set the right letter independently of the left one at zero loss. -/
+def force (value : Bool) : List Goal := [⟨0,1,value,1⟩]
+
+private theorem agree_zero (a b : Bool) : (table agree).eval a b = 0 ↔ a = b := by
+  cases a <;> cases b <;> decide
+
+private theorem force_zero (value a b : Bool) : (table (force value)).eval a b = 0 ↔ b = value := by
+  cases value <;> cases a <;> cases b <;> decide
+
+private theorem agreement_energy (n : Nat) (w : Nat → Bool) :
+    CostPath.energy (List.replicate n (table agree)) w = 0 ↔ ∀ i, i ≤ n → w i = w 0 := by
+  induction n generalizing w with
+  | zero => simp [CostPath.energy]
+  | succ n ih =>
+    rw [List.replicate_succ,CostPath.energy,Nat.add_eq_zero_iff,agree_zero,ih]
+    constructor
+    · rintro ⟨head,tail⟩ i within
+      cases i with
+      | zero => rfl
+      | succ i => exact (tail i (by omega)).trans head.symm
+    · intro all
+      refine ⟨(all 1 (by omega)).symm,?_⟩
+      intro i within
+      exact (all (i+1) (by omega)).trans (all 1 (by omega)).symm
+
+private theorem forced_energy (value : Bool) (n : Nat) (w : Nat → Bool) :
+    CostPath.energy (table (force value)::(List.replicate n (table agree)++[table []])) w = 0 ↔
+      ∀ i, i ≤ n → w (i+1) = value := by
+  have free (a b : Bool) : (table []).eval a b = 0 := by cases a <;> cases b <;> rfl
+  rw [CostPath.energy,CostPath.energy_append]
+  simp only [CostPath.energy,free,Nat.add_zero,Nat.add_eq_zero_iff,force_zero,agreement_energy]
+  constructor
+  · rintro ⟨head,tail⟩ i within
+    exact (tail i within).trans head
+  · intro all
+    refine ⟨all 0 (by omega),?_⟩
+    intro i within
+    exact (all i within).trans (all 0 (by omega)).symm
+
+private theorem forced_word (p : CostPath.Program) (n : Nat) (value : Bool)
+    (flat : p.flatten = table (force value)::(List.replicate n (table agree)++[table []])) :
+    minimum p = 0 ∧ ∀ i, i ≤ n → p.canonicalLetter false false (i+1) = value := by
+  have width : p.width = n+2 := by simpa using congrArg List.length flat
+  let witness (i : Nat) := if 0 < i ∧ i < p.width then value else false
+  have zero : CostPath.energy p.flatten witness = 0 := by
+    rw [flat,forced_energy]
+    intro i inside
+    exact if_pos ⟨by omega,by omega⟩
+  have opt := p.energy_lower witness
+  have score : minimum p = 0 := by
+    have first : witness 0 = false := by simp [witness]
+    have last : witness p.width = false := by simp [witness]
+    rw [first,last,zero] at opt
+    exact Nat.eq_zero_of_le_zero opt
+  have exactOpt : CostPath.energy p.flatten (p.canonicalLetter false false) = 0 :=
+    (p.energy_canonicalLetter false false).trans score
+  rw [flat,forced_energy] at exactOpt
+  exact ⟨score,exactOpt⟩
+
+/-- Share a chain of equality goals and anchor its first letter to false. -/
+def chain (bits : List Bool) : CostPath.Program :=
+  let core := (CostPath.Program.edge (table agree)).repeatBits bits
+  ((CostPath.Program.edge (table (force false))).join core).join (.edge (table []))
+
+private theorem chain_flat (bits : List Bool) :
+    (chain bits).flatten = table (force false)::(List.replicate (CostPath.copies bits) (table agree)++[table []]) := by
+  simp only [chain,CostPath.Program.flatten_join,CostPath.Program.flatten_edge,CostPath.Program.repeatBits_flatten,
+    List.singleton_append,List.cons_append]
+  have singles (n : Nat) : (List.replicate n [table agree]).flatten = List.replicate n (table agree) := by
+    induction n with
+    | zero => rfl
+    | succ n ih => simp [List.replicate_succ,ih]
+  rw [singles,List.nil_append]
+
+/-- Changing a single group flips every interior letter of a chain of arbitrary logical length. -/
+theorem flip_entire_chain (bits : List Bool) (rev : CostPath.Revision (chain bits))
+    (edited : patchGroups (chain bits) [(0,force true)] = some rev) :
+    minimum (chain bits) = 0 ∧ minimum rev.next = 0 ∧
+      ∀ i, i ≤ CostPath.copies bits → firstChangedBlock rev i (i+1) = some i := by
+  have flat := chain_flat bits
+  have newFlat := ((chain bits).patch_exact _ rev edited).2.2.1
+  rw [flat] at newFlat
+  change rev.next.flatten = table (force true)::(List.replicate (CostPath.copies bits) (table agree)++[table []]) at newFlat
+  obtain ⟨before,oldWord⟩ := forced_word (chain bits) _ false flat
+  obtain ⟨after,newWord⟩ := forced_word rev.next _ true newFlat
+  refine ⟨before,after,?_⟩
+  intro i within
+  have width : (chain bits).width = CostPath.copies bits+2 := by simpa using congrArg List.length flat
+  have diff := rev.firstDifference_exact false false false false i (i+1)
+  change CostPath.FirstDifference _ _ _ _ _ (firstChangedBlock rev i (i+1)) at diff
+  cases hit : firstChangedBlock rev i (i+1) with
+  | none =>
+    rw [hit] at diff
+    have same := diff i (by omega) (by omega) (by omega)
+    dsimp only at same
+    rw [oldWord i within,newWord i within] at same
+    contradiction
+  | some j =>
+    rw [hit] at diff
+    obtain ⟨lo,hi,_,_,_⟩ := diff
+    exact congrArg some (show j = i by omega)
+
+end Propagation
 
 end CVLab.HighLifeRowBlocks.CutGoals.Path

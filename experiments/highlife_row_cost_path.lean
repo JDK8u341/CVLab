@@ -129,8 +129,75 @@ private def checkShared : IO Unit := do
   IO.println s!"On 2^128 shared factors, the distant letter and the factor edit each visited {editVisits} nodes."
   IO.println "Independent edits lowered the exact loss by one per occurrence, preserving the original branch."
 
+private def checkPatches : IO Unit := do
+  let groups : List (List Goal) := [[],[dark],[dark,⟨2,1,false,3⟩],[],[dark],[]]
+  let light : Goal := ⟨0,1,true,2⟩
+  let some base := Path.prepare groups | throw (IO.userError "the patch test path failed to compile")
+  let batches : List (List (Nat × List Goal)) :=
+    [[],[(0,[dark])],[(5,[light])],[(4,[]),(5,[dark])],[(3,[light]),(1,[]),(3,[dark])],
+      [(0,[light]),(5,[dark]),(1,[light]),(5,[]),(2,[]),(0,[])],[(1,[light]),(2,[light]),(1,[])]]
+  let mut windows := 0
+  for edits in batches do
+    let some rev := Path.patchGroups base edits | throw (IO.userError "a valid batch was rejected")
+    let materialized := edits.foldl (fun original (i,g) => original.set i g) groups
+    let some reference := Path.prepare materialized | throw (IO.userError "the reference batch failed to compile")
+    unless Path.minimum rev.next == Path.minimum reference && rev.next.width == base.width &&
+        rev.rebuilt ≤ edits.length*base.height do
+      throw (IO.userError "a batch changed the path shape or the optimal loss")
+    for a in [false,true] do
+      for b in [false,true] do
+        for c in [false,true] do
+          for d in [false,true] do
+            for lo in List.range (base.width+2) do
+              for hi in List.range (base.width+2) do
+                let first := (List.range base.width).find? fun i => lo ≤ i && i < hi &&
+                  base.canonicalLetter a b (i+1) != reference.canonicalLetter c d (i+1)
+                unless first == rev.firstDifference a b c d lo hi do
+                  throw (IO.userError s!"the first difference in [{lo}, {hi}) was incorrect")
+                windows := windows+1
+  unless (Path.patchGroups base [(0,[dark]),(base.width,[]),(1,[light])]).isNone do
+    throw (IO.userError "a batch with an out-of-range ordinal succeeded")
+  IO.println s!"{windows} patch windows matched the rebuilt reference, including overlapping writes, empty and clipped windows, and all endpoint contexts."
+
+private def checkSharedPatch : IO Unit := do
+  let span : Nat := 2^128
+  let base := (CostPath.Program.edge zero).repeatBits (List.replicate 128 false)
+  let light : Goal := ⟨0,1,true,1⟩
+  let ordinal := span-4
+  let some rev := Path.patchGroups base [(ordinal,[light]),(ordinal+1,[light])]
+    | throw (IO.userError "a shared patch was rejected")
+  let hit := Path.firstChangedBlock rev 0 span
+  let clipped := Path.firstChangedBlock rev (ordinal+1) span
+  let absent := Path.firstChangedBlock rev 0 ordinal
+  let visits := rev.differenceVisits false false false false 0 span
+  let prefixVisits := rev.differenceVisits false false false false 0 ordinal
+  let time := span+2
+  let origin : Int := -(span : Int)
+  let marker : Point := (0,4*(origin+((ordinal+1 : Nat) : Int))+1)
+  unless base.width == span && rev.rebuilt == 130 &&
+      hit == some ordinal && clipped == some (ordinal+1) && absent.isNone &&
+      visits ≤ 260 && prefixVisits ≤ 260 && Path.minimum rev.next == 0 &&
+      Path.canonicalCellAt base origin time marker != Path.canonicalCellAt rev.next origin time marker do
+    throw (IO.userError s!"the shared patch produced wrong readouts or visited too many nodes ({visits}, {prefixVisits})")
+  IO.println s!"On 2^128 shared factors, two neighboring edits rebuilt {rev.rebuilt} nodes. The first-difference query visited {visits} nodes and the clipped unchanged-prefix query visited {prefixVisits}."
+
+private def checkPropagatingPatch : IO Unit := do
+  let span : Nat := 2^128
+  let base := Path.Propagation.chain (List.replicate 128 false)
+  let some rev := Path.patchGroups base [(0,Path.Propagation.force true)]
+    | throw (IO.userError "the propagating patch was rejected")
+  unless Path.minimum base == 0 && Path.minimum rev.next == 0 &&
+      ([0,1,span/2,span-1,span] : List Nat).all (fun i =>
+        Path.firstChangedBlock rev i (i+1) == some i) &&
+      (Path.firstChangedBlock rev (span+1) (span+2)).isNone do
+    throw (IO.userError "a first-group edit did not propagate through the equality chain as expected")
+  IO.println s!"A first-group HighLife edit rebuilt {rev.rebuilt} nodes and changed sampled markers all the way to ordinal 2^128, with both optimal losses still zero."
+
 def main : IO Unit := do
   checkPolarity
   checkTables
   checkSmallPhysical
   checkShared
+  checkPatches
+  checkSharedPatch
+  checkPropagatingPatch
