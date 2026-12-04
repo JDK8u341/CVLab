@@ -737,23 +737,56 @@ private def checkPriorPairMemo : IO Unit := do
   let pairs := List.replicate 128 (i,j)
   let plainChain := (DeferredClosure.Session.empty chain).queryMany pairs
   let memoChain := (DeferredClosure.Session.empty chain).queryManyMemo pairs
+  let boundedChain := (DeferredClosure.Session.withPairLimit (some 1) chain).queryManyMemo pairs
   unless plainChain.values == List.replicate 128 false && plainChain.values == memoChain.values &&
       plainChain.work.rootPairs == 128 && plainChain.next.entries == 0 &&
       memoChain.work.rootPairs == 1 && memoChain.work.pairMisses == 32 &&
-      memoChain.work.pairHits == 127 && memoChain.next.entries == 32 do
+      memoChain.work.pairHits == 127 && memoChain.next.entries == 32 &&
+      boundedChain.values == memoChain.values && boundedChain.work.rootPairs == 1 &&
+      boundedChain.work.pairHits == 127 && boundedChain.work.evicted == 0 &&
+      boundedChain.next.pairEntries == chain.layers && chain.layers == 32 do
     throw (IO.userError "deep fallback failed to reuse the first parent pair")
   let checkpoint : View 32 := .dense (Vector.ofFn fun src => Vector.ofFn fun dst => src == dst)
   let oneLayer := (DeferredClosure.start checkpoint).append [] []
   let distinct := (List.finRange 32).flatMap fun i => (List.finRange 32).map fun j => (i.castSucc,j.castSucc)
   let plainDistinct := (DeferredClosure.Session.empty oneLayer).queryMany distinct
   let memoDistinct := (DeferredClosure.Session.empty oneLayer).queryManyMemo distinct
+  let boundedDistinct := (DeferredClosure.Session.withPairLimit (some 4) oneLayer).queryManyMemo distinct
+  let bypassDistinct := (DeferredClosure.Session.withPairLimit (some 0) oneLayer).queryManyMemo distinct
   unless plainDistinct.values == memoDistinct.values && plainDistinct.work.rootPairs == 1024 &&
       memoDistinct.work.rootPairs == 1024 && memoDistinct.work.pairHits == 0 &&
-      memoDistinct.work.pairMisses == 1024 && memoDistinct.next.entries == 1024 do
+      memoDistinct.work.pairMisses == 1024 && memoDistinct.next.entries == 1024 &&
+      boundedDistinct.values == plainDistinct.values && boundedDistinct.work.rootPairs == 1024 &&
+      boundedDistinct.work.pairHits == 0 && boundedDistinct.work.pairMisses == 1024 &&
+      boundedDistinct.next.pairEntries == 4 && boundedDistinct.work.evicted == 1020 &&
+      boundedDistinct.next.entries+boundedDistinct.work.evicted == boundedDistinct.work.misses &&
+      bypassDistinct.values == plainDistinct.values && bypassDistinct.work.rootPairs == 1024 &&
+      bypassDistinct.work.pairMisses == 1024 && bypassDistinct.work.misses == 0 &&
+      bypassDistinct.next.pairEntries == 0 && bypassDistinct.work.evicted == 0 do
     throw (IO.userError "distinct directed keys unexpectedly shared an entry")
+  let directed := base.append [] []
+  let warm := (DeferredClosure.Session.withPairLimit (some 1) directed).queryMemo a.castSucc b.castSucc
+  let switched := warm.next.queryMemo b.castSucc a.castSucc
+  let oldFork := warm.next.queryMemo a.castSucc b.castSucc
+  let newFork := switched.next.queryMemo a.castSucc b.castSucc
+  unless !warm.value && switched.value && !oldFork.value && !newFork.value &&
+      oldFork.work.rootPairs == 0 && oldFork.work.evicted == 0 &&
+      newFork.work.rootPairs == 1 && newFork.work.evicted == 1 &&
+      warm.next.pairEntries == 1 && switched.next.pairEntries == 1 do
+    throw (IO.userError "reset discarded a live value in an older snapshot")
+  let alternating := (List.replicate 64 [(a.castSucc,b.castSucc),(b.castSucc,a.castSucc)]).flatten
+  let one := (DeferredClosure.Session.withPairLimit (some 1) directed).queryManyMemo alternating
+  let two := (DeferredClosure.Session.withPairLimit (some 2) directed).queryManyMemo alternating
+  unless one.values == two.values && one.values == (List.replicate 64 [false,true]).flatten &&
+      one.work.rootPairs == 128 && one.work.evicted == 127 && one.next.pairEntries == 1 &&
+      two.work.rootPairs == 2 && two.work.pairHits == 126 && two.work.evicted == 0 &&
+      two.next.pairEntries == 2 do
+    throw (IO.userError "pair capacities gave the wrong ordering or retention")
   IO.println "One support scan and its fallback shared the same false directed pair. Across 128 requests root probes fell from 129 to 1, with one extra pair entry."
   IO.println "Through 32 empty append layers, 128 repeated queries used one root probe. The first query added 32 pair entries and the rest hit the first parent table."
   IO.println "A cold sweep over 1024 distinct pairs saved no root probes and cached all 1024 pairs."
+  IO.println "Capacity one per layer kept the 32-layer repeated workload at one root probe. Capacity four kept four entries after the 1024-pair cold sweep."
+  IO.println "Alternating two directed keys used 128 root probes at capacity one and two root probes at capacity two. An older snapshot still reused its evicted key."
 
 def main : IO Unit := do
   checkSmall
