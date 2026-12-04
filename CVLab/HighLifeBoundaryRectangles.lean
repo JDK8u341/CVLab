@@ -1,0 +1,610 @@
+import CVLab.HighLifeBoundaryInsert
+
+namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
+
+variable {k m : Nat}
+
+/-- A closed boundary with total entry readers. Its implementation can be dense or symbolic. -/
+structure ClosedView (k : Nat) where
+  conflict : Bool
+  positive : Fin k → Bool
+  negative : Fin k → Bool
+  reaches : Fin k → Fin k → Bool
+  refl : ∀ i, reaches i i = true
+  trans : ∀ {i j l}, reaches i j = true → reaches j l = true → reaches i l = true
+  propagateOn : ∀ {i j}, positive i = true → reaches i j = true → positive j = true
+  propagateOff : ∀ {i j}, negative j = true → reaches i j = true → negative i = true
+
+def ClosedView.ofSummary (s : Summary k) (closed : s.Closed) : ClosedView k :=
+  ⟨s.conflict,s.positive.get,s.negative.get,s.reaches,closed.refl,closed.trans,closed.propagateOn,closed.propagateOff⟩
+
+def ClosedView.Accepts (s : ClosedView k) (v : Fin k → Bool) : Prop :=
+  s.conflict = false ∧ (∀ i, s.positive i = true → v i = true) ∧
+    (∀ i, s.negative i = true → v i = false) ∧
+    ∀ i j, s.reaches i j = true → v i = true → v j = true
+
+/-- Materialize only when a caller needs the dense boundary interface. -/
+def ClosedView.materialize (s : ClosedView k) : Summary k :=
+  ⟨s.conflict,Vector.ofFn s.positive,Vector.ofFn s.negative,Vector.ofFn fun i => Vector.ofFn (s.reaches i)⟩
+
+@[simp] theorem ClosedView.materialize_reaches (s : ClosedView k) (i j : Fin k) :
+    s.materialize.reaches i j = s.reaches i j := by
+  change ((Vector.ofFn fun a => Vector.ofFn (s.reaches a)).get i).get j = _
+  simp [Vector.get]
+
+@[simp] theorem ClosedView.materialize_positive (s : ClosedView k) (i : Fin k) :
+    s.materialize.positive.get i = s.positive i := by simp [materialize,Vector.get]
+
+@[simp] theorem ClosedView.materialize_negative (s : ClosedView k) (i : Fin k) :
+    s.materialize.negative.get i = s.negative i := by simp [materialize,Vector.get]
+
+theorem ClosedView.materialize_closed (s : ClosedView k) : s.materialize.Closed := by
+  refine ⟨fun i => by simpa using s.refl i,?_,?_,?_⟩
+  · intro i j l a b
+    rw [materialize_reaches] at a b ⊢
+    exact s.trans a b
+  · intro i j on edge
+    rw [materialize_positive] at on ⊢
+    rw [materialize_reaches] at edge
+    exact s.propagateOn on edge
+  · intro i j off edge
+    rw [materialize_negative] at off ⊢
+    rw [materialize_reaches] at edge
+    exact s.propagateOff off edge
+
+theorem ClosedView.materialize_accepts (s : ClosedView k) (v : Fin k → Bool) :
+    s.materialize.Accepts v ↔ s.Accepts v := by
+  have conflict : s.materialize.conflict = s.conflict := rfl
+  change (s.materialize.conflict = false ∧
+    (∀ i, s.materialize.positive.get i = true → v i = true) ∧
+    (∀ i, s.materialize.negative.get i = true → v i = false) ∧
+    (∀ i j, s.materialize.reaches i j = true → v i = true → v j = true)) ↔ s.Accepts v
+  simp only [ClosedView.Accepts,conflict,materialize_positive,materialize_negative,materialize_reaches]
+
+abbrev Edge (k : Nat) := Fin k × Fin k
+
+private def transitions (base : ClosedView k) (edges : Vector (Edge k) m) : List (Clause (Fin m)) :=
+  (List.finRange m).flatMap fun i =>
+    (List.finRange m).filterMap fun j =>
+      if base.reaches (edges.get i).2 (edges.get j).1 then some (.arrow i j) else none
+
+private theorem transitions_exact (base : ClosedView k) (edges : Vector (Edge k) m) (i j : Fin m) :
+    .arrow i j ∈ transitions base edges ↔ base.reaches (edges.get i).2 (edges.get j).1 = true := by
+  unfold transitions
+  constructor
+  · intro listed
+    obtain ⟨src,_,atSrc⟩ := List.mem_flatMap.mp listed
+    obtain ⟨dst,_,found⟩ := List.mem_filterMap.mp atSrc
+    split at found
+    · obtain ⟨rfl,rfl⟩ := Clause.arrow.inj (Option.some.inj found)
+      assumption
+    · contradiction
+  · intro linked
+    exact List.mem_flatMap.mpr ⟨i,mem_finRange i,List.mem_filterMap.mpr ⟨j,mem_finRange j,if_pos linked⟩⟩
+
+/-- The cached matrix is indexed by inserted arrows, whose identities remain stable even for duplicates. -/
+structure Index (k m : Nat) where
+  base : ClosedView k
+  edges : Vector (Edge k) m
+  private links : Summary m
+  private exactLinks : links = summarize (transitions base edges) id
+
+/-- Read just the old paths from the targets of the inserted arrows to their sources. -/
+def compile (base : ClosedView k) (edges : List (Edge k)) : Index k edges.length :=
+  let ports : Vector (Edge k) edges.length := ⟨edges.toArray,by simp⟩
+  ⟨base,ports,summarize (transitions base ports) id,rfl⟩
+
+private theorem Index.linksClosed (p : Index k m) : p.links.Closed := p.exactLinks ▸ summarize_closed _ _
+
+private theorem Index.step (p : Index k m) (i j : Fin m)
+    (bridge : p.base.reaches (p.edges.get i).2 (p.edges.get j).1 = true) : p.links.reaches i j = true := by
+  rw [p.exactLinks,summarize_reaches]
+  exact .step .refl ((transitions_exact p.base p.edges i j).mpr bridge)
+
+private def Index.through (p : Index k m) (left right : Vector Bool m) : Bool :=
+  (List.finRange m).any fun i => left.get i &&
+    (List.finRange m).any (fun j => p.links.reaches i j && right.get j)
+
+private theorem Index.through_true (p : Index k m) (left right : Fin m → Bool) :
+    p.through (Vector.ofFn left) (Vector.ofFn right) = true ↔
+      ∃ i j, left i = true ∧ p.links.reaches i j = true ∧ right j = true := by
+  have getOfFn (f : Fin m → Bool) (i : Fin m) : (Vector.ofFn f).get i = f i := by simp [Vector.get]
+  simp only [through,List.any_eq_true,mem_finRange,true_and,Bool.and_eq_true_iff,getOfFn]
+  constructor
+  · rintro ⟨i,a,j,b,c⟩
+    exact ⟨i,j,a,b,c⟩
+  · rintro ⟨i,j,a,b,c⟩
+    exact ⟨i,a,j,b,c⟩
+
+def Index.reaches (p : Index k m) (x y : Fin k) : Bool :=
+  p.base.reaches x y || p.through (Vector.ofFn fun i => p.base.reaches x (p.edges.get i).1)
+    (Vector.ofFn fun j => p.base.reaches (p.edges.get j).2 y)
+
+theorem Index.reaches_true (p : Index k m) (x y : Fin k) : p.reaches x y = true ↔
+    p.base.reaches x y = true ∨ ∃ i j, p.base.reaches x (p.edges.get i).1 = true ∧
+      p.links.reaches i j = true ∧ p.base.reaches (p.edges.get j).2 y = true := by
+  rw [reaches,Bool.or_eq_true_iff,p.through_true]
+
+structure PreparedRow (k m : Nat) where
+  private index : Index k m
+  private source : Fin k
+  private exits : Vector Bool m
+
+/-- Cache the reachable inserted exits when several queries share a source. -/
+def Index.prepareRow (p : Index k m) (x : Fin k) : PreparedRow k m :=
+  let entries := Vector.ofFn fun i => p.base.reaches x (p.edges.get i).1
+  let exits := Vector.ofFn fun j =>
+    (List.finRange m).any fun i => entries.get i && p.links.reaches i j
+  ⟨p,x,exits⟩
+
+def PreparedRow.read (row : PreparedRow k m) (y : Fin k) : Bool :=
+  row.index.base.reaches row.source y || (List.finRange m).any fun j =>
+    row.exits.get j && row.index.base.reaches (row.index.edges.get j).2 y
+
+theorem Index.prepareRow_exact (p : Index k m) (x y : Fin k) :
+    (p.prepareRow x).read y = p.reaches x y := by
+  have getOfFn (f : Fin m → Bool) (i : Fin m) : (Vector.ofFn f).get i = f i := by simp [Vector.get]
+  have same : (p.prepareRow x).read y = true ↔ p.reaches x y = true := by
+    rw [p.reaches_true]
+    simp only [PreparedRow.read,prepareRow,Bool.or_eq_true_iff,List.any_eq_true,mem_finRange,true_and,
+      Bool.and_eq_true_iff,getOfFn]
+    apply or_congr Iff.rfl
+    exact ⟨fun ⟨j,⟨i,start,link⟩,finish⟩ => ⟨i,j,start,link,finish⟩,
+      fun ⟨i,j,start,link,finish⟩ => ⟨j,⟨i,start,link⟩,finish⟩⟩
+  cases a : (p.prepareRow x).read y <;> cases b : p.reaches x y <;> simp_all
+
+theorem Index.contains (p : Index k m) {x y : Fin k} (existing : p.base.reaches x y = true) :
+    p.reaches x y = true := (p.reaches_true x y).mpr (.inl existing)
+
+theorem Index.inserted (p : Index k m) (i : Fin m) : p.reaches (p.edges.get i).1 (p.edges.get i).2 = true :=
+  (p.reaches_true _ _).mpr (.inr ⟨i,i,p.base.refl _,p.linksClosed.refl i,p.base.refl _⟩)
+
+theorem Index.refl (p : Index k m) (i : Fin k) : p.reaches i i = true := p.contains (p.base.refl i)
+
+theorem Index.trans (p : Index k m) {x y z : Fin k} (xy : p.reaches x y = true) (yz : p.reaches y z = true) :
+    p.reaches x z = true := by
+  apply (p.reaches_true x z).mpr
+  rcases (p.reaches_true x y).mp xy with before | ⟨i,j,entry,joined,ending⟩ <;>
+    rcases (p.reaches_true y z).mp yz with after | ⟨l,r,start,more,leave⟩
+  · exact .inl (p.base.trans before after)
+  · exact .inr ⟨l,r,p.base.trans before start,more,leave⟩
+  · exact .inr ⟨i,j,entry,joined,p.base.trans ending after⟩
+  · exact .inr ⟨i,r,entry,p.linksClosed.trans (p.linksClosed.trans joined (p.step j l (p.base.trans ending start))) more,leave⟩
+
+/-- Any transitive relation that contains the base and the requested arrows contains the indexed relation. -/
+theorem Index.least (p : Index k m) (read : Fin k → Fin k → Bool)
+    (transitive : ∀ {x y z}, read x y = true → read y z = true → read x z = true)
+    (extendsBase : ∀ {x y}, p.base.reaches x y = true → read x y = true)
+    (extendsEdges : ∀ i, read (p.edges.get i).1 (p.edges.get i).2 = true)
+    {x y : Fin k} (connected : p.reaches x y = true) : read x y = true := by
+  have follow {i j : Fin m} (path : Between (transitions p.base p.edges) i j) :
+      read (p.edges.get i).1 (p.edges.get j).2 = true := by
+    induction path with
+    | refl => exact extendsEdges i
+    | @step prior dst earlier edge ih =>
+      exact transitive (transitive ih (extendsBase ((transitions_exact p.base p.edges prior dst).mp edge)))
+        (extendsEdges dst)
+  rcases (p.reaches_true x y).mp connected with existing | ⟨i,j,entry,joined,out⟩
+  · exact extendsBase existing
+  · have walk : Between (transitions p.base p.edges) i j := by
+      rw [p.exactLinks,summarize_reaches] at joined
+      exact joined
+    exact transitive (transitive (extendsBase entry) (follow walk)) (extendsBase out)
+
+private theorem Index.preserves (p : Index k m) (v : Fin k → Bool)
+    (base : ∀ i j, p.base.reaches i j = true → v i = true → v j = true)
+    (edges : ∀ i, v (p.edges.get i).1 = true → v (p.edges.get i).2 = true)
+    {x y : Fin k} (connected : p.reaches x y = true) (on : v x = true) : v y = true := by
+  let read := fun a b => !v a || v b
+  have rule (a b : Fin k) : read a b = true ↔ (v a = true → v b = true) := by
+    cases va : v a <;> cases vb : v b <;> simp [read,va,vb]
+  have step := p.least read (fun {a b c} ab bc => (rule a c).mpr fun atA =>
+    (rule b c).mp bc ((rule a b).mp ab atA))
+    (fun {a b} edge => (rule a b).mpr (base a b edge)) (fun i => (rule _ _).mpr (edges i)) connected
+  exact (rule x y).mp step on
+
+/-- An old row changes exactly when an inserted arrow exits its old reachable set. -/
+def Index.pathRowChanged (p : Index k m) (x : Fin k) : Bool :=
+  (List.finRange m).any fun i =>
+    p.base.reaches x (p.edges.get i).1 && !p.base.reaches x (p.edges.get i).2
+
+theorem Index.pathRowChanged_exact (p : Index k m) (x : Fin k) :
+    p.pathRowChanged x = true ↔ ∃ y, p.base.reaches x y ≠ p.reaches x y := by
+  simp only [pathRowChanged,List.any_eq_true,mem_finRange,true_and,Bool.and_eq_true_iff,Bool.not_eq_true']
+  constructor
+  · rintro ⟨i,src,dst⟩
+    refine ⟨(p.edges.get i).2,?_⟩
+    rw [dst,p.trans (p.contains src) (p.inserted i)]
+    decide
+  · rintro ⟨y,changed⟩
+    apply Classical.byContradiction
+    intro none
+    have same (z : Fin k) (reaches : p.reaches x z = true) : p.base.reaches x z = true := by
+      refine p.preserves (p.base.reaches x) (fun _ _ step prior => p.base.trans prior step) ?_
+        reaches (p.base.refl x)
+      intro i src
+      cases dst : p.base.reaches x (p.edges.get i).2
+      · exact (none ⟨i,src,dst⟩).elim
+      · rfl
+    apply changed
+    cases old : p.base.reaches x y <;> cases new : p.reaches x y
+    · rfl
+    · exact False.elim (Bool.noConfusion (old.symm.trans (same y new)))
+    · exact False.elim (Bool.noConfusion (new.symm.trans (p.contains old)))
+    · rfl
+
+def Index.positive (p : Index k m) (y : Fin k) : Bool :=
+  p.base.positive y || p.through (Vector.ofFn fun i => p.base.positive (p.edges.get i).1)
+    (Vector.ofFn fun j => p.base.reaches (p.edges.get j).2 y)
+
+def Index.negative (p : Index k m) (x : Fin k) : Bool :=
+  p.base.negative x || p.through (Vector.ofFn fun i => p.base.reaches x (p.edges.get i).1)
+    (Vector.ofFn fun j => p.base.negative (p.edges.get j).2)
+
+theorem Index.positive_true (p : Index k m) (y : Fin k) :
+    p.positive y = true ↔ ∃ x, p.base.positive x = true ∧ p.reaches x y = true := by
+  rw [positive,Bool.or_eq_true_iff,p.through_true]
+  constructor
+  · rintro (before | ⟨i,j,start,walk,reach⟩)
+    · exact ⟨y,before,p.refl y⟩
+    · exact ⟨(p.edges.get i).1,start,(p.reaches_true _ _).mpr (.inr ⟨i,j,p.base.refl _,walk,reach⟩)⟩
+  · rintro ⟨x,on,reach⟩
+    rcases (p.reaches_true x y).mp reach with existing | ⟨i,j,entry,joined,out⟩
+    · exact .inl (p.base.propagateOn on existing)
+    · exact .inr ⟨i,j,p.base.propagateOn on entry,joined,out⟩
+
+theorem Index.negative_true (p : Index k m) (x : Fin k) :
+    p.negative x = true ↔ ∃ y, p.base.negative y = true ∧ p.reaches x y = true := by
+  rw [negative,Bool.or_eq_true_iff,p.through_true]
+  constructor
+  · rintro (before | ⟨i,j,start,walk,off⟩)
+    · exact ⟨x,before,p.refl x⟩
+    · exact ⟨(p.edges.get j).2,off,(p.reaches_true _ _).mpr (.inr ⟨i,j,start,walk,p.base.refl _⟩)⟩
+  · rintro ⟨y,off,reach⟩
+    rcases (p.reaches_true x y).mp reach with existing | ⟨i,j,entry,joined,out⟩
+    · exact .inl (p.base.propagateOff off existing)
+    · exact .inr ⟨i,j,entry,joined,p.base.propagateOff off out⟩
+
+/-- The compact view reads the same closure and propagated pins without materializing them. -/
+def Index.view (p : Index k m) : ClosedView k :=
+  ⟨p.base.conflict,p.positive,p.negative,p.reaches,p.refl,p.trans,
+    fun {i j} on edge => (p.positive_true j).mpr (by
+      obtain ⟨x,start,reach⟩ := (p.positive_true i).mp on
+      exact ⟨x,start,p.trans reach edge⟩),
+    fun {i j} off edge => (p.negative_true i).mpr (by
+      obtain ⟨y,ending,reach⟩ := (p.negative_true j).mp off
+      exact ⟨y,ending,p.trans edge reach⟩)⟩
+
+/-- Test one port against the exact change mask without allocating that mask. -/
+def Index.portChanged (p : Index k m) (i : Fin k) : Bool :=
+  p.pathRowChanged i || !(p.base.positive i == p.positive i) || !(p.base.negative i == p.negative i)
+
+theorem Index.portUnchanged (p : Index k m) (i : Fin k) :
+    p.portChanged i = false ↔
+      (p.base.positive i = p.positive i ∧ p.base.negative i = p.negative i) ∧
+        ∀ j, p.base.reaches i j = p.reaches i j := by
+  have rows : p.pathRowChanged i = false ↔ ∀ j, p.base.reaches i j = p.reaches i j := by
+    simp [Bool.eq_false_iff,p.pathRowChanged_exact]
+  simp [portChanged,Bool.or_eq_false_iff,rows,and_comm, and_left_comm, and_assoc]
+
+theorem Index.accepts (p : Index k m) (v : Fin k → Bool) : p.view.Accepts v ↔
+    p.base.Accepts v ∧ ∀ i, v (p.edges.get i).1 = true → v (p.edges.get i).2 = true := by
+  constructor
+  · intro fit
+    refine ⟨⟨fit.1,?_,?_,?_⟩,?_⟩
+    · exact fun i on => fit.2.1 i ((p.positive_true i).mpr ⟨i,on,p.refl i⟩)
+    · exact fun i off => fit.2.2.1 i ((p.negative_true i).mpr ⟨i,off,p.refl i⟩)
+    · exact fun i j reach => fit.2.2.2 i j (p.contains reach)
+    · exact fun i => fit.2.2.2 _ _ (p.inserted i)
+  · rintro ⟨fit,links⟩
+    have truth (x y : Fin k) (reaches : p.reaches x y = true) (on : v x = true) : v y = true := by
+      exact p.preserves v fit.2.2.2 links reaches on
+    refine ⟨fit.1,?_,?_,truth⟩
+    · intro i on
+      obtain ⟨x,fixed,edge⟩ := (p.positive_true i).mp on
+      exact truth x i edge (fit.2.1 x fixed)
+    · intro i off
+      obtain ⟨y,fixed,edge⟩ := (p.negative_true i).mp off
+      apply Bool.eq_false_iff.mpr
+      intro high
+      exact Bool.noConfusion ((fit.2.2.1 y fixed).symm.trans (truth i y edge high))
+
+/-- New incompatibilities only need to be checked between inserted endpoints. -/
+def Index.noNewConflict (p : Index k m) : Bool :=
+  !p.through (Vector.ofFn fun i => p.base.positive (p.edges.get i).1)
+    (Vector.ofFn fun j => p.base.negative (p.edges.get j).2)
+
+private theorem Index.noNewConflict_exact (p : Index k m) :
+    p.noNewConflict = true ↔ ¬ ∃ i j, p.base.positive (p.edges.get i).1 = true ∧
+      p.links.reaches i j = true ∧ p.base.negative (p.edges.get j).2 = true := by
+  rw [noNewConflict,Bool.not_eq_true',Bool.eq_false_iff,Ne,p.through_true]
+
+theorem Index.feasible (p : Index k m) :
+    (∃ v, p.view.Accepts v) ↔ (∃ v, p.base.Accepts v) ∧ p.noNewConflict = true := by
+  constructor
+  · rintro ⟨v,fit⟩
+    refine ⟨⟨v,((p.accepts v).mp fit).1⟩,(p.noNewConflict_exact).mpr ?_⟩
+    rintro ⟨i,j,on,link,off⟩
+    have path := (p.reaches_true (p.edges.get i).1 (p.edges.get j).2).mpr
+      (.inr ⟨i,j,p.base.refl _,link,p.base.refl _⟩)
+    have atSource := fit.2.1 _ ((p.positive_true _).mpr ⟨_,on,p.refl _⟩)
+    have atTarget := fit.2.2.1 _ ((p.negative_true _).mpr ⟨_,off,p.refl _⟩)
+    exact Bool.noConfusion (atTarget.symm.trans (fit.2.2.2 _ _ path atSource))
+  · rintro ⟨⟨v,fit⟩,ok⟩
+    refine ⟨p.positive,fit.1,fun _ on => on,?_,fun _ _ path on => p.view.propagateOn on path⟩
+    intro i off
+    apply Bool.eq_false_iff.mpr
+    intro on
+    obtain ⟨a,first,start⟩ := (p.positive_true i).mp on
+    obtain ⟨b,last,finish⟩ := (p.negative_true i).mp off
+    rcases (p.reaches_true a b).mp (p.trans start finish) with old | ⟨l,r,entry,joined,exit⟩
+    · exact Bool.noConfusion ((fit.2.2.1 _ last).symm.trans (fit.2.2.2 _ _ old (fit.2.1 _ first)))
+    · exact (p.noNewConflict_exact.mp ok) ⟨l,r,p.base.propagateOn first entry,joined,
+        p.base.propagateOff last exit⟩
+
+/-- The caller supplies a checked feasibility bit for the already compiled base.
+    If construction succeeds, the returned least assignment reads one port at a time. -/
+def Index.choose (p : Index k m) (baseFeasible : Bool) : Option (Fin k → Bool) :=
+  if baseFeasible && p.noNewConflict then some p.positive else none
+
+theorem Index.choose_exact (p : Index k m) (baseFeasible : Bool)
+    (known : baseFeasible = true ↔ ∃ v, p.base.Accepts v) :
+    match p.choose baseFeasible with
+    | none => ¬ ∃ v, p.view.Accepts v
+    | some answer => p.view.Accepts answer ∧ ∀ v, p.view.Accepts v → ∀ i, answer i = true → v i = true := by
+  by_cases successful : (baseFeasible && p.noNewConflict) = true
+  · simp only [choose,if_pos successful]
+    have fits := p.feasible.mpr ⟨known.mp (Bool.and_eq_true_iff.mp successful).1,
+      (Bool.and_eq_true_iff.mp successful).2⟩
+    obtain ⟨v,fit⟩ := fits
+    refine ⟨⟨fit.1,fun _ on => on,?_,fun _ _ path on => p.view.propagateOn on path⟩,fun v accepted i on =>
+      accepted.2.1 i on⟩
+    intro i off
+    apply Bool.eq_false_iff.mpr
+    intro on
+    exact Bool.noConfusion ((fit.2.2.1 i off).symm.trans (fit.2.1 i on))
+  · simp only [choose,if_neg successful]
+    intro fit
+    obtain ⟨prior,ok⟩ := p.feasible.mp fit
+    exact successful (Bool.and_eq_true_iff.mpr ⟨known.mpr prior,ok⟩)
+
+def arrowClauses (edges : List (Edge k)) : List (Clause (Fin k)) :=
+  edges.map fun (src,dst) => .arrow src dst
+
+@[simp] theorem compile_edge (base : ClosedView k) (edges : List (Edge k)) (i : Fin edges.length) :
+    (compile base edges).edges.get i = edges.get i := by
+  simp [compile,Vector.get,List.get_eq_getElem]
+
+theorem compile_single_reaches (base : ClosedView k) (src dst x y : Fin k) :
+    (compile base [(src,dst)]).reaches x y = true ↔
+      base.reaches x y = true ∨ (base.reaches x src = true ∧ base.reaches dst y = true) := by
+  let p := compile base [(src,dst)]
+  have first : Fin [(src,dst)].length := (0 : Fin 1)
+  have only (i : Fin [(src,dst)].length) : [(src,dst)].get i = (src,dst) := by
+    simp
+  rw [p.reaches_true]
+  change (_ ∨ ∃ i j, base.reaches x (p.edges.get i).1 = true ∧
+    p.links.reaches i j = true ∧ base.reaches (p.edges.get j).2 y = true) ↔ _
+  constructor
+  · rintro (old | ⟨i,j,start,_,finish⟩)
+    · exact .inl old
+    · rw [compile_edge] at start finish
+      rw [only i] at start
+      rw [only j] at finish
+      exact .inr ⟨start,finish⟩
+  · rintro (old | ⟨start,finish⟩)
+    · exact .inl old
+    · refine .inr ⟨first,first,?_,p.linksClosed.refl first,?_⟩
+      · simpa only [p,compile_edge,only] using start
+      · simpa only [p,compile_edge,only] using finish
+
+open BoundaryInsertion
+
+private theorem batch_arrow (s : Summary k) (closed : s.Closed) (edges : List (Edge k))
+    (edge : Edge k) (mem : edge ∈ edges) :
+    (insertBatch s closed (arrowClauses edges)).next.reaches edge.1 edge.2 = true := by
+  induction edges generalizing s with
+  | nil => simp at mem
+  | cons head tail ih =>
+    obtain ⟨a,b⟩ := head
+    simp only [arrowClauses,List.map_cons,insertBatch]
+    let updated := insertBatch (BoundaryInsertion.arrow s a b) (arrow_closed s closed a b) (arrowClauses tail)
+    change updated.next.reaches edge.1 edge.2 = true
+    rcases List.mem_cons.mp mem with rfl | inTail
+    · exact updated.monotone.path a b
+        ((arrow_reaches s closed a b a b).mpr (.inr ⟨closed.refl a,closed.refl b⟩))
+    · exact ih _ _ inTail
+
+private theorem batch_least (s : Summary k) (closed : s.Closed) (t : Summary k) (target : t.Closed)
+    (edges : List (Edge k)) (prior : Monotone s t)
+    (all : ∀ edge ∈ edges, t.reaches edge.1 edge.2 = true) :
+    Monotone (insertBatch s closed (arrowClauses edges)).next t := by
+  induction edges generalizing s with
+  | nil => simpa [arrowClauses,insertBatch] using prior
+  | cons head tail ih =>
+    obtain ⟨a,b⟩ := head
+    simp only [arrowClauses,List.map_cons,insertBatch]
+    change Monotone (insertBatch (BoundaryInsertion.arrow s a b) (arrow_closed s closed a b) (arrowClauses tail)).next t
+    have ab : t.reaches a b = true := all (a,b) (.head tail)
+    apply ih _ _ ?_ (fun edge mem => all edge (.tail (a,b) mem))
+    constructor
+    · intro j on
+      rcases (arrow_pos s a b j).mp on with old | ⟨start,finish⟩
+      · exact prior.positive j old
+      · exact target.propagateOn (prior.positive a start) (target.trans ab (prior.path b j finish))
+    · intro i off
+      rcases (arrow_neg s a b i).mp off with old | ⟨start,finish⟩
+      · exact prior.negative i old
+      · exact target.propagateOff (prior.negative b finish) (target.trans (prior.path i a start) ab)
+    · intro i j reach
+      rcases (arrow_reaches s closed a b i j).mp reach with old | ⟨start,finish⟩
+      · exact prior.path i j old
+      · exact target.trans (target.trans (prior.path i a start) ab) (prior.path b j finish)
+
+private theorem batch_conflict (s : Summary k) (closed : s.Closed) (edges : List (Edge k)) :
+    (insertBatch s closed (arrowClauses edges)).next.conflict = s.conflict := by
+  induction edges generalizing s with
+  | nil => simp [arrowClauses,insertBatch]
+  | cons head tail ih =>
+    obtain ⟨a,b⟩ := head
+    simp only [arrowClauses,List.map_cons,insertBatch]
+    exact ih (BoundaryInsertion.arrow s a b) (arrow_closed s closed a b)
+
+private theorem batch_congr {s t : Summary k} (same : s = t) (sc : s.Closed) (tc : t.Closed)
+    (edges : List (Clause (Fin k))) : (insertBatch s sc edges).next = (insertBatch t tc edges).next := by
+  cases same
+  rfl
+
+private theorem batch_append (s : Summary k) (closed : s.Closed) (left right : List (Clause (Fin k))) :
+    let first := insertBatch s closed left
+    (insertBatch first.next first.closed right).next = (insertBatch s closed (left ++ right)).next := by
+  dsimp only
+  induction left generalizing s with
+  | nil =>
+    have first : (insertBatch s closed []).next = s := by simp only [insertBatch]
+    simpa only [List.nil_append] using batch_congr first (insertBatch s closed []).closed closed right
+  | cons head tail ih =>
+    let front := insert s closed head
+    let first := insertBatch front.next front.closed tail
+    have same : (insertBatch s closed (head :: tail)).next = first.next := by simp only [insertBatch,first,front]
+    apply (batch_congr same (insertBatch s closed (head :: tail)).closed first.closed right).trans
+    apply (ih front.next front.closed).trans
+    simp only [List.cons_append,insertBatch,front]
+
+private theorem summary_exact {s t : Summary k} (conflict : s.conflict = t.conflict)
+    (forward : Monotone s t) (backward : Monotone t s) : s = t := by
+  have bit (a b : Bool) (ab : a = true → b = true) (ba : b = true → a = true) : a = b := by
+    cases a <;> cases b <;> simp_all
+  have on : s.positive = t.positive := Vector.ext (fun i hi =>
+    bit _ _ (forward.positive ⟨i,hi⟩) (backward.positive ⟨i,hi⟩))
+  have off : s.negative = t.negative := Vector.ext (fun i hi =>
+    bit _ _ (forward.negative ⟨i,hi⟩) (backward.negative ⟨i,hi⟩))
+  have paths : s.paths = t.paths := Vector.ext (fun i hi => Vector.ext (fun j hj =>
+    bit _ _ (forward.path ⟨i,hi⟩ ⟨j,hj⟩) (backward.path ⟨i,hi⟩ ⟨j,hj⟩)))
+  cases s
+  cases t
+  cases conflict
+  cases on
+  cases off
+  cases paths
+  rfl
+
+/-- All bits agree with dense insertion, including pins and paths when no assignment is accepted. -/
+theorem compile_materialize (base : ClosedView k) (edges : List (Edge k)) :
+    (compile base edges).view.materialize =
+      (insertBatch base.materialize base.materialize_closed (arrowClauses edges)).next := by
+  let p := compile base edges
+  let s := base.materialize
+  let closed := base.materialize_closed
+  let dense := insertBatch s closed (arrowClauses edges)
+  change p.view.materialize = dense.next
+  have route {i j : Fin k} (joined : p.reaches i j = true) : dense.next.reaches i j = true := by
+    apply p.least dense.next.reaches dense.closed.trans (fun {a b} edge => dense.monotone.path a b
+      ((base.materialize_reaches a b).trans edge)) ?_ joined
+    intro l
+    change dense.next.reaches ((compile _ edges).edges.get l).1 ((compile _ edges).edges.get l).2 = true
+    rw [compile_edge]
+    exact batch_arrow s closed edges _ (List.get_mem edges l)
+  apply summary_exact (s := p.view.materialize) (t := dense.next) (batch_conflict s closed edges).symm
+  · constructor
+    · intro j on
+      rw [ClosedView.materialize_positive] at on
+      obtain ⟨i,start,reach⟩ := (p.positive_true j).mp on
+      exact dense.closed.propagateOn (dense.monotone.positive i ((base.materialize_positive i).trans start))
+        (route reach)
+    · intro i off
+      rw [ClosedView.materialize_negative] at off
+      obtain ⟨j,finish,reach⟩ := (p.negative_true i).mp off
+      exact dense.closed.propagateOff (dense.monotone.negative j ((base.materialize_negative j).trans finish))
+        (route reach)
+    · intro i j linked
+      rw [ClosedView.materialize_reaches] at linked
+      exact route linked
+  · apply batch_least s closed _ p.view.materialize_closed edges
+    · constructor
+      · intro i on
+        rw [ClosedView.materialize_positive]
+        exact (p.positive_true i).mpr ⟨i,(base.materialize_positive i).symm.trans on,p.refl i⟩
+      · intro i off
+        rw [ClosedView.materialize_negative]
+        exact (p.negative_true i).mpr ⟨i,(base.materialize_negative i).symm.trans off,p.refl i⟩
+      · intro i j reach
+        rw [ClosedView.materialize_reaches]
+        exact p.contains ((base.materialize_reaches i j).symm.trans reach)
+    · intro edge mem
+      rw [ClosedView.materialize_reaches]
+      obtain ⟨i,hi⟩ := List.get_of_mem mem
+      have link := p.inserted i
+      change (compile _ edges).reaches _ _ = true at link
+      rw [compile_edge,hi] at link
+      exact link
+
+theorem materialize_ofSummary (s : Summary k) (closed : s.Closed) :
+    (ClosedView.ofSummary s closed).materialize = s := by
+  apply summary_exact (s := (ClosedView.ofSummary s closed).materialize) (t := s) rfl
+  · constructor
+    · intro i on
+      rwa [ClosedView.materialize_positive] at on
+    · intro i off
+      rwa [ClosedView.materialize_negative] at off
+    · intro i j reach
+      rwa [ClosedView.materialize_reaches] at reach
+  · constructor
+    · intro i on
+      simpa only [ClosedView.materialize_positive] using on
+    · intro i off
+      simpa only [ClosedView.materialize_negative] using off
+    · intro i j reach
+      simpa only [ClosedView.materialize_reaches] using reach
+
+theorem compile_dense (s : Summary k) (closed : s.Closed) (edges : List (Edge k)) :
+    (compile (ClosedView.ofSummary s closed) edges).view.materialize =
+      (insertBatch s closed (arrowClauses edges)).next := by
+  exact (compile_materialize _ _).trans (batch_congr (materialize_ofSummary s closed) _ _ _)
+
+theorem compile_consistent (s : Summary k) (closed : s.Closed) (edges : List (Edge k)) :
+    (s.consistent && (compile (ClosedView.ofSummary s closed) edges).noNewConflict) =
+      (insertBatch s closed (arrowClauses edges)).next.consistent := by
+  let p := compile (ClosedView.ofSummary s closed) edges
+  have prior : (∃ v, p.base.Accepts v) ↔ s.consistent = true := closed.consistent_exact.symm
+  have after : (∃ v, p.view.Accepts v) ↔ p.view.materialize.consistent = true :=
+    (exists_congr p.view.materialize_accepts).symm.trans p.view.materialize_closed.consistent_exact.symm
+  rw [compile_dense] at after
+  have same := ((p.feasible.trans (and_congr prior Iff.rfl)).trans Bool.and_eq_true_iff.symm).symm
+    |>.trans after
+  change (s.consistent && p.noNewConflict) = _
+  cases old : (s.consistent && p.noNewConflict) <;>
+    cases new : (insertBatch s closed (arrowClauses edges)).next.consistent <;> simp_all
+
+theorem compile_portChanged (s : Summary k) (closed : s.Closed) (edges : List (Edge k)) (i : Fin k) :
+    (compile (ClosedView.ofSummary s closed) edges).portChanged i =
+      (insertBatch s closed (arrowClauses edges)).changes.changed.get i := by
+  let p := compile (ClosedView.ofSummary s closed) edges
+  let dense := insertBatch s closed (arrowClauses edges)
+  change p.portChanged i = dense.changes.changed.get i
+  have same := compile_dense s closed edges
+  have on : dense.next.positive.get i = p.positive i := by
+    rw [← same,ClosedView.materialize_positive]
+    rfl
+  have off : dense.next.negative.get i = p.negative i := by
+    rw [← same,ClosedView.materialize_negative]
+    rfl
+  have paths (j : Fin k) : dense.next.reaches i j = p.reaches i j := by
+    rw [← same,ClosedView.materialize_reaches]
+    rfl
+  have unchanged : p.portChanged i = false ↔ dense.changes.changed.get i = false := by
+    rw [p.portUnchanged,dense.exactMask,WitnessWindow.BoundaryChanges.detect_unmarked,on,off]
+    simp only [paths, p, ClosedView.ofSummary, compile]
+  cases a : p.portChanged i <;> cases b : dense.changes.changed.get i <;> simp_all
+
+/-- Flatten nested insertion batches without changing any boundary answer. -/
+theorem compile_append (base : ClosedView k) (left right : List (Edge k)) :
+    (compile (compile base left).view right).view.materialize = (compile base (left ++ right)).view.materialize := by
+  rw [compile_materialize (compile base left).view, compile_materialize base (left ++ right)]
+  let first := insertBatch base.materialize base.materialize_closed (arrowClauses left)
+  apply (batch_congr (compile_materialize base left) _ first.closed (arrowClauses right)).trans
+  exact (batch_append base.materialize base.materialize_closed (arrowClauses left) (arrowClauses right)).trans
+    (congrArg (fun clauses => (insertBatch base.materialize base.materialize_closed clauses).next)
+      (by simp only [arrowClauses,List.map_append]))
+
+end CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles

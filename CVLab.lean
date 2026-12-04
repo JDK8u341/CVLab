@@ -40,6 +40,7 @@ import CVLab.HighLifeRowCutGoals
 import CVLab.HighLifeRowCostPath
 import CVLab.HighLifeWitnessWindow
 import CVLab.HighLifeBoundaryInsert
+import CVLab.HighLifeBoundaryRectangles
 import CVLab.BinaryCutPolarity
 import CVLab.StencilLayoutExamples
 import CVLab.StencilLayoutComposition
