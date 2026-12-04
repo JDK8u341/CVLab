@@ -45,6 +45,41 @@ private def isolatedStep (start : Nat) (i j : Fin n) : Sum Bool (Fin start × Fi
     if hj : j.val < start then .inr (⟨i.val,hi⟩,⟨j.val,hj⟩) else .inl false
   else .inl (i == j)
 
+/-- Extend a reader with an interval of isolated ordinals, without enumerating that interval. -/
+def readIsolated {width : Nat} (old : Fin n → Fin n → Bool) (i j : Fin width) : Bool :=
+  match isolatedStep n i j with
+  | .inl bit => bit
+  | .inr (a,b) => old a b
+
+theorem readIsolated_eq {width : Nat} (old : Fin n → Fin n → Bool) (i j : Fin width) :
+    readIsolated old i j =
+      (if hi : i.val < n then if hj : j.val < n then old ⟨i.val,hi⟩ ⟨j.val,hj⟩ else false else i == j) := by
+  by_cases hi : i.val < n
+  · by_cases hj : j.val < n <;> simp [readIsolated,isolatedStep,hi,hj]
+  · simp [readIsolated,isolatedStep,hi]
+
+theorem readIsolated_join {mid width : Nat} (fits : n ≤ mid) (old : Fin n → Fin n → Bool)
+    (i j : Fin width) :
+    readIsolated (readIsolated (width := mid) old) i j = readIsolated old i j := by
+  rw [readIsolated_eq,readIsolated_eq (i := i) (j := j) (old := old)]
+  by_cases hi : i.val < mid
+  · rw [dif_pos hi]
+    by_cases hj : j.val < mid
+    · rw [dif_pos hj,readIsolated_eq]
+      have same : ((⟨i.val,hi⟩ : Fin mid) == ⟨j.val,hj⟩) = (i == j) := by
+        apply Bool.eq_iff_iff.mpr
+        simp only [beq_iff_eq]
+        exact ⟨fun eq => Fin.ext (congrArg (fun a : Fin mid => a.val) eq),
+          fun eq => Fin.ext (congrArg (fun a : Fin width => a.val) eq)⟩
+      by_cases ai : i.val < n <;> by_cases aj : j.val < n <;> simp [ai,aj,same]
+    · rw [dif_neg hj]
+      have outside : ¬ j.val < n := fun h => hj (Nat.lt_of_lt_of_le h fits)
+      by_cases ai : i.val < n
+      · simp [ai,outside]
+      · have distinct : i ≠ j := fun eq => hj (eq ▸ hi)
+        simp [ai,distinct]
+  · rw [dif_neg hi,dif_neg (fun h => hi (Nat.lt_of_lt_of_le h fits))]
+
 def View.read : {n : Nat} → View n → Fin n → Fin n → Bool
   | _, .dense paths, i, j => paths.read i j
   | _, .node old into out, i, j =>
@@ -104,10 +139,8 @@ theorem View.probe_spec (view : View n) (i j : Fin n) :
 
 theorem View.isolated_read (old : View n) (extra : Nat) (i j : Fin (n+extra+1)) :
     (old.isolated extra).read i j =
-      (if hi : i.val < n then if hj : j.val < n then old.read ⟨i.val,hi⟩ ⟨j.val,hj⟩ else false else i == j) := by
-  by_cases hi : i.val < n
-  · by_cases hj : j.val < n <;> simp [read,isolatedStep,hi,hj]
-  · simp [read,isolatedStep,hi]
+      (if hi : i.val < n then if hj : j.val < n then old.read ⟨i.val,hi⟩ ⟨j.val,hj⟩ else false else i == j) :=
+  readIsolated_eq old.read i j
 
 theorem View.isolated_read_true (old : View n) (extra : Nat) (i j : Fin (n+extra+1)) :
     (old.isolated extra).read i j = true ↔
@@ -673,6 +706,22 @@ theorem readAppended_old (old : Fin n → Fin n → Bool) (enter leave : List (F
 
 @[simp] theorem readAppended_last (old : Fin n → Fin n → Bool) (enter leave : List (Fin n)) :
     readAppended old enter leave (Fin.last n) (Fin.last n) = true := by simp [readAppended,changed]
+
+theorem readAppended_empty (old : Fin n → Fin n → Bool) (i j : Fin (n+1)) :
+    readAppended old [] [] i j = readIsolated old i j := by
+  have fresh (a : Fin (n+1)) (outside : ¬ a.val < n) : a = Fin.last n := by
+    apply Fin.ext
+    have bound := a.isLt
+    simp
+    omega
+  unfold readAppended changed
+  rw [readIsolated_eq]
+  by_cases hi : i.val < n
+  · by_cases hj : j.val < n <;> simp [hi,hj,supportBit]
+  · by_cases hj : j.val < n
+    · have distinct : i ≠ j := fun eq => hi (eq ▸ hj)
+      simp [hi,hj,supportBit,distinct]
+    · simp [hi,hj,fresh i hi,fresh j hj]
 
 /-- The lazy append has the same entries as the existing dense append. -/
 theorem SupportAppend.read_eq_append (p : SupportAppend n) (i j : Fin (n+1)) :

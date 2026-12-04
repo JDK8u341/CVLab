@@ -589,10 +589,16 @@ private def checkClassOccurrences : IO Unit := do
       (List.finRange 4).all fun j => edit.link i j == reference.link i j
   let tail := committed.deferPush stays (5,2)
   let planned := tail.schedule (deferred.schedule (.start deferred.closure.old))
+  let afterMiss := committedMiss.deferPush stays (5,1)
+  let mixedPlan := afterMiss.schedule (deferredMiss.schedule (.start deferredMiss.closure.old))
   let coldChain := compile base [(0,3),(0,3),(0,1),(3,5),(5,2)]
+  let coldMixed : Index 6 5 := compile base [(0,3),(0,3),(0,1),(4,5),(5,1)]
   let allPairs := (List.finRange 5).flatMap fun i => (List.finRange 5).map fun j => (i,j)
   let memoRun := (DeferredClosure.Session.empty planned).queryManyMemo allPairs
+  let mixedRun := (DeferredClosure.Session.empty mixedPlan).queryManyMemo allPairs
   unless memoRun.values == allPairs.map (fun (i,j) => coldChain.link i j) &&
+      mixedRun.values == allPairs.map (fun (i,j) => coldMixed.link i j) &&
+      coldMixed.link 3 4 && !coldMixed.link 2 4 &&
       memoRun.next.entries == memoRun.work.misses && memoRun.work.pairHits > 0 do
     throw (IO.userError "the parent pair cache changed a certified cold-compiled path")
   let mut cache := DeferredClosure.Session.empty planned
@@ -707,6 +713,58 @@ private def appendEmpty (p : DeferredClosure n) : (depth : Nat) → DeferredClos
   | 0 => p
   | depth+1 => (appendEmpty p depth).append [] []
 
+private def checkDeferredIsolated : IO Unit := do
+  let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
+  let root : DeferredClosure 2 := .start paths
+  let raw := appendEmpty root 32
+  let first := (DeferredClosure.Session.withPairLimit (some 1) raw).queryMemo 0 1
+  let restored := first.next.compact
+  let compressed := (DeferredClosure.Session.withPairLimit (some 1) raw.compact).queryMemo 0 1
+  let last : Fin 34 := Fin.last 33
+  let tail := compressed.next.queryMemo last last
+  let crossing := compressed.next.queryMemo 0 last
+  let next := compressed.next.extend [] []
+  let fresh : Fin 35 := Fin.last 34
+  let allPairs := (List.finRange 34).flatMap fun i => (List.finRange 34).map fun j => (i,j)
+  let logical := restored.queryManyMemo allPairs
+  let expected := raw.toView
+  unless first.value && compressed.value && first.work.rootPairs == 1 &&
+      compressed.work.rootPairs == 1 && first.work.layerVisits == 32 &&
+      compressed.work.layerVisits == 1 && first.next.pairEntries == 32 &&
+      restored.entries == 0 && compressed.next.entries == 0 &&
+      tail.value && !crossing.value && tail.work.layerVisits == 1 && tail.work.rootPairs == 0 &&
+      crossing.work.layerVisits == 1 && crossing.work.rootPairs == 0 &&
+      (next.queryMemo fresh fresh).value &&
+      !(next.queryMemo last.castSucc fresh).value &&
+      (next.queryMemo 0 1).work.layerVisits == 1 &&
+      (compressed.next.queryMemo last last).value &&
+      logical.values == allPairs.map (fun (i,j) => expected.read i j) do
+    throw (IO.userError "isolated compaction changed a prefix or tail ordinal")
+  let buried := (appendEmpty root 8).append [1] []
+  let hot := (DeferredClosure.Session.withPairLimit (some 1) buried).queryMemo 0 1
+  let rebased := hot.next.compact
+  let reused := rebased.queryMemo 0 1
+  unless hot.value && reused.value && hot.next.entries == 10 && rebased.entries == 2 &&
+      rebased.pairEntries == 1 && reused.work.hits == 1 && reused.work.pairHits == 1 &&
+      reused.work.rootPairs == 0 && reused.work.layerVisits == 1 do
+    throw (IO.userError "compaction lost a live nonempty layer's cached bit")
+  let extra := 2^128-1
+  let giant := root.isolated extra
+  let before := DeferredClosure.Session.empty giant
+  let a : Fin (2+extra+1) := 0
+  let b : Fin (2+extra+1) := 1
+  let tailFirst : Fin (2+extra+1) := 2
+  let tailLast := Fin.last (2+extra)
+  let connected := before.extend [b] [tailLast]
+  let path := connected.queryMemo a.castSucc tailLast.castSucc
+  let untouched := path.next.queryMemo a.castSucc tailFirst.castSucc
+  unless giant.layers == 1 && path.value && !untouched.value &&
+      (before.queryMemo tailLast tailLast).value && !(before.queryMemo a tailLast).value &&
+      (before.queryMemo tailLast tailLast).work.rootPairs == 0 do
+    throw (IO.userError "nonempty append changed the old isolated snapshot or the wrong tail ordinal")
+  IO.println "Compressing 32 empty layers reduced the first prefix query from 32 layer visits and 32 pair entries to one layer visit and zero entries."
+  IO.println "An offline compaction retained the warm support and ordered pair of a nonempty layer. A new arrow reached the last of 2^128 isolated ordinals while the preceding snapshot stayed isolated."
+
 private def checkPriorPairMemo : IO Unit := do
   let extra := 2^128-1
   let root : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (j.val ≤ i.val))
@@ -803,4 +861,5 @@ def main : IO Unit := do
   checkClassOccurrences
   checkMemoAppend
   checkDeferredSession
+  checkDeferredIsolated
   checkPriorPairMemo

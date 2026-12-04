@@ -593,6 +593,14 @@ structure SourceMemo {α : Type u} [Ord α] (read : α → Bool) where
 @[inline] def SourceMemo.size {α : Type u} [Ord α] {read : α → Bool} (memo : SourceMemo read) : Nat :=
   memo.table.size
 
+/-- Transport a table to an equal reader while sharing its stored keys and values. -/
+@[inline] def SourceMemo.rebind {α : Type u} [Ord α] {read next : α → Bool} (memo : SourceMemo read)
+    (same : read = next) : SourceMemo next :=
+  ⟨memo.table,fun i b found => (memo.sound i b found).trans (congrFun same i)⟩
+
+@[simp] theorem SourceMemo.rebind_size {α : Type u} [Ord α] {read next : α → Bool} (memo : SourceMemo read)
+    (same : read = next) : (memo.rebind same).size = memo.size := rfl
+
 @[inline] def SourceMemo.contains {α : Type u} [Ord α] {read : α → Bool} (memo : SourceMemo read) (i : α) : Bool := memo.table.contains i
 
 /-- Look up a certified bit without evaluating the associated reader on a miss. -/
