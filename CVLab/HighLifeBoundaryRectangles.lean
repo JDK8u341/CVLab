@@ -1,5 +1,5 @@
 import CVLab.HighLifeBoundaryInsert
-import CVLab.FiniteReachabilityView
+import CVLab.FiniteReachabilitySeparated
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
@@ -95,6 +95,11 @@ structure Index (k m : Nat) where
 /-- Read a path between inserted arrow occurrences. -/
 def Index.link (p : Index k m) (i j : Fin m) : Bool := p.links.read i j
 
+/-- Share the certified auxiliary reader for use as a deferred checkpoint. -/
+def Index.linkView (p : Index k m) : View m := p.links
+
+@[simp] theorem Index.linkView_read (p : Index k m) : p.linkView.read = p.link := rfl
+
 /-- Read just the old paths from the targets of the inserted arrows to their sources. -/
 def compile (base : ClosedView k) (edges : List (Edge k)) : Index k edges.length :=
   let ports : Vector (Edge k) edges.length := ⟨edges.toArray,by simp⟩
@@ -112,6 +117,89 @@ private theorem Index.step (p : Index k m) (i j : Fin m)
     (bridge : p.base.reaches (p.edges.get i).2 (p.edges.get j).1 = true) : p.links.read i j = true := by
   apply (p.exactLinks i j).mpr
   exact .step .refl ((transitions_exact p.base p.edges i j).mpr bridge)
+
+/-- Endpoint alignment and the absence of both crossing base paths certify a contiguous split. -/
+theorem Index.link_separated {n : Nat} (p : Index k (n+m)) (left : Index k n) (right : Index k m)
+    (leftBase : left.base = p.base) (rightBase : right.base = p.base)
+    (leftEdges : ∀ i, p.edges.get (i.castAdd m) = left.edges.get i)
+    (rightEdges : ∀ j, p.edges.get (j.natAdd n) = right.edges.get j)
+    (toRight : ∀ i j, p.base.reaches (left.edges.get i).2 (right.edges.get j).1 = false)
+    (toLeft : ∀ i j, p.base.reaches (right.edges.get i).2 (left.edges.get j).1 = false) :
+    p.link = FiniteReachability.readSeparated left.link right.link := by
+  let combined := FiniteReachability.readSeparated left.link right.link
+  have carryLeft {a b : Fin n} (path : Between (transitions left.base left.edges) a b) :
+      Between (transitions p.base p.edges) (a.castAdd m) (b.castAdd m) := by
+    induction path with
+    | refl => exact .refl
+    | @step a b before arc ih =>
+      apply ih.step
+      apply (transitions_exact p.base p.edges _ _).mpr
+      simpa only [leftEdges,← leftBase] using (transitions_exact left.base left.edges a b).mp arc
+  have carryRight {a b : Fin m} (path : Between (transitions right.base right.edges) a b) :
+      Between (transitions p.base p.edges) (a.natAdd n) (b.natAdd n) := by
+    induction path with
+    | refl => exact .refl
+    | @step a b before arc ih =>
+      apply ih.step
+      apply (transitions_exact p.base p.edges _ _).mpr
+      simpa only [rightEdges,← rightBase] using (transitions_exact right.base right.edges a b).mp arc
+  have direct {i j : Fin (n+m)} (arc : .arrow i j ∈ transitions p.base p.edges) :
+      combined i j = true := by
+    have path := (transitions_exact p.base p.edges i j).mp arc
+    unfold combined
+    induction i using Fin.addCases <;> induction j using Fin.addCases
+    · rw [FiniteReachability.readSeparated_left]
+      apply left.step
+      simpa only [leftEdges,← leftBase] using path
+    · rw [leftEdges,rightEdges,toRight] at path
+      contradiction
+    · rw [rightEdges,leftEdges,toLeft] at path
+      contradiction
+    · rw [FiniteReachability.readSeparated_right]
+      apply right.step
+      simpa only [rightEdges,← rightBase] using path
+  funext i j
+  apply Bool.eq_iff_iff.mpr
+  change p.links.read i j = true ↔ combined i j = true
+  rw [p.exactLinks]
+  constructor
+  · intro path
+    induction path with
+    | refl => exact FiniteReachability.readSeparated_refl left.link right.link left.linkRefl right.linkRefl _
+    | step before arc ih =>
+      exact FiniteReachability.readSeparated_trans left.link right.link left.linkTrans right.linkTrans ih (direct arc)
+  · unfold combined
+    induction i using Fin.addCases <;> induction j using Fin.addCases <;> simp
+    · intro path
+      exact carryLeft ((left.exactLinks _ _).mp path)
+    · intro path
+      exact carryRight ((right.exactLinks _ _).mp path)
+
+/-- Each possible crossing base path would already give a crossing in the compiled closure. -/
+theorem Index.link_separated_iff {n : Nat} (p : Index k (n+m)) (left : Index k n) (right : Index k m)
+    (leftBase : left.base = p.base) (rightBase : right.base = p.base)
+    (leftEdges : ∀ i, p.edges.get (i.castAdd m) = left.edges.get i)
+    (rightEdges : ∀ j, p.edges.get (j.natAdd n) = right.edges.get j) :
+    p.link = FiniteReachability.readSeparated left.link right.link ↔
+      (∀ i j, p.base.reaches (left.edges.get i).2 (right.edges.get j).1 = false) ∧
+      (∀ i j, p.base.reaches (right.edges.get i).2 (left.edges.get j).1 = false) := by
+  refine ⟨?_,fun ⟨toRight,toLeft⟩ => p.link_separated left right leftBase rightBase leftEdges rightEdges toRight toLeft⟩
+  intro equal
+  constructor
+  · intro i j
+    apply Bool.eq_false_iff.mpr
+    intro present
+    have path : p.link (i.castAdd m) (j.natAdd n) = true :=
+      p.step _ _ (by simpa only [leftEdges,rightEdges] using present)
+    rw [equal,FiniteReachability.readSeparated_left_right] at path
+    contradiction
+  · intro i j
+    apply Bool.eq_false_iff.mpr
+    intro present
+    have path : p.link (i.natAdd n) (j.castAdd m) = true :=
+      p.step _ _ (by simpa only [rightEdges,leftEdges] using present)
+    rw [equal,FiniteReachability.readSeparated_right_left] at path
+    contradiction
 
 private theorem edge_push_old (edges : Vector (Edge k) m) (edge : Edge k) (i : Fin m) :
     (edges.push edge).get i.castSucc = edges.get i := Vector.getElem_push_lt i.isLt

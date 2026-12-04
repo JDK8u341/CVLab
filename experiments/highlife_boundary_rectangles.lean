@@ -713,6 +713,75 @@ private def appendEmpty (p : DeferredClosure n) : (depth : Nat) → DeferredClos
   | 0 => p
   | depth+1 => (appendEmpty p depth).append [] []
 
+private def appendLocalPath (p : DeferredClosure (n+1)) : (depth : Nat) → DeferredClosure (n+1+depth)
+  | 0 => p
+  | depth+1 => (appendLocalPath p depth).append [⟨n+depth,by omega⟩] []
+
+private def checkSeparatedHistory : IO Unit := do
+  let root : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
+  let left : DeferredClosure 2 := .start root
+  let right : DeferredClosure 2 := .start root
+  let localTail := appendLocalPath right 64
+  let baseline := appendLocalPath (n := 3) (left.separated right) 64
+  let routed := left.separated localTail
+  let warm := DeferredClosure.Session.withPairLimit (some 2) routed
+  let flat := (DeferredClosure.Session.withPairLimit (some 2) baseline).queryMemo 0 1
+  let skip := warm.queryMemo 0 1
+  let cross := warm.queryMemo 0 67
+  unless flat.value && skip.value && flat.work.layerVisits ≥ 65 && skip.work.layerVisits == 1 &&
+      skip.work.rootPairs == 1 && skip.next.entries == 0 &&
+      !cross.value && cross.work.layerVisits == 1 && cross.work.rootPairs == 0 &&
+      (warm.queryMemo 2 67).value && !(warm.queryMemo 67 2).value do
+    throw (IO.userError "separated history changed a path or entered the wrong block")
+  let small := left.separated (appendLocalPath right 4)
+  let ref := (appendLocalPath (n := 3) (left.separated right) 4).toView
+  let queries := (List.finRange 8).flatMap fun i => (List.finRange 8).map fun j => (i,j)
+  let all := (DeferredClosure.Session.empty small).queryManyMemo queries
+  unless all.values == queries.map (fun (i,j) => ref.read i j) do
+    throw (IO.userError "separated and unpartitioned histories differed")
+  let extra := 2^128-1
+  let giant := left.isolated extra
+  let l := DeferredClosure.Session.empty giant
+  let r := DeferredClosure.Session.empty right
+  let i : Fin (2+extra+1) := 0
+  let last : Fin 2 := 1
+  let localJump := l.extendSeparated r [last.natAdd (2+extra+1)] []
+  let bridge := l.extendSeparated r [i.castAdd 2] [(0 : Fin 2).natAdd (2+extra+1)]
+  let j : Fin (2+extra+1+2+1) := last.castSucc.natAdd (2+extra+1)
+  unless (localJump.queryMemo (i.castAdd 3) (i.castAdd 3)).work.layerVisits == 2 &&
+      (localJump.queryMemo (last.castSucc.natAdd (2+extra+1)) (Fin.last (2+extra+1+2))).value &&
+      !(localJump.queryMemo (i.castAdd 3) j).value &&
+      (bridge.queryMemo (i.castAdd 3) j).value && !(bridge.queryMemo j (i.castAdd 3)).value do
+    throw (IO.userError "an offset support or a crossing bridge was misrouted")
+  IO.println s!"Left queries skipped 64 nonempty layers on the right. Actual visits fell from {flat.work.layerVisits} to {skip.work.layerVisits}. A crossing query stopped at the split."
+  IO.println "The right-local append and a directed bridge both worked past a 2^128-ordinal isolated interval."
+
+private def checkCertifiedSeparation : IO Unit := do
+  let base := identityPorts 6
+  let stays := identity_classes 6
+  let directory := ClassDirectory.empty base Fin.val
+  let prior := (((directory.push stays (0,1)).push stays (2,3)).push stays (3,4))
+  let left : DeferredClosure 1 := .start (compile base [(0,1)]).linkView
+  let right : DeferredClosure 2 := .start (compile base [(2,3),(3,4)]).linkView
+  let arrow : Edge 6 := (4,5)
+  let extension := prior.deferPush stays arrow
+  let plan := extension.scheduleSeparated (n := 1) (m := 2) left right
+  let rightNext := right.push [1] []
+  let bridge := (prior.commitPush arrow extension).deferPush stays (1,2)
+  let joined := bridge.scheduleSeparated (n := 1) (m := 3) left rightNext
+  let coldBefore : Index 6 4 := compile base [(0,1),(2,3),(3,4),(4,5)]
+  let coldAfter : Index 6 5 := compile base [(0,1),(2,3),(3,4),(4,5),(1,2)]
+  let before := DeferredClosure.Session.empty plan
+  let after := DeferredClosure.Session.empty joined
+  unless (extension.enter.map Fin.val) == [2] && extension.leave.isEmpty &&
+      (bridge.enter.map Fin.val) == [0] && (bridge.leave.map Fin.val) == [1] &&
+      (before.queryMemo 0 0).work.layerVisits == 1 &&
+      !(before.queryMemo 0 3).value && (after.queryMemo 0 3).value &&
+      (List.finRange 4).all (fun i => (List.finRange 4).all fun j => (before.queryMemo i j).value == coldBefore.link i j) &&
+      (List.finRange 5).all (fun i => (List.finRange 5).all fun j => (after.queryMemo i j).value == coldAfter.link i j) do
+    throw (IO.userError "the certified local change or bridge disagreed with a fresh boundary compilation")
+  IO.println "The certified right-local append and later crossing bridge matched all 41 cold-compiled path entries."
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -862,4 +931,6 @@ def main : IO Unit := do
   checkMemoAppend
   checkDeferredSession
   checkDeferredIsolated
+  checkSeparatedHistory
+  checkCertifiedSeparation
   checkPriorPairMemo
