@@ -195,7 +195,7 @@ private def checkPatches : IO Unit := do
                 let first := (List.range base.width).find? fun i => lo ≤ i && i < hi &&
                   base.canonicalLetter a b (i+1) != reference.canonicalLetter c d (i+1)
                 unless first == rev.firstDifference a b c d lo hi &&
-                    rev.differenceVisits a b c d lo hi ≤ rev.rebuilt+(rev.rebuilt+1)*base.height do
+                    rev.differenceVisits a b c d lo hi ≤ base.height do
                   throw (IO.userError s!"the first difference in [{lo}, {hi}) was incorrect")
                 windows := windows+1
   unless (Path.patchGroups base [(0,[dark]),(base.width,[]),(1,[light])]).isNone do
@@ -219,10 +219,34 @@ private def checkSharedPatch : IO Unit := do
   let marker : Point := (0,4*(origin+((ordinal+1 : Nat) : Int))+1)
   unless base.width == span && rev.rebuilt == 130 &&
       hit == some ordinal && clipped == some (ordinal+1) && absent.isNone &&
-      visits ≤ 260 && prefixVisits ≤ 260 && Path.minimum rev.next == 0 &&
+      visits == 129 && prefixVisits == 129 && Path.minimum rev.next == 0 &&
       Path.canonicalCellAt base origin time marker != Path.canonicalCellAt rev.next origin time marker do
     throw (IO.userError s!"the shared patch produced wrong readouts or visited too many nodes ({visits}, {prefixVisits})")
   IO.println s!"On 2^128 shared factors, two neighboring edits rebuilt {rev.rebuilt} nodes. The first-difference query visited {visits} nodes and the clipped unchanged-prefix query visited {prefixVisits}."
+
+private def checkComposedPatches : IO Unit := do
+  let span : Nat := 2^128
+  let base := (CostPath.Program.edge zero).repeatBits (List.replicate 128 false)
+  let light : Goal := ⟨0,1,true,1⟩
+  let distant := span-4
+  let some first := Path.patchGroups base [(1,[light]),(distant,[light])]
+    | throw (IO.userError "the initial revision failed")
+  let some second := Path.patchGroups first.next [(1,[]),(distant+1,[light])]
+    | throw (IO.userError "the partial undo failed")
+  let some third := Path.patchGroups second.next [(distant,[]),(distant+1,[])]
+    | throw (IO.userError "the full undo failed")
+  let combined := first.compose second
+  let left := combined.compose third
+  let right := first.compose (second.compose third)
+  unless Path.firstChangedBlock first 0 span == some 1 &&
+      Path.firstChangedBlock combined 0 span == some distant &&
+      Path.firstChangedBlock combined (distant+1) span == some (distant+1) &&
+      Path.firstChangedBlock left 0 span == none && Path.firstChangedBlock right 0 span == none &&
+      left.differenceVisits false false false false 0 span == 1 &&
+      combined.rebuilt+first.overlappingRebuilt second == first.rebuilt+second.rebuilt &&
+      left.rebuilt == combined.rebuilt do
+    throw (IO.userError "composing revisions lost a surviving write or retained a canceled witness difference")
+  IO.println s!"Composed three revisions over 2^128 factors. A partial undo retained the two distant differences. The full undo had {left.rebuilt} edited occurrences in its trace and no witness difference after one visit."
 
 private def checkPropagatingPatch : IO Unit := do
   let span : Nat := 2^128
@@ -245,4 +269,5 @@ def main : IO Unit := do
   checkLongContexts
   checkPatches
   checkSharedPatch
+  checkComposedPatches
   checkPropagatingPatch

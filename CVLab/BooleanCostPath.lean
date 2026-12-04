@@ -124,13 +124,15 @@ private def Tree.joinRank (left right : Tree) (a : Bool) : Bool :=
   let lastTrue := left.canonicalMiddle right a true
   if lastTrue = lastFalse then right.trueFirst lastTrue else lastTrue == left.trueFirst a
 
+private def joinLatestIndex (offset left right : Nat) : Nat :=
+  if right = 0 then left else offset+right
+
 private def Tree.joinLatest (left right : Tree) : ContextCache :=
   ByEndpoints.tabulate fun a b =>
     let mid := left.canonicalMiddle right a b
     ByEndpoints.tabulate fun c d =>
       let other := left.canonicalMiddle right c d
-      let latest := right.latest mid b other d
-      if latest = 0 then left.latest a mid c other else left.width+latest
+      joinLatestIndex left.width (left.latest a mid c other) (right.latest mid b other d)
 
 private def Tree.link (l r : Tree) : Tree :=
   .branch l r (l.width+r.width) (l.summary.mul r.summary) (l.joinRank r false,l.joinRank r true) (l.joinLatest r)
@@ -292,17 +294,50 @@ private def IsLatest (x y : Nat → Bool) (width latest : Nat) : Prop :=
   latest ≤ width ∧ (0 < latest → x latest ≠ y latest) ∧
     ∀ i, latest < i → i ≤ width → x i = y i
 
+private theorem IsLatest.edge (old next : Table) (a b c d : Bool) :
+    IsLatest ((Tree.edge old).letter Tree.canonicalMiddle a b) ((Tree.edge next).letter Tree.canonicalMiddle c d)
+      1 (if b = d then 0 else 1) := by
+  by_cases same : b = d
+  · simp only [if_pos same,IsLatest]
+    exact ⟨by omega,fun impossible => (Nat.lt_irrefl _ impossible).elim,
+      fun i pos _ => by simp [Tree.letter,Nat.ne_of_gt pos,same]⟩
+  · simp only [if_neg same,IsLatest]
+    exact ⟨Nat.le_refl _,fun _ => same,fun _ lower upper => (Nat.not_lt_of_ge upper lower).elim⟩
+
+private theorem IsLatest.join {x y xl yl xr yr : Nat → Bool} {l r nl nr : Nat}
+    (left : IsLatest xl yl l nl) (right : IsLatest xr yr r nr)
+    (prefixX : ∀ i, i ≤ l → x i = xl i) (prefixY : ∀ i, i ≤ l → y i = yl i)
+    (suffixX : ∀ i, x (l+i) = xr i) (suffixY : ∀ i, y (l+i) = yr i) :
+    IsLatest x y (l+r) (joinLatestIndex l nl nr) := by
+  obtain ⟨leftSize,leftDiff,leftAgree⟩ := left
+  obtain ⟨rightSize,rightDiff,rightAgree⟩ := right
+  unfold joinLatestIndex
+  split
+  · rename_i emptyRight
+    refine ⟨by omega,?_,?_⟩
+    · intro pos
+      rw [prefixX _ leftSize,prefixY _ leftSize]
+      exact leftDiff pos
+    · intro i lower upper
+      by_cases inside : i ≤ l
+      · rw [prefixX _ inside,prefixY _ inside]
+        exact leftAgree i lower inside
+      · rw [show i = l+(i-l) by omega,suffixX,suffixY]
+        exact rightAgree _ (by omega) (by omega)
+  · rename_i liveRight
+    refine ⟨by omega,?_,?_⟩
+    · intro _
+      rw [suffixX,suffixY]
+      exact rightDiff (Nat.pos_of_ne_zero liveRight)
+    · intro i lower upper
+      rw [show i = l+(i-l) by omega,suffixX,suffixY]
+      exact rightAgree _ (by omega) (by omega)
+
 private theorem Tree.latest_exact (tree : Tree) (good : tree.Good) (a b c d : Bool) :
     IsLatest (tree.letter Tree.canonicalMiddle a b) (tree.letter Tree.canonicalMiddle c d)
       tree.width (tree.latest a b c d) := by
   induction tree generalizing a b c d with
-  | edge table =>
-    by_cases same : b = d
-    · simp only [Tree.latest,if_pos same,Tree.width,IsLatest]
-      exact ⟨by omega,fun impossible => (Nat.lt_irrefl _ impossible).elim,
-        fun i pos _ => by simp [Tree.letter,Nat.ne_of_gt pos,same]⟩
-    · simp only [Tree.latest,if_neg same,Tree.width,IsLatest]
-      exact ⟨Nat.le_refl _,fun _ => same,fun _ lower upper => (Nat.not_lt_of_ge upper lower).elim⟩
+  | edge table => exact IsLatest.edge table table a b c d
   | branch l r width table order cache il ir =>
     obtain ⟨lg,rg,span,_,_,stored⟩ := good
     let mid := l.canonicalMiddle r a b
@@ -316,37 +351,11 @@ private theorem Tree.latest_exact (tree : Tree) (good : tree.Good) (a b c d : Bo
     have suffixLetter (e f : Bool) (i : Nat) :
         old.letter Tree.canonicalMiddle e f (l.width+i) = r.letter Tree.canonicalMiddle (l.canonicalMiddle r e f) f i :=
       Tree.letter_suffix _ _ _ _ _ _ _ lg e f i
-    obtain ⟨leftSize,leftDiff,leftAgree⟩ := il lg a mid c other
-    obtain ⟨rightSize,rightDiff,rightAgree⟩ := ir rg mid b other d
     change IsLatest x y width ((cache.get a b).get c d)
     rw [span,stored]
     simp only [Tree.joinLatest,ByEndpoints.get_tabulate]
-    change IsLatest x y (l.width+r.width)
-      (if r.latest mid b other d = 0 then l.latest a mid c other else l.width+r.latest mid b other d)
-    split
-    · rename_i emptyRight
-      refine ⟨by omega,?_,?_⟩
-      · intro nonzero
-        change old.letter _ a b _ ≠ old.letter _ c d _
-        rw [prefixLetter _ _ _ leftSize,prefixLetter _ _ _ leftSize]
-        exact leftDiff nonzero
-      · intro i lower upper
-        change old.letter _ a b i = old.letter _ c d i
-        by_cases inside : i ≤ l.width
-        · rw [prefixLetter _ _ _ inside,prefixLetter _ _ _ inside]
-          exact leftAgree i lower inside
-        · rw [show i = l.width+(i-l.width) by omega,suffixLetter,suffixLetter]
-          exact rightAgree _ (by omega) (by omega)
-    · rename_i liveRight
-      refine ⟨by omega,?_,?_⟩
-      · intro _
-        change old.letter _ a b _ ≠ old.letter _ c d _
-        rw [suffixLetter,suffixLetter]
-        exact rightDiff (Nat.pos_of_ne_zero liveRight)
-      · intro i lower upper
-        change old.letter _ a b i = old.letter _ c d i
-        rw [show i = l.width+(i-l.width) by omega,suffixLetter,suffixLetter]
-        exact rightAgree _ (by omega) (by omega)
+    exact (il lg a mid c other).join (ir rg mid b other d)
+      (prefixLetter a b) (prefixLetter c d) (suffixLetter a b) (suffixLetter c d)
 
 private theorem Tree.energy_letter (choose : Selector)
     (attains : ∀ (l r : Tree) (a b : Bool), (l.summary.mul r.summary).eval a b =
@@ -789,18 +798,80 @@ private theorem editLeaf_exact (old : Table) (edits : List (Nat × Table)) :
 private inductive Cover where
   | keep
   | leaf
-  | fork (left right : Cover)
+  | fork (left right : Cover) (cache : ContextCache)
+
+private def Cover.latest : Cover → Tree → Bool → Bool → Bool → Bool → Nat
+  | .keep,old,a,b,c,d => old.latest a b c d
+  | .leaf,_,_,b,_,d => if b = d then 0 else 1
+  | .fork _ _ cache,_,a,b,c,d => (cache.get a b).get c d
+
+private def Cover.joinLatest (left right : Cover) (l r l' r' : Tree) : ContextCache :=
+  ByEndpoints.tabulate fun a b =>
+    let mid := l.canonicalMiddle r a b
+    ByEndpoints.tabulate fun c d =>
+      let other := l'.canonicalMiddle r' c d
+      joinLatestIndex l.width (left.latest l a mid c other) (right.latest r mid b other d)
 
 private def Cover.Align : Cover → Tree → Tree → Prop
   | .keep,x,y => x = y
   | .leaf,.edge _,.edge _ => True
-  | .fork l r,.branch x y _ _ _ _,.branch x' y' _ _ _ _ => Align l x x' ∧ Align r y y'
+  | .fork l r cache,.branch x y _ _ _ _,.branch x' y' _ _ _ _ =>
+    Align l x x' ∧ Align r y y' ∧ cache = l.joinLatest r x y x' y'
   | _,_,_ => False
 
 private def Cover.rebuilt : Cover → Nat
   | .keep => 0
   | .leaf => 1
-  | .fork l r => 1+rebuilt l+rebuilt r
+  | .fork l r _ => 1+rebuilt l+rebuilt r
+
+private def Cover.overlap : Cover → Cover → Nat
+  | .leaf,.leaf => 1
+  | .fork l r _,.fork l' r' _ => 1+overlap l l'+overlap r r'
+  | _,_ => 0
+
+/-- Merge two edit traces. Their intermediate version is represented by the common alignment. -/
+private def Cover.compose : Cover → Cover → Tree → Tree → Cover
+  | .keep,right,_,_ => right
+  | left,.keep,_,_ => left
+  | .fork l r _,.fork l' r' _,.branch ox oy _ _ _ _,.branch nx ny _ _ _ _ =>
+    let left := compose l l' ox nx
+    let right := compose r r' oy ny
+    .fork left right (left.joinLatest right ox oy nx ny)
+  | _,_,_,_ => .leaf
+
+private theorem Cover.compose_spec (left right : Cover) {old mid next : Tree}
+    (first : left.Align old mid) (second : right.Align mid next) :
+    (left.compose right old next).Align old next ∧
+      (left.compose right old next).rebuilt+left.overlap right = left.rebuilt+right.rebuilt := by
+  induction left generalizing right old mid next with
+  | keep =>
+    cases (show old = mid from first)
+    cases right <;> simpa [Cover.compose,Cover.rebuilt,Cover.overlap] using second
+  | leaf =>
+    cases right with
+    | keep =>
+      cases (show mid = next from second)
+      exact ⟨first,by simp [Cover.compose,Cover.rebuilt,Cover.overlap]⟩
+    | leaf =>
+      cases old <;> cases mid <;> cases next <;> try contradiction
+      exact ⟨trivial,by simp [Cover.compose,Cover.rebuilt,Cover.overlap]⟩
+    | fork => cases old <;> cases mid <;> cases next <;> contradiction
+  | fork l r oldCache il ir =>
+    cases right with
+    | keep =>
+      cases (show mid = next from second)
+      exact ⟨first,by simp [Cover.compose,Cover.rebuilt,Cover.overlap]⟩
+    | leaf => cases old <;> cases mid <;> cases next <;> contradiction
+    | fork l' r' newCache =>
+      cases old <;> cases mid <;> cases next <;> try contradiction
+      rename_i ox oy ow ot oo oc mx my mw mt mo mc nx ny nw nt no nc
+      obtain ⟨ll,lr,_⟩ := first
+      obtain ⟨rl,rr,_⟩ := second
+      obtain ⟨leftValid,leftSize⟩ := il l' ll rl
+      obtain ⟨rightValid,rightSize⟩ := ir r' lr rr
+      refine ⟨⟨leftValid,rightValid,rfl⟩,?_⟩
+      simp only [Cover.compose,Cover.rebuilt,Cover.overlap]
+      omega
 
 private def Tree.patch : Tree → List (Nat × Table) → Tree × Cover
   | tree,[] => (tree,.keep)
@@ -808,7 +879,7 @@ private def Tree.patch : Tree → List (Nat × Table) → Tree × Cover
   | .branch l r _ _ _ _,edits@(_::_) =>
     let left := patch l (before l.width edits)
     let right := patch r (after l.width edits)
-    (left.1.link right.1,.fork left.2 right.2)
+    (left.1.link right.1,.fork left.2 right.2 (left.2.joinLatest right.2 l r left.1 right.1))
 
 private theorem Tree.patch_spec (tree : Tree) (ok : tree.Good) (edits : List (Nat × Table)) :
     let result := tree.patch edits
@@ -835,10 +906,10 @@ private theorem Tree.patch_spec (tree : Tree) (ok : tree.Good) (edits : List (Na
       change (left.1.link right.1).Good ∧ left.1.width+right.1.width = w ∧
         max left.1.height right.1.height+1 = max l.height r.height+1 ∧
         left.1.flatten++right.1.flatten = replay (l.flatten++r.flatten) edits ∧
-        (left.2.Align l left.1 ∧ right.2.Align r right.1) ∧
+        (left.2.Align l left.1 ∧ right.2.Align r right.1 ∧ _ = left.2.joinLatest right.2 l r left.1 right.1) ∧
         1+left.2.rebuilt+right.2.rebuilt ≤ edits.length*(max l.height r.height+1)
       refine ⟨Tree.link_good _ _ lGood rGood,by rw [lWidth,rWidth,width],by rw [lHeight,rHeight],?_,
-        ⟨lAlign,rAlign⟩,?_⟩
+        ⟨lAlign,rAlign,rfl⟩,?_⟩
       · rw [lFlat,rFlat,replay_append,l.flatten_length lg]
       · let h := max l.height r.height
         have enum : ls.length+rs.length = edits.length := partition_length l.width edits
@@ -859,6 +930,26 @@ structure Revision (base : Program) where
   private aligned : cover.Align base.tree next.tree
 
 def Revision.rebuilt {base : Program} (r : Revision base) : Nat := r.cover.rebuilt
+
+/-- Compare the original version with the end of a later revision, reusing disjoint traces. -/
+def Revision.compose {base : Program} (first : Revision base) (second : Revision first.next) : Revision base :=
+  let cover := first.cover.compose second.cover base.tree second.next.tree
+  ⟨second.next,cover,(first.cover.compose_spec second.cover first.aligned second.aligned).1⟩
+
+@[simp] theorem Revision.compose_next {base : Program} (first : Revision base) (second : Revision first.next) :
+    (first.compose second).next = second.next := rfl
+
+def Revision.overlappingRebuilt {base : Program} (first : Revision base) (second : Revision first.next) : Nat :=
+  first.cover.overlap second.cover
+
+theorem Revision.compose_rebuilt_exact {base : Program} (first : Revision base) (second : Revision first.next) :
+    (first.compose second).rebuilt+first.overlappingRebuilt second = first.rebuilt+second.rebuilt :=
+  (first.cover.compose_spec second.cover first.aligned second.aligned).2
+
+theorem Revision.compose_rebuilt_le {base : Program} (first : Revision base) (second : Revision first.next) :
+    (first.compose second).rebuilt ≤ first.rebuilt+second.rebuilt := by
+  have union := first.compose_rebuilt_exact second
+  omega
 
 /-- Check all original ordinals before applying the batch. Duplicate writes keep their input order. -/
 def Program.patch (base : Program) (edits : List (Nat × Table)) : Option (Revision base) :=
@@ -929,64 +1020,87 @@ private structure WindowSearch (x y : Nat → Bool) (width lo hi : Nat) where
 private def WindowSearch.empty {x y : Nat → Bool} {width lo hi : Nat}
     (same : FirstDifference x y width lo hi none) : WindowSearch x y width lo hi := ⟨none,1,same⟩
 
-private def WindowSearch.join {x y : Nat → Bool} {l r lo hi : Nat}
-    (left : WindowSearch x y l lo hi)
-    (right : Unit → WindowSearch (fun i => x (l+i)) (fun i => y (l+i)) r (lo-l) (hi-l)) :
-    WindowSearch x y (l+r) lo hi :=
-  match found : left.hit with
-  | some i => ⟨some i,left.visits+1,by
-      have first := left.exactHit
-      rw [found] at first
-      obtain ⟨a,b,c,d,e⟩ := first
-      exact ⟨a,b,by omega,d,e⟩⟩
-  | none =>
-    let tail := right ()
-    ⟨tail.hit.map (l+·),left.visits+tail.visits+1,by
-      have skip := left.exactHit
-      rw [found] at skip
-      have rest := tail.exactHit
-      cases h : tail.hit with
-      | none =>
-        rw [h] at rest
-        change FirstDifference x y (l+r) lo hi none
-        intro i a b c
-        by_cases near : i < l
-        · exact skip i a b near
-        · simpa only [show l+(i-l) = i by omega] using rest (i-l) (by omega) (by omega) (by omega)
-      | some i =>
-        rw [h] at rest
-        obtain ⟨a,b,c,d,e⟩ := rest
-        change FirstDifference x y (l+r) lo hi (some (l+i))
-        refine ⟨by omega,by omega,by omega,d,?_⟩
-        intro j hlo early
-        by_cases near : j < l
-        · exact skip j hlo (by omega) near
-        · simpa only [show l+(j-l) = j by omega] using e (j-l) (by omega) (by omega)⟩
-
-private def WindowSearch.relabel {x y x' y' : Nat → Bool} {w w' lo hi : Nat}
-    (search : WindowSearch x y w lo hi) (sameWidth : w = w')
-    (left : ∀ i, i < w → x i = x' i) (right : ∀ i, i < w → y i = y' i) :
-    WindowSearch x' y' w' lo hi :=
-  ⟨search.hit,search.visits,sameWidth ▸ search.exactHit.congr left right⟩
 
 private abbrev BoundedWindow (x y : Nat → Bool) (width lo hi budget : Nat) :=
   { result : WindowSearch x y width lo hi // result.visits ≤ budget }
 
-private def BoundedWindow.relabel {x y x' y' : Nat → Bool} {w w' lo hi oldBudget newBudget : Nat}
-    (search : BoundedWindow x y w lo hi oldBudget) (width : w = w') (budget : oldBudget ≤ newBudget)
-    (old : ∀ i, i < w → x i = x' i) (next : ∀ i, i < w → y i = y' i) :
-    BoundedWindow x' y' w' lo hi newBudget :=
-  ⟨search.1.relabel width old next,Nat.le_trans search.2 budget⟩
+private theorem Cover.width_eq (cover : Cover) {old next : Tree}
+    (align : cover.Align old next) (og : old.Good) (ng : next.Good) : old.width = next.width := by
+  induction cover generalizing old next with
+  | keep => exact congrArg Tree.width align
+  | leaf => cases old <;> cases next <;> first | rfl | contradiction
+  | fork left right _ il ir =>
+    cases old <;> cases next <;> try contradiction
+    rename_i l r w t o cache l' r' w' t' o' cache'
+    obtain ⟨lg,rg,ow,_,_⟩ := og
+    obtain ⟨lg',rg',nw,_,_⟩ := ng
+    obtain ⟨ll,rr,_⟩ := align
+    change w = w'
+    rw [ow,nw,il ll lg lg',ir rr rg rg']
 
-private def BoundedWindow.join {x y : Nat → Bool} {l r lo hi leftBudget rightBudget : Nat}
-    (left : BoundedWindow x y l lo hi leftBudget)
-    (right : Unit → BoundedWindow (fun i => x (l+i)) (fun i => y (l+i)) r (lo-l) (hi-l) rightBudget) :
-    BoundedWindow x y (l+r) lo hi (leftBudget+rightBudget+1) :=
-  ⟨left.1.join (fun () => (right ()).1),by
-    have head := left.2
-    have tail := (right ()).2
-    unfold WindowSearch.join
-    split <;> dsimp only <;> omega⟩
+private def Cover.children : Cover → Cover × Cover
+  | .fork l r _ => (l,r)
+  | _ => (.keep,.keep)
+
+private theorem Cover.branchModel {cover : Cover} {l r l' r' : Tree} {w w' : Nat} {t t' : Table}
+    {o o' : Bool × Bool} {cache cache' : ContextCache}
+    (align : cover.Align (.branch l r w t o cache) (.branch l' r' w' t' o' cache'))
+    (good : (Tree.branch l r w t o cache).Good) :
+    cover.children.1.Align l l' ∧ cover.children.2.Align r r' ∧
+      ∀ a b c d, cover.latest (.branch l r w t o cache) a b c d =
+        joinLatestIndex l.width (cover.children.1.latest l a (l.canonicalMiddle r a b) c (l'.canonicalMiddle r' c d))
+          (cover.children.2.latest r (l.canonicalMiddle r a b) b (l'.canonicalMiddle r' c d) d) := by
+  cases cover with
+  | keep =>
+    cases (show Tree.branch l r w t o cache = .branch l' r' w' t' o' cache' from align)
+    have stored : cache = l.joinLatest r := good.2.2.2.2.2
+    refine ⟨rfl,rfl,?_⟩
+    intro a b c d
+    simp only [Cover.latest,Cover.children,Tree.latest,stored,Tree.joinLatest,ByEndpoints.get_tabulate]
+  | leaf => contradiction
+  | fork left right pair =>
+    obtain ⟨ll,rr,stored⟩ := align
+    refine ⟨ll,rr,?_⟩
+    intro a b c d
+    change (pair.get a b).get c d = _
+    rw [stored]
+    simp only [Cover.joinLatest,ByEndpoints.get_tabulate,Cover.children]
+
+private theorem Cover.edge_branch {cover : Cover} {x : Table} {l r : Tree} {w : Nat} {t : Table}
+    {o : Bool × Bool} {cache : ContextCache} : ¬ cover.Align (.edge x) (.branch l r w t o cache) := by
+  cases cover <;> simp [Cover.Align]
+
+private theorem Cover.branch_edge {cover : Cover} {x : Table} {l r : Tree} {w : Nat} {t : Table}
+    {o : Bool × Bool} {cache : ContextCache} : ¬ cover.Align (.branch l r w t o cache) (.edge x) := by
+  cases cover <;> simp [Cover.Align]
+
+private theorem Cover.latest_exact (cover : Cover) {old next : Tree}
+    (align : cover.Align old next) (og : old.Good) (ng : next.Good) (a b c d : Bool) :
+    IsLatest (old.letter Tree.canonicalMiddle a b) (next.letter Tree.canonicalMiddle c d)
+      old.width (cover.latest old a b c d) := by
+  induction cover generalizing old next a b c d with
+  | keep =>
+    cases (show old = next from align)
+    exact old.latest_exact og a b c d
+  | leaf =>
+    cases old <;> cases next <;> try contradiction
+    exact IsLatest.edge _ _ a b c d
+  | fork cl cr pair il ir =>
+    cases old <;> cases next <;> try contradiction
+    rename_i l r w t o cache l' r' w' t' o' cache'
+    have model := Cover.branchModel align og
+    obtain ⟨lg,rg,ow,_,_⟩ := og
+    obtain ⟨lg',rg',_,_,_⟩ := ng
+    have lw := cl.width_eq model.1 lg lg'
+    let mid := l.canonicalMiddle r a b
+    let other := l'.canonicalMiddle r' c d
+    change IsLatest _ _ w _
+    rw [model.2.2 a b c d,ow]
+    exact (il model.1 lg lg' a mid c other).join (ir model.2.1 rg rg' mid b other d)
+      (fun i bound => Tree.letter_prefix _ _ _ _ _ _ _ _ _ _ bound)
+      (fun i bound => Tree.letter_prefix _ _ _ _ _ _ _ _ _ _ (lw ▸ bound))
+      (Tree.letter_suffix _ _ _ _ _ _ _ lg a b)
+      (fun i => by rw [lw]; exact Tree.letter_suffix _ _ _ _ _ _ _ lg' c d i)
 
 private structure FirstAfter (x y : Nat → Bool) (width lo budget : Nat) where
   index : Nat
@@ -1024,60 +1138,67 @@ private structure FirstAfter (x y : Nat → Bool) (width lo budget : Nat) where
         exact first.before _ (by omega) (by omega),
     first.visits+1,by have := first.bounded; omega⟩
 
-/-- Find the first differing letter after `lo` by choosing exactly one child at each branch. -/
-private def Tree.seek (tree : Tree) (good : tree.Good) (a b c d : Bool) (lo : Nat)
-    (live : lo < tree.latest a b c d) :
-    FirstAfter (tree.canonical a b) (tree.canonical c d) tree.width lo tree.height :=
-  match tree with
-  | .edge table =>
-    have spec := (Tree.edge table).latest_exact good a b c d
-    have position : (Tree.edge table).latest a b c d = 1 := by
-      have bound : (Tree.edge table).latest a b c d ≤ 1 := spec.1
+/-- The paired search uses the same descent for retained and rebuilt subtrees. -/
+private def Tree.seek (old next : Tree) (og : old.Good) (ng : next.Good) (cover : Cover)
+    (align : cover.Align old next) (a b c d : Bool) (lo : Nat) (live : lo < cover.latest old a b c d) :
+    FirstAfter (old.canonical a b) (next.canonical c d) old.width lo old.height :=
+  match old,next with
+  | .edge oldTable,.edge nextTable =>
+    have spec := cover.latest_exact align og ng a b c d
+    have position : cover.latest (.edge oldTable) a b c d = 1 := by
+      have bound : cover.latest (.edge oldTable) a b c d ≤ 1 := spec.1
       omega
     ⟨1,position ▸ live,Nat.le_refl 1,position ▸ spec.2.1 (by omega),
       fun _ after before => by omega,1,Nat.le_refl 1⟩
-  | .branch l r w table order cache =>
-    have lg : l.Good := good.1
-    have rg : r.Good := good.2.1
-    have span : w = l.width+r.width := good.2.2.1
+  | .edge _,.branch .. => (Cover.edge_branch align).elim
+  | .branch ..,.edge _ => (Cover.branch_edge align).elim
+  | .branch l r w table order cache,.branch l' r' w' table' order' cache' =>
+    let cl := cover.children.1
+    let cr := cover.children.2
+    have model := Cover.branchModel align og
+    have lg : l.Good := og.1
+    have rg : r.Good := og.2.1
+    have span : w = l.width+r.width := og.2.2.1
+    have lg' : l'.Good := ng.1
+    have rg' : r'.Good := ng.2.1
+    have lw := cl.width_eq model.1 lg lg'
     let mid := l.canonicalMiddle r a b
-    let other := l.canonicalMiddle r c d
-    have prefixLetter (e f : Bool) (i : Nat) (bound : i ≤ l.width) :
-        (Tree.branch l r w table order cache).canonical e f i = l.canonical e (l.canonicalMiddle r e f) i :=
+    let other := l'.canonicalMiddle r' c d
+    have prefixX (i : Nat) (bound : i ≤ l.width) :
+        (Tree.branch l r w table order cache).canonical a b i = l.canonical a mid i :=
       Tree.letter_prefix _ _ _ _ _ _ _ _ _ _ bound
-    have suffixLetter (e f : Bool) (i : Nat) :
-        (Tree.branch l r w table order cache).canonical e f (l.width+i) = r.canonical (l.canonicalMiddle r e f) f i :=
-      Tree.letter_suffix _ _ _ _ _ _ _ lg e f i
-    if here : lo < l.latest a mid c other then
-      (Tree.seek l lg a mid c other lo here).fromLeft (by change l.width ≤ w; omega)
-        (Nat.lt_succ_of_le (Nat.le_max_left l.height r.height)) (prefixLetter a b) (prefixLetter c d)
+    have prefixY (i : Nat) (bound : i ≤ l.width) :
+        (Tree.branch l' r' w' table' order' cache').canonical c d i = l'.canonical c other i :=
+      Tree.letter_prefix _ _ _ _ _ _ _ _ _ _ (lw ▸ bound)
+    if here : lo < cl.latest l a mid c other then
+      (Tree.seek l l' lg lg' cl model.1 a mid c other lo here).fromLeft (by change l.width ≤ w; omega)
+        (Nat.lt_succ_of_le (Nat.le_max_left l.height r.height)) prefixX prefixY
     else
-      have later : lo-l.width < r.latest mid b other d := by
-        have stored : cache = l.joinLatest r := good.2.2.2.2.2
-        change lo < (cache.get a b).get c d at live
-        rw [stored] at live
-        simp only [Tree.joinLatest,ByEndpoints.get_tabulate] at live
-        change lo < (if r.latest mid b other d = 0 then l.latest a mid c other
-          else l.width+r.latest mid b other d) at live
+      have later : lo-l.width < cr.latest r mid b other d := by
+        rw [model.2.2 a b c d] at live
+        change lo < joinLatestIndex l.width (cl.latest l a mid c other) (cr.latest r mid b other d) at live
+        unfold joinLatestIndex at live
         split at live <;> omega
-      (Tree.seek r rg mid b other d (lo-l.width) later).fromRight
+      (Tree.seek r r' rg rg' cr model.2.1 mid b other d (lo-l.width) later).fromRight
         (by change l.width+r.width ≤ w; omega) (Nat.lt_succ_of_le (Nat.le_max_right l.height r.height))
         (fun j after before => by
-          rw [prefixLetter _ _ _ before,prefixLetter _ _ _ before]
-          exact (l.latest_exact lg a mid c other).2.2 j (by omega) before)
-        (suffixLetter a b) (suffixLetter c d)
-termination_by structural tree
+          rw [prefixX _ before,prefixY _ before]
+          exact (cl.latest_exact model.1 lg lg' a mid c other).2.2 j (by omega) before)
+        (Tree.letter_suffix _ _ _ _ _ _ _ lg a b)
+        (fun i => by rw [lw]; exact Tree.letter_suffix _ _ _ _ _ _ _ lg' c d i)
+termination_by structural old
 
-private def Tree.contextWindow (tree : Tree) (good : tree.Good) (a b c d : Bool) (lo hi : Nat) :
-    BoundedWindow (fun i => tree.canonical a b (i+1)) (fun i => tree.canonical c d (i+1))
-      tree.width lo hi tree.height :=
+private def Tree.difference (old next : Tree) (og : old.Good) (ng : next.Good)
+    (cover : Cover) (align : cover.Align old next) (a b c d : Bool) (lo hi : Nat) :
+    BoundedWindow (fun i => old.canonical a b (i+1)) (fun i => next.canonical c d (i+1))
+      old.width lo hi old.height :=
   if empty : hi ≤ lo then
-    ⟨.empty (fun _ _ _ _ => by omega),tree.height_pos⟩
-  else if noLater : tree.latest a b c d ≤ lo then
+    ⟨.empty (fun _ _ _ _ => by omega),old.height_pos⟩
+  else if noLater : cover.latest old a b c d ≤ lo then
     ⟨.empty (fun i after _ inside =>
-      (tree.latest_exact good a b c d).2.2 (i+1) (by omega) (by omega)),tree.height_pos⟩
+      (cover.latest_exact align og ng a b c d).2.2 (i+1) (by omega) (by omega)),old.height_pos⟩
   else
-    let first := tree.seek good a b c d lo (Nat.lt_of_not_ge noLater)
+    let first := old.seek next og ng cover align a b c d lo (Nat.lt_of_not_ge noLater)
     if inWindow : first.index ≤ hi then
       ⟨⟨some (first.index-1),first.visits,by
         have after := first.after
@@ -1091,15 +1212,15 @@ private def Tree.contextWindow (tree : Tree) (good : tree.Good) (a b c d : Bool)
 
 /-- Compare two endpoint conditions for a single program in a half-open ordinal window. -/
 def Program.contextDifference (p : Program) (a b c d : Bool) (lo hi : Nat) : Option Nat :=
-  (p.tree.contextWindow p.certified a b c d lo hi).1.hit
+  (p.tree.difference p.tree p.certified p.certified .keep rfl a b c d lo hi).1.hit
 
 def Program.contextDifferenceVisits (p : Program) (a b c d : Bool) (lo hi : Nat) : Nat :=
-  (p.tree.contextWindow p.certified a b c d lo hi).1.visits
+  (p.tree.difference p.tree p.certified p.certified .keep rfl a b c d lo hi).1.visits
 
 theorem Program.contextDifference_exact (p : Program) (a b c d : Bool) (lo hi : Nat) :
     FirstDifference (fun i => p.canonicalLetter a b (i+1)) (fun i => p.canonicalLetter c d (i+1))
       p.width lo hi (p.contextDifference a b c d lo hi) :=
-  (p.tree.contextWindow p.certified a b c d lo hi).1.exactHit
+  (p.tree.difference p.tree p.certified p.certified .keep rfl a b c d lo hi).1.exactHit
 
 theorem Program.contextDifference_of_flatten (p q : Program) (same : p.flatten = q.flatten)
     (a b c d : Bool) (lo hi : Nat) : p.contextDifference a b c d lo hi = q.contextDifference a b c d lo hi := by
@@ -1113,142 +1234,7 @@ theorem Program.contextDifference_of_flatten (p q : Program) (same : p.flatten =
 
 theorem Program.contextDifferenceVisits_le (p : Program) (a b c d : Bool) (lo hi : Nat) :
     p.contextDifferenceVisits a b c d lo hi ≤ p.height :=
-  (p.tree.contextWindow p.certified a b c d lo hi).2
-
-private theorem Cover.width_eq (cover : Cover) {old next : Tree}
-    (align : cover.Align old next) (og : old.Good) (ng : next.Good) : old.width = next.width := by
-  induction cover generalizing old next with
-  | keep => exact congrArg Tree.width align
-  | leaf => cases old <;> cases next <;> first | rfl | contradiction
-  | fork left right il ir =>
-    cases old <;> cases next <;> try contradiction
-    rename_i l r w t o cache l' r' w' t' o' cache'
-    obtain ⟨lg,rg,ow,_,_⟩ := og
-    obtain ⟨lg',rg',nw,_,_⟩ := ng
-    obtain ⟨ll,rr⟩ := align
-    change w = w'
-    rw [ow,nw,il ll lg lg',ir rr rg rg']
-
-private def Cover.unchanged : Cover → Bool
-  | .keep => true
-  | _ => false
-
-private theorem Cover.same_tree {cover : Cover} {old next : Tree}
-    (align : cover.Align old next) (unchanged : cover.unchanged = true) : old = next := by
-  cases cover <;> first | exact align | contradiction
-
-private def Cover.children : Cover → Cover × Cover
-  | .fork l r => (l,r)
-  | _ => (.keep,.keep)
-
-private def Cover.budget (cover : Cover) (height : Nat) : Nat :=
-  cover.rebuilt+(cover.rebuilt+1)*height
-
-private theorem Cover.height_le_budget (cover : Cover) (height : Nat) : height ≤ cover.budget height := by
-  have scaled := Nat.mul_le_mul_right height (show 1 ≤ cover.rebuilt+1 by omega)
-  rw [Nat.one_mul] at scaled
-  unfold Cover.budget
-  omega
-
-private theorem Cover.branchBudget (cover : Cover) (changed : ¬ cover.unchanged = true)
-    {l r w : Tree} {span : Nat} {t : Table} {orders : Bool × Bool} {cache : ContextCache}
-    (aligned : cover.Align (.branch l r span t orders cache) w) :
-    cover.children.1.budget l.height+cover.children.2.budget r.height+1 ≤
-      cover.budget (max l.height r.height+1) := by
-  cases cover with
-  | keep => exact (changed rfl).elim
-  | leaf => cases w <;> contradiction
-  | fork cl cr =>
-    let h := max l.height r.height+1
-    have left : l.height ≤ h := Nat.le_trans (Nat.le_max_left _ _) (Nat.le_succ _)
-    have right : r.height ≤ h := Nat.le_trans (Nat.le_max_right _ _) (Nat.le_succ _)
-    have combine := Nat.add_le_add (Nat.mul_le_mul_left (cl.rebuilt+1) left)
-      (Nat.mul_le_mul_left (cr.rebuilt+1) right)
-    rw [← Nat.add_mul] at combine
-    change (cl.rebuilt+(cl.rebuilt+1)*l.height)+(cr.rebuilt+(cr.rebuilt+1)*r.height)+1 ≤
-      1+cl.rebuilt+cr.rebuilt+(1+cl.rebuilt+cr.rebuilt+1)*h
-    rw [show 1+cl.rebuilt+cr.rebuilt+1 = cl.rebuilt+1+(cr.rebuilt+1) by omega]
-    omega
-
-private theorem Cover.children_align {cover : Cover} {l r l' r' : Tree} {w w' : Nat} {t t' : Table}
-    {o o' : Bool × Bool} {cache cache' : ContextCache}
-    (align : cover.Align (.branch l r w t o cache) (.branch l' r' w' t' o' cache')) :
-    cover.children.1.Align l l' ∧ cover.children.2.Align r r' := by
-  cases cover with
-  | keep => cases (show Tree.branch l r w t o cache = .branch l' r' w' t' o' cache' from align); exact ⟨rfl,rfl⟩
-  | leaf => contradiction
-  | fork => exact align
-
-private theorem Cover.edge_branch {cover : Cover} {x : Table} {l r : Tree} {w : Nat} {t : Table}
-    {o : Bool × Bool} {cache : ContextCache} : ¬ cover.Align (.edge x) (.branch l r w t o cache) := by
-  cases cover <;> simp [Cover.Align]
-
-private theorem Cover.branch_edge {cover : Cover} {x : Table} {l r : Tree} {w : Nat} {t : Table}
-    {o : Bool × Bool} {cache : ContextCache} : ¬ cover.Align (.branch l r w t o cache) (.edge x) := by
-  cases cover <;> simp [Cover.Align]
-
-private def Tree.mergeDifference {l r l' r' : Tree} {w w' : Nat} {t t' : Table} {o o' : Bool × Bool}
-    {cache cache' : ContextCache} {a b c d : Bool} {lo hi : Nat} {cover : Cover}
-    (kept : ¬ cover.unchanged = true) (lg : l.Good) (lg' : l'.Good)
-    (ow : w = l.width+r.width) (lw : l.width = l'.width)
-    (align : cover.Align (.branch l r w t o cache) (.branch l' r' w' t' o' cache'))
-    (left : BoundedWindow (fun i => l.canonical a (l.canonicalMiddle r a b) (i+1))
-      (fun i => l'.canonical c (l'.canonicalMiddle r' c d) (i+1)) l.width lo hi (cover.children.1.budget l.height))
-    (right : Unit → BoundedWindow (fun i => r.canonical (l.canonicalMiddle r a b) b (i+1))
-      (fun i => r'.canonical (l'.canonicalMiddle r' c d) d (i+1)) r.width (lo-l.width) (hi-l.width)
-      (cover.children.2.budget r.height)) :
-    BoundedWindow (fun i => (Tree.branch l r w t o cache).canonical a b (i+1))
-      (fun i => (Tree.branch l' r' w' t' o' cache').canonical c d (i+1)) w lo hi
-      (cover.budget (max l.height r.height+1)) :=
-  let first := left.relabel (w' := l.width) rfl (Nat.le_refl _)
-    (x' := fun i => (Tree.branch l r w t o cache).canonical a b (i+1))
-    (y' := fun i => (Tree.branch l' r' w' t' o' cache').canonical c d (i+1))
-    (fun i valid => (Tree.letter_prefix _ _ _ _ _ _ _ _ _ _ (by omega)).symm)
-    (fun i valid => (Tree.letter_prefix _ _ _ _ _ _ _ _ _ _ (by omega)).symm)
-  let total := first.join (r := r.width) (fun () =>
-    (right ()).relabel rfl (Nat.le_refl _)
-      (fun i _ => by
-        rw [show l.width+i+1 = l.width+(i+1) by omega]
-        exact (Tree.letter_suffix _ _ _ _ _ _ _ lg a b (i+1)).symm)
-      (fun i _ => by
-        rw [show l.width+i+1 = l'.width+(i+1) by omega]
-        exact (Tree.letter_suffix _ _ _ _ _ _ _ lg' c d (i+1)).symm))
-  total.relabel ow.symm (cover.branchBudget kept align) (fun _ _ => rfl) (fun _ _ => rfl)
-
-private def Tree.difference (old next : Tree) (og : old.Good) (ng : next.Good)
-    (cover : Cover) (align : cover.Align old next) (a b c d : Bool) (lo hi : Nat) :
-    BoundedWindow (fun i => old.canonical a b (i+1)) (fun i => next.canonical c d (i+1))
-      old.width lo hi (cover.budget old.height) :=
-  have room := Nat.le_trans old.height_pos (cover.height_le_budget old.height)
-  if disjoint : hi ≤ lo ∨ old.width ≤ lo then
-    ⟨.empty (fun _ _ _ _ => by omega),room⟩
-  else if kept : cover.unchanged then
-    (old.contextWindow og a b c d lo hi).relabel rfl (cover.height_le_budget old.height)
-      (fun _ _ => rfl) (fun i _ => congrArg (fun tree => tree.canonical c d (i+1)) (cover.same_tree align kept))
-  else match old,next with
-  | .edge x,.edge y =>
-    if same : b = d then ⟨.empty (fun _ _ _ _ => by simp [Tree.letter,same]),room⟩
-    else ⟨⟨some 0,1,by
-      change ¬ (hi ≤ lo ∨ 1 ≤ lo) at disjoint
-      exact ⟨by omega,by omega,show 0 < 1 from by decide,same,fun j _ early => (Nat.not_lt_zero j early).elim⟩⟩,room⟩
-  | .edge _,.branch .. => (Cover.edge_branch align).elim
-  | .branch ..,.edge _ => (Cover.branch_edge align).elim
-  | .branch l r w t o cache,.branch l' r' w' t' o' cache' =>
-    let cl := cover.children.1
-    let cr := cover.children.2
-    have ca := Cover.children_align align
-    have lg : l.Good := og.1
-    have rg : r.Good := og.2.1
-    have ow : w = l.width+r.width := og.2.2.1
-    have lg' : l'.Good := ng.1
-    have rg' : r'.Good := ng.2.1
-    have lw := cl.width_eq ca.1 lg lg'
-    let mid := l.canonicalMiddle r a b
-    let mid' := l'.canonicalMiddle r' c d
-    Tree.mergeDifference kept lg lg' ow lw align
-      (Tree.difference l l' lg lg' cl ca.1 a mid c mid' lo hi)
-      (fun () => Tree.difference r r' rg rg' cr ca.2 mid b mid' d (lo-l.width) (hi-l.width))
-termination_by structural old
+  (p.tree.difference p.tree p.certified p.certified .keep rfl a b c d lo hi).2
 
 /-- Each ordinal owns its right endpoint. The initial letter is fixed by the caller. -/
 def Revision.firstDifference {base : Program} (rev : Revision base) (a b c d : Bool) (lo hi : Nat) : Option Nat :=
@@ -1257,14 +1243,36 @@ def Revision.firstDifference {base : Program} (rev : Revision base) (a b c d : B
 def Revision.differenceVisits {base : Program} (rev : Revision base) (a b c d : Bool) (lo hi : Nat) : Nat :=
   (base.tree.difference rev.next.tree base.certified rev.next.certified rev.cover rev.aligned a b c d lo hi).1.visits
 
-theorem Revision.differenceVisits_le {base : Program} (rev : Revision base) (a b c d : Bool) (lo hi : Nat) :
-    rev.differenceVisits a b c d lo hi ≤ rev.rebuilt+(rev.rebuilt+1)*base.height :=
+theorem Revision.differenceVisits_height {base : Program} (rev : Revision base) (a b c d : Bool) (lo hi : Nat) :
+    rev.differenceVisits a b c d lo hi ≤ base.height :=
   (base.tree.difference rev.next.tree base.certified rev.next.certified rev.cover rev.aligned a b c d lo hi).2
+
+theorem Revision.differenceVisits_le {base : Program} (rev : Revision base) (a b c d : Bool) (lo hi : Nat) :
+    rev.differenceVisits a b c d lo hi ≤ rev.rebuilt+(rev.rebuilt+1)*base.height := by
+  have within := rev.differenceVisits_height a b c d lo hi
+  rw [Nat.add_mul,Nat.one_mul]
+  omega
 
 theorem Revision.firstDifference_exact {base : Program} (rev : Revision base) (a b c d : Bool) (lo hi : Nat) :
     FirstDifference (fun i => base.canonicalLetter a b (i+1)) (fun i => rev.next.canonicalLetter c d (i+1))
       base.width lo hi (rev.firstDifference a b c d lo hi) :=
   (base.tree.difference rev.next.tree base.certified rev.next.certified rev.cover rev.aligned a b c d lo hi).1.exactHit
+
+theorem Revision.firstDifference_of_flatten {base : Program} (left right : Revision base)
+    (same : left.next.flatten = right.next.flatten) (a b c d : Bool) (lo hi : Nat) :
+    left.firstDifference a b c d lo hi = right.firstDifference a b c d lo hi := by
+  have width := left.cover.width_eq left.aligned base.certified left.next.certified
+  change base.width = left.next.width at width
+  apply FirstDifference.unique _ (right.firstDifference_exact a b c d lo hi)
+  exact (left.firstDifference_exact a b c d lo hi).congr (fun _ _ => rfl)
+    (fun i inside => left.next.canonicalLetter_of_flatten right.next same c d (i+1) (by omega))
+
+theorem Revision.compose_assoc_difference {base : Program} (first : Revision base) (second : Revision first.next)
+    (third : Revision second.next) (a b c d : Bool) (lo hi : Nat) :
+    ((first.compose second).compose third).firstDifference a b c d lo hi =
+      (first.compose (second.compose third)).firstDifference a b c d lo hi :=
+  Revision.firstDifference_of_flatten ((first.compose second).compose third) (first.compose (second.compose third))
+    rfl a b c d lo hi
 
 theorem Revision.width_eq {base : Program} (rev : Revision base) : rev.next.width = base.width :=
   (rev.cover.width_eq rev.aligned base.certified rev.next.certified).symm
