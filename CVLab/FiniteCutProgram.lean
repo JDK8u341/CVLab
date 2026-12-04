@@ -1,5 +1,5 @@
 import CVLab.FiniteCutCompact
-import CVLab.FiniteCutDetour
+import CVLab.FiniteCutBulkDecrease
 import CVLab.NamedBalancedFold
 import CVLab.OrdinalMask
 
@@ -351,6 +351,90 @@ theorem aggregate_cost (program : ArcProgram n count) (side : Nat → Bool) :
   rw [← Network.cutCost_ofArcs n _ program.aggregate_bounded,program.aggregate_network,
     Network.cutCost_ofArcs n _ program.decode_bounded]
 
+private theorem slice_append (left right : List α) (lo hi : Nat) :
+    (((left++right).drop lo).take (hi-lo)) =
+      (left.drop lo).take (hi-lo) ++ (right.drop (lo-left.length)).take ((hi-left.length)-(lo-left.length)) := by
+  rw [List.drop_append_eq_append_drop,List.take_append_eq_append_take,List.length_drop]
+  rw [show hi-lo-(left.length-lo) = hi-left.length-(lo-left.length) by omega]
+
+/-- Select a half-open ordinal interval, retaining a fully covered subtree by reference. -/
+def crop : {count : Nat} → ArcProgram n count → Nat → Nat → Σ size, ArcProgram n size
+  | count,program,lo,hi =>
+    if hi ≤ lo ∨ count ≤ lo then ⟨0,.empty⟩
+    else if lo = 0 ∧ count ≤ hi then ⟨count,program⟩
+    else match program with
+      | .empty => ⟨0,.empty⟩
+      | .copies count arc bounded => ⟨min hi count-lo,.copies (min hi count-lo) arc bounded⟩
+      | .join (leftCount := leftCount) left right =>
+        joinPacked (crop left lo hi) (crop right (lo-leftCount) (hi-leftCount))
+
+theorem crop_decode (program : ArcProgram n count) (lo hi : Nat) :
+    (program.crop lo hi).2.decode = (program.decode.drop lo).take (hi-lo) := by
+  have disjoint (parts : List WeightedArc) (lo hi : Nat) (miss : hi ≤ lo ∨ parts.length ≤ lo) :
+      (parts.drop lo).take (hi-lo) = [] := by
+    rcases miss with ends | outside
+    · simp [Nat.sub_eq_zero_of_le ends]
+    · rw [List.drop_eq_nil_of_le outside]
+      simp
+  induction program generalizing lo hi with
+  | empty => rw [crop,if_pos (Or.inr (Nat.zero_le lo))]; simp [decode]
+  | copies count arc bounded =>
+    by_cases miss : hi ≤ lo ∨ count ≤ lo
+    · rw [crop,if_pos miss,decode,disjoint _ _ _ (by simpa using miss)]
+    · by_cases full : lo = 0 ∧ count ≤ hi
+      · rw [crop,if_neg miss,if_pos full,full.1,Nat.sub_zero,List.drop_zero,
+          List.take_of_length_le (by simpa using full.2)]
+      · rw [crop,if_neg miss,if_neg full,decode,decode,List.drop_replicate,List.take_replicate]
+        rw [show min hi count-lo = min (hi-lo) (count-lo) by omega]
+  | @join l r left right ihLeft ihRight =>
+    by_cases miss : hi ≤ lo ∨ l+r ≤ lo
+    · rw [crop,if_pos miss,decode,disjoint _ _ _ (by simpa using miss)]
+    · by_cases full : lo = 0 ∧ l+r ≤ hi
+      · rw [crop,if_neg miss,if_pos full,full.1,Nat.sub_zero,List.drop_zero,
+          List.take_of_length_le (by simpa using full.2)]
+      · rw [crop,if_neg miss,if_neg full]
+        change (left.crop lo hi).2.decode ++ (right.crop (lo-l) (hi-l)).2.decode = _
+        rw [ihLeft,ihRight,decode,slice_append,left.length_decode]
+
+/-- The positive capacity totals of an original interval, with one entry per directed pair. -/
+def rangeDelta (program : ArcProgram n count) (lo hi : Nat) : SparseNetwork :=
+  SparseNetwork.ofArcs n (program.crop lo hi).2.aggregate
+
+@[simp] theorem rangeDelta_size (program : ArcProgram n count) (lo hi : Nat) :
+    (program.rangeDelta lo hi).size = n := by simp [rangeDelta]
+
+theorem rangeDelta_bounded (program : ArcProgram n count) (lo hi : Nat) :
+    (program.rangeDelta lo hi).KeysBounded :=
+  SparseNetwork.ofArcs_bounded n _ (program.crop lo hi).2.aggregate_bounded
+
+theorem rangeDelta_dense (program : ArcProgram n count) (lo hi : Nat) :
+    (program.rangeDelta lo hi).dense =
+      Network.ofArcs n ((program.decode.drop lo).take (hi-lo)) := by
+  rw [rangeDelta,SparseNetwork.dense_ofArcs n _ (program.crop lo hi).2.aggregate_bounded,
+    (program.crop lo hi).2.aggregate_network,program.crop_decode]
+
+theorem rangeDelta_exact (program : ArcProgram n count) (lo hi : Nat) :
+    Network.ofArcs n (program.rangeDelta lo hi).positiveArcs =
+      Network.ofArcs n ((program.decode.drop lo).take (hi-lo)) := by
+  simpa only [rangeDelta_size] using
+    ((program.rangeDelta lo hi).positiveArcs_dense (program.rangeDelta_bounded lo hi)).trans
+      (program.rangeDelta_dense lo hi)
+
+theorem rangeDelta_length (program : ArcProgram n count) (lo hi : Nat) :
+    (program.rangeDelta lo hi).positiveArcs.length ≤ hi-lo := by
+  have pieces := SparseNetwork.positiveArcs_ofArcs_length_le n _ (program.crop lo hi).2.aggregate_bounded
+  have occurrences := (program.crop lo hi).2.aggregate_length_le
+  have countEq := congrArg List.length (program.crop_decode lo hi)
+  simp only [length_decode,List.length_take] at countEq
+  exact Nat.le_trans pieces (Nat.le_trans occurrences (countEq.symm ▸ Nat.min_le_left ..))
+
+theorem rangeDelta_minimal (program : ArcProgram n count) (lo hi : Nat) (arcs : List WeightedArc)
+    (bounded : ∀ a ∈ arcs, a.bounded n)
+    (same : Network.ofArcs n arcs = (program.rangeDelta lo hi).dense) :
+    (program.rangeDelta lo hi).positiveArcs.length ≤ arcs.length :=
+  (program.rangeDelta lo hi).positiveArcs_length_le_of_dense (program.rangeDelta_bounded lo hi)
+    arcs (by simpa only [rangeDelta_size] using bounded) (by simpa only [rangeDelta_size] using same)
+
 /-- Retain the original occurrence type while executing the initial solve on run totals. -/
 def start (program : ArcProgram n count) {source sink : Nat}
     (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) :
@@ -552,12 +636,15 @@ def Checkpoint.retireAt {source sink : Nat} (state : Checkpoint n count source s
   let after : Thunk (List WeightedArc) := ⟨decodeLater next⟩
   exact ⟨⟨next,state.flow.decreaseDeferred before after edit⟩,rfl⟩
 
-/-- The successful edit certifies the original tree, every updated bit, and the exact number marked. -/
+/-- The successful edit certifies the original tree, the marked ordinals, and the joint capacity difference. -/
 structure RangeResult {source sink : Nat} (state : Checkpoint n count source sink) (lo hi : Nat) where
   next : Checkpoint n count source sink
   source_eq : next.program.source = state.program.source
   contains_eq : ∀ i, next.program.retired.contains i = (decide (lo ≤ i ∧ i < hi) || state.program.retired.contains i)
   size_eq : next.program.retired.size = state.program.retired.size+(hi-lo)
+  capacity_eq : ∀ u v, (Network.ofArcs n state.program.decode).capacity u v =
+    (Network.ofArcs n next.program.decode).capacity u v+
+      (Network.ofArcs n (state.program.source.rangeDelta lo hi).positiveArcs).capacity u v
 
 theorem RangeResult.read_exact {source sink : Nat} {state : Checkpoint n count source sink} {lo hi : Nat}
     (result : RangeResult state lo hi) (i : Nat) :
@@ -574,37 +661,75 @@ theorem RangeResult.read_exact {source sink : Nat} {state : Checkpoint n count s
     funext a
     simp [overlay,result.contains_eq i,inside]
 
-private theorem splice_run (arcs : List WeightedArc) (arc : WeightedArc) (lo hi : Nat) (order : lo ≤ hi)
-    (same : ∀ i, lo ≤ i → i < hi → arcs[i]? = some arc) :
-    arcs = arcs.take lo ++ List.replicate (hi-lo) arc ++ arcs.drop hi := by
-  have middle : (arcs.drop lo).take (hi-lo) = List.replicate (hi-lo) arc := by
-    apply List.ext_getElem?
-    intro j
-    by_cases inside : j < hi-lo
-    · rw [List.getElem?_take_of_lt inside,List.getElem?_drop,same (lo+j) (by omega) (by omega)]
-      simp [List.getElem?_replicate,inside]
-    · simp [List.getElem?_take,List.getElem?_replicate,inside]
+private theorem splice_span (arcs : List WeightedArc) (lo hi : Nat) (order : lo ≤ hi) :
+    arcs = arcs.take lo ++ (arcs.drop lo).take (hi-lo) ++ arcs.drop hi := by
   calc
     arcs = arcs.take lo ++ arcs.drop lo := (List.take_append_drop ..).symm
     _ = arcs.take lo ++ ((arcs.drop lo).take (hi-lo) ++ (arcs.drop lo).drop (hi-lo)) := by
       rw [List.take_append_drop (hi-lo) (arcs.drop lo)]
-    _ = _ := by rw [middle,List.drop_drop,show lo+(hi-lo) = hi by omega,List.append_assoc]
+    _ = _ := by rw [List.drop_drop,show lo+(hi-lo) = hi by omega,List.append_assoc]
+
+private theorem span_congr (left right : List WeightedArc) (lo hi : Nat)
+    (same : ∀ i, lo ≤ i → i < hi → left[i]? = right[i]?) :
+    (left.drop lo).take (hi-lo) = (right.drop lo).take (hi-lo) := by
+  apply List.ext_getElem?
+  intro i
+  by_cases inside : i < hi-lo
+  · simp only [List.getElem?_take_of_lt inside,List.getElem?_drop]
+    exact same (lo+i) (by omega) (by omega)
+  · simp [List.getElem?_take,inside]
+
+private def zeroCapacity (a : WeightedArc) : WeightedArc := {a with capacity := 0}
+
+private theorem zeroCapacity_cost (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) (u v : Nat) :
+    (Network.ofArcs n (arcs.map zeroCapacity)).capacity u v = 0 := by
+  induction arcs with
+  | nil => simp
+  | cons a rest ih =>
+    have head : (zeroCapacity a).bounded n := bounded a List.mem_cons_self
+    rw [List.map_cons,Network.capacity_ofArcs_cons n _ _ head,ih (fun e used => bounded e (List.mem_cons_of_mem _ used))]
+    split <;> rfl
+
+@[noinline] private def decodeOutside (program : Retirement n count) (lo hi : Nat) (_ : Unit) : List WeightedArc :=
+  program.decode.take lo ++ program.decode.drop hi
 
 private def Checkpoint.retireRangeChecked {source sink : Nat} (state : Checkpoint n count source sink)
-    (lo hi : Nat) (nonempty : lo < hi) (run : RunSuffix state.program.source lo) (stop : hi ≤ run.stop)
+    (lo hi : Nat) (nonempty : lo < hi) (endBound : hi ≤ count)
     (free : ∀ i, lo ≤ i → i < hi → state.program.retired.contains i = false) : RangeResult state lo hi := by
-  have endBound := Nat.le_trans stop run.stopBound
   let next : Retirement n count := ⟨state.program.source,state.program.retired.insertRange lo hi endBound free⟩
   have marks := state.program.retired.contains_insertRange lo hi endBound free
-  let zero : WeightedArc := {run.arc with capacity := 0}
-  have oldInside (i : Nat) (after : lo ≤ i) (before : i < hi) : state.program.decode[i]? = some run.arc := by
-    rw [← read_exact,read,run.exactAt i after (Nat.lt_of_lt_of_le before stop)]
-    simp [overlay,free i after before]
-  have newInside (i : Nat) (after : lo ≤ i) (before : i < hi) : next.decode[i]? = some zero := by
-    have marked : next.retired.contains i = true := by simp [next,marks i,after,before]
-    rw [← read_exact,read,show next.source = state.program.source from rfl,
-      run.exactAt i after (Nat.lt_of_lt_of_le before stop)]
-    simp [overlay,marked,zero]
+  let block := (state.program.source.decode.drop lo).take (hi-lo)
+  let kept : Thunk (List WeightedArc) := ⟨decodeOutside state.program lo hi⟩
+  let delta := (state.program.source.rangeDelta lo hi).positiveArcs
+  have keptBounded : ∀ a ∈ kept.get, a.bounded n := by
+    intro a used
+    exact (List.mem_append.mp used).elim (fun h => state.flow.bounded a (List.mem_of_mem_take h))
+      (fun h => state.flow.bounded a (List.mem_of_mem_drop h))
+  have deltaBounded : ∀ a ∈ delta, a.bounded n := by
+    simpa only [delta,rangeDelta_size] using
+      (state.program.source.rangeDelta lo hi).positiveArcs_bounded (state.program.source.rangeDelta_bounded lo hi)
+  have deltaExact : Network.ofArcs n delta = Network.ofArcs n block := state.program.source.rangeDelta_exact lo hi
+  have deltaLength : delta.length ≤ hi-lo := state.program.source.rangeDelta_length lo hi
+  have blockBounded : ∀ a ∈ block, a.bounded n := fun a used =>
+    state.program.source.decode_bounded a (List.mem_of_mem_drop (List.mem_of_mem_take used))
+  have prefixBounded (a : WeightedArc) (used : a ∈ state.program.decode.take lo) :=
+    state.flow.bounded a (List.mem_of_mem_take used)
+  have zeroBounded (a : WeightedArc) (used : a ∈ block.map zeroCapacity) : a.bounded n := by
+    obtain ⟨original,here,rfl⟩ := List.mem_map.mp used
+    exact blockBounded original here
+  have oldBlock : (state.program.decode.drop lo).take (hi-lo) = block := by
+    apply span_congr
+    intro i lower upper
+    rw [← state.program.read_exact i,← state.program.source.read_exact i,read]
+    cases state.program.source.read i <;> simp [overlay,free i lower upper]
+  have newBlock : (next.decode.drop lo).take (hi-lo) = block.map zeroCapacity := by
+    rw [List.map_take,List.map_drop]
+    apply span_congr
+    intro i lower upper
+    have marked : next.retired.contains i = true := by simp [next,marks i,lower,upper]
+    rw [List.getElem?_map,← next.read_exact i,← state.program.source.read_exact i,read,
+      show next.source = state.program.source from rfl]
+    cases state.program.source.read i <;> simp [overlay,marked,zeroCapacity]
   have outside (i : Nat) (other : ¬ (lo ≤ i ∧ i < hi)) : next.decode[i]? = state.program.decode[i]? := by
     have unchanged : next.retired.contains i = state.program.retired.contains i := by simp [next,marks i,other]
     simp only [← read_exact,read,show next.source = state.program.source from rfl]
@@ -623,64 +748,55 @@ private def Checkpoint.retireRangeChecked {source sink : Nat} (state : Checkpoin
     intro i
     simp only [List.getElem?_drop]
     exact outside (hi+i) (by omega)
-  let removed := scale run.arc (hi-lo)
-  let edit : DecreaseEdit n state.program.decode next.decode := by
-    refine ⟨removed,run.bounded,next.decode_bounded,by simp,?_⟩
-    intro u v
-    have prefixBounded (a : WeightedArc) (used : a ∈ state.program.decode.take lo) :=
-      state.flow.bounded a (List.mem_of_mem_take used)
-    have oldBlock (a : WeightedArc) (used : a ∈ List.replicate (hi-lo) run.arc) :
-        a.bounded n := (List.mem_replicate.mp used).2 ▸ run.bounded
-    have newBlock (a : WeightedArc) (used : a ∈ List.replicate (hi-lo) zero) :
-        a.bounded n := (List.mem_replicate.mp used).2 ▸ (show zero.bounded n from run.bounded)
-    have oldShape := splice_run state.program.decode run.arc lo hi (Nat.le_of_lt nonempty) oldInside
-    have newShape := splice_run next.decode zero lo hi (Nat.le_of_lt nonempty) newInside
-    rw [prefixSame,suffixSame] at newShape
-    calc
-      _ = (Network.ofArcs n (state.program.decode.take lo ++ List.replicate (hi-lo) run.arc ++ state.program.decode.drop hi)).capacity u v :=
-        congrArg (fun xs => (Network.ofArcs n xs).capacity u v) oldShape
-      _ = (Network.ofArcs n (state.program.decode.take lo ++ List.replicate (hi-lo) zero ++ state.program.decode.drop hi)).capacity u v +
-          (Network.ofArcs n [removed]).capacity u v := by
-        simp only [List.append_assoc]
-        rw [Network.capacity_ofArcs_append n _ _ prefixBounded,Network.capacity_ofArcs_append n _ _ prefixBounded,
-          Network.capacity_ofArcs_append n _ _ oldBlock,Network.capacity_ofArcs_append n _ _ newBlock,
-          capacity_copies _ run.bounded,capacity_copies _ (show zero.bounded n from run.bounded),
-          Network.capacity_singleArc n removed (show removed.bounded n from run.bounded)]
-        by_cases ports : run.arc.tail = u ∧ run.arc.head = v <;> simp [zero,removed,scale,ports] <;> omega
-      _ = _ := by rw [← newShape]
-  let before : Thunk (List WeightedArc) := ⟨decodeLater state.program⟩
-  let after : Thunk (List WeightedArc) := ⟨decodeLater next⟩
-  exact ⟨⟨next,state.flow.decreaseDeferred before after edit⟩,rfl,marks,rfl⟩
+  have oldShape : state.program.decode = state.program.decode.take lo ++ block ++ state.program.decode.drop hi := by
+    exact (splice_span _ lo hi (Nat.le_of_lt nonempty)).trans (by rw [oldBlock])
+  have newShape : next.decode = state.program.decode.take lo ++ block.map zeroCapacity ++ state.program.decode.drop hi := by
+    exact (splice_span _ lo hi (Nat.le_of_lt nonempty)).trans (by rw [prefixSame,suffixSame,newBlock])
+  let edit : BatchDecrease n state.program.decode next.decode := by
+    refine ⟨kept,delta,hi-lo-delta.length,keptBounded,deltaBounded,next.decode_bounded,?_,by simp,?_,?_⟩
+    · change (state.program.decode.take lo ++ state.program.decode.drop hi).length+_+_ = _
+      simp only [List.length_append,List.length_take,List.length_drop,length_decode]
+      omega
+    · apply SparseNetwork.dense_ext (by simp [Network.size_ofArcs]) (Network.square_ofArcs _ _) (Network.square_ofArcs _ _)
+      intro u v _ _
+      calc
+        _ = (Network.ofArcs n (state.program.decode.take lo ++ block ++ state.program.decode.drop hi)).capacity u v :=
+          congrArg (fun arcs => (Network.ofArcs n arcs).capacity u v) oldShape
+        _ = _ := by
+          change _ = (Network.ofArcs n ((state.program.decode.take lo ++ state.program.decode.drop hi)++delta)).capacity u v
+          simp only [List.append_assoc]
+          rw [Network.capacity_ofArcs_append n _ _ prefixBounded,Network.capacity_ofArcs_append n _ _ prefixBounded,
+            Network.capacity_ofArcs_append n _ _ blockBounded,
+            Network.capacity_ofArcs_append n _ _ (fun a used => state.flow.bounded a (List.mem_of_mem_drop used)),deltaExact]
+          omega
+    · apply SparseNetwork.dense_ext (by simp [Network.size_ofArcs]) (Network.square_ofArcs _ _) (Network.square_ofArcs _ _)
+      intro u v _ _
+      change _ = (Network.ofArcs n (state.program.decode.take lo ++ state.program.decode.drop hi)).capacity u v
+      rw [newShape]
+      simp only [List.append_assoc]
+      rw [Network.capacity_ofArcs_append n _ _ prefixBounded,Network.capacity_ofArcs_append n _ _ prefixBounded,
+        Network.capacity_ofArcs_append n _ _ zeroBounded,zeroCapacity_cost block blockBounded,Nat.zero_add]
+  exact ⟨⟨next,state.flow.decreaseBatch edit⟩,rfl,marks,rfl,edit.capacity⟩
 
-/-- Retire a nonempty, entirely live interval contained in one original arc leaf. -/
+/-- Retire any nonempty, entirely live interval, with one warm decrease per positive directed total. -/
 def Checkpoint.retireRange {source sink : Nat} (state : Checkpoint n count source sink) (lo hi : Nat) :
     Option (RangeResult state lo hi) :=
   if nonempty : lo < hi then
-    match state.program.source.runSuffix lo with
-    | none => none
-    | some run =>
-      if stop : hi ≤ run.stop then
-        if free : hi ≤ state.program.retired.tree.seek true lo then
-          some (state.retireRangeChecked lo hi nonempty run stop
-            ((state.program.retired.range_free lo hi (Nat.le_trans stop run.stopBound)).mp free))
-        else none
+    if bound : hi ≤ count then
+      if free : hi ≤ state.program.retired.tree.seek true lo then
+        some (state.retireRangeChecked lo hi nonempty bound ((state.program.retired.range_free lo hi bound).mp free))
       else none
+    else none
   else none
 
 theorem Checkpoint.retireRange_isSome {source sink : Nat} (state : Checkpoint n count source sink) (lo hi : Nat) :
-    (state.retireRange lo hi).isSome = true ↔ lo < hi ∧
-      ∃ run, state.program.source.runSuffix lo = some run ∧ hi ≤ run.stop ∧
-        ∀ i, lo ≤ i → i < hi → state.program.retired.contains i = false := by
+    (state.retireRange lo hi).isSome = true ↔ lo < hi ∧ hi ≤ count ∧
+      ∀ i, lo ≤ i → i < hi → state.program.retired.contains i = false := by
   unfold retireRange
   by_cases nonempty : lo < hi
-  · rw [dif_pos nonempty]
-    cases found : state.program.source.runSuffix lo with
-    | none => simp [found]
-    | some run =>
-      simp only [Option.some.injEq,exists_eq_left,nonempty,true_and]
-      by_cases stop : hi ≤ run.stop
-      · simp [stop,state.program.retired.range_free lo hi (Nat.le_trans stop run.stopBound)]
-      · simp [stop]
+  · by_cases bound : hi ≤ count
+    · simp [nonempty,bound,state.program.retired.range_free lo hi bound]
+    · simp [nonempty,bound]
   · simp [nonempty]
 
 end Retirement

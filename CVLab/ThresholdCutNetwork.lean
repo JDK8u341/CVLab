@@ -2949,27 +2949,36 @@ private def applyRangeResult (state : RepeatedSeamCheckpoint seams prizes runs) 
     inventory := inventory
     flow := next.flow }
 
-/-- Retire a live half-open interval within one original repetition run, by original added ordinals. -/
+/-- Retire a live half-open interval by original added ordinals, combining equal directed endpoints. -/
 def retireRange (state : RepeatedSeamCheckpoint seams prizes runs) (lo hi : Nat) :
     Option (RepeatedSeamCheckpoint seams prizes runs) :=
   (state.arcCheckpoint.retireRange (state.baseCount+lo) (state.baseCount+hi)).map (state.applyRangeResult lo hi)
 
+/-- The original positive totals of the interval. Admission separately checks that it is all live. -/
+def seamRangeDelta (state : RepeatedSeamCheckpoint seams prizes runs) (lo hi : Nat) : List WeightedArc :=
+  (state.program.source.rangeDelta (state.baseCount+lo) (state.baseCount+hi)).positiveArcs
+
+theorem retireRange_capacity (state next : RepeatedSeamCheckpoint seams prizes runs) (lo hi u v : Nat)
+    (done : state.retireRange lo hi = some next) :
+    (Network.ofArcs state.size state.program.decode).capacity u v =
+      (Network.ofArcs next.size next.program.decode).capacity u v+
+        (Network.ofArcs state.size (state.seamRangeDelta lo hi)).capacity u v := by
+  obtain ⟨result,_,rfl⟩ := Option.map_eq_some'.mp done
+  exact result.capacity_eq u v
+
 theorem retireRange_isSome (state : RepeatedSeamCheckpoint seams prizes runs) (lo hi : Nat) :
-    (state.retireRange lo hi).isSome = true ↔ lo < hi ∧
-      ∃ run, state.program.source.runSuffix (state.baseCount+lo) = some run ∧ state.baseCount+hi ≤ run.stop ∧
-        ∀ i, lo ≤ i → i < hi → state.seamLive i = true := by
+    (state.retireRange lo hi).isSome = true ↔ lo < hi ∧ state.baseCount+hi ≤ state.count ∧
+      ∀ i, lo ≤ i → i < hi → state.seamLive i = true := by
   rw [retireRange,Option.isSome_map',ArcProgram.Retirement.Checkpoint.retireRange_isSome]
   constructor
-  · rintro ⟨nonempty,run,found,ends,all⟩
-    refine ⟨by omega,run,found,ends,?_⟩
+  · rintro ⟨nonempty,ends,all⟩
+    refine ⟨by omega,ends,?_⟩
     intro i lower upper
-    have limit := run.stopBound
     have free := all (state.baseCount+i) (by omega) (by omega)
     simpa [seamLive,arcCheckpoint,show state.baseCount+i < state.count by omega] using free
-  · rintro ⟨nonempty,run,found,ends,all⟩
-    refine ⟨by omega,run,found,ends,?_⟩
+  · rintro ⟨nonempty,ends,all⟩
+    refine ⟨by omega,ends,?_⟩
     intro j lower upper
-    have limit := run.stopBound
     have pos : state.baseCount+(j-state.baseCount) = j := by omega
     have free := all (j-state.baseCount) (by omega) (by omega)
     simpa [seamLive,pos,arcCheckpoint,show j < state.count by omega] using free
@@ -3136,7 +3145,7 @@ theorem retireRange_matches (state batch : RepeatedSeamCheckpoint seams prizes r
     ∃ serial, RetiresInOrder lo length state serial ∧ batch.activeSeams = serial.activeSeams ∧
       batch.value = serial.value := by
   have accepted : (state.retireRange lo (lo+length)).isSome = true := by simp [done]
-  obtain ⟨_,_,_,_,live⟩ := (state.retireRange_isSome _ _).mp accepted
+  obtain ⟨_,_,live⟩ := (state.retireRange_isSome _ _).mp accepted
   obtain ⟨serial,edits⟩ := RetiresInOrder.exists_of_live state lo length live
   have same : batch.slots () = serial.slots () := by
     apply List.ext_getElem?

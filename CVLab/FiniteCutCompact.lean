@@ -122,6 +122,31 @@ theorem SparseNetwork.positiveArcs_distinct (net : SparseNetwork) :
   rw [positiveArcs,List.pairwise_map]
   exact net.positiveEntries_distinct.imp (by rintro ⟨⟨_,_⟩,_⟩ ⟨⟨_,_⟩,_⟩ h; exact h)
 
+/-- Every inventory for the same capacities must represent each positive directed pair. -/
+theorem SparseNetwork.positiveArcs_length_le_of_dense (net : SparseNetwork) (valid : net.KeysBounded)
+    (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded net.size)
+    (same : Network.ofArcs net.size arcs = net.dense) : net.positiveArcs.length ≤ arcs.length := by
+  let pair := fun a : WeightedArc => (a.tail,a.head)
+  have unique : (net.positiveArcs.map pair).Nodup := List.pairwise_map.mpr net.positiveArcs_distinct
+  have included : ∀ p ∈ net.positiveArcs.map pair, p ∈ arcs.map pair := by
+    intro p used
+    obtain ⟨⟨i,j,w⟩,present,rfl⟩ := List.mem_map.mp used
+    obtain ⟨weight,positive⟩ := (net.positiveArcs_exact i j w).mp present
+    have portBound := net.positiveArcs_bounded valid _ present
+    have capacity : (Network.ofArcs net.size arcs).capacity i j = net.capacity i j := by
+      rw [same]
+      exact net.dense_capacity portBound.1 portBound.2
+    have live : 0 < (Network.ofArcs net.size arcs).capacity i j := by rwa [capacity,← weight]
+    obtain ⟨a,here,tail,head,_⟩ := (Network.capacity_ofArcs_positive net.size arcs bounded i j).mp live
+    exact List.mem_map.mpr ⟨a,here,Prod.ext tail head⟩
+  simpa only [List.length_map] using nodup_length_of_subset _ _ unique included
+
+theorem SparseNetwork.positiveArcs_ofArcs_length_le (n : Nat) (arcs : List WeightedArc)
+    (bounded : ∀ a ∈ arcs, a.bounded n) : (SparseNetwork.ofArcs n arcs).positiveArcs.length ≤ arcs.length := by
+  have size : (SparseNetwork.ofArcs n arcs).size = n := by simp
+  exact (SparseNetwork.ofArcs n arcs).positiveArcs_length_le_of_dense (SparseNetwork.ofArcs_bounded n arcs bounded)
+    arcs (by simpa only [size] using bounded) (by rw [size,SparseNetwork.dense_ofArcs n arcs bounded])
+
 theorem SparseNetwork.positiveArcs_cost (net : SparseNetwork) (bounded : net.KeysBounded) (side : Nat → Bool) :
     (net.positiveArcs.map (fun a => a.crossing side)).sum = net.dense.cutCost side := by
   rw [← net.positiveArcs_dense bounded,Network.cutCost_ofArcs _ _ (net.positiveArcs_bounded bounded)]

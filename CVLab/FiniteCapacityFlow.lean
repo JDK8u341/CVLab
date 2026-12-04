@@ -1331,7 +1331,8 @@ theorem Network.capacity_ofArcs_cons (n : Nat) (a : WeightedArc) (rest : List We
       (if a.tail = i ∧ a.head = j then a.capacity else 0) :=
   Network.addArc_capacity_ref _ (@Network.square_ofArcs n rest) a ((Network.size_ofArcs n rest).symm ▸ inside) i j
 
-private theorem Network.initial_arc_support (n : Nat) (arcs : List WeightedArc)
+/-- A directed pair has positive capacity exactly when it has a positive occurrence. -/
+theorem Network.capacity_ofArcs_positive (n : Nat) (arcs : List WeightedArc)
     (bounded : ∀ a ∈ arcs, a.bounded n) (i j : Nat) :
     0 < (Network.ofArcs n arcs).capacity i j ↔ ∃ a ∈ arcs, a.tail = i ∧ a.head = j ∧ 0 < a.capacity := by
   induction arcs with
@@ -1368,7 +1369,7 @@ theorem Network.pairActive_ofArcs (n : Nat) (arcs : List WeightedArc)
   rw [decide_eq_true_eq]
   have sums : 0 < (ofArcs n arcs).capacity i j + (ofArcs n arcs).capacity j i ↔
       0 < (ofArcs n arcs).capacity i j ∨ 0 < (ofArcs n arcs).capacity j i := by omega
-  rw [sums,Network.initial_arc_support n arcs bounded,Network.initial_arc_support n arcs bounded]
+  rw [sums,Network.capacity_ofArcs_positive n arcs bounded,Network.capacity_ofArcs_positive n arcs bounded]
   constructor
   · rintro (⟨a,ha,tail,head,pos⟩ | ⟨a,ha,tail,head,pos⟩)
     · exact ⟨a,ha,.inl ⟨tail,head⟩,pos⟩

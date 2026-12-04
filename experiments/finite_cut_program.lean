@@ -111,8 +111,46 @@ private def balancedExplicit : IO Unit := do
         throw (IO.userError "an original arc ordinal changed after balancing")
   IO.println "Ordered explicit inventories of up to 2,049 arcs matched every original ordinal at logarithmic height."
 
+private def checkRanges : IO Unit := do
+  let smaller := ArcProgram.copies (n := 5) 3 ⟨0,2,5⟩ (by simp [WeightedArc.bounded])
+  let larger := ArcProgram.copies 2 ⟨0,2,9⟩ (n := 5) (by simp [WeightedArc.bounded])
+  let zeroCopies := ArcProgram.copies 0 ⟨1,4,50⟩ (n := 5) (by simp [WeightedArc.bounded])
+  let program := ((smaller.join zeroCopies).join larger).join (fixedTail 21 1)
+  let original := ArcProgram.Retirement.initial program
+  let flow := program.start (source := 0) (sink := 1) (by decide) (by decide) (by decide)
+  let state : ArcProgram.Retirement.Checkpoint 5 _ 0 1 :=
+    ⟨original,(ArcProgram.Retirement.decode_initial program).symm ▸ flow⟩
+  let raw := program.decode
+  let totals := (program.rangeDelta 1 5).positiveArcs.map (fun a => (a.tail,a.head,a.capacity))
+  unless totals == [(0,2,28)] do throw (IO.userError "unequal capacities on the same directed pair did not add")
+  let mut solved := 0
+  for lo in List.range (raw.length+2) do
+    for hi in List.range (raw.length+2) do
+      let expected := (raw.drop lo).take (hi-lo)
+      let delta := program.rangeDelta lo hi
+      let reference := SparseNetwork.ofArcs 5 expected
+      unless decide ((program.crop lo hi).2.decode = expected) && delta.positiveArcs.length ≤ hi-lo &&
+          (List.range 5).all (fun i => (List.range 5).all fun j => delta.capacity i j == reference.capacity i j) do
+        throw (IO.userError "an interval selection or directed total disagreed with the flat slice")
+      let batch := state.retireRange lo hi
+      unless batch.isSome == (lo < hi && hi ≤ raw.length) do
+        throw (IO.userError "the generic interval admission rule disagreed with the original length")
+      if let some result := batch then
+        let expected := raw.zipIdx.map fun (a,i) => if lo ≤ i ∧ i < hi then {a with capacity := 0} else a
+        if same : result.next.program.decode = expected then
+          let cold := CutReuse.start 5 expected (same ▸ result.next.program.decode_bounded) (source := 0) (sink := 1)
+            (by decide) (by decide) (by decide)
+          unless result.next.flow.minimum == cold.minimum &&
+              result.next.program.retired.size == hi-lo &&
+              (List.range 5).all (fun i => result.next.flow.rows.vertices i == cold.rows.vertices i) do
+            throw (IO.userError "batch replay changed the optimum, count, or sparse neighbors")
+          solved := solved+1
+        else throw (IO.userError "batch replay changed an out-of-range occurrence")
+  IO.println s!"Every crop and directed delta matched its flat reference. All {solved} live intervals matched a cold solve, including zero capacity and opposite directions."
+
 def main : IO Unit := do
   checkSmall
   benchmark
   sharedLarge
   balancedExplicit
+  checkRanges

@@ -201,11 +201,10 @@ private def batchSmall : IO Unit := do
     for lo in List.range 14 do
       for hi in List.range 14 do
         let interval := (List.range (hi-lo)).map (lo+·)
-        let fits := lo < hi && ([4,7,9,12].find? (lo < ·)).any (hi ≤ ·) &&
-          interval.all (fun i => !already.contains i)
+        let fits := lo < hi && hi ≤ 12 && interval.all (fun i => !already.contains i)
         let batch := original.retireRange lo hi
         unless batch.isSome == fits do
-          throw (IO.userError "the batch checked the wrong live positions or crossed a run boundary")
+          throw (IO.userError "the batch accepted the wrong live interval")
         if let some result := batch then
           let mut serial := original
           for i in interval do
@@ -225,25 +224,32 @@ private def batchSmall : IO Unit := do
 
 private def batchHuge : IO Unit := do
   let span : Nat := 2^128
-  let runs : List (SeamRun widths) := [⟨forward,span⟩,⟨backward,2⟩]
+  let runs : List (SeamRun widths) := [⟨forward,span/2⟩,⟨missing,0⟩,⟨forward,span/2⟩,⟨backward,2⟩]
   let some root := prepareRepeated [] prizes runs
     | throw (IO.userError "the huge batch fixture was rejected")
   let some partly := root.retireRange 1 (span-1) | throw (IO.userError "a partial huge run could not be retired")
-  let some whole := root.retireRange 0 span | throw (IO.userError "the entire huge run could not be retired")
+  let some whole := root.retireRange 0 span | throw (IO.userError "the coalesced forward arcs could not be retired")
+  let some both := root.retireRange 0 (span+2) | throw (IO.userError "the two-direction batch could not be retired")
   let height := CVLab.NamedBalancedFold.levels root.count
   let calls := CVLab.OrdinalMask.rangeVisits height root.baseCount (root.baseCount+span)
   let nodes := whole.program.retired.tree.nodes
   let capacity (state : RepeatedSeamCheckpoint [] prizes runs) (ordinal : Nat) :=
     (state.seamArcAt ordinal).map (·.capacity)
-  unless root.value == 1 && partly.value == 1 && whole.value == 2 && calls ≤ 4*height+1 && nodes < 600 &&
+  let delta (hi : Nat) :=
+    (root.seamRangeDelta 0 hi).map (fun arc => (arc.tail,arc.head,arc.capacity))
+  unless delta span == [(7,8,3*span)] && delta (span+2) == [(7,8,3*span),(8,7,6)] &&
+      root.value == 1 && partly.value == 1 && whole.value == 2 && both.value == 2 &&
+      calls ≤ 4*height+1 && nodes < 600 &&
       partly.program.retired.size == span-2 && whole.program.retired.size == span &&
+      both.program.retired.size == span+2 && !both.flow.rows.contains 7 8 &&
       whole.program.source.height == root.program.source.height &&
       capacity partly 0 == some 3 && capacity partly 1 == some 0 &&
       capacity partly (span-1) == some 3 && capacity whole (span-1) == some 0 &&
       capacity whole span == some 3 && capacity root (span-1) == some 3 &&
+      capacity both span == some 0 && capacity both (span+1) == some 0 &&
       partly.liveSeamInterval 1 == some (span-1,span+2) &&
       whole.liveSeamInterval 0 == some (span,span+2) &&
-      (partly.retireRange 0 2).isNone && (root.retireRange (span-1) (span+1)).isNone do
+      (both.liveSeamInterval 0).isNone && (partly.retireRange 0 2).isNone do
     throw (IO.userError "the huge interval changed an unrelated slot, branch, or optimum")
   for rule in [life,highLife] do
     let reference := evolve rule 3 ((IndependentGliderQueries.grid widths whole.threshold.val).decode 0)
@@ -252,7 +258,8 @@ private def batchHuge : IO Unit := do
         let marker := Glider.marker 3 lane.val row
         unless whole.cellAt 3 marker == reference marker do
           throw (IO.userError "a batch retirement changed the interpretation of a marker")
-  IO.println s!"One warm edit retired 2^128 occurrences and raised the optimum from 1 to 2. Its mask update made {calls} calls and left {nodes} nodes."
+  IO.println s!"One directed total retired 2^128 occurrences across two leaves and raised the optimum from 1 to 2. Its mask update made {calls} calls and left {nodes} nodes."
+  IO.println "Two opposite directed totals retired 2^128+2 occurrences and removed the neighbor pair."
 
 def main : IO Unit := do
   small
