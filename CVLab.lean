@@ -410,6 +410,7 @@ import CVLab.ThresholdPieceCompatibility
 import CVLab.ThresholdCoveredSession
 import CVLab.ThresholdCutNetwork
 import CVLab.FiniteCutReuse
+import CVLab.FiniteCutCompact
 import CVLab.FiniteCutDecrease
 import CVLab.FiniteCutDetour
 import CVLab.HighLifeOuterProbeChoice

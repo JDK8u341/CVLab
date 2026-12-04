@@ -2,6 +2,7 @@ import CVLab.ThresholdCutProjection
 import CVLab.ThresholdPieceAntichain
 import CVLab.FiniteCutDetour
 import CVLab.FiniteCutExtend
+import CVLab.FiniteCutCompact
 import CVLab.CutOccurrenceIndex
 import CVLab.ThresholdNameIndex
 
@@ -942,7 +943,7 @@ private def startHistory (seams : List (Seam widths)) (prizes : List (Prize widt
   have bounded : ∀ a ∈ graph.arcs, a.bounded graph.vertexCount := by
     rw [same]
     exact compile_bounded seams prizes
-  let flow := FiniteCapacityFlow.CutReuse.start graph.vertexCount graph.arcs bounded (source := 0) (sink := 1)
+  let flow := FiniteCapacityFlow.CutReuse.startCompact graph.vertexCount graph.arcs bounded (source := 0) (sink := 1)
     (by simp [same,compile]) (by simp [same,compile]) (by decide)
   have shape : graph.arcs = historyArcs graph seams prizes 0 [] := by simp [historyArcs,editArcs,seamArrows]
   exact ⟨graph,same,vertices,known,totalPrize prizes,rfl,by simp [RetainsSeams],0,shape ▸ flow⟩

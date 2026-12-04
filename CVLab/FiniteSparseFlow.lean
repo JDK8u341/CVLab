@@ -73,7 +73,7 @@ def SparseNetwork.Symmetric (net : SparseNetwork) : Prop :=
 def SparseNetwork.KeysBounded (net : SparseNetwork) : Prop :=
   ∀ p ∈ net.slots, p.1 < net.size ∧ p.2 < net.size
 
-private theorem SparseNetwork.ofArcs_symmetric (n : Nat) (arcs : List WeightedArc) :
+theorem SparseNetwork.ofArcs_symmetric (n : Nat) (arcs : List WeightedArc) :
     (ofArcs n arcs).Symmetric := by
   induction arcs with
   | nil => intro a h; simp [ofArcs] at h

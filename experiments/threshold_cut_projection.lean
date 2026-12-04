@@ -258,6 +258,71 @@ private def reusableBranch : IO Unit := do
 
 private def repeatedArc : WeightedArc := ⟨2,3,1⟩
 
+private def compactInputs (copies scale : Nat) : List WeightedArc :=
+  List.replicate copies ⟨0,2,2*scale⟩ ++ [⟨2,1,2*copies*scale⟩,⟨2,0,scale⟩,⟨2,2,8*scale⟩,⟨3,4,0⟩]
+
+private theorem compactInputs_bounded (copies scale : Nat) : ∀ a ∈ compactInputs copies scale, a.bounded 5 := by
+  intro a used
+  simp only [compactInputs,List.mem_append,List.mem_replicate,List.mem_cons,List.not_mem_nil,or_false] at used
+  rcases used with ⟨_,rfl⟩ | rfl | rfl | rfl | rfl <;> simp [WeightedArc.bounded]
+
+private theorem sameCutsDifferentRetirements (side : Nat → Bool) :
+    let split : List WeightedArc := [⟨0,1,1⟩,⟨0,1,1⟩]
+    let merged : List WeightedArc := [⟨0,1,2⟩]
+    (split.map (·.crossing side)).sum = (merged.map (·.crossing side)).sum ∧
+    (side 0 = true → side 1 = false →
+      ((split.eraseIdx 0).map (·.crossing side)).sum = 1 ∧ ((merged.eraseIdx 0).map (·.crossing side)).sum = 0) := by
+  cases root : side 0 <;> cases sink : side 1 <;> simp [WeightedArc.crossing,root,sink]
+
+private def compactColdStart : IO Unit := do
+  for copies in [0,1,128,8192] do
+    let arcs := compactInputs copies span
+    let bounded := compactInputs_bounded copies span
+    let beginTime ← IO.monoNanosNow
+    let old ← IO.mkRef (FiniteCapacityFlow.CutReuse.start 5 arcs bounded (source := 0) (sink := 1)
+      (by decide) (by decide) (by decide))
+    let middle ← IO.monoNanosNow
+    let compact ← IO.mkRef (FiniteCapacityFlow.CutReuse.startCompact 5 arcs bounded (source := 0) (sink := 1)
+      (by decide) (by decide) (by decide))
+    let stop ← IO.monoNanosNow
+    let reference ← old.get
+    let result ← compact.get
+    let small := (SparseNetwork.ofArcs 5 arcs).positiveArcs
+    let vertices := List.range 5
+    unless small.length == (if copies == 0 then 2 else 4) && result.minimum == 2*copies*span &&
+        result.minimum == reference.minimum && result.run.augmentations == reference.run.augmentations &&
+        result.run.residual.slotCount == reference.run.residual.slotCount &&
+        vertices.all (fun i => result.rows.vertices i == reference.rows.vertices i &&
+          result.run.cut.reached i == reference.run.cut.reached i && vertices.all (fun j =>
+            result.run.residual.capacity i j == reference.run.residual.capacity i j)) do
+      throw (IO.userError "the compact cold start changed the reference checkpoint")
+    for mask in List.range 32 do
+      let side := mask.testBit
+      unless (small.map (·.crossing side)).sum == (arcs.map (·.crossing side)).sum do
+        throw (IO.userError "a cut price changed under aggregate capacities")
+    IO.println s!"{arcs.length} occurrences, {small.length} positive directed pairs, all 32 cuts matched. Cold starts took {(middle-beginTime)/1000} and {(stop-middle)/1000} µs."
+
+private def compactOccurrenceEdit : IO Unit := do
+  let arcs := compactInputs 2 1
+  let initial := FiniteCapacityFlow.CutReuse.startCompact 5 arcs (compactInputs_bounded 2 1)
+    (source := 0) (sink := 1) (by decide) (by decide) (by decide)
+  let index := FiniteCapacityFlow.OccurrenceIndex.build 2 arcs
+  match found : index.lookup 0 2 with
+  | none => throw (IO.userError "the original parallel arcs lost their edit addresses")
+  | some entry =>
+    have inside := (List.getElem?_eq_some_iff.mp entry.property).choose
+    have selected := (List.getElem?_eq_some_iff.mp entry.property).choose_spec
+    let edit := FiniteCapacityFlow.CutReuse.DecreaseEdit.atIndex arcs ⟨entry.val,inside⟩ ⟨0,2,2⟩ selected 2
+      (by decide) initial.bounded
+    let retired := index.retireHead 0 2 entry.val (index.lookup_head 0 2 found) (by decide)
+    let changed := initial.decrease edit
+    let restored := (changed.appendSolve [edit.removed] (fun a used =>
+      (List.mem_singleton.mp used).symm ▸ edit.bounded)).next
+    unless entry.val == 1 && (retired.lookup 0 2).map Subtype.val == some 0 && index.count == retired.count &&
+        initial.minimum == 4 && changed.minimum == 2 && restored.minimum == 4 && changed.rows.contains 0 2 do
+      throw (IO.userError "retiring one original occurrence also changed the other occurrence or the parent branch")
+    IO.println "A compact cold start retained both parallel occurrence IDs. Retiring ordinal 1 kept ordinal 0 and changed the cut from 4 to 2."
+
 private def parallelHistory {arcs : List WeightedArc}
     (state : FiniteCapacityFlow.CutReuse.Session 8 arcs 0 1) : Nat → Bool
   | 0 => state.minimum == 1 && state.rows.rowCount == 4 && state.rows.vertices 0 == [1] && state.rows.vertices 1 == [0] &&
@@ -880,6 +945,8 @@ def main : IO Unit := do
   largeSparse
   capacityChanges
   reusableBranch
+  compactColdStart
+  compactOccurrenceEdit
   longParallelHistory
   decreaseChecks
   decreaseBranch

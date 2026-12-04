@@ -36,6 +36,10 @@ structure CheckpointRun where
 @[inline] def CheckpointRun.ofSparse (result : SparseResult) : CheckpointRun :=
   ⟨result.residual,StoredCut.ofSearch result.cut,result.augmentations⟩
 
+/-- Dense reference data for the stored search. Subsequent cut overrides live in `StoredCut.adjusted`. -/
+def CheckpointRun.searchResult (run : CheckpointRun) : Result :=
+  ⟨run.residual.dense,run.cut.search,run.augmentations⟩
+
 /-- A terminal sparse residual, tied to its input arcs and distinguished endpoints. -/
 structure Session (n : Nat) (arcs : List WeightedArc) (source sink : Nat) where
   bounded : ∀ a ∈ arcs, a.bounded n
@@ -65,6 +69,20 @@ private theorem terminal_of_run {net : Network} (square : net.Square) {source si
     simp [right] at yes
   · omega
 
+def Session.ofColdRun {n : Nat} {arcs : List WeightedArc} {source sink : Nat}
+    (bounded : ∀ a ∈ arcs, a.bounded n) (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink)
+    (rows : PersistentNeighbors arcs) (run : SparseResult)
+    (found : (Network.ofArcs n arcs).saturate source sink = some run.dense)
+    (symmetric : run.residual.Symmetric) (keys : run.residual.KeysBounded)
+    (count : run.residual.slotCount ≤ 2*arcs.length) (minimum : Nat)
+    (cost : minimum = (arcs.map (fun a => a.crossing run.cut.reached)).sum) : Session n arcs source sink := by
+  let net := Network.ofArcs n arcs
+  have size : net.size = n := Network.size_ofArcs ..
+  have square : net.Square := @Network.square_ofArcs n arcs
+  have valid := net.saturate_conserved square (size.symm ▸ sourceBound) (size.symm ▸ sinkBound) distinct found
+  have terminal := terminal_of_run square (size.symm ▸ sourceBound) found
+  exact ⟨bounded,sourceBound,sinkBound,distinct,rows,.ofSparse run,valid,symmetric,keys,terminal.1,terminal.2,count,minimum,cost⟩
+
 def start (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) {source sink : Nat}
     (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) : Session n arcs source sink := by
   let prepared := SparseNetwork.runIndexedArcs n arcs source sink
@@ -73,21 +91,28 @@ def start (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bound
   have exactRun : SparseNetwork.saturateArcs n arcs bounded source sink = some run := by
     change out = some run
     simp [run]
-  let net := Network.ofArcs n arcs
-  have size : net.size = n := Network.size_ofArcs ..
-  have square : net.Square := @Network.square_ofArcs n arcs
-  have found : net.saturate source sink = some run.dense := by
+  have found : (Network.ofArcs n arcs).saturate source sink = some run.dense := by
     rw [← SparseNetwork.saturateArcs_exact n arcs bounded sourceBound sinkBound distinct,exactRun]
     rfl
-  have valid := net.saturate_conserved square (size.symm ▸ sourceBound) (size.symm ▸ sinkBound) distinct found
-  have terminal := terminal_of_run square (size.symm ▸ sourceBound) found
   have symmetric := SparseNetwork.saturateArcs_symmetric n arcs bounded source sink exactRun
   have keys := SparseNetwork.saturateArcs_bounded n arcs bounded source sink exactRun
   have count : run.residual.slotCount ≤ 2*arcs.length := by
     rw [SparseNetwork.saturateArcs_slots n arcs bounded source sink exactRun]
     exact SparseNetwork.slots_ofArcs_le n arcs
-  exact ⟨bounded,sourceBound,sinkBound,distinct,prepared.1,.ofSparse run,valid,symmetric,keys,terminal.1,terminal.2,count,
-    (arcs.map (fun a => a.crossing run.cut.reached)).sum,rfl⟩
+  exact Session.ofColdRun bounded sourceBound sinkBound distinct prepared.1 run found symmetric keys count
+    (arcs.map (fun a => a.crossing run.cut.reached)).sum rfl
+
+theorem start_run_exact (n : Nat) (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) {source sink : Nat}
+    (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) :
+    (Network.ofArcs n arcs).saturate source sink =
+      some (start n arcs bounded sourceBound sinkBound distinct).run.searchResult := by
+  rw [← SparseNetwork.saturateArcs_exact n arcs bounded sourceBound sinkBound distinct]
+  let out := SparseNetwork.saturateArcs n arcs bounded source sink
+  let run := out.get (SparseNetwork.saturateArcs_total n arcs bounded sourceBound sinkBound distinct)
+  change out.map SparseResult.dense = some run.dense
+  have found : out = some run := by simp [run]
+  rw [found]
+  rfl
 
 variable {n source sink : Nat} {base : List WeightedArc}
 

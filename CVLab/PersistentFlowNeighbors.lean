@@ -135,6 +135,14 @@ private def PersistentNeighbors.empty : PersistentNeighbors [] :=
 def PersistentNeighbors.ofArcs (arcs : List WeightedArc) : PersistentNeighbors arcs :=
   PersistentNeighbors.empty.grow arcs
 
+/-- The same ordered rows serve two inventories with equal capacities, regardless of multiplicities. -/
+@[inline] def PersistentNeighbors.rebaseNetwork {other : List WeightedArc} (rows : PersistentNeighbors arcs) (n : Nat)
+    (bounded : ∀ a ∈ arcs, a.bounded n) (otherBounded : ∀ a ∈ other, a.bounded n)
+    (same : Network.ofArcs n arcs = Network.ofArcs n other) : PersistentNeighbors other := by
+  refine ⟨rows.table,?_⟩
+  intro i j
+  rw [rows.support,← Network.pairActive_ofArcs n arcs bounded,← Network.pairActive_ofArcs n other otherBounded,same]
+
 theorem PersistentNeighbors.grow_rowCount (old : PersistentNeighbors arcs) (added : List WeightedArc) :
     (old.grow added).rowCount ≤ old.rowCount+2*added.length := by
   change (added.foldr addNeighbors old.table).size ≤ old.table.size+2*added.length
