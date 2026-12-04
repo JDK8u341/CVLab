@@ -31,33 +31,43 @@ private def checkTables : IO Unit := do
         let right := (CostPath.Program.edge a).join ((CostPath.Program.edge b).join (.edge c))
         for start in [false,true] do
           for finish in [false,true] do
-            let brute := [false,true].foldl (fun best x =>
-              [false,true].foldl (fun best y => min best (a.eval start x+b.eval x y+c.eval y finish)) best)
-              (a.eval start false + b.eval false false + c.eval false finish)
+            let cost (pair : Bool × Bool) := a.eval start pair.1+b.eval pair.1 pair.2+c.eval pair.2 finish
+            let least := [(false,true),(true,false),(true,true)].foldl
+              (fun best pair => if cost pair < cost best then pair else best) (false,false)
+            let brute := cost least
             for program in [left,right] do
               unless program.summary.eval start finish == brute &&
                   CostPath.energy program.flatten (program.letter start finish) == brute &&
-                  program.letter start finish 0 == start && program.letter start finish 3 == finish do
+                  program.letter start finish 0 == start && program.letter start finish 3 == finish &&
+                  program.canonicalLetter start finish 1 == least.1 &&
+                  program.canonicalLetter start finish 2 == least.2 do
                 throw (IO.userError "reparenting changed an optimum or lost the shared witness")
             checked := checked+1
   let x := CostPath.Program.edge zero
   let cross := CostPath.Program.edge ⟨1,0,0,1⟩
   unless ((x.join cross).join x).letter false false 1 && !(x.join (cross.join x)).letter false false 1 do
     throw (IO.userError "the tie-breaking regression failed")
+  let assocLeft := (x.join cross).join x
+  let assocRight := x.join (cross.join x)
+  for time in List.range 4 do
+    for j in List.range 18 do
+      let site : Point := (-1,(j : Int)-7)
+      unless Path.canonicalCellAt assocLeft (-1) time site == Path.canonicalCellAt assocRight (-1) time site do
+        throw (IO.userError "reassociation changed a canonical physical cell")
   let pattern := x.join cross
   let mixed := pattern.repeatBits [false,true,true]
   let expected := (List.replicate 11 pattern.flatten).flatten.map (fun table =>
     (table.ff,table.ft,table.tf,table.tt))
   unless mixed.width == 22 && mixed.flatten.map (fun table => (table.ff,table.ft,table.tf,table.tt)) == expected do
     throw (IO.userError "binary repetition changed a mixed repeated pattern's order")
-  IO.println s!"{checked} endpoint optima matched exhaustive three-factor costs under both associations."
+  IO.println s!"{checked} endpoint optima and lexicographic minimizers matched exhaustive three-factor references under both associations."
 
 private def checkSmallPhysical : IO Unit := do
   let groups : List (List Goal) := [[],[dark],[dark,⟨2,1,false,3⟩],[⟨1,0,true,2⟩],[]]
   let start : Int := -3
   let bundles := Path.place (start+1) groups
   let some program := Path.prepare groups | throw (IO.userError "a physical path with negative interaction was rejected")
-  let physical := fun j => Path.word program start j
+  let physical := Path.canonicalWord program start
   let f := Path.frame program start
   let mut flat := totalLoss bundles (fun _ => false)
   for mask in List.range (2^f.length) do
@@ -71,15 +81,23 @@ private def checkSmallPhysical : IO Unit := do
     let seed := UniformRows.place (HighLifeRowBlocks.row physical)
     for j in List.range 32 do
       let p : Point := (0,(j : Int)-15)
-      unless Path.cellAt program start t p == evolve highLife t seed p do
+      unless Path.canonicalCellAt program start t p == evolve highLife t seed p do
         throw (IO.userError "the path's on-demand witness did not give the correct physical state")
+  for i in List.range groups.length do
+    let some next := Path.replaceGroup program i [] | throw (IO.userError "a valid local replacement was rejected")
+    let some rebuilt := Path.prepare (groups.set i []) | throw (IO.userError "rebuilding a changed path failed")
+    unless Path.minimum next == Path.minimum rebuilt &&
+        (List.range (groups.length+1)).all (fun j =>
+          next.canonicalLetter false false j == rebuilt.canonicalLetter false false j) &&
+        next.width == program.width && next.height == program.height do
+      throw (IO.userError "the local rewrite changed another factor or the canonical solution")
   let lights : List (List Goal) := [[],[⟨1,0,true,4⟩],[⟨3,0,true,3⟩,⟨2,1,false,1⟩],[]]
   let some minPath := Path.prepare lights | throw (IO.userError "a nonempty path was rejected")
   let some cut := compile (Path.frame minPath start) (Path.place (start+1) lights)
     | throw (IO.userError "a submodular comparison was rejected")
   unless Path.minimum minPath == cut.solve.loss do
     throw (IO.userError "the exact cut and path optima differed")
-  IO.println s!"The physical path attained loss {flat} over 16 seeds, with 128 direct cell checks and an exact cut comparison."
+  IO.println s!"The physical path attained loss {flat} over 16 seeds, with 128 direct cell checks, local edits versus rebuilding, and an exact cut comparison."
 
 private def checkShared : IO Unit := do
   let span : Nat := 2^128
@@ -97,7 +115,19 @@ private def checkShared : IO Unit := do
       Path.word p origin (origin+(ordinal : Int)) &&
       !Path.word p origin (origin+(span : Int)) && !Path.cellAt p origin (span+1) site do
     throw (IO.userError "the 2^128-factor shared path changed its optimum, address, or large-time read")
-  IO.println s!"Two shared blocks repeated to 2^128 factors. Exact loss was 2^127 and the distant letter visited {visits} nodes."
+  let changedIdx := span-4
+  let some edited := Path.replaceGroup p changedIdx [] | throw (IO.userError "the distant ordinal was rejected")
+  let some fork := Path.replaceGroup p 0 [] | throw (IO.userError "the first ordinal was rejected on a fork")
+  let some editedTwice := Path.replaceGroup edited 0 [] | throw (IO.userError "the distant edit lost the first ordinal")
+  let editVisits := p.replaceVisits changedIdx
+  unless editVisits == visits && Path.minimum edited == span/2-1 && Path.minimum fork == span/2-1 &&
+      Path.minimum editedTwice == span/2-2 && Path.minimum p == span/2 &&
+      p.width == edited.width && (Path.replaceGroup p span []).isNone &&
+      Path.canonicalWord edited origin (origin+(ordinal : Int)) &&
+      !Path.canonicalCellAt fork origin (span+1) site do
+    throw (IO.userError "a local replacement changed another occurrence or materialized the path")
+  IO.println s!"On 2^128 shared factors, the distant letter and the factor edit each visited {editVisits} nodes."
+  IO.println "Independent edits lowered the exact loss by one per occurrence, preserving the original branch."
 
 def main : IO Unit := do
   checkPolarity

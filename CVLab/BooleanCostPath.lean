@@ -57,20 +57,59 @@ namespace CostPath
 
 private inductive Tree where
   | edge (table : Table)
-  | branch (left right : Tree) (width : Nat) (summary : Table)
+  | branch (left right : Tree) (width : Nat) (summary : Table) (order : Bool × Bool)
 
 private def Tree.width : Tree → Nat
   | .edge _ => 1
-  | .branch _ _ width _ => width
+  | .branch _ _ width _ _ => width
 
 private def Tree.summary : Tree → Table
   | .edge f => f
-  | .branch _ _ _ summary => summary
+  | .branch _ _ _ summary _ => summary
+
+/-- Whether the least witness ending in true precedes the least one ending in false,
+    separately for each fixed starting letter. -/
+private def Tree.trueFirst : Tree → Bool → Bool
+  | .edge _,_ => false
+  | .branch _ _ _ _ order,a => if a then order.2 else order.1
+
+private def Tree.canonicalMiddle (left right : Tree) (a b : Bool) : Bool :=
+  let falseCost := left.summary.eval a false+right.summary.eval false b
+  let one := left.summary.eval a true+right.summary.eval true b
+  decide (one < falseCost) || (decide (one = falseCost) && left.trueFirst a)
+
+private theorem Tree.canonicalMiddle_attains (left right : Tree) (a b : Bool) :
+    (left.summary.mul right.summary).eval a b =
+      left.summary.eval a (left.canonicalMiddle right a b)+right.summary.eval (left.canonicalMiddle right a b) b := by
+  rw [Table.mul_eval]
+  unfold Tree.canonicalMiddle
+  dsimp only
+  by_cases better : left.summary.eval a true+right.summary.eval true b <
+      left.summary.eval a false+right.summary.eval false b
+  · simp [better,Nat.min_eq_right (Nat.le_of_lt better)]
+  · by_cases same : left.summary.eval a true+right.summary.eval true b =
+        left.summary.eval a false+right.summary.eval false b
+    · cases h : left.trueFirst a <;> simp [better,same,h]
+    · have le : left.summary.eval a false+right.summary.eval false b ≤
+          left.summary.eval a true+right.summary.eval true b := by omega
+      simp [better,same,Nat.min_eq_left le]
+
+private def Tree.joinRank (left right : Tree) (a : Bool) : Bool :=
+  let lastFalse := left.canonicalMiddle right a false
+  let lastTrue := left.canonicalMiddle right a true
+  if lastTrue = lastFalse then right.trueFirst lastTrue else lastTrue == left.trueFirst a
+
+private def Tree.link (l r : Tree) : Tree :=
+  .branch l r (l.width+r.width) (l.summary.mul r.summary) (l.joinRank r false,l.joinRank r true)
 
 private def Tree.Good : Tree → Prop
   | .edge _ => True
-  | .branch l r width summary =>
-    Good l ∧ Good r ∧ width = l.width+r.width ∧ summary = l.summary.mul r.summary
+  | .branch l r width summary order =>
+    Good l ∧ Good r ∧ width = l.width+r.width ∧ summary = l.summary.mul r.summary ∧
+      order = (l.joinRank r false,l.joinRank r true)
+
+private theorem Tree.link_good (l r : Tree) (left : l.Good) (right : r.Good) : (l.link r).Good :=
+  ⟨left,right,rfl,rfl,rfl⟩
 
 /-- A nonempty path of binary factors with cached length and minimum conditional costs. -/
 structure Program where
@@ -84,8 +123,7 @@ def Program.summary (p : Program) : Table := p.tree.summary
 def Program.edge (f : Table) : Program := ⟨.edge f,trivial⟩
 
 def Program.join (left right : Program) : Program :=
-  ⟨.branch left.tree right.tree (left.width+right.width) (left.summary.mul right.summary),
-    ⟨left.certified,right.certified,rfl,rfl⟩⟩
+  ⟨left.tree.link right.tree,Tree.link_good _ _ left.certified right.certified⟩
 
 @[simp] theorem Program.width_edge (f : Table) : (edge f).width = 1 := rfl
 @[simp] theorem Program.width_join (l r : Program) : (l.join r).width = l.width+r.width := rfl
@@ -95,7 +133,7 @@ def Program.join (left right : Program) : Program :=
 private theorem Tree.width_pos (tree : Tree) (ok : tree.Good) : 0 < tree.width := by
   induction tree with
   | edge => exact Nat.zero_lt_one
-  | branch l r w f ihl ihr =>
+  | branch l r w f order ihl ihr =>
     obtain ⟨left,right,h,_⟩ := ok
     change 0 < w
     rw [h]
@@ -105,7 +143,7 @@ theorem Program.width_pos (p : Program) : 0 < p.width := p.tree.width_pos p.cert
 
 private def Tree.flatten : Tree → List Table
   | .edge f => [f]
-  | .branch l r _ _ => flatten l++flatten r
+  | .branch l r _ _ _ => flatten l++flatten r
 
 def Program.flatten (p : Program) : List Table := p.tree.flatten
 
@@ -115,7 +153,7 @@ def Program.flatten (p : Program) : List Table := p.tree.flatten
 private theorem Tree.flatten_length (tree : Tree) (ok : tree.Good) : tree.flatten.length = tree.width := by
   induction tree with
   | edge => rfl
-  | branch l r w f ihl ihr =>
+  | branch l r w f order ihl ihr =>
     obtain ⟨left,right,h,_⟩ := ok
     simp [Tree.flatten,Tree.width,h,ihl left,ihr right]
 
@@ -143,41 +181,58 @@ theorem energy_append (left right : List Table) (word : Nat → Bool) :
     simp only [List.cons_append,energy,ih,List.length_cons,Nat.add_assoc]
     simp only [Nat.add_comm 1]
 
-/-- Ties select false. Reading a letter descends only into the child containing it. -/
-private def Tree.letter : Tree → Bool → Bool → Nat → Bool
+private abbrev Selector := Tree → Tree → Bool → Bool → Bool
+
+private def Tree.letter (choose : Selector) : Tree → Bool → Bool → Nat → Bool
   | .edge _,a,b,i => if i = 0 then a else b
-  | .branch left right _ _,a,b,i =>
-    let mid := left.summary.middle right.summary a b
-    if i ≤ left.width then letter left a mid i else letter right mid b (i-left.width)
+  | .branch left right _ _ _,a,b,i =>
+    let mid := choose left right a b
+    if i ≤ left.width then letter choose left a mid i else letter choose right mid b (i-left.width)
 
-def Program.letter (p : Program) (a b : Bool) (i : Nat) : Bool := p.tree.letter a b i
+private def localMiddle (left right : Tree) (a b : Bool) : Bool :=
+  left.summary.middle right.summary a b
 
-private theorem Tree.letter_first (tree : Tree) (a b : Bool) : tree.letter a b 0 = a := by
+/-- Original local tie rule. Use `canonicalLetter` for a witness invariant under reparenting. -/
+def Program.letter (p : Program) (a b : Bool) (i : Nat) : Bool :=
+  p.tree.letter localMiddle a b i
+
+def Program.canonicalLetter (p : Program) (a b : Bool) (i : Nat) : Bool :=
+  p.tree.letter Tree.canonicalMiddle a b i
+
+private theorem Tree.letter_first (choose : Selector) (tree : Tree) (a b : Bool) :
+    tree.letter choose a b 0 = a := by
   induction tree generalizing a b with
   | edge => rfl
-  | branch l r w f ihl _ => simp [Tree.letter,Nat.zero_le,ihl]
+  | branch l r w f order ihl _ => simp [Tree.letter,Nat.zero_le,ihl]
 
-private theorem Tree.letter_last (tree : Tree) (ok : tree.Good) (a b : Bool) : tree.letter a b tree.width = b := by
+private theorem Tree.letter_last (choose : Selector) (tree : Tree) (ok : tree.Good) (a b : Bool) :
+    tree.letter choose a b tree.width = b := by
   induction tree generalizing a b with
   | edge => rfl
-  | branch l r w f _ ihr =>
+  | branch l r w f order _ ihr =>
     obtain ⟨_,right,h,_⟩ := ok
     have q := r.width_pos right
     have beyond : ¬ w ≤ l.width := by omega
-    change (if w ≤ l.width then l.letter a (l.summary.middle r.summary a b) w
-      else r.letter (l.summary.middle r.summary a b) b (w-l.width)) = b
+    change (if w ≤ l.width then l.letter choose a (choose l r a b) w
+      else r.letter choose (choose l r a b) b (w-l.width)) = b
     rw [if_neg beyond,show w-l.width = r.width by omega,ihr right]
 
-@[simp] theorem Program.letter_first (p : Program) (a b : Bool) : p.letter a b 0 = a := p.tree.letter_first a b
+@[simp] theorem Program.letter_first (p : Program) (a b : Bool) : p.letter a b 0 = a := p.tree.letter_first _ a b
 @[simp] theorem Program.letter_last (p : Program) (a b : Bool) : p.letter a b p.width = b :=
-  p.tree.letter_last p.certified a b
+  p.tree.letter_last _ p.certified a b
+
+@[simp] theorem Program.canonicalLetter_first (p : Program) (a b : Bool) : p.canonicalLetter a b 0 = a :=
+  p.tree.letter_first _ a b
+
+@[simp] theorem Program.canonicalLetter_last (p : Program) (a b : Bool) :
+    p.canonicalLetter a b p.width = b := p.tree.letter_last _ p.certified a b
 
 private theorem Tree.energy_lower (tree : Tree) (ok : tree.Good) (word : Nat → Bool) :
     tree.summary.eval (word 0) (word tree.width) ≤ energy tree.flatten word := by
   induction tree generalizing word with
   | edge => simp [Tree.flatten,Tree.summary,Tree.width,energy]
-  | branch l r w f ihl ihr =>
-    obtain ⟨left,right,h,model⟩ := ok
+  | branch l r w f order ihl ihr =>
+    obtain ⟨left,right,h,model,_⟩ := ok
     have a := ihl left word
     have b := ihr right (fun i => word (l.width+i))
     simp only [Tree.summary,Tree.width,h,model,Tree.flatten,energy_append,l.flatten_length left,Nat.add_zero]
@@ -186,36 +241,294 @@ private theorem Tree.energy_lower (tree : Tree) (ok : tree.Good) (word : Nat →
 theorem Program.energy_lower (p : Program) (word : Nat → Bool) :
     p.summary.eval (word 0) (word p.width) ≤ energy p.flatten word := p.tree.energy_lower p.certified word
 
-private theorem Tree.energy_letter (tree : Tree) (ok : tree.Good) (a b : Bool) :
-    energy tree.flatten (tree.letter a b) = tree.summary.eval a b := by
+private theorem Tree.letter_prefix (choose : Selector) (l r : Tree) (w : Nat) (table : Table)
+    (order : Bool × Bool) (a b : Bool) (i : Nat) (within : i ≤ l.width) :
+    (Tree.branch l r w table order).letter choose a b i = l.letter choose a (choose l r a b) i := by
+  simp [Tree.letter,within]
+
+private theorem Tree.letter_suffix (choose : Selector) (l r : Tree) (w : Nat) (table : Table)
+    (order : Bool × Bool) (left : l.Good) (a b : Bool) (i : Nat) :
+    (Tree.branch l r w table order).letter choose a b (l.width+i) = r.letter choose (choose l r a b) b i := by
+  by_cases zero : i = 0
+  · subst i
+    simp [Tree.letter,Tree.letter_first,l.letter_last choose left]
+  · have after : ¬ l.width+i ≤ l.width := by omega
+    simp [Tree.letter,after,Nat.add_sub_cancel_left]
+
+private theorem Tree.energy_letter (choose : Selector)
+    (attains : ∀ (l r : Tree) (a b : Bool), (l.summary.mul r.summary).eval a b =
+      l.summary.eval a (choose l r a b)+r.summary.eval (choose l r a b) b)
+    (tree : Tree) (ok : tree.Good) (a b : Bool) :
+    energy tree.flatten (tree.letter choose a b) = tree.summary.eval a b := by
   induction tree generalizing a b with
   | edge => simp [Tree.flatten,Tree.letter,Tree.summary,energy]
-  | branch l r w table ihl ihr =>
-    obtain ⟨left,right,_,model⟩ := ok
-    let mid := l.summary.middle r.summary a b
-    let full : Nat → Bool := (Tree.branch l r w table).letter a b
-    have first : energy l.flatten full = energy l.flatten (l.letter a mid) := by
-      apply energy_congr
-      intro i bound
-      rw [l.flatten_length left] at bound
-      simp [full,mid,Tree.letter,bound]
-    have last : energy r.flatten (fun i => full (l.width+i)) = energy r.flatten (r.letter mid b) := by
-      apply energy_congr
-      intro i _
-      by_cases zero : i = 0
-      · subst i
-        simp [full,Tree.letter,Tree.letter_first,l.letter_last left,mid]
-      · have after : ¬ l.width+i ≤ l.width := by omega
-        simp [full,Tree.letter,after,Nat.add_sub_cancel_left,mid]
+  | branch l r w table order ihl ihr =>
+    obtain ⟨left,right,_,model,_⟩ := ok
+    let mid := choose l r a b
+    let full : Nat → Bool := (Tree.branch l r w table order).letter choose a b
+    have first : energy l.flatten full = energy l.flatten (l.letter choose a mid) :=
+      energy_congr _ _ _ (fun i within => Tree.letter_prefix _ _ _ _ _ _ _ _ _
+        (l.flatten_length left ▸ within))
+    have last : (fun i => full (l.width+i)) = r.letter choose mid b :=
+      funext (Tree.letter_suffix _ _ _ _ _ _ left a b)
     change energy (l.flatten++r.flatten) full = table.eval a b
-    rw [energy_append,l.flatten_length left,first,last,ihl left,ihr right,model,Table.mul_attained]
+    rw [energy_append,l.flatten_length left,first,last,ihl left,ihr right,model]
+    exact (attains l r a b).symm
 
 theorem Program.energy_letter (p : Program) (a b : Bool) :
-    energy p.flatten (p.letter a b) = p.summary.eval a b := p.tree.energy_letter p.certified a b
+    energy p.flatten (p.letter a b) = p.summary.eval a b :=
+  p.tree.energy_letter _ (fun l r => Table.mul_attained l.summary r.summary) p.certified a b
+
+theorem Program.energy_canonicalLetter (p : Program) (a b : Bool) :
+    energy p.flatten (p.canonicalLetter a b) = p.summary.eval a b :=
+  p.tree.energy_letter _ Tree.canonicalMiddle_attains p.certified a b
+
+/-- The first unequal letter is false in the earlier word and true in the later word. -/
+def Earlier (width : Nat) (x y : Nat → Bool) : Prop :=
+  ∃ i, i ≤ width ∧ x i = false ∧ y i = true ∧ ∀ j, j < i → x j = y j
+
+def LexLE (width : Nat) (x y : Nat → Bool) : Prop :=
+  (∀ i, i ≤ width → x i = y i) ∨ Earlier width x y
+
+private theorem Earlier.within {n m : Nat} {x y : Nat → Bool} (h : Earlier n x y) (bound : n ≤ m) :
+    Earlier m x y := by
+  obtain ⟨i,atMost,zero,one,same⟩ := h
+  exact ⟨i,Nat.le_trans atMost bound,zero,one,same⟩
+
+private theorem Earlier.copy {n : Nat} {x y x' y' : Nat → Bool} (h : Earlier n x y)
+    (left : ∀ i, i ≤ n → x' i = x i) (right : ∀ i, i ≤ n → y' i = y i) : Earlier n x' y' := by
+  obtain ⟨i,inside,zero,one,initial⟩ := h
+  refine ⟨i,inside,(left i inside).trans zero,(right i inside).trans one,?_⟩
+  intro j before
+  have bound : j ≤ n := by omega
+  exact (left j bound).trans ((initial j before).trans (right j bound).symm)
+
+private theorem LexLE.copy {n : Nat} {x y x' y' : Nat → Bool} (h : LexLE n x y)
+    (left : ∀ i, i ≤ n → x' i = x i) (right : ∀ i, i ≤ n → y' i = y i) : LexLE n x' y' := by
+  rcases h with tied | strictly
+  · exact .inl (fun i bound => (left i bound).trans ((tied i bound).trans (right i bound).symm))
+  · exact .inr (strictly.copy left right)
+
+private theorem Earlier.trans_le {n : Nat} {x y z : Nat → Bool} (first : Earlier n x y) (second : LexLE n y z) :
+    Earlier n x z := by
+  rcases second with same | earlier
+  · exact first.copy (fun _ _ => rfl) (fun i bound => (same i bound).symm)
+  · obtain ⟨i,ibound,xi,yi,head⟩ := first
+    obtain ⟨j,jbound,yj,zj,tail⟩ := earlier
+    rcases Nat.lt_trichotomy i j with before | equal | after
+    · exact ⟨i,ibound,xi,(tail i before).symm.trans yi,fun k h => (head k h).trans (tail k (by omega))⟩
+    · subst j
+      rw [yi] at yj
+      contradiction
+    · exact ⟨j,jbound,(head j after).trans yj,zj,fun k h => (head k (by omega)).trans (tail k h)⟩
+
+private theorem Earlier.not_reverse {n : Nat} {x y : Nat → Bool} (first : Earlier n x y) (back : LexLE n y x) :
+    False := by
+  obtain ⟨i,_,zero,one,_⟩ := first.trans_le back
+  rw [zero] at one
+  contradiction
+
+private theorem Earlier.shift {left right : Nat} {x y : Nat → Bool}
+    (initial : ∀ i, i ≤ left → x i = y i)
+    (later : Earlier right (fun i => x (left+i)) (fun i => y (left+i))) : Earlier (left+right) x y := by
+  obtain ⟨i,inside,zero,one,head⟩ := later
+  refine ⟨left+i,by omega,zero,one,?_⟩
+  intro j prev
+  by_cases early : j ≤ left
+  · exact initial j early
+  · have lifted := head (j-left) (by omega)
+    dsimp only at lifted
+    rwa [show left+(j-left) = j by omega] at lifted
+
+private theorem LexLE.combine {left right : Nat} {x y : Nat → Bool} (initial : LexLE left x y)
+    (suffix : LexLE right (fun i => x (left+i)) (fun i => y (left+i))) : LexLE (left+right) x y := by
+  rcases initial with same | seen
+  · rcases suffix with equal | later
+    · left
+      intro j inside
+      by_cases early : j ≤ left
+      · exact same j early
+      · have matched := equal (j-left) (by omega)
+        dsimp only at matched
+        rwa [show left+(j-left) = j by omega] at matched
+    · exact .inr (later.shift same)
+  · exact .inr (seen.within (by omega))
+
+private abbrev Tree.canonical (tree : Tree) := tree.letter Tree.canonicalMiddle
+
+private def Tree.Ranked (tree : Tree) : Prop :=
+  ∀ a, Earlier tree.width (tree.canonical a (tree.trueFirst a)) (tree.canonical a (!tree.trueFirst a))
+
+private theorem Tree.ranked (tree : Tree) (good : tree.Good) : tree.Ranked := by
+  induction tree with
+  | edge table =>
+    intro a
+    refine ⟨1,Nat.le_refl 1,rfl,rfl,?_⟩
+    intro j before
+    have zero : j = 0 := by omega
+    subst j
+    rfl
+  | branch l r w table order ihl ihr =>
+    obtain ⟨lg,rg,length,_,stored⟩ := good
+    intro a
+    let tree := Tree.branch l r w table order
+    let leftEnd := l.canonicalMiddle r a false
+    let rightEnd := l.canonicalMiddle r a true
+    let prefer := tree.trueFirst a
+    let x := tree.canonical a prefer
+    let y := tree.canonical a (!prefer)
+    have width : tree.width = l.width+r.width := length
+    have computed : prefer = if rightEnd = leftEnd then r.trueFirst rightEnd else rightEnd == l.trueFirst a := by
+      cases a <;> simp [prefer,tree,Tree.trueFirst,stored,Tree.joinRank,leftEnd,rightEnd]
+    have selected (b : Bool) : l.canonicalMiddle r a b = if b then rightEnd else leftEnd := by cases b <;> rfl
+    have xPre (i : Nat) (inside : i ≤ l.width) :
+        x i = l.canonical a (l.canonicalMiddle r a prefer) i :=
+      Tree.letter_prefix _ _ _ _ _ _ _ _ _ inside
+    have yPre (i : Nat) (inside : i ≤ l.width) :
+        y i = l.canonical a (l.canonicalMiddle r a (!prefer)) i :=
+      Tree.letter_prefix _ _ _ _ _ _ _ _ _ inside
+    have xSuf (i : Nat) :
+        x (l.width+i) = r.canonical (l.canonicalMiddle r a prefer) prefer i :=
+      Tree.letter_suffix _ _ _ _ _ _ lg a prefer i
+    have ySuf (i : Nat) :
+        y (l.width+i) = r.canonical (l.canonicalMiddle r a (!prefer)) (!prefer) i :=
+      Tree.letter_suffix _ _ _ _ _ _ lg a (!prefer) i
+    change Earlier tree.width x y
+    rw [width]
+    by_cases same : rightEnd = leftEnd
+    · have pickEq : prefer = r.trueFirst rightEnd := by simpa only [if_pos same] using computed
+      have always (b : Bool) : l.canonicalMiddle r a b = rightEnd := by cases b <;> simp [selected,same]
+      have initial (i : Nat) (inside : i ≤ l.width) : x i = y i := by
+        rw [xPre i inside,yPre i inside,always,always]
+      have better := ihr rg rightEnd
+      have shifted : Earlier r.width (fun i => x (l.width+i)) (fun i => y (l.width+i)) := by
+        apply better.copy
+        · intro i _
+          rw [xSuf,always,pickEq]
+        · intro i _
+          rw [ySuf,always,pickEq]
+      exact shifted.shift initial
+    · have pickEq : prefer = (rightEnd == l.trueFirst a) := by simpa only [if_neg same] using computed
+      have pos : ∀ (f t a : Bool), t ≠ f → (if t == a then t else f) = a := by decide
+      have neg : ∀ (f t a : Bool), t ≠ f → (if !(t == a) then t else f) = !a := by decide
+      have first : l.canonicalMiddle r a prefer = l.trueFirst a := by
+        rw [selected,pickEq]
+        exact pos _ _ _ same
+      have second : l.canonicalMiddle r a (!prefer) = !l.trueFirst a := by
+        rw [selected,pickEq]
+        exact neg _ _ _ same
+      have better := ihl lg a
+      have earlier : Earlier l.width x y := by
+        apply better.copy
+        · intro i inside
+          rw [xPre i inside,first]
+        · intro i inside
+          rw [yPre i inside,second]
+      exact earlier.within (by omega)
+
+private theorem Tree.middle_on_tie (l r : Tree) (a b k : Bool)
+    (different : k ≠ l.canonicalMiddle r a b)
+    (tied : (l.summary.mul r.summary).eval a b = l.summary.eval a k+r.summary.eval k b) :
+    l.canonicalMiddle r a b = l.trueFirst a := by
+  have best := l.canonicalMiddle_attains r a b
+  have equal : l.summary.eval a true+r.summary.eval true b = l.summary.eval a false+r.summary.eval false b := by
+    cases chosen : l.canonicalMiddle r a b <;> cases k <;> simp [chosen] at different best tied <;> omega
+  simp [Tree.canonicalMiddle,equal]
+
+private theorem Tree.canonical_minimal (tree : Tree) (good : tree.Good) (a b : Bool) (word : Nat → Bool)
+    (first : word 0 = a) (last : word tree.width = b)
+    (optimum : energy tree.flatten word = tree.summary.eval a b) :
+    LexLE tree.width (tree.canonical a b) word := by
+  induction tree generalizing a b word with
+  | edge table =>
+    left
+    intro i bound
+    change i ≤ 1 at bound
+    change word 1 = b at last
+    have index : i = 0 ∨ i = 1 := by omega
+    rcases index with rfl | rfl
+    · exact first.symm
+    · exact last.symm
+  | branch l r w table order ihl ihr =>
+    obtain ⟨lg,rg,width,model,_⟩ := good
+    let mid := l.canonicalMiddle r a b
+    let cut := word l.width
+    let result := (Tree.branch l r w table order).canonical a b
+    let shifted := fun i => word (l.width+i)
+    have rightLast : shifted r.width = b := by
+      change word w = b at last
+      simpa only [shifted,← width] using last
+    have exactSum : energy l.flatten word+energy r.flatten shifted = (l.summary.mul r.summary).eval a b := by
+      simpa only [Tree.flatten,energy_append,l.flatten_length lg,Tree.summary,model] using optimum
+    have lowerLeft := l.energy_lower lg word
+    have lowerRight := r.energy_lower rg shifted
+    rw [first] at lowerLeft
+    change l.summary.eval a cut ≤ energy l.flatten word at lowerLeft
+    have startRight : shifted 0 = cut := by simp [shifted,cut]
+    rw [startRight,rightLast] at lowerRight
+    have lowerRoot := Table.mul_lower l.summary r.summary a b cut
+    have optLeft : energy l.flatten word = l.summary.eval a cut := by omega
+    have optRight : energy r.flatten shifted = r.summary.eval cut b := by omega
+    have minLeft := ihl lg a cut word first rfl optLeft
+    have minRight := ihr rg cut b shifted startRight rightLast optRight
+    have resultLeft (i : Nat) (bound : i ≤ l.width) : result i = l.canonical a mid i :=
+      Tree.letter_prefix _ _ _ _ _ _ _ _ _ bound
+    have resultRight (i : Nat) : result (l.width+i) = r.canonical mid b i :=
+      Tree.letter_suffix _ _ _ _ _ _ lg a b i
+    change LexLE w result word
+    rw [width]
+    by_cases same : mid = cut
+    · have earlierLeft : LexLE l.width result word :=
+        minLeft.copy (fun i bound => by rw [resultLeft i bound,same]) (fun _ _ => rfl)
+      have earlierRight : LexLE r.width (fun i => result (l.width+i)) shifted :=
+        minRight.copy (fun i _ => by rw [resultRight,same]) (fun _ _ => rfl)
+      exact earlierLeft.combine earlierRight
+    · have tied : (l.summary.mul r.summary).eval a b = l.summary.eval a cut+r.summary.eval cut b := by omega
+      have chosen : mid = l.trueFirst a := l.middle_on_tie r a b cut (Ne.symm same) tied
+      have other : cut = !l.trueFirst a := by
+        have diff : cut ≠ l.trueFirst a := by rw [← chosen]; exact Ne.symm same
+        exact (by decide : ∀ x y : Bool, x ≠ y → x = !y) _ _ diff
+      have ranked := l.ranked lg a
+      have earlier : Earlier l.width result (l.canonical a cut) := by
+        apply ranked.copy
+        · intro i bound
+          rw [resultLeft i bound,chosen]
+        · intro i _
+          rw [other]
+      exact .inr ((earlier.trans_le minLeft).within (by omega))
+
+theorem Program.canonical_minimal (p : Program) (a b : Bool) (word : Nat → Bool)
+    (first : word 0 = a) (last : word p.width = b) (optimum : energy p.flatten word = p.summary.eval a b) :
+    LexLE p.width (p.canonicalLetter a b) word :=
+  p.tree.canonical_minimal p.certified _ _ _ first last optimum
+
+theorem Program.summary_of_flatten (p q : Program) (same : p.flatten = q.flatten) : p.summary = q.summary := by
+  have width : p.width = q.width := by simpa using congrArg List.length same
+  apply Table.ext_eval
+  intro a b
+  apply Nat.le_antisymm
+  · have lower := p.energy_lower (q.canonicalLetter a b)
+    simpa only [width,canonicalLetter_first,canonicalLetter_last,same,energy_canonicalLetter] using lower
+  · have lower := q.energy_lower (p.canonicalLetter a b)
+    simpa only [← width,canonicalLetter_first,canonicalLetter_last,← same,energy_canonicalLetter] using lower
+
+/-- Ordered factor equality gives letter-for-letter equality of the canonical optimum. -/
+theorem Program.canonicalLetter_of_flatten (p q : Program) (same : p.flatten = q.flatten) (a b : Bool) :
+    ∀ i, i ≤ p.width → p.canonicalLetter a b i = q.canonicalLetter a b i := by
+  have width : p.width = q.width := by simpa using congrArg List.length same
+  have summary := p.summary_of_flatten q same
+  have pBefore := p.canonical_minimal a b (q.canonicalLetter a b)
+    (q.canonicalLetter_first _ _) (by rw [width,canonicalLetter_last])
+    (by rw [same,summary,energy_canonicalLetter])
+  have qBefore := q.canonical_minimal a b (p.canonicalLetter a b)
+    (p.canonicalLetter_first _ _) (by rw [← width,canonicalLetter_last])
+    (by rw [← same,← summary,energy_canonicalLetter])
+  rw [← width] at qBefore
+  exact pBefore.elim id (fun earlier => False.elim (earlier.not_reverse qBefore))
 
 private def Tree.height : Tree → Nat
   | .edge _ => 1
-  | .branch l r _ _ => max (height l) (height r)+1
+  | .branch l r _ _ _ => max (height l) (height r)+1
 
 def Program.height (p : Program) : Nat := p.tree.height
 
@@ -224,7 +537,7 @@ def Program.height (p : Program) : Nat := p.tree.height
 
 private def Tree.visits : Tree → Nat → Nat
   | .edge _,_ => 1
-  | .branch l r _ _,i =>
+  | .branch l r _ _ _,i =>
     1 + if i ≤ l.width then visits l i else visits r (i-l.width)
 
 def Program.letterVisits (p : Program) (i : Nat) : Nat := p.tree.visits i
@@ -232,7 +545,7 @@ def Program.letterVisits (p : Program) (i : Nat) : Nat := p.tree.visits i
 private theorem Tree.visits_le (tree : Tree) (i : Nat) : tree.visits i ≤ tree.height := by
   induction tree generalizing i with
   | edge => exact Nat.le_refl _
-  | branch l r w table ihl ihr =>
+  | branch l r w table order ihl ihr =>
     by_cases left : i ≤ l.width
     · have bound := Nat.le_trans (ihl i) (Nat.le_max_left l.height r.height)
       simp only [Tree.visits,Tree.height,if_pos left]
@@ -242,6 +555,82 @@ private theorem Tree.visits_le (tree : Tree) (i : Nat) : tree.visits i ≤ tree.
       omega
 
 theorem Program.letterVisits_le (p : Program) (i : Nat) : p.letterVisits i ≤ p.height := p.tree.visits_le i
+
+private def Tree.replace (table : Table) : Tree → Nat → Tree
+  | .edge old,i => .edge (if i = 0 then table else old)
+  | .branch l r _ _ _,i =>
+    if i < l.width then (replace table l i).link r else l.link (replace table r (i-l.width))
+
+private theorem Tree.replace_spec (tree : Tree) (ok : tree.Good) (i : Nat) (table : Table) :
+    (tree.replace table i).Good ∧ (tree.replace table i).width = tree.width ∧
+      (tree.replace table i).height = tree.height ∧ (tree.replace table i).flatten = tree.flatten.set i table := by
+  induction tree generalizing i with
+  | edge old =>
+    cases i <;> simp [Tree.replace,Tree.Good,Tree.width,Tree.height,Tree.flatten,List.set]
+  | branch l r w f order ihl ihr =>
+    obtain ⟨left,right,width,_,_⟩ := ok
+    by_cases inside : i < l.width
+    · obtain ⟨good,span,depth,flat⟩ := ihl left i
+      have bound : i < l.flatten.length := (l.flatten_length left).symm ▸ inside
+      rw [Tree.replace,if_pos inside]
+      refine ⟨Tree.link_good _ _ good right,?_,?_,?_⟩
+      · change (l.replace table i).width+r.width = w
+        rw [span,width]
+      · change max (l.replace table i).height r.height+1 = max l.height r.height+1
+        rw [depth]
+      · change (l.replace table i).flatten++r.flatten = (l.flatten++r.flatten).set i table
+        rw [flat,List.set_append_left _ _ bound]
+    · obtain ⟨good,span,depth,flat⟩ := ihr right (i-l.width)
+      have bound : l.flatten.length ≤ i := by rw [l.flatten_length left]; omega
+      rw [Tree.replace,if_neg inside]
+      refine ⟨Tree.link_good _ _ left good,?_,?_,?_⟩
+      · change l.width+(r.replace table (i-l.width)).width = w
+        rw [span,width]
+      · change max l.height (r.replace table (i-l.width)).height+1 = max l.height r.height+1
+        rw [depth]
+      · change l.flatten++(r.replace table (i-l.width)).flatten = (l.flatten++r.flatten).set i table
+        rw [flat,List.set_append_right _ _ bound,l.flatten_length left]
+
+/-- Replace one factor by its original ordinal. The untouched siblings remain shared. -/
+def Program.replace (p : Program) (i : Nat) (table : Table) : Option Program :=
+  if i < p.width then some ⟨p.tree.replace table i,(p.tree.replace_spec p.certified i table).1⟩ else none
+
+theorem Program.replace_isSome (p : Program) (i : Nat) (table : Table) :
+    (p.replace i table).isSome = true ↔ i < p.width := by
+  by_cases inside : i < p.width <;> simp [Program.replace,inside]
+
+theorem Program.replace_exact (p next : Program) (i : Nat) (table : Table)
+    (found : p.replace i table = some next) :
+    next.width = p.width ∧ next.height = p.height ∧ next.flatten = p.flatten.set i table := by
+  unfold Program.replace at found
+  split at found
+  · obtain rfl := Option.some.inj found
+    exact (p.tree.replace_spec p.certified i table).2
+  · contradiction
+
+private def Tree.replaceVisits : Tree → Nat → Nat
+  | .edge _,_ => 1
+  | .branch l r _ _ _,i =>
+    1 + if i < l.width then replaceVisits l i else replaceVisits r (i-l.width)
+
+def Program.replaceVisits (p : Program) (i : Nat) : Nat :=
+  if i < p.width then p.tree.replaceVisits i else 0
+
+theorem Program.replaceVisits_le (p : Program) (i : Nat) : p.replaceVisits i ≤ p.height := by
+  have bound (t : Tree) (i : Nat) : t.replaceVisits i ≤ t.height := by
+    induction t generalizing i with
+    | edge => exact Nat.le_refl _
+    | branch l r w table order ihl ihr =>
+      simp only [Tree.replaceVisits,Tree.height]
+      split
+      · have edge := Nat.le_trans (ihl i) (Nat.le_max_left l.height r.height)
+        omega
+      · have edge := Nat.le_trans (ihr (i-l.width)) (Nat.le_max_right l.height r.height)
+        omega
+  unfold Program.replaceVisits
+  split
+  · exact bound _ _
+  · exact Nat.zero_le _
 
 /-- Build an ordered path using the existing balanced fold. -/
 def balance (tables : List Table) : Option Program :=
