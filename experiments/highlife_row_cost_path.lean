@@ -129,6 +129,48 @@ private def checkShared : IO Unit := do
   IO.println s!"On 2^128 shared factors, the distant letter and the factor edit each visited {editVisits} nodes."
   IO.println "Independent edits lowered the exact loss by one per occurrence, preserving the original branch."
 
+private def checkContexts : IO Unit := do
+  let choices := [CostPath.Program.edge zero,.edge ⟨0,1,1,0⟩,.edge ⟨3,4,2,9⟩,.edge darkCost]
+  let mut checked := 0
+  for x in choices do
+    for y in choices do
+      for z in choices do
+        for program in [(x.join y).join z,x.join (y.join z)] do
+          for (a,b) in [(false,false),(false,true),(true,false),(true,true)] do
+            for (c,d) in [(false,false),(false,true),(true,false),(true,true)] do
+              for lo in List.range 5 do
+                for hi in List.range 5 do
+                  let direct := (List.range 3).find? fun i => lo ≤ i && i < hi &&
+                    program.canonicalLetter a b (i+1) != program.canonicalLetter c d (i+1)
+                  unless direct == program.contextDifference a b c d lo hi &&
+                      program.contextDifferenceVisits a b c d lo hi ≤ program.height do
+                    throw (IO.userError "a cached context query failed its reference or height bound")
+                  checked := checked+1
+  IO.println s!"{checked} conditional windows matched the letter-by-letter reference, with every visit count within the tree height."
+
+private def checkLongContexts : IO Unit := do
+  let n : Nat := 2^128
+  let bits := List.replicate 128 false
+  let independent := (CostPath.Program.edge zero).repeatBits bits
+  let coupled := (CostPath.Program.edge (Path.table Path.Propagation.agree)).repeatBits bits
+  let unchanged := independent.contextDifference false false true false 0 n
+  let unchangedVisits := independent.contextDifferenceVisits false false true false 0 n
+  let tail := independent.contextDifference false false false true 0 n
+  let tailVisits := independent.contextDifferenceVisits false false false true 0 n
+  let lo := n-9
+  let remote := coupled.contextDifference false false true true lo (n-2)
+  let remoteVisits := coupled.contextDifferenceVisits false false true true lo (n-2)
+  let some rev := independent.patch [] | throw (IO.userError "the empty patch was rejected")
+  unless unchanged.isNone && unchangedVisits == 1 && tail == some (n-1) && tailVisits == 129 &&
+      remote == some lo && remoteVisits == 129 &&
+      rev.firstDifference false false true false 0 n == unchanged &&
+      rev.differenceVisits false false true false 0 n == unchangedVisits &&
+      rev.firstDifference false false false true 0 n == tail &&
+      rev.differenceVisits false false false true 0 n == tailVisits &&
+      (independent.contextDifference false false false true 0 (n-1)).isNone do
+    throw (IO.userError "long conditional windows failed to exploit the cached disagreement index")
+  IO.println s!"On 2^128 factors, equal owned letters took {unchangedVisits} visit despite different starts. The final-only and distant-interior differences each took {tailVisits} visits."
+
 private def checkPatches : IO Unit := do
   let groups : List (List Goal) := [[],[dark],[dark,⟨2,1,false,3⟩],[],[dark],[]]
   let light : Goal := ⟨0,1,true,2⟩
@@ -152,7 +194,8 @@ private def checkPatches : IO Unit := do
               for hi in List.range (base.width+2) do
                 let first := (List.range base.width).find? fun i => lo ≤ i && i < hi &&
                   base.canonicalLetter a b (i+1) != reference.canonicalLetter c d (i+1)
-                unless first == rev.firstDifference a b c d lo hi do
+                unless first == rev.firstDifference a b c d lo hi &&
+                    rev.differenceVisits a b c d lo hi ≤ rev.rebuilt+(rev.rebuilt+1)*base.height do
                   throw (IO.userError s!"the first difference in [{lo}, {hi}) was incorrect")
                 windows := windows+1
   unless (Path.patchGroups base [(0,[dark]),(base.width,[]),(1,[light])]).isNone do
@@ -198,6 +241,8 @@ def main : IO Unit := do
   checkTables
   checkSmallPhysical
   checkShared
+  checkContexts
+  checkLongContexts
   checkPatches
   checkSharedPatch
   checkPropagatingPatch
