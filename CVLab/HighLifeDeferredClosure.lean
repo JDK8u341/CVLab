@@ -685,59 +685,123 @@ private def DeferredClosure.Result.visitLayer {p : DeferredClosure n} {state : p
     (result : DeferredClosure.Result state bit) : DeferredClosure.Result state bit :=
   { result with work := { result.work with layerVisits := result.work.layerVisits+1 } }
 
+private structure EntranceRead {left : DeferredClosure n} (state : left.Session limit) (i a : Fin n) where
+  result : DeferredClosure.Result state (left.read i a)
+  memo : SourceMemo (left.read i)
+  saved : (memo.lookup a).isSome = true
+
+/-- Share entrance reads only within a scan for the same source and the same left relation. -/
+private def fetchEntrance {left : DeferredClosure n} (fetch : Fetch left limit)
+    (state : left.Session limit) (i a : Fin n) (memo : SourceMemo (left.read i)) :
+    EntranceRead state i a :=
+  match found : memo.lookup a with
+  | some cached =>
+    ⟨⟨cached.val,state,.zero,cached.property,by simp [DeferredClosure.Work.zero]⟩,memo,by simp [found]⟩
+  | none =>
+    let result := fetch state i a
+    ⟨result,memo.record a result.value result.exact,by simp [SourceMemo.lookup_record]⟩
+
+private theorem fetchEntrance_saved {left : DeferredClosure n} (fetch : Fetch left limit)
+    (state : left.Session limit) (i a : Fin n) (memo : SourceMemo (left.read i))
+    (cached : (memo.lookup a).isSome = true) :
+    (fetchEntrance fetch state i a memo).result.work = .zero ∧
+      (fetchEntrance fetch state i a memo).result.next = state := by
+  unfold fetchEntrance
+  split
+  · exact ⟨rfl,rfl⟩
+  · rename_i missing
+    simp [missing] at cached
+
+private theorem fetchEntrance_preserves {left : DeferredClosure n} (fetch : Fetch left limit)
+    (state : left.Session limit) (i a : Fin n) (memo : SourceMemo (left.read i)) (key : Fin n)
+    (saved : (memo.lookup key).isSome = true) :
+    ((fetchEntrance fetch state i a memo).memo.lookup key).isSome = true := by
+  unfold fetchEntrance
+  split
+  · exact saved
+  · exact memo.record_preserves a key _ (fetch state i a).exact saved
+
 private structure BridgeRead {left : DeferredClosure n} {right : DeferredClosure m}
-    (l : left.Session limit) (r : right.Session limit) (expected : Bool) where
+    (l : left.Session limit) (r : right.Session limit) (i : Fin n)
+    (memo : SourceMemo (left.read i)) (expected : Bool) where
   value : Bool
   leftNext : left.Session limit
   rightNext : right.Session limit
   work : DeferredClosure.Work
+  entrances : SourceMemo (left.read i)
+  preserves : ∀ key, (memo.lookup key).isSome = true → (entrances.lookup key).isSome = true
   exact : value = expected
   growth : leftNext.entries+rightNext.entries+work.evicted = l.entries+r.entries+work.misses
 
 private def queryBridge {left : DeferredClosure n} {right : DeferredClosure m}
     (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit)
-    (l : left.Session limit) (r : right.Session limit) (i a : Fin n) (b j : Fin m) :
-    BridgeRead l r (left.read i a && right.read b j) :=
-  let first := fetchLeft l i a
+    (l : left.Session limit) (r : right.Session limit) (i a : Fin n) (b j : Fin m)
+    (memo : SourceMemo (left.read i)) : BridgeRead l r i memo (left.read i a && right.read b j) :=
+  let entrance := fetchEntrance fetchLeft l i a memo
+  let first := entrance.result
   if hit : first.value then
     let last := fetchRight r b j
-    ⟨last.value,first.next,last.next,first.work.plus last.work,
-      by simpa [← first.exact,hit] using last.exact,by
+    ⟨last.value,first.next,last.next,first.work.plus last.work,entrance.memo,
+      fetchEntrance_preserves fetchLeft l i a memo,by simpa [← first.exact,hit] using last.exact,by
         simp only [DeferredClosure.Work.plus]
         have leftSize := first.growth
         have rightSize := last.growth
         omega⟩
   else
-    ⟨false,first.next,r,first.work,by simp [← first.exact,hit],by
+    ⟨false,first.next,r,first.work,entrance.memo,fetchEntrance_preserves fetchLeft l i a memo,
+      by simp [← first.exact,hit],by
       have size := first.growth
       omega⟩
+
+private theorem queryBridge_saves_entrance {left : DeferredClosure n} {right : DeferredClosure m}
+    (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit)
+    (l : left.Session limit) (r : right.Session limit) (i a : Fin n) (b j : Fin m)
+    (memo : SourceMemo (left.read i)) :
+    ((queryBridge fetchLeft fetchRight l r i a b j memo).entrances.lookup a).isSome = true := by
+  unfold queryBridge
+  dsimp only
+  split <;> exact (fetchEntrance fetchLeft l i a memo).saved
 
 private theorem queryBridge_skip_right {left : DeferredClosure n} {right : DeferredClosure m}
     (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit)
     (l : left.Session limit) (r : right.Session limit) (i a : Fin n) (b j : Fin m)
-    (miss : left.read i a = false) :
-    let found := queryBridge fetchLeft fetchRight l r i a b j
-    found.rightNext = r ∧ found.work = (fetchLeft l i a).work := by
-  have absent := (fetchLeft l i a).exact.trans miss
+    (memo : SourceMemo (left.read i)) (miss : left.read i a = false) :
+    let found := queryBridge fetchLeft fetchRight l r i a b j memo
+    found.rightNext = r ∧ found.work = (fetchEntrance fetchLeft l i a memo).result.work := by
+  have absent := (fetchEntrance fetchLeft l i a memo).result.exact.trans miss
   simp [queryBridge,absent]
 
 private def scanBridges {left : DeferredClosure n} {right : DeferredClosure m}
     (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit) (i : Fin n) (j : Fin m) :
     (bridges : List (Fin n × Fin m)) → (l : left.Session limit) → (r : right.Session limit) →
-      BridgeRead l r (bridgeBit left.read right.read bridges i j)
-  | [], l, r => ⟨false,l,r,.zero,rfl,by simp [DeferredClosure.Work.zero]⟩
-  | (a,b) :: rest, l, r =>
-    let first := queryBridge fetchLeft fetchRight l r i a b j
+      (memo : SourceMemo (left.read i)) → BridgeRead l r i memo (bridgeBit left.read right.read bridges i j)
+  | [], l, r, memo => ⟨false,l,r,.zero,memo,fun _ saved => saved,rfl,by simp [DeferredClosure.Work.zero]⟩
+  | (a,b) :: rest, l, r, memo =>
+    let first := queryBridge fetchLeft fetchRight l r i a b j memo
     if hit : first.value then
-      ⟨true,first.leftNext,first.rightNext,first.work,by simp [← first.exact,hit],first.growth⟩
+      ⟨true,first.leftNext,first.rightNext,first.work,first.entrances,first.preserves,
+        by simp [← first.exact,hit],first.growth⟩
     else
-      let tail := scanBridges fetchLeft fetchRight i j rest first.leftNext first.rightNext
-      ⟨tail.value,tail.leftNext,tail.rightNext,first.work.plus tail.work,
+      let tail := scanBridges fetchLeft fetchRight i j rest first.leftNext first.rightNext first.entrances
+      ⟨tail.value,tail.leftNext,tail.rightNext,first.work.plus tail.work,tail.entrances,
+        fun key saved => tail.preserves key (first.preserves key saved),
         by simpa [← first.exact,hit] using tail.exact,by
           simp only [DeferredClosure.Work.plus]
           have headSize := first.growth
           have tailSize := tail.growth
           omega⟩
+
+private theorem scanBridges_saves_head {left : DeferredClosure n} {right : DeferredClosure m}
+    (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit)
+    (l : left.Session limit) (r : right.Session limit) (i a : Fin n) (b j : Fin m)
+    (rest : List (Fin n × Fin m)) (memo : SourceMemo (left.read i)) :
+    ((scanBridges fetchLeft fetchRight i j ((a,b) :: rest) l r memo).entrances.lookup a).isSome = true := by
+  have saved := queryBridge_saves_entrance fetchLeft fetchRight l r i a b j memo
+  rw [scanBridges]
+  dsimp only
+  split
+  · exact saved
+  · exact (scanBridges fetchLeft fetchRight i j rest _ _ _).preserves a saved
 
 private def queryOneWay {left : DeferredClosure n} {right : DeferredClosure m}
     (fetchLeft : Fetch left limit) (fetchRight : Fetch right limit) (bridges : List (Fin n × Fin m))
@@ -760,7 +824,7 @@ private def queryOneWay {left : DeferredClosure n} {right : DeferredClosure m}
       have growth := result.growth
       omega⟩
   | .inl a,.inr b =>
-    let result := scanBridges fetchLeft fetchRight a b bridges l r
+    let result := scanBridges fetchLeft fetchRight a b bridges l r (.empty (left.read a))
     ⟨result.value,.oneWay result.leftNext result.rightNext,result.work,
       by simpa [readOneWay,hi,hj] using result.exact,result.growth⟩
   | .inr _,.inl _ => ⟨false,.oneWay l r,.zero,by simp [readOneWay,hi,hj],by simp [DeferredClosure.Work.zero]⟩

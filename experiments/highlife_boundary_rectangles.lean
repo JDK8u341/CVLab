@@ -1,6 +1,7 @@
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryClassDirectory
 import CVLab.HighLifeDeferredClosure
+import CVLab.HighLifeBridgeEndpoints
 
 open CVLab CVLab.HighLifeRowBlocks CVLab.HighLifeRowBlocks.Clause
 open CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
@@ -814,7 +815,7 @@ private def checkOneWayHistory : IO Unit := do
   unless ordinary.value && fast.value && ordinary.work.layerVisits > 8 &&
       fast.work.layerVisits == 1 && fast.work.rootPairs == 1 && fast.next.entries == 0 &&
       rightOnly.value && rightOnly.work.layerVisits == 25 && rightOnly.work.rootPairs == 1 &&
-      !miss.value && miss.work.layerVisits == 1 && miss.work.rootPairs == 24 &&
+      !miss.value && miss.work.layerVisits == 1 && miss.work.rootPairs == 1 &&
       hit.value && !reverse.value && reverse.work.rootPairs == 0 && reverse.work.layerVisits == 1 do
     throw (IO.userError "the directed cut entered an unrelated block or changed a cached path")
   let small := left.oneWay (repeatRightExit right 0 3) [(0,2),(0,3),(0,4)]
@@ -823,7 +824,13 @@ private def checkOneWayHistory : IO Unit := do
   let compared := (DeferredClosure.Session.empty small).queryManyMemo pairs
   unless compared.values == pairs.map (fun (i,j) => reference.read i j) do
     throw (IO.userError "one-way bridge list disagreed with the unpartitioned reference")
-  IO.println s!"Eight forward bridges reduced a left query from {ordinary.work.layerVisits} visits to {fast.work.layerVisits}. With 24 bridges, a failed left entrance read no part of the right history."
+  let simple : DeferredClosure 2 := .start (.dense (Vector.ofFn fun i => Vector.ofFn fun j => i == j))
+  let interleaved := simple.oneWay simple [(0,0),(1,0),(0,1)]
+  let reused := (DeferredClosure.Session.empty interleaved).queryMemo 0 3
+  unless reused.value && reused.work.rootPairs == 4 && reused.next.entries == 0 do
+    throw (IO.userError "an intervening distinct entrance lost the earlier entrance or skipped an exit")
+  IO.println s!"Eight forward bridges reduced a left query from {ordinary.work.layerVisits} visits to {fast.work.layerVisits}."
+  IO.println s!"The 24 repeated failed entrances used {miss.work.rootPairs} root probe, with no right-block read. An interleaved repeat used {reused.work.rootPairs} of the five uncached probes."
 
 private def checkCertifiedOneWay : IO Unit := do
   let base := identityPorts 8
@@ -860,6 +867,50 @@ private def checkCertifiedOneWay : IO Unit := do
       !plan2.read 0 1 && plan3.read 0 1 do
     throw (IO.userError "the two forward bridges or the reverse fallback changed a certified path")
   IO.println "Two certified forward updates and a reverse fallback matched all 110 cold-compiled paths. The reverse bridge connected two old left ordinals."
+
+private def checkMixedBridges : IO Unit := do
+  let base := identityPorts 8
+  let leftEdges : List (Edge 8) := [(0,1),(4,5),(6,7)]
+  let rightEdges : List (Edge 8) := [(1,2),(2,4)]
+  let left : Index 8 3 := compile base leftEdges
+  let right : Index 8 2 := compile base rightEdges
+  let cold : Index 8 5 := compile base (leftEdges ++ rightEdges)
+  let bridges : BridgeList 3 2 := ⟨[(0,0),(0,0)],[(1,1)]⟩
+  let joined := bridges.compile left.linkBoundary right.linkBoundary
+  let boundaryMatches := (List.finRange 5).all fun i =>
+    (List.finRange 5).all fun j => joined.guardedReach i j == cold.link i j
+  unless boundaryMatches && !left.link 0 1 && joined.guardedReach 0 1 &&
+      !joined.guardedReach 1 0 && joined.edges.size == 3 && joined.linkBits == 9 do
+    throw (IO.userError "the mixed bridges failed to account for a path returning to the left")
+  let leftClauses : List (Clause (Fin 2)) := [.pin 0 true]
+  let rightClauses : List (Clause (Fin 2)) := [.pin 1 false,.arrow 0 1]
+  let localLeft : ClosedView 2 := .ofSummary (summarize leftClauses id) (summarize_closed leftClauses id)
+  let localRight : ClosedView 2 := .ofSummary (summarize rightClauses id) (summarize_closed rightClauses id)
+  let crossing : BridgeList 2 2 := ⟨[(0,0)],[(1,1)]⟩
+  let pinned := crossing.compile localLeft localRight
+  let dense := summarize ([.pin 0 true,.pin 3 false,.arrow 2 3,.arrow 0 2,.arrow 3 1] :
+    List (Clause (Fin 4))) id
+  let splitFeasible := localLeft.materialize.consistent && localRight.materialize.consistent
+  unless splitFeasible && !dense.consistent && (pinned.choose splitFeasible).isNone &&
+      (splitFeasible && pinned.noNewConflict) == dense.consistent && (List.finRange 4).all (fun i =>
+        pinned.positive i == dense.positive.get i && pinned.negative i == dense.negative.get i &&
+        (List.finRange 4).all (fun j => pinned.guardedReach i j == dense.reaches i j)) do
+    throw (IO.userError "mixed bridges disagreed on paths, pinned bits or conflict")
+  let wide : ClosedView (2^128) := identityPorts (2^128)
+  let wideBridges : BridgeList (2^128) (2^128) := ⟨[(0,0),(0,0)],[(0,1)]⟩
+  let wideJoined := wideBridges.compile wide wide
+  let last := Fin.last (2^128 + 2^128 - 1)
+  unless wideJoined.linkBits == 9 && wideJoined.guardedReach 0 1 &&
+      !wideJoined.guardedReach 1 0 && !wideJoined.guardedReach last 1 &&
+      wideJoined.guardedReach last last do
+    throw (IO.userError "mixed closure unexpectedly changed a distant symbolic ordinal")
+  match wideJoined.choose true with
+  | none => throw (IO.userError "the wide unpinned bridge list should admit the all-false assignment")
+  | some least =>
+    unless !least 0 && !least last do
+      throw (IO.userError "the wide decoder returned an unexpected true port")
+  IO.println "Mixed bridges matched 25 cold occurrence paths and 16 dense boundary paths, with pin and conflict checks."
+  IO.println "Three bridge occurrences closed two symbolic blocks of 2^128 ports each with nine auxiliary bits."
 
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
@@ -1014,4 +1065,5 @@ def main : IO Unit := do
   checkCertifiedSeparation
   checkOneWayHistory
   checkCertifiedOneWay
+  checkMixedBridges
   checkPriorPairMemo

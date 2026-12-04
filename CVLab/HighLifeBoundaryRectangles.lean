@@ -118,6 +118,28 @@ private theorem Index.step (p : Index k m) (i j : Fin m)
   apply (p.exactLinks i j).mpr
   exact .step .refl ((transitions_exact p.base p.edges i j).mpr bridge)
 
+theorem Index.link_refl (p : Index k m) (i : Fin m) : p.link i i = true := p.linkRefl i
+
+theorem Index.link_trans (p : Index k m) {i j z : Fin m}
+    (first : p.link i j = true) (last : p.link j z = true) : p.link i z = true :=
+  p.linkTrans first last
+
+theorem Index.link_step (p : Index k m) (i j : Fin m)
+    (path : p.base.reaches (p.edges.get i).2 (p.edges.get j).1 = true) : p.link i j = true :=
+  p.step i j path
+
+/-- The occurrence closure is the least reflexive, transitive extension of its direct steps. -/
+theorem Index.link_least (p : Index k m) (read : Fin m → Fin m → Bool)
+    (refl : ∀ i, read i i = true)
+    (trans : ∀ {i j z}, read i j = true → read j z = true → read i z = true)
+    (covers : ∀ i j, p.base.reaches (p.edges.get i).2 (p.edges.get j).1 = true → read i j = true)
+    {i j : Fin m} (path : p.link i j = true) : read i j = true := by
+  have walk := (p.exactLinks i j).mp path
+  clear path
+  induction walk with
+  | refl => exact refl _
+  | step before arc ih => exact trans ih (covers _ _ ((transitions_exact p.base p.edges _ _).mp arc))
+
 /-- Endpoint alignment and the absence of both crossing base paths certify a contiguous split. -/
 theorem Index.link_separated {n : Nat} (p : Index k (n+m)) (left : Index k n) (right : Index k m)
     (leftBase : left.base = p.base) (rightBase : right.base = p.base)
@@ -642,6 +664,21 @@ theorem Index.reaches_true (p : Index k m) (x y : Fin k) : p.reaches x y = true 
       p.links.read i j = true ∧ p.base.reaches (p.edges.get j).2 y = true := by
   rw [reaches,Bool.or_eq_true_iff,p.through_true]
 
+/-- Skip bridge propagation when the source cannot reach any bridge entrance. -/
+def Index.guardedReach (p : Index k m) (x y : Fin k) : Bool :=
+  if p.base.reaches x y then true
+  else
+    let entries := Vector.ofFn fun i => p.base.reaches x (p.edges.get i).1
+    if (List.finRange m).any entries.get then
+      let exits := p.links.act true entries
+      (List.finRange m).any fun j => exits.get j && p.base.reaches (p.edges.get j).2 y
+    else false
+
+theorem Index.guardedReach_noEntrance (p : Index k m) (x y : Fin k)
+    (absent : ∀ i, p.base.reaches x (p.edges.get i).1 = false) :
+    p.guardedReach x y = p.base.reaches x y := by
+  simp [guardedReach,vector_get_ofFn,absent,List.any_eq_true]
+
 structure PreparedRow (k m : Nat) where
   private index : Index k m
   private source : Fin k
@@ -669,6 +706,29 @@ theorem Index.prepareRow_exact (p : Index k m) (x y : Fin k) :
     exact ⟨fun ⟨j,⟨i,link,start⟩,finish⟩ => ⟨i,j,start,link,finish⟩,
       fun ⟨i,j,start,link,finish⟩ => ⟨j,⟨i,link,start⟩,finish⟩⟩
   cases a : (p.prepareRow x).read y <;> cases b : p.reaches x y <;> simp_all
+
+theorem Index.guardedReach_exact (p : Index k m) (x y : Fin k) :
+    p.guardedReach x y = p.reaches x y := by
+  by_cases direct : p.base.reaches x y = true
+  · have reached := (p.reaches_true x y).mpr (.inl direct)
+    simp [guardedReach,direct,reached]
+  by_cases entry : ∃ i, p.base.reaches x (p.edges.get i).1 = true
+  · have gate : (List.finRange m).any
+        (Vector.ofFn fun i => p.base.reaches x (p.edges.get i).1).get = true := by
+      obtain ⟨i,start⟩ := entry
+      exact List.any_eq_true.mpr ⟨i,mem_finRange i,(vector_get_ofFn _ _).trans start⟩
+    have off := Bool.eq_false_iff.mpr direct
+    rw [← p.prepareRow_exact x y]
+    simp [guardedReach,PreparedRow.read,prepareRow,prepareFrom,off,gate]
+  · have absent (i : Fin m) : p.base.reaches x (p.edges.get i).1 = false :=
+      Bool.eq_false_iff.mpr (fun on => entry ⟨i,on⟩)
+    rw [p.guardedReach_noEntrance x y absent,Bool.eq_false_iff.mpr direct]
+    symm
+    apply Bool.eq_false_iff.mpr
+    intro reached
+    rcases (p.reaches_true x y).mp reached with old | ⟨i,_,start,_,_⟩
+    · exact direct old
+    · exact entry ⟨i,start⟩
 
 /-- Exact Boolean results for a fixed reader on ordered keys. -/
 structure SourceMemo {α : Type u} [Ord α] (read : α → Bool) where
@@ -731,6 +791,22 @@ theorem SourceMemo.lookup_record {α : Type u} [Ord α] [Std.TransOrd α] [Std.L
     simpa [record] using found.symm
   · rename_i impossible
     simp [record] at impossible
+
+theorem SourceMemo.record_preserves {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (i j : α) (b : Bool) (exact : b = read i)
+    (saved : (memo.lookup j).isSome = true) :
+    ((memo.record i b exact).lookup j).isSome = true := by
+  have present : memo.table.contains j = true := by
+    cases atKey : memo.contains j with
+    | true => exact atKey
+    | false =>
+      have missing := (memo.lookup_none j).mpr atKey
+      simp [missing] at saved
+  cases hit : (memo.record i b exact).lookup j with
+  | some => rfl
+  | none =>
+    have absent := ((memo.record i b exact).lookup_none j).mp hit
+    simp [contains,record,Std.TreeMap.contains_insert,present] at absent
 
 theorem SourceMemo.size_le {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
     {read : α → Bool} (memo : SourceMemo read) (keys : List α) (covers : ∀ j, j ∈ keys) :
