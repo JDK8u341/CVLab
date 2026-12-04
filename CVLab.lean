@@ -35,6 +35,7 @@ import CVLab.PeriodicContactExamples
 import CVLab.TripleGliderContact
 import CVLab.CollisionZoneExamples
 import CVLab.StencilStripExamples
+import CVLab.ThresholdBlinkerStrips
 import CVLab.StencilLayoutExamples
 import CVLab.StencilLayoutComposition
 import CVLab.HorizontalStencilArity
