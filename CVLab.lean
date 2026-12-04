@@ -37,6 +37,8 @@ import CVLab.CollisionZoneExamples
 import CVLab.StencilStripExamples
 import CVLab.ThresholdBlinkerStrips
 import CVLab.HighLifeRowCutGoals
+import CVLab.HighLifeRowCostPath
+import CVLab.BinaryCutPolarity
 import CVLab.StencilLayoutExamples
 import CVLab.StencilLayoutComposition
 import CVLab.HorizontalStencilArity
