@@ -188,6 +188,68 @@ def NameIndex.build (addr : CutName m → Nat) : (keys : List (CutName m)) → N
   | [] => ⟨∅,by simp,by simp⟩
   | p::rest => (build addr rest).insert p addr (fun _ _ _ => rfl)
 
+private abbrev LaneTables := TreeMap Nat (TreeMap Nat Nat)
+
+private def locate (lanes : LaneTables) (p : CutName m) : Option Nat :=
+  (lanes.getD p.1.val ∅)[p.2]?
+
+private def remember (lanes : LaneTables) (p : CutName m) (address : Nat) : LaneTables :=
+  if (locate lanes p).isSome then lanes else store lanes p.1.val p.2 address
+
+private theorem locate_store (lanes : LaneTables) (p q : CutName m) (address : Nat) :
+    locate (store lanes p.1.val p.2 address) q = if p = q then some address else locate lanes q := by
+  by_cases lane : p.1 = q.1
+  · have same : p.1.val = q.1.val := congrArg Fin.val lane
+    simp only [locate,store_lane,same,if_true,TreeMap.getElem?_insert,compare_eq_iff_eq]
+    by_cases sameCut : p.2 = q.2
+    · simp [sameCut,Prod.ext lane sameCut]
+    · have different : p ≠ q := fun h => sameCut (congrArg Prod.snd h)
+      simp [sameCut,different]
+  · have diff : p.1.val ≠ q.1.val := fun h => lane (Fin.ext h)
+    have different : p ≠ q := fun h => lane (congrArg Prod.fst h)
+    simp [locate,store_lane,diff,different]
+
+private theorem locate_remember (lanes : LaneTables) (p q : CutName m) (address : Nat) :
+    locate (remember lanes p address) q =
+      if p = q then (locate lanes q).or (some address) else locate lanes q := by
+  unfold remember
+  by_cases same : p = q
+  · subst q
+    cases old : locate lanes p <;> simp [old,locate_store]
+  · split <;> simp [same,locate_store]
+
+private def numberFrom : List (CutName m) → Nat → LaneTables → LaneTables
+  | [],_,lanes => lanes
+  | p::rest,next,lanes => numberFrom rest (next+1) (remember lanes p next)
+
+private theorem locate_numberFrom (keys : List (CutName m)) (start : Nat) (lanes : LaneTables) (p : CutName m) :
+    locate (numberFrom keys start lanes) p =
+      (locate lanes p).or (if p ∈ keys then some (keys.idxOf p+start) else none) := by
+  induction keys generalizing start lanes with
+  | nil => simp [numberFrom]
+  | cons q rest ih =>
+    rw [numberFrom,ih,locate_remember]
+    by_cases same : q = p
+    · subst q
+      cases old : locate lanes p <;> simp [old]
+    · simp [same,Ne.symm same,List.idxOf_cons,cond_eq_if,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
+
+/-- Read the names once, assigning the original list position plus the starting offset.
+Repeated names keep their first address without shifting the addresses of later names. -/
+def NameIndex.numbered (keys : List (CutName m)) (start : Nat) :
+    NameIndex keys (fun p => keys.idxOf p+start) := by
+  let lanes := numberFrom keys start ∅
+  have read (p : CutName m) : locate lanes p = if p ∈ keys then some (keys.idxOf p+start) else none := by
+    simpa [lanes,locate] using locate_numberFrom keys start ∅ p
+  refine ⟨lanes,?_,?_⟩
+  · intro i p
+    rw [TreeMap.mem_iff_isSome_getElem?]
+    change (locate lanes (i,p)).isSome = true ↔ (i,p) ∈ keys
+    by_cases used : (i,p) ∈ keys <;> simp [read,used]
+  · intro i p used
+    change locate lanes (i,p) = _
+    simp [read,used]
+
 /-- Share the trees across an unchanged name set and address function. -/
 @[inline] def NameIndex.rebase (index : NameIndex keys addr) {other : List (CutName m)} {read : CutName m → Nat}
     (names : keys = other) (agrees : ∀ p ∈ other, read p = addr p) : NameIndex other read :=

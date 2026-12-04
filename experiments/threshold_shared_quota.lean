@@ -270,7 +270,7 @@ private def coupled : IO Unit := do
   unless (base.append offset).isNone && inserted.value == 2 && shifted.value == 1 &&
       cold == some shifted.value do
     throw (IO.userError s!"the refined seam yielded {shifted.value} from {inserted.value}; covered solve returned {cold}")
-  let named := base.toNamed.indexShortcuts
+  let named := ThresholdCuts.prepareIndexed anchor prizes
   let some outerGap := named.findGap 0 6 | throw (IO.userError "the physical outer gap should be present")
   let some staged := named.refineReplacing outerGap.val | throw (IO.userError "the physical track should have its outer shortcut")
   let some innerGap := staged.findGap 0 5 | throw (IO.userError "the physical inner gap should use its new neighbor")

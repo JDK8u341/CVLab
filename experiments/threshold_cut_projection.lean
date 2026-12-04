@@ -48,12 +48,34 @@ private def exhaustive : IO Unit := do
     let seams := ((edges.zipIdx).filter (fun (_,i) => mask.testBit i)).map Prod.fst
     for weight in [0,7] do
       let prizes := shortPrizes weight
+      let reference := compile seams prizes
+      let numbered := compileNumbered seams prizes
       let solved := solve seams prizes
       let best := ((candidates.filter (fits seams)).map (reward prizes)).foldl max 0
+      unless numbered.vertexCount == reference.vertexCount && decide (numbered.arcs = reference.arcs) do
+        throw (IO.userError s!"arc ordinals or endpoints changed under numbered compilation at {mask}, {weight}")
       unless fits seams solved.threshold && solved.value == best && reward prizes solved.threshold == best &&
           solved.cutCapacity+best == totalPrize prizes do
         throw (IO.userError s!"cut disagreed with the complete threshold reference at {mask}, {weight}")
-  IO.println "256 compiled cut problems agreed with exhaustive references of 16 threshold vectors each."
+  IO.println "256 numbered graphs matched the original arc inventories, and their cut optima matched exhaustive threshold vectors."
+
+private def numberedCompilation : IO Unit := do
+  for count in [128,512,2048] do
+    let widths : Fin 1 → Nat := fun _ => count*span
+    let prizes : List (Prize widths) := (List.finRange count).map fun i =>
+      ⟨0,i.val*span,(i.val+1)*span,
+        Nat.le_trans (Nat.mul_le_mul_right span i.isLt) (Nat.le_succ _),
+        Nat.mul_le_mul_right span (Nat.le_succ _),1⟩
+    let start ← IO.monoNanosNow
+    let original ← IO.mkRef (compile [] prizes)
+    let middle ← IO.monoNanosNow
+    let numbered ← IO.mkRef (compileNumbered [] prizes)
+    let stop ← IO.monoNanosNow
+    let reference ← original.get
+    let actual ← numbered.get
+    unless actual.vertexCount == reference.vertexCount && decide (actual.arcs = reference.arcs) do
+      throw (IO.userError "numbered compilation changed the original arc list across long coordinate spans")
+    IO.println s!"{actual.arcs.length} arcs over intervals of length 2^128. List and numbered compilation respectively took {(middle-start)/1000} and {(stop-middle)/1000} µs."
 
 private def longWidths : Fin 1 → Nat := fun _ => 64*span
 
@@ -756,8 +778,9 @@ private def longIndexedRefinement : IO Unit := do
   let widths : Fin 1 → Nat := fun _ => span+2
   let prizes : List (Prize widths) := [⟨0,1,span+1,by decide,by decide,1⟩]
   let original := (prepareHistory [] prizes).toNamed
-  let base := original.indexShortcuts
-  unless base.thresholdAt 0 == (original.threshold.val 0).val do
+  let base := prepareIndexed [] prizes
+  unless base.thresholdAt 0 == (original.threshold.val 0).val && base.state.value == original.value &&
+      base.state.size == original.size && base.state.keys.all (fun p => base.state.address p == original.address p) do
     throw (IO.userError "installing the coordinate tree changed the original threshold")
   let mut indexed := base
   for i in List.range 64 do
@@ -790,6 +813,7 @@ private def orderedBrackets : IO Unit := do
   let readings : List (CutName 3) := [(0,0),(1,14),(0,3),(0,span+1),(1,3),(0,3),(1,4),(0,11)]
   let addr := fun (p : CutName 3) => p.1.val * (span+12) + p.2
   let index := NameIndex.build addr readings
+  let numbered := NameIndex.numbered readings span
   for i in List.finRange 3 do
     let lane := (readings.filter (fun p => p.1 == i)).map Prod.snd
     for c in queryPoints do
@@ -800,13 +824,16 @@ private def orderedBrackets : IO Unit := do
       let actual := (index.findGap i c).map (fun g => (g.val.lower,g.val.upper))
       unless actual == expected && index.contains (i,c) == lane.contains c do
         throw (IO.userError s!"ordered bracket differs from flat reference on lane {i.val} at {c}")
+      let first := if lane.contains c then readings.idxOf (i,c)+span else 0
+      unless numbered.read (i,c) == first do
+        throw (IO.userError s!"numbered name differs from first occurrence on lane {i.val} at {c}")
       let last := frontier lane (fun p => decide (c < p))
       unless index.lastFalse (fun v => decide (addr (i,c) < v)) i == last do
         throw (IO.userError s!"ordered cut threshold differs from flat reference on lane {i.val} at {c}")
   for p in readings do
     unless index.read p == addr p do
       throw (IO.userError "an equal coordinate on another lane changed its address")
-  IO.println "69 ordered bracket queries and 69 cut threshold queries matched flat references across duplicates, an empty lane, and 128-bit gaps."
+  IO.println "69 bracket, threshold, and first-address queries each matched flat references across duplicates, an empty lane, and 128-bit gaps."
 
 end CVLab.ThresholdCuts
 
@@ -818,6 +845,7 @@ def main : IO Unit := do
     throw (IO.userError "the retained cuts lost the shared seam condition")
   IO.println s!"Four cuts per track recovered representative thresholds 0, 1, and {c}. The seam accepted (0, 1) and rejected (0, {c})."
   exhaustive
+  numberedCompilation
   long
   reverseArc
   largeSparse
