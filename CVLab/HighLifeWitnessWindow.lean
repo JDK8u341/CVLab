@@ -718,6 +718,40 @@ def BoundaryChanges.detect (s t : Summary k) : BoundaryChanges s t :=
   ⟨Vector.ofFn (fun i => !samePort s t i),fun i unchanged => by
     simpa [Vector.get] using unchanged⟩
 
+/-- Use a mask supplied by an update with a proof for its unmarked rows. -/
+def BoundaryChanges.ofVerified {s t : Summary k} (changed : Vector Bool k)
+    (verified : ∀ i, changed.get i = false →
+      (s.positive.get i = t.positive.get i ∧ s.negative.get i = t.negative.get i) ∧
+        ∀ j, s.reaches i j = t.reaches i j) : BoundaryChanges s t :=
+  ⟨changed,fun i same => (samePort_exact s t i).mpr (verified i same)⟩
+
+theorem BoundaryChanges.unmarked {s t : Summary k} (changes : BoundaryChanges s t) (i : Fin k)
+    (clean : changes.changed.get i = false) :
+    (s.positive.get i = t.positive.get i ∧ s.negative.get i = t.negative.get i) ∧
+      ∀ j, s.reaches i j = t.reaches i j :=
+  (samePort_exact s t i).mp (changes.unchanged i clean)
+
+theorem BoundaryChanges.detect_unmarked (s t : Summary k) (i : Fin k) :
+    (detect s t).changed.get i = false ↔
+      (s.positive.get i = t.positive.get i ∧ s.negative.get i = t.negative.get i) ∧
+        ∀ j, s.reaches i j = t.reaches i j := by
+  simp [detect,Vector.get,samePort_exact]
+
+def BoundaryChanges.reverse {s t : Summary k} (changes : BoundaryChanges s t) : BoundaryChanges t s :=
+  ofVerified changes.changed fun i clean => by
+    obtain ⟨⟨pos,neg⟩,paths⟩ := (samePort_exact s t i).mp (changes.unchanged i clean)
+    exact ⟨⟨pos.symm,neg.symm⟩,fun j => (paths j).symm⟩
+
+/-- Union two certified masks along an edit history. A port marked by either stage stays marked. -/
+def BoundaryChanges.compose {s t u : Summary k} (first : BoundaryChanges s t) (second : BoundaryChanges t u) :
+    BoundaryChanges s u :=
+  ofVerified (Vector.ofFn fun i => first.changed.get i || second.changed.get i) fun i clean => by
+    have ⟨left,right⟩ : first.changed.get i = false ∧ second.changed.get i = false := by
+      simpa [Vector.get,Bool.or_eq_false_iff] using clean
+    obtain ⟨⟨posL,negL⟩,pathsL⟩ := (samePort_exact s t i).mp (first.unchanged i left)
+    obtain ⟨⟨posR,negR⟩,pathsR⟩ := (samePort_exact t u i).mp (second.unchanged i right)
+    exact ⟨⟨posL.trans posR,negL.trans negR⟩,fun j => (pathsL j).trans (pathsR j)⟩
+
 private theorem sameAny {f g : α → Bool} {xs : List α} (eq : ∀ x ∈ xs, f x = g x) :
     xs.any f = xs.any g := by
   apply Bool.eq_iff_iff.mpr
