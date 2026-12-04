@@ -57,6 +57,27 @@ theorem decode_bounded (program : ArcProgram n count) : ∀ a ∈ program.decode
     intro a used
     exact (List.mem_append.mp used).elim (leftBound a) (rightBound a)
 
+private theorem decode_cast {u v : Nat} (h : u = v) (program : ArcProgram n u) :
+    (h ▸ program : ArcProgram n v).decode = program.decode := by cases h; rfl
+
+private def fromList : (arcs : List WeightedArc) → (remaining : Nat) → arcs.length = remaining →
+    (∀ a ∈ arcs, a.bounded n) → {program : ArcProgram n remaining // program.decode = arcs}
+  | [],remaining,length,_ => by
+    subst remaining
+    exact ⟨.empty,rfl⟩
+  | a::rest,remaining,length,bounded => by
+    have room : rest.length = remaining-1 := by simp at length; omega
+    let tail := fromList rest (remaining-1) room (fun a used => bounded a (List.mem_cons_of_mem _ used))
+    let joined := (ArcProgram.copies 1 a (bounded a List.mem_cons_self)).join tail.val
+    have size : 1+(remaining-1) = remaining := by simp only [List.length_cons] at length; omega
+    refine ⟨size ▸ joined,?_⟩
+    rw [decode_cast size joined]
+    simp [joined,decode,tail.property]
+
+/-- Lift an existing explicit inventory without recalculating each suffix length. -/
+def ofArcs (arcs : List WeightedArc) (bounded : ∀ a ∈ arcs, a.bounded n) :
+    {program : ArcProgram n arcs.length // program.decode = arcs} := fromList arcs arcs.length rfl bounded
+
 /-- Read a logical occurrence by following only the branch that contains its original ordinal. -/
 def read : {count : Nat} → ArcProgram n count → Nat → Option WeightedArc
   | _,.empty,_ => none
@@ -73,9 +94,6 @@ theorem read_exact (program : ArcProgram n count) (i : Nat) : program.read i = p
       simp [read,decode,inside,List.getElem?_append_left inLeft,leftExact]
     · have beyond : left.decode.length ≤ i := by simpa using Nat.le_of_not_gt inside
       simp [read,decode,inside,List.getElem?_append_right beyond,rightExact]
-
-private theorem decode_cast {u v : Nat} (h : u = v) (program : ArcProgram n u) :
-    (h ▸ program : ArcProgram n v).decode = program.decode := by cases h; rfl
 
 /-- Replace one occurrence by copying its path and splitting at most one run. -/
 def replace (arc : WeightedArc) (bound : arc.bounded n) : {count : Nat} → ArcProgram n count → Nat → ArcProgram n count

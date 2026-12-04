@@ -3,6 +3,7 @@ import CVLab.ThresholdPieceAntichain
 import CVLab.FiniteCutDetour
 import CVLab.FiniteCutExtend
 import CVLab.FiniteCutCompact
+import CVLab.FiniteCutProgram
 import CVLab.CutOccurrenceIndex
 import CVLab.ThresholdNameIndex
 
@@ -11,7 +12,7 @@ namespace CVLab.ThresholdCuts
 open ThresholdSeamClosure
 open ThresholdSeamClosure.EndpointSignatures (Legal)
 open IndependentGliderQueries (Thresholds)
-open FiniteCapacityFlow (WeightedArc Network SparseNetwork OccurrenceIndex)
+open FiniteCapacityFlow (WeightedArc Network SparseNetwork OccurrenceIndex ArcProgram)
 open FiniteCapacityFlow.CutReuse (Session DecreaseEdit)
 
 variable {m : Nat} {widths : Fin m → Nat}
@@ -2437,6 +2438,241 @@ theorem IndexedNamedSession.cellAt_exact (indexed : IndexedNamedSession seams pr
   unfold IndexedNamedSession.cellAt
   rw [show indexed.thresholdAt = (fun i => (indexed.state.threshold.val i).val) from funext indexed.thresholdAt_exact,
     IndependentGliderQueries.probe_exact,IndependentGliderQueries.read_exact rule supported]
+
+/-- Consecutive repetitions of a physical implication on the same named endpoints. -/
+structure SeamRun (widths : Fin m → Nat) where
+  seam : Seam widths
+  count : Nat
+
+def SeamRun.expand (runs : List (SeamRun widths)) : List (Seam widths) :=
+  runs.flatMap fun r => List.replicate r.count r.seam
+
+theorem SeamRun.length_expand (runs : List (SeamRun widths)) :
+    (expand runs).length = (runs.map (·.count)).sum := by
+  induction runs with
+  | nil => rfl
+  | cons first rest ih =>
+    change (List.replicate first.count first.seam ++ expand rest).length = _
+    simp [ih]
+
+def SeamRun.support (runs : List (SeamRun widths)) : List (Seam widths) :=
+  runs.filterMap fun r => if 0 < r.count then some r.seam else none
+
+theorem SeamRun.mem_expand (runs : List (SeamRun widths)) (e : Seam widths) :
+    e ∈ expand runs ↔ e ∈ support runs := by
+  simp only [expand,support,List.mem_flatMap,List.mem_filterMap,List.mem_replicate]
+  constructor
+  · rintro ⟨r,used,positive,rfl⟩
+    exact ⟨r,used,if_pos (Nat.pos_of_ne_zero positive)⟩
+  · rintro ⟨r,used,found⟩
+    split at found
+    · rename_i positive
+      exact ⟨r,used,Nat.ne_of_gt positive,(Option.some.inj found).symm⟩
+    · contradiction
+
+theorem SeamRun.legal_support (seams : List (Seam widths)) (runs : List (SeamRun widths)) (t : Thresholds widths) :
+    Legal (seams++expand runs) t ↔ Legal (seams++support runs) t := by
+  have same (e : Seam widths) : e ∈ seams++expand runs ↔ e ∈ seams++support runs := by
+    rw [List.mem_append,List.mem_append,mem_expand]
+  exact ⟨fun h e used => h e ((same e).mpr used),fun h e used => h e ((same e).mp used)⟩
+
+private def compileSeamRuns (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (index : NameIndex (names seams prizes) (fun p => (names seams prizes).idxOf p+2))
+    (weight : Nat) (weight_eq : weight = totalPrize prizes+1) :
+    (runs : List (SeamRun widths)) → RetainsSeams seams prizes (SeamRun.support runs) →
+      Σ count, {p : ArcProgram ((names seams prizes).length+2) count //
+        p.decode = editArcs seams prizes (SeamRun.expand runs)}
+  | [],_ => ⟨0,.empty,rfl⟩
+  | r::rest,retained => by
+    have tailOK : RetainsSeams seams prizes (SeamRun.support rest) := by
+      intro e used
+      apply retained e
+      obtain ⟨r,here,same⟩ := List.mem_filterMap.mp used
+      exact List.mem_filterMap.mpr ⟨r,List.mem_cons_of_mem _ here,same⟩
+    let tail := compileSeamRuns seams prizes index weight weight_eq rest tailOK
+    by_cases used : 0 < r.count
+    · let e := r.seam
+      have present : e ∈ SeamRun.support (r::rest) := by simp [e,SeamRun.support,used]
+      have ends := retained e present
+      let arrow : Arrow m := (.cut (e.src,e.trigger.val+1),.cut (e.dst,e.target.val+1))
+      let a := Arrow.arcUsing (Node.readIndex index) weight arrow
+      have same : a = Arrow.arc (names seams prizes) (totalPrize prizes+1) arrow := by
+        simp [a,arrow,Arrow.arc,Node.readIndex,Node.index,index.read_eq _ ends.1,index.read_eq _ ends.2,weight_eq]
+      have bounded : a.bounded ((names seams prizes).length+2) := by
+        rw [same]
+        exact ⟨Node.index_lt (v := .cut (e.src,e.trigger.val+1)) ends.1,
+          Node.index_lt (v := .cut (e.dst,e.target.val+1)) ends.2⟩
+      refine ⟨r.count+tail.1,(ArcProgram.copies r.count a bounded).join tail.2.val,?_⟩
+      simp [ArcProgram.decode,SeamRun.expand,editArcs,seamArrows,same,arrow,e,tail.2.property]
+    · have zero : r.count = 0 := by omega
+      exact ⟨tail.1,tail.2.val,by simpa [SeamRun.expand,zero] using tail.2.property⟩
+
+/-- A fixed-name physical cut problem with compressed added occurrences and a total readout. -/
+structure RepeatedSeamCheckpoint (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (runs : List (SeamRun widths)) where
+  coordinates : NameIndex (names seams prizes) (fun p => (names seams prizes).idxOf p+2)
+  size : Nat
+  size_eq : size = (names seams prizes).length+2
+  total : Nat
+  total_eq : total = totalPrize prizes
+  baseCount : Nat
+  baseCount_eq : baseCount = (compile seams prizes).arcs.length
+  count : Nat
+  program : ArcProgram size count
+  inventory : program.decode = (compile seams prizes).arcs ++ editArcs seams prizes (SeamRun.expand runs)
+  flow : Session size program.decode 0 1
+  retained : RetainsSeams seams prizes (SeamRun.support runs)
+
+private def prepareRepeatedChecked (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (runs : List (SeamRun widths)) (index : NameIndex (names seams prizes) (fun p => (names seams prizes).idxOf p+2))
+    (occurrences : LaneOccurrences (names seams prizes)) (retained : RetainsSeams seams prizes (SeamRun.support runs)) :
+    RepeatedSeamCheckpoint seams prizes runs := by
+  let graph := compileUsingNames seams prizes (names seams prizes) index (groupedCuts occurrences)
+  have same : graph = compile seams prizes := compileUsingNames_eq seams prizes _ _ (groupedCuts_eq _)
+  have bounded : ∀ a ∈ graph.arcs, a.bounded ((names seams prizes).length+2) := by
+    rw [same]
+    exact compile_bounded seams prizes
+  let base := ArcProgram.ofArcs graph.arcs bounded
+  let total := totalPrize prizes
+  let added := compileSeamRuns seams prizes index (total+1) rfl runs retained
+  let program := base.val.join added.2.val
+  refine ⟨index,graph.vertexCount,rfl,total,rfl,graph.arcs.length,congrArg (fun g => g.arcs.length) same,_,program,?_,
+    program.start (by simp) (by simp) (by decide),retained⟩
+  change base.val.decode ++ added.2.val.decode = _
+  rw [base.property,added.2.property,same]
+
+/-- Check the finite set of named endpoints and solve without enumerating the repeated seams. -/
+def prepareRepeated (seams : List (Seam widths)) (prizes : List (Prize widths)) (runs : List (SeamRun widths)) :
+    Option (RepeatedSeamCheckpoint seams prizes runs) := by
+  let (index,occurrences) := NameIndex.numberedWithLanes (names seams prizes) 2
+  let ready := (SeamRun.support runs).all fun e =>
+    index.contains (e.src,e.trigger.val+1) && index.contains (e.dst,e.target.val+1)
+  if accepted : ready = true then
+    exact some (prepareRepeatedChecked seams prizes runs index occurrences
+      (by simpa [ready,RetainsSeams,List.all_eq_true,Bool.and_eq_true_iff] using accepted))
+  else exact none
+
+theorem prepareRepeated_isSome (seams : List (Seam widths)) (prizes : List (Prize widths))
+    (runs : List (SeamRun widths)) :
+    (prepareRepeated seams prizes runs).isSome = true ↔ RetainsSeams seams prizes (SeamRun.expand runs) := by
+  have same : RetainsSeams seams prizes (SeamRun.support runs) ↔ RetainsSeams seams prizes (SeamRun.expand runs) := by
+    simp only [RetainsSeams,SeamRun.mem_expand]
+  rw [← same]
+  unfold prepareRepeated
+  dsimp only
+  split <;> rename_i ready <;>
+    simpa [RetainsSeams,List.all_eq_true,Bool.and_eq_true_iff] using ready
+
+namespace RepeatedSeamCheckpoint
+
+variable {runs : List (SeamRun widths)}
+
+theorem count_exact (state : RepeatedSeamCheckpoint seams prizes runs) :
+    state.count = state.baseCount + (runs.map (·.count)).sum := by
+  have size := congrArg List.length state.inventory
+  simpa [state.baseCount_eq,editArcs,seamArrows,SeamRun.length_expand] using size
+
+private theorem retainsExpanded (state : RepeatedSeamCheckpoint seams prizes runs) :
+    RetainsSeams seams prizes (SeamRun.expand runs) :=
+  fun e used => state.retained e ((SeamRun.mem_expand runs e).mp used)
+
+def value (state : RepeatedSeamCheckpoint seams prizes runs) : Nat := state.total-state.flow.minimum
+
+private theorem cutCost_exact (state : RepeatedSeamCheckpoint seams prizes runs) (side : Nat → Bool) :
+    (Network.ofArcs state.size state.program.decode).cutCost side =
+      (Network.ofArcs (compile seams prizes).vertexCount
+        ((compile seams prizes).arcs++editArcs seams prizes (SeamRun.expand runs))).cutCost side :=
+  (congrArg (fun size => (Network.ofArcs size state.program.decode).cutCost side) state.size_eq).trans
+    (congrArg (fun arcs => (Network.ofArcs (compile seams prizes).vertexCount arcs).cutCost side) state.inventory)
+
+private theorem minimum_reward (state : RepeatedSeamCheckpoint seams prizes runs) (t : Thresholds widths)
+    (legal : Legal (seams++SeamRun.expand runs) t) : state.flow.minimum+reward prizes t ≤ totalPrize prizes := by
+  let side := unpack (names seams prizes) (paint t)
+  have minimum := state.flow.optimal side ⟨rfl,rfl⟩
+  have cost := edit_paint state.retainsExpanded t legal
+  exact cost ▸ Nat.add_le_add_right (Nat.le_trans minimum (Nat.le_of_eq (state.cutCost_exact side))) (reward prizes t)
+
+private def scannedWitness (state : RepeatedSeamCheckpoint seams prizes runs) := by
+  let side := state.flow.run.cut.reached
+  have cost := (state.cutCost_exact side).symm.trans state.flow.minimum_exact.symm
+  have bound := state.minimum_reward (EndpointSignatures.zeros widths) (EndpointSignatures.zeros_legal _)
+  exact editRead state.retainsExpanded state.flow.run.cut.reached state.flow.terminal cost (by omega)
+
+/-- Query one lane directly from the compressed solution's cut. -/
+def thresholdAt (state : RepeatedSeamCheckpoint seams prizes runs) (i : Fin m) : Nat :=
+  state.coordinates.lastFalse state.flow.run.cut.reached i
+
+private theorem thresholdAt_scanned (state : RepeatedSeamCheckpoint seams prizes runs) (i : Fin m) :
+    state.thresholdAt i = (state.scannedWitness.val i).val :=
+  state.coordinates.lastFalse_eq _ _ _ (state.scannedWitness.property.2.2.2 i)
+    (state.scannedWitness.property.2.2.1 i)
+
+/-- Each coordinate is evaluated on demand. The vector is a single legal maximizing witness. -/
+def threshold (state : RepeatedSeamCheckpoint seams prizes runs) :
+    {t : Thresholds widths // Legal (seams++SeamRun.expand runs) t ∧ reward prizes t = state.value} := by
+  let read := state.thresholdAt
+  let t : Thresholds widths := fun i => ⟨read i,by
+    rw [show read i = (state.scannedWitness.val i).val from state.thresholdAt_scanned i]
+    exact (state.scannedWitness.val i).isLt⟩
+  have same : t = state.scannedWitness.val := funext fun i => Fin.ext (state.thresholdAt_scanned i)
+  refine ⟨t,?_⟩
+  rw [same]
+  have cost := state.scannedWitness.property.2.1
+  exact ⟨state.scannedWitness.property.1,by unfold value; rw [state.total_eq]; omega⟩
+
+theorem value_exact (state : RepeatedSeamCheckpoint seams prizes runs) :
+    state.value = (solve (seams++SeamRun.expand runs) prizes).value := by
+  let best := solve (seams++SeamRun.expand runs) prizes
+  have upper := best.greatest state.threshold.val state.threshold.property.1
+  rw [state.threshold.property.2,← best.value_exact] at upper
+  have lower := state.minimum_reward best.threshold best.legal
+  rw [← best.value_exact] at lower
+  change state.value = best.value
+  exact Nat.le_antisymm upper (by unfold value; rw [state.total_eq]; omega)
+
+/-- Read one Life or HighLife cell using the already verified observation key. -/
+def cellAt (state : RepeatedSeamCheckpoint seams prizes runs) (time : Nat) : Config :=
+  fun p => (IndependentGliderQueries.probe widths time p).eval state.thresholdAt
+
+theorem cellAt_read (state : RepeatedSeamCheckpoint seams prizes runs) (time : Nat) :
+    state.cellAt time = IndependentGliderQueries.read widths state.threshold.val time :=
+  IndependentGliderQueries.probe_exact widths state.threshold.val time
+
+theorem cellAt_exact (state : RepeatedSeamCheckpoint seams prizes runs) (rule : Rule)
+    (supported : rule = life ∨ rule = highLife) (time : Nat) :
+    state.cellAt time = evolve rule time ((IndependentGliderQueries.grid widths state.threshold.val).decode 0) := by
+  rw [cellAt_read,IndependentGliderQueries.read_exact rule supported]
+
+theorem cellAt_advance (state : RepeatedSeamCheckpoint seams prizes runs) (rule : Rule)
+    (supported : rule = life ∨ rule = highLife) (time ticks : Nat) :
+    state.cellAt (time+ticks) = evolve rule ticks (state.cellAt time) := by
+  rw [cellAt_exact state rule supported,cellAt_exact state rule supported,evolve_add]
+
+open DelayedBlocks.Dense.Named.LifeHistory.RectangleCover in
+theorem cellAt_respects (state : RepeatedSeamCheckpoint seams prizes runs) (time : Nat) (e : Seam widths)
+    (used : e ∈ seams++SeamRun.expand runs) :
+    state.cellAt time (Glider.marker time e.src.val e.trigger.val) = true →
+      state.cellAt time (Glider.marker time e.dst.val e.target.val) = true := by
+  rw [cellAt_read,IndependentGliderQueries.marker_read,IndependentGliderQueries.marker_read]
+  simpa [HighLifeRowBlocks.Clause.Chain.bits,Seam.fits] using state.threshold.property.1 e used
+
+/-- The added seam ordinal is relative to the first compressed run, regardless of virtual length. -/
+def seamArcAt (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) : Option WeightedArc :=
+  state.program.read (state.baseCount+i)
+
+theorem seamArcAt_exact (state : RepeatedSeamCheckpoint seams prizes runs) (i : Nat) :
+    state.seamArcAt i = ((SeamRun.expand runs)[i]?).map (fun e =>
+      ⟨state.coordinates.read (e.src,e.trigger.val+1),state.coordinates.read (e.dst,e.target.val+1),totalPrize prizes+1⟩) := by
+  rw [seamArcAt,state.program.read_exact,state.inventory,state.baseCount_eq,
+    List.getElem?_append_right (Nat.le_add_right _ _),Nat.add_sub_cancel_left]
+  simp only [editArcs,seamArrows,List.getElem?_map,Option.map_map,Function.comp_def]
+  cases found : (SeamRun.expand runs)[i]? with
+  | none => rfl
+  | some e =>
+    have ends := state.retainsExpanded e (List.mem_iff_getElem?.mpr ⟨i,found⟩)
+    simp [Arrow.arc,Node.index,state.coordinates.read_eq _ ends.1,state.coordinates.read_eq _ ends.2]
+
+end RepeatedSeamCheckpoint
 
 /-- Read a retained cutoff bit directly from the stored cut. Unnamed queries have no indexed bit. -/
 def IndexedNamedSession.cutBit (indexed : IndexedNamedSession seams prizes active) (p : CutName m) : Option Bool :=
