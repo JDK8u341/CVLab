@@ -1,5 +1,6 @@
 import CVLab.HighLifeMinimalWitnessKey
 import CVLab.BooleanCostPath
+import Std.Data.TreeMap.Lemmas
 
 namespace CVLab.HighLifeRowBlocks.Clause.WitnessWindow
 
@@ -826,19 +827,26 @@ def PortProbe.Sound (old new : RowBoundary k) (changed : Fin k → Bool) : Prop 
   ∀ i, changed i = false → (old.positive i = new.positive i ∧ old.negative i = new.negative i) ∧
     ∀ j, old.reaches i j = new.reaches i j
 
-private theorem RowBoundary.implies_unchanged {old new : RowBoundary k} {changed : Fin k → Bool}
-    (sound : PortProbe.Sound old new changed) (same : old.consistent = new.consistent) (left right : Row k)
-    (inputs : ∀ i ∈ left.2, changed i = false) (outputs : ∀ i ∈ right.2, changed i = false) :
+private theorem RowBoundary.implies_congr_on {old new : RowBoundary k}
+    (same : old.consistent = new.consistent) (left right : Row k)
+    (positive : ∀ j ∈ right.2, old.positive j = new.positive j)
+    (negative : ∀ i ∈ left.2, old.negative i = new.negative i)
+    (paths : ∀ i ∈ left.2, ∀ j ∈ right.2, old.reaches i j = new.reaches i j) :
     old.implies left right = new.implies left right := by
-  have pins : right.2.any old.positive = right.2.any new.positive :=
-    sameAny fun i listed => (sound i (outputs i listed)).1.1
+  have pins : right.2.any old.positive = right.2.any new.positive := sameAny positive
   have available : left.2.any (fun i => !old.negative i && !(right.2.any (old.reaches i))) =
       left.2.any (fun i => !new.negative i && !(right.2.any (new.reaches i))) := by
     apply sameAny
     intro i listed
-    obtain ⟨⟨_,negative⟩,paths⟩ := sound i (inputs i listed)
-    rw [negative,sameAny (fun j _ => paths j)]
+    rw [negative i listed,sameAny (paths i listed)]
   simp only [RowBoundary.implies,readRow,same,pins,available]
+
+private theorem RowBoundary.implies_unchanged {old new : RowBoundary k} {changed : Fin k → Bool}
+    (sound : PortProbe.Sound old new changed) (same : old.consistent = new.consistent) (left right : Row k)
+    (inputs : ∀ i ∈ left.2, changed i = false) (outputs : ∀ i ∈ right.2, changed i = false) :
+    old.implies left right = new.implies left right :=
+  RowBoundary.implies_congr_on same left right (fun i listed => (sound i (outputs i listed)).1.1)
+    (fun i listed => (sound i (inputs i listed)).1.2) (fun i listed j _ => (sound i (inputs i listed)).2 j)
 
 private def RowRewrite.affected (changed : Fin k → Bool) (sameConsistency : Bool) (rule : RowRewrite k) : Bool :=
   !sameConsistency || rule.original.2.any changed || rule.representative.2.any changed
@@ -934,6 +942,243 @@ theorem Quotient.retargetAffected_checks_le {p : Program k} {s t : Summary k} (q
     (q.retargetAffected old new changes).2 ≤ p.entryCount :=
   q.retargetReading_checks_le (.ofSummary s) (.ofSummary t) ((RowBoundary.ofSummary_exact s).exact old)
     ((RowBoundary.ofSummary_exact t).exact new) changes.changed.get changes.unmarked
+
+private def RowRewrite.ports (rule : RowRewrite k) : List (Fin k) :=
+  rule.original.2 ++ rule.representative.2
+
+private def crossReads (left right : Row k) : List (Fin k × Fin k) :=
+  left.2.flatMap (fun i => right.2.map fun j => (i,j))
+
+private theorem crossReads_mem (left right : Row k) {i j : Fin k} (src : i ∈ left.2) (dst : j ∈ right.2) :
+    (i,j) ∈ crossReads left right :=
+  List.mem_flatMap.mpr ⟨i,src,List.mem_map_of_mem dst⟩
+
+private def RowRewrite.paths (rule : RowRewrite k) : List (Fin k × Fin k) :=
+  crossReads rule.original rule.representative ++ crossReads rule.representative rule.original
+
+private theorem RowRewrite.equivalent_congr_on (rule : RowRewrite k) {old new : RowBoundary k}
+    (same : old.consistent = new.consistent)
+    (pins : ∀ i ∈ rule.ports, old.positive i = new.positive i ∧ old.negative i = new.negative i)
+    (paths : ∀ e ∈ rule.paths, old.reaches e.1 e.2 = new.reaches e.1 e.2) :
+    old.equivalent rule.original rule.representative = new.equivalent rule.original rule.representative := by
+  have left i (used : i ∈ rule.original.2) := pins i (List.mem_append.mpr (.inl used))
+  have right i (used : i ∈ rule.representative.2) := pins i (List.mem_append.mpr (.inr used))
+  have forward := RowBoundary.implies_congr_on same rule.original rule.representative
+    (fun i used => (right i used).1) (fun i used => (left i used).2) (fun i hi j hj =>
+      paths (i,j) (List.mem_append.mpr (.inl (crossReads_mem _ _ hi hj))))
+  have backward := RowBoundary.implies_congr_on same rule.representative rule.original
+    (fun i used => (left i used).1) (fun i used => (right i used).2) (fun i hi j hj =>
+      paths (i,j) (List.mem_append.mpr (.inr (crossReads_mem _ _ hi hj))))
+  simp only [RowBoundary.equivalent,forward,backward]
+
+@[nospecialize] private def distinctKeys [Ord α] (keys : List α) : List α :=
+  (Std.TreeMap.ofList (keys.map fun key => (key,())) compare).keys
+
+private theorem distinctKeys_nodup [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α] (keys : List α) :
+    (distinctKeys keys).Nodup := by
+  simpa only [distinctKeys,List.Nodup,Std.compare_eq_iff_eq] using
+    (Std.TreeMap.distinct_keys (t := Std.TreeMap.ofList (keys.map fun key => (key,())) compare))
+
+private theorem mem_distinctKeys [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α] [BEq α] [LawfulBEq α]
+    {keys : List α} {key : α} : key ∈ distinctKeys keys ↔ key ∈ keys := by
+  simp [distinctKeys,List.map_map,Function.comp_def]
+
+@[nospecialize] private def sampleKeys [Ord α] (keys : List α) (read : α → β) : Std.TreeMap α β :=
+  Std.TreeMap.ofList (keys.map fun key => (key,read key)) compare
+
+private theorem sampleKeys_exact [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α] {keys : List α}
+    (unique : keys.Nodup) (read : α → β) {key : α} (used : key ∈ keys) :
+    (sampleKeys keys read)[key]? = some (read key) := by
+  unfold sampleKeys
+  apply Std.TreeMap.getElem?_ofList_of_mem (by simp : compare key key = .eq)
+  · simpa only [List.pairwise_map,Std.compare_eq_iff_eq] using unique
+  · exact List.mem_map_of_mem used
+
+/-- Hold the finite set of primitive reads needed by the cached substitutions. -/
+structure Quotient.Projection {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) where
+  private ports : List (Fin k)
+  private paths : List (Fin k × Fin k)
+  private portsUnique : ports.Nodup
+  private pathsUnique : paths.Nodup
+  private portPresent : ∀ rule ∈ q.rules, ∀ i ∈ rule.ports, i ∈ ports
+  private pathPresent : ∀ rule ∈ q.rules, ∀ e ∈ rule.paths, e ∈ paths
+
+def Quotient.projection {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) : q.Projection :=
+  let ports := q.rules.flatMap RowRewrite.ports
+  let paths := q.rules.flatMap RowRewrite.paths
+  ⟨distinctKeys ports,distinctKeys paths,distinctKeys_nodup ports,distinctKeys_nodup paths,
+    fun rule listed _ used => mem_distinctKeys.mpr (List.mem_flatMap.mpr ⟨rule,listed,used⟩),
+    fun rule listed _ used => mem_distinctKeys.mpr (List.mem_flatMap.mpr ⟨rule,listed,used⟩)⟩
+
+def Quotient.Projection.portCount {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
+    (plan : q.Projection) : Nat := plan.ports.length
+
+def Quotient.Projection.pathCount {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
+    (plan : q.Projection) : Nat := plan.paths.length
+
+/-- A sampled revision can be retained across transfers made with the same projection. -/
+structure Quotient.Projection.Sample {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
+    (plan : q.Projection) (source : RowBoundary k) where
+  private values : RowBoundary k
+  private consistent : values.consistent = source.consistent
+  private pinsExact : ∀ i ∈ plan.ports, values.positive i = source.positive i ∧ values.negative i = source.negative i
+  private pathsExact : ∀ e ∈ plan.paths, values.reaches e.1 e.2 = source.reaches e.1 e.2
+
+def Quotient.Projection.sample {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted}
+    (plan : q.Projection) (source : RowBoundary k) : plan.Sample source :=
+  let pins := sampleKeys plan.ports (fun i => (source.positive i,source.negative i))
+  let paths := sampleKeys plan.paths (fun (i,j) => source.reaches i j)
+  let pin := fun i => (pins[i]?).getD (false,false)
+  let read := fun i j => (paths[(i,j)]?).getD false
+  ⟨⟨source.consistent,fun i => (pin i).1,fun i => (pin i).2,read⟩,rfl,
+    fun i used => by
+      have exact := sampleKeys_exact plan.portsUnique (fun i => (source.positive i,source.negative i)) used
+      simp only [pin,pins,exact,Option.getD_some,and_self],
+    fun e used => by
+      obtain ⟨i,j⟩ := e
+      have exact := sampleKeys_exact plan.pathsUnique (fun (i,j) => source.reaches i j) used
+      simp only [read,paths,exact,Option.getD_some]⟩
+
+private theorem Quotient.Projection.Sample.equivalent_eq
+    {p : Program k} {admitted : (Fin k → Bool) → Prop} {q : Quotient p admitted} {plan : q.Projection}
+    {source : RowBoundary k} (sample : plan.Sample source) (rule : RowRewrite k) (listed : rule ∈ q.rules) :
+    sample.values.equivalent rule.original rule.representative = source.equivalent rule.original rule.representative :=
+  rule.equivalent_congr_on sample.consistent (fun i used => sample.pinsExact i (plan.portPresent rule listed i used))
+    (fun e used => sample.pathsExact e (plan.pathPresent rule listed e used))
+
+private def RowRewrite.projectedAffected (rule : RowRewrite k) (old new : RowBoundary k) : Bool :=
+  let pin i := !(old.positive i == new.positive i) || !(old.negative i == new.negative i)
+  let path i j := !(old.reaches i j == new.reaches i j)
+  let left := rule.original.2
+  let right := rule.representative.2
+  !(old.consistent == new.consistent) || (left.any pin || right.any pin) ||
+    (left.any (fun i => right.any (path i)) || right.any (fun i => left.any (path i)))
+
+private theorem RowRewrite.projectedAffected_formula (rule : RowRewrite k) (old new : RowBoundary k) :
+    rule.projectedAffected old new =
+      (!(old.consistent == new.consistent) ||
+        rule.ports.any (fun i => !(old.positive i == new.positive i) || !(old.negative i == new.negative i)) ||
+        rule.paths.any (fun e => !(old.reaches e.1 e.2 == new.reaches e.1 e.2))) := by
+  simp only [projectedAffected,ports,paths,crossReads,List.any_append,List.any_flatMap,List.any_map,Function.comp_def]
+
+private theorem RowRewrite.projectedUnchanged (rule : RowRewrite k) (old new : RowBoundary k)
+    (clear : rule.projectedAffected old new = false) :
+    old.equivalent rule.original rule.representative = new.equivalent rule.original rule.representative := by
+  simp only [RowRewrite.projectedAffected_formula,Bool.or_eq_false_iff,Bool.not_eq_false',beq_iff_eq,
+    List.any_eq_false] at clear
+  apply rule.equivalent_congr_on clear.1.1
+  · intro i used
+    have bits := Bool.eq_false_iff.mpr (clear.1.2 i used)
+    simpa only [Bool.or_eq_false_iff,Bool.not_eq_false',beq_iff_eq] using bits
+  · intro e used
+    have bit := Bool.eq_false_iff.mpr (clear.2 e used)
+    simpa only [Bool.not_eq_false',beq_iff_eq] using bit
+
+private theorem Quotient.Projection.checked_exact
+    {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} {plan : q.Projection}
+    {old new : RowBoundary k} (before : plan.Sample old) (after : plan.Sample new)
+    (oldExact : old.Exact admitted) (newExact : new.Exact next) :
+    ((q.rules.filter (fun rule => rule.projectedAffected before.values after.values)).all
+      (fun rule => after.values.equivalent rule.original rule.representative)) = true ↔ q.CompatibleOn next := by
+  rw [List.all_eq_true]
+  constructor
+  · intro checked rule listed v legal
+    have accepted : after.values.equivalent rule.original rule.representative = true := by
+      by_cases hit : rule.projectedAffected before.values after.values = true
+      · exact checked rule (List.mem_filter.mpr ⟨listed,hit⟩)
+      · rw [← rule.projectedUnchanged _ _ (Bool.eq_false_iff.mpr hit),before.equivalent_eq rule listed]
+        exact (oldExact _ _).mpr (q.valid rule listed)
+    rw [after.equivalent_eq rule listed] at accepted
+    exact (newExact _ _).mp accepted v legal
+  · intro valid rule used
+    have listed := (List.mem_filter.mp used).1
+    rw [after.equivalent_eq rule listed]
+    exact (newExact _ _).mpr (valid rule listed)
+
+/-- Recheck exactly the substitutions selected by the sampled finite dependency set. -/
+def Quotient.Projection.Sample.retarget
+    {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} {plan : q.Projection}
+    {old new : RowBoundary k} (before : plan.Sample old) (after : plan.Sample new)
+    (oldExact : old.Exact admitted) (newExact : new.Exact next) : Option (Quotient p next) × Nat :=
+  let pending := q.rules.filter (fun rule => rule.projectedAffected before.values after.values)
+  let result := if ok : pending.all (fun rule => after.values.equivalent rule.original rule.representative) then
+    some ⟨q.rules,q.ordered,(checked_exact before after oldExact newExact).mp ok,q.table,q.cache_exact⟩
+  else none
+  (result,pending.length)
+
+theorem Quotient.Projection.Sample.retarget_exact
+    {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} {plan : q.Projection}
+    {old new : RowBoundary k} (before : plan.Sample old) (after : plan.Sample new)
+    (oldExact : old.Exact admitted) (newExact : new.Exact next) :
+    (before.retarget after oldExact newExact).1 = q.retargetWith new newExact := by
+  have equiv := (checked_exact before after oldExact newExact).trans (checkReader_exact newExact q.rules).symm
+  unfold Quotient.Projection.Sample.retarget Quotient.retargetWith
+  dsimp only
+  split <;> rename_i checked
+  · rw [dif_pos (equiv.mp checked)]
+  · rw [dif_neg (fun all => checked (equiv.mpr all))]
+
+theorem Quotient.Projection.Sample.retarget_isSome
+    {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} {plan : q.Projection}
+    {old new : RowBoundary k} (before : plan.Sample old) (after : plan.Sample new)
+    (oldExact : old.Exact admitted) (newExact : new.Exact next) :
+    (before.retarget after oldExact newExact).1.isSome = true ↔ q.CompatibleOn next := by
+  unfold Quotient.Projection.Sample.retarget
+  dsimp only
+  have exact := checked_exact before after oldExact newExact
+  split <;> simp_all
+
+/-- A finite projection never selects a substitution that a sound row mask could skip. -/
+theorem Quotient.Projection.Sample.retarget_checks_le
+    {p : Program k} {admitted next : (Fin k → Bool) → Prop} {q : Quotient p admitted} {plan : q.Projection}
+    {old new : RowBoundary k} (before : plan.Sample old) (after : plan.Sample new)
+    (oldExact : old.Exact admitted) (newExact : new.Exact next)
+    (changed : Fin k → Bool) (sound : PortProbe.Sound old new changed) :
+    (before.retarget after oldExact newExact).2 ≤ (q.retargetReading old new oldExact newExact changed sound).2 := by
+  let projected (rule : RowRewrite k) := rule.projectedAffected before.values after.values
+  let masked := RowRewrite.affected changed (old.consistent == new.consistent)
+  have included (rule : RowRewrite k) (listed : rule ∈ q.rules) (hit : projected rule = true) : masked rule = true := by
+    cases clear : masked rule
+    · exfalso
+      suffices clean : projected rule = false from Bool.noConfusion (hit.symm.trans clean)
+      simp only [projected,RowRewrite.projectedAffected_formula,Bool.or_eq_false_iff,Bool.not_eq_false',beq_iff_eq,
+        List.any_eq_false]
+      have consistency : old.consistent = new.consistent := by
+        simp only [masked,RowRewrite.affected,Bool.or_eq_false_iff,Bool.not_eq_false',beq_iff_eq] at clear
+        exact clear.1.1
+      have masks (i : Fin k) (used : i ∈ rule.ports) : changed i = false := by
+        simp only [masked,RowRewrite.affected,Bool.or_eq_false_iff,List.any_eq_false] at clear
+        rcases List.mem_append.mp used with used | used
+        · exact Bool.eq_false_iff.mpr (clear.1.2 i used)
+        · exact Bool.eq_false_iff.mpr (clear.2 i used)
+      refine ⟨⟨before.consistent.trans (consistency.trans after.consistent.symm),?_⟩,?_⟩
+      · intro i used
+        have a := before.pinsExact i (plan.portPresent rule listed i used)
+        have b := after.pinsExact i (plan.portPresent rule listed i used)
+        have eq := (sound i (masks i used)).1
+        simp [a.1,b.1,eq.1,a.2,b.2,eq.2]
+      · intro e used
+        have src : e.1 ∈ rule.ports := by
+          rcases List.mem_append.mp used with lr | rl
+          · obtain ⟨i,hi,edge⟩ := List.mem_flatMap.mp lr
+            obtain ⟨j,_,eq⟩ := List.mem_map.mp edge
+            exact List.mem_append.mpr (.inl ((congrArg Prod.fst eq) ▸ hi))
+          · obtain ⟨i,hi,edge⟩ := List.mem_flatMap.mp rl
+            obtain ⟨j,_,eq⟩ := List.mem_map.mp edge
+            exact List.mem_append.mpr (.inr ((congrArg Prod.fst eq) ▸ hi))
+        have h := plan.pathPresent rule listed e used
+        simp [before.pathsExact e h,after.pathsExact e h,(sound e.1 (masks e.1 src)).2 e.2]
+    · rfl
+  change (q.rules.filter projected).length ≤ (q.rules.filter masked).length
+  have same : (q.rules.filter masked).filter projected = q.rules.filter projected := by
+    rw [List.filter_filter]
+    apply List.filter_congr
+    intro rule listed
+    cases hit : projected rule
+    · simp [hit]
+    · simp [hit,included rule listed hit]
+  rw [← same]
+  exact List.length_filter_le _ _
 
 /-- A failed reuse check identifies the cached substitution and a legal input that distinguishes it. -/
 structure Quotient.Refutation {p : Program k} {admitted : (Fin k → Bool) → Prop} (q : Quotient p admitted) (t : Summary k) where

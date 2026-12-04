@@ -65,6 +65,9 @@ private def checkSiblingCaches : IO Unit := do
     [[],[(0,1)],[(1,0)],[(0,1),(1,2)],[(2,1),(1,2)],[(1,0),(0,1),(2,0)]]
   let mut tested := 0
   let mut rejected := 0
+  let mut narrower := 0
+  let mut oldChecks := 0
+  let mut newChecks := 0
   for mask in List.range 64 do
     for seed in pins do
       let initial := summarize (graph mask ++ seed) id
@@ -77,24 +80,34 @@ private def checkSiblingCaches : IO Unit := do
         let oldDense := old.view.materialize
         let compact := old.prepareCache program prior known
         let dense := Quotient.prepare program oldDense old.view.materialize_closed
+        let plan := compact.projection
+        let priorSample := plan.sample (old.rowBoundary prior)
         unless compact.entryCount == dense.entryCount do
           throw (IO.userError s!"different initial dictionary for graph {mask}")
         for after in batches do
           let next := compile base after
           let nextDense := next.view.materialize
           let warm := old.retargetSibling next rfl compact prior known
+          let projected := priorSample.retarget (plan.sample (next.rowBoundary prior))
+            (old.rowBoundary_exact prior known) (next.rowBoundary_exact prior known)
           let all := compact.retarget nextDense next.view.materialize_closed
           let masks := (BoundaryChanges.detect base.materialize oldDense).reverse.compose
             (BoundaryChanges.detect base.materialize nextDense)
           let reference := dense.retargetAffected old.view.materialize_closed next.view.materialize_closed masks
           unless warm.1.isSome == all.isSome && warm.1.isSome == reference.1.isSome &&
-              warm.2 == reference.2 && warm.1.map (·.entryCount) == reference.1.map (·.entryCount) do
+              warm.2 == reference.2 && warm.1.map (·.entryCount) == reference.1.map (·.entryCount) &&
+              projected.1.isSome == all.isSome && projected.2 ≤ warm.2 &&
+              projected.1.map (·.entryCount) == warm.1.map (·.entryCount) do
             throw (IO.userError s!"sibling cache mismatch at graph {mask}, {repr before} to {repr after}")
           tested := tested + 1
+          if projected.2 < warm.2 then narrower := narrower + 1
+          oldChecks := oldChecks + warm.2
+          newChecks := newChecks + projected.2
           if warm.1.isNone then rejected := rejected + 1
-  unless rejected > 0 do
-    throw (IO.userError "sibling cases did not cover stale rewrites")
+  unless rejected > 0 && narrower > 0 do
+    throw (IO.userError "sibling cases did not cover stale rewrites and unrelated changes")
   IO.println s!"{tested} sibling cache checks matched both dense references, including {rejected} rejected stale dictionaries."
+  IO.println s!"Projection reduced selections in {narrower} transfers, from {oldChecks} to {newChecks} total."
 
 private def starPaths (n : Nat) (i j : Fin (2*(n+1))) : Bool :=
   (i == j) || (decide (i.val ≤ n) && decide (j.val = n)) ||
@@ -220,18 +233,21 @@ private def checkWideCache : IO Unit := do
   let cached := old.prepareCache program true known
   let some unit := cached.indexRows rows | throw (IO.userError "missing wide indexed dictionary")
   let repeated := unit.repeatPow2 128
+  let plan := cached.projection
   let width := repeated.source.width
   let warm := old.retargetSibling next rfl cached true known
-  if success : warm.1.isSome = true then
-    have compatible := (old.retargetSibling_isSome next rfl cached true known).mp success
+  let projected := old.retargetProjected next plan true true known known
+  if success : projected.1.isSome = true then
+    have compatible := (old.retargetProjected_isSome next plan true true known known).mp success
     have zero := constant_after_stars next rfl false
     have one := constant_after_stars next rfl true
     let first := repeated.firstDifference compatible zero one (width-3) width
     let visits := repeated.differenceVisits compatible zero one (width-3) width
-    unless cached.entryCount == 1 && warm.2 == 1 &&
+    unless cached.entryCount == 1 && warm.1.isSome && warm.2 == 1 && projected.2 == 0 &&
+        plan.portCount == 9 && plan.pathCount == 32 &&
         width == 8*2^128 && first == some (width-3) && visits == 132 do
-      throw (IO.userError s!"unexpected wide cache results {cached.entryCount}, {warm.2}, {first}, {visits}")
-    IO.println s!"Across 2^129 ports and 8*2^128 outputs a sibling transfer rechecked {warm.2} of 8 rewrites. Remote first difference visited {visits} nodes."
+      throw (IO.userError s!"unexpected wide results {warm.2}, {projected.2}, {plan.portCount}, {plan.pathCount}, {first}, {visits}")
+    IO.println s!"Across 2^129 ports and 8*2^128 outputs a sibling transfer used {plan.portCount} pin pairs and {plan.pathCount} paths per revision. Projection reduced rewrites from {warm.2} of 8 to {projected.2}. Remote first difference visited {visits} nodes."
   else
     throw (IO.userError "a valid wide dictionary was rejected")
 
