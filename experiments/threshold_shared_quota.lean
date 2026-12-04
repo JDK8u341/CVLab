@@ -282,6 +282,13 @@ private def coupled : IO Unit := do
       twice.value == base.value && twice.augmentations == 0 && shiftedTwice.value == shifted.value do
     throw (IO.userError "repeated refinement changed the covered width")
   for rule in [life,highLife] do
+    let indexedSeed := (IndependentGliderQueries.grid coupledWidths shiftedTwice.threshold.val).decode 0
+    let indexedReference := evolve rule 3 indexedSeed
+    for id in ports do
+      let p := layout.name id
+      let marker := Glider.marker 3 p.1.val p.2
+      unless shiftedIndexed.cellAt 3 marker == indexedReference marker do
+        throw (IO.userError "an indexed point query differed from the direct evolution of its witness")
     let mut rows : List (Vector Bool layout.size) := []
     let mut allRows : List (Vector Bool layout.size) := []
     let mut offsetRows : List (Vector Bool layout.size) := []
@@ -324,7 +331,7 @@ private def coupled : IO Unit := do
     throw (IO.userError "antichain acceleration changed the competing instance's feasible target")
   IO.println "One seam gave different joint widths on compatible and competing pieces, checked after three generations in Life and HighLife."
   IO.println "Deleting an initial competing seam raised the physical width from 1 to 2 in Life and HighLife; re-adding it restored 1."
-  IO.println "Two successive new cuts admitted an offset seam and reduced the physical width from 2 to 1 in both rules."
+  IO.println "Two new cuts admitted an offset seam and reduced the width from 2 to 1. All 14 indexed marker queries matched direct evolution in each rule."
 
 private abbrev graphWidths : Fin 3 → Nat := fun _ => 7
 

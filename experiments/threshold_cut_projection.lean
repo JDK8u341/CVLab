@@ -5,6 +5,7 @@ namespace CVLab.ThresholdCuts
 
 open ThresholdSeamClosure
 open FiniteCapacityFlow (Network SparseNetwork WeightedArc)
+open DelayedBlocks.Dense.Named.LifeHistory.RectangleCover
 
 private def span : Nat := 2^128
 
@@ -754,7 +755,10 @@ private def successiveReplacements : IO Unit := do
 private def longIndexedRefinement : IO Unit := do
   let widths : Fin 1 → Nat := fun _ => span+2
   let prizes : List (Prize widths) := [⟨0,1,span+1,by decide,by decide,1⟩]
-  let base := (prepareHistory [] prizes).toNamed.indexShortcuts
+  let original := (prepareHistory [] prizes).toNamed
+  let base := original.indexShortcuts
+  unless base.thresholdAt 0 == (original.threshold.val 0).val do
+    throw (IO.userError "installing the coordinate tree changed the original threshold")
   let mut indexed := base
   for i in List.range 64 do
     let some found := indexed.findGap 0 (i+2)
@@ -772,11 +776,14 @@ private def longIndexedRefinement : IO Unit := do
   let seam : Seam widths := ⟨0,⟨64,by decide⟩,0,⟨0,by decide⟩⟩
   let some next := indexed.append [seam] | throw (IO.userError "the last indexed name could not be used")
   let threshold := (next.state.threshold.val 0).val
-  unless threshold == 65 && next.state.value == (solve [seam] prizes).value &&
+  unless threshold == 65 && next.thresholdAt 0 == threshold && next.state.value == (solve [seam] prizes).value &&
       next.state.keys.all (fun p => next.cutBit p == some (decide (threshold < p.2))) &&
       (next.cutBit (0,66)).isNone do
     throw (IO.userError "indexed edits did not preserve the jointly decoded threshold")
-  IO.println "64 indexed replacements added 64 live pairs and preserved the final threshold 65 without replaying arc history."
+  let clock := span+1
+  unless !next.cellAt clock (Glider.marker clock 0 64) && next.cellAt clock (Glider.marker clock 0 65) do
+    throw (IO.userError "the long-time markers did not straddle the recovered threshold")
+  IO.println "64 indexed replacements added 64 live pairs. The tree recovered threshold 65, then checked both boundary markers at time 2^128+1."
 
 private def orderedBrackets : IO Unit := do
   let queryPoints := List.range 19 ++ [span-1,span,span+1,span+2]
@@ -793,10 +800,13 @@ private def orderedBrackets : IO Unit := do
       let actual := (index.findGap i c).map (fun g => (g.val.lower,g.val.upper))
       unless actual == expected && index.contains (i,c) == lane.contains c do
         throw (IO.userError s!"ordered bracket differs from flat reference on lane {i.val} at {c}")
+      let last := frontier lane (fun p => decide (c < p))
+      unless index.lastFalse (fun v => decide (addr (i,c) < v)) i == last do
+        throw (IO.userError s!"ordered cut threshold differs from flat reference on lane {i.val} at {c}")
   for p in readings do
     unless index.read p == addr p do
       throw (IO.userError "an equal coordinate on another lane changed its address")
-  IO.println "69 ordered bracket queries matched a flat reference across duplicate names, an empty lane, and 128-bit gaps."
+  IO.println "69 ordered bracket queries and 69 cut threshold queries matched flat references across duplicates, an empty lane, and 128-bit gaps."
 
 end CVLab.ThresholdCuts
 

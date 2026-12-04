@@ -6,6 +6,22 @@ namespace CVLab.ThresholdCuts
 def frontier (cuts : List Nat) (read : Nat → Bool) : Nat :=
   (cuts.filter (fun p => !read p)).foldr max 0
 
+theorem frontier_mem (cuts : List Nat) (read : Nat → Bool) (anchor : 0 ∈ cuts) : frontier cuts read ∈ cuts := by
+  have chose (xs : List Nat) : xs.foldr max 0 = 0 ∨ xs.foldr max 0 ∈ xs := by
+    induction xs with
+    | nil => exact .inl rfl
+    | cons p tail ih =>
+      simp only [List.foldr_cons]
+      by_cases has : tail.foldr max 0 ≤ p
+      · rw [Nat.max_eq_left has]
+        exact .inr List.mem_cons_self
+      · rw [Nat.max_eq_right (Nat.le_of_not_ge has)]
+        exact ih.imp id (List.mem_cons_of_mem p)
+  rcases chose (cuts.filter (fun p => !read p)) with zero | selected
+  · rw [frontier,zero]
+    exact anchor
+  · exact (List.mem_filter.mp selected).1
+
 private theorem member_le_fold (cut : Nat) (xs : List Nat) (h : cut ∈ xs) : cut ≤ xs.foldr max 0 := by
   induction xs with
   | nil => cases h

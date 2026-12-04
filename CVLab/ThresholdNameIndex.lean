@@ -104,6 +104,42 @@ theorem NameIndex.read_eq (index : NameIndex keys addr) (p : CutName m) (used : 
   rw [read,TreeMap.getD_eq_getD_getElem?,index.exactAddress p.1 p.2 used]
   rfl
 
+/-- Locate the last false cut on this lane by testing the residual address held at each visited node. -/
+def NameIndex.lastFalse (index : NameIndex keys addr) (side : Nat → Bool) (i : Fin m) : Nat :=
+  (OrderedCutKeys.lastPassing (index.lanes.getD i.val ∅) (fun address => !side address)).getD 0
+
+/-- A named threshold matching all cut bits is recovered exactly by the tree traversal. -/
+theorem NameIndex.lastFalse_eq (index : NameIndex keys addr) (side : Nat → Bool) (i : Fin m) (t : Nat)
+    (retained : (i,t) ∈ keys) (agrees : ∀ p, (i,p) ∈ keys → (side (addr (i,p)) = true ↔ t < p)) :
+    index.lastFalse side i = t := by
+  let track := index.lanes.getD i.val ∅
+  let passes := fun address => !side address
+  have exactEntry (p v) (hit : track[p]? = some v) : passes v = decide (p ≤ t) := by
+    have used : p ∈ track := by
+      rw [TreeMap.mem_iff_isSome_getElem?,hit]
+      rfl
+    have named := (index.present i p).mp used
+    have same := Option.some.inj (hit.symm.trans (index.exactAddress i p named))
+    have bit := agrees p named
+    dsimp only [passes]
+    rw [same]
+    by_cases le : p ≤ t
+    · have off := Bool.eq_false_iff.mpr (fun on => (Nat.not_lt_of_ge le) (bit.mp on))
+      simp [off,le]
+    · have on := bit.mpr (Nat.lt_of_not_ge le)
+      simp [on,le]
+  have best := OrderedCutKeys.lastPassing_exact track passes t exactEntry
+  have used : t ∈ track := (index.present i t).mpr retained
+  unfold lastFalse
+  change (OrderedCutKeys.lastPassing track passes).getD 0 = t
+  cases found : OrderedCutKeys.lastPassing track passes with
+  | none =>
+    rw [found] at best
+    exact False.elim (best t ⟨used,Nat.le_refl _⟩)
+  | some p =>
+    rw [found] at best
+    exact Nat.le_antisymm best.1.2 (best.2 t ⟨used,Nat.le_refl _⟩)
+
 private def store (lanes : TreeMap Nat (TreeMap Nat Nat)) (lane position value : Nat) :
     TreeMap Nat (TreeMap Nat Nat) :=
   lanes.insert lane ((lanes.getD lane ∅).insert position value)

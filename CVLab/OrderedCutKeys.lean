@@ -173,4 +173,79 @@ theorem successor (table : TreeMap Nat α) (c : Nat) :
     simp [pool,mem_map]
   exact pool_eq ▸ result
 
+/-- Follow one branch per inspected node to find the largest key whose stored value passes the test. -/
+private def lastPassingGo (passes : α → Bool) (best : Option Nat) : Impl Nat (fun _ => α) → Option Nat
+  | .leaf => best
+  | .inner _ key val left right =>
+    if passes val then lastPassingGo passes (some key) right
+    else lastPassingGo passes best left
+
+private theorem lastPassingGo_correct (passes : α → Bool) (c : Nat) (tree : Impl Nat (fun _ => α))
+    (ordered : tree.Ordered) (agrees : ∀ entry ∈ tree.toListModel, passes entry.2 = decide (entry.1 ≤ c))
+    (best : Option Nat) (valid : ∀ p, best = some p → p ≤ c)
+    (bound : ∀ p k, best = some p → Has tree k → p ≤ k) :
+    Best (· ≤ ·) (pool (· ≤ c) tree best) (lastPassingGo passes best tree) := by
+  induction tree generalizing best with
+  | leaf => exact bestLeaf _ (fun c i => i ≤ c) c best Nat.le_refl valid
+  | inner size key value l r ihl ihr =>
+    have tested : passes value = decide (key ≤ c) := agrees ⟨key,value⟩ (by simp [Impl.toListModel_inner])
+    have left (e) (used : e ∈ l.toListModel) : passes e.2 = decide (e.1 ≤ c) :=
+      agrees e (List.mem_append_left _ used)
+    have right (e) (used : e ∈ r.toListModel) : passes e.2 = decide (e.1 ≤ c) :=
+      agrees e (List.mem_append_right _ (List.mem_cons_of_mem _ used))
+    simp only [lastPassingGo,tested,decide_eq_true_eq]
+    split
+    · rename_i admitted
+      have present : Has (.inner size key value l r) key := has_inner.mpr (.inr (.inl rfl))
+      have result := ihr ordered.right right (some key) (fun p e => (Option.some.inj e) ▸ admitted)
+        (fun p q e used => (Option.some.inj e) ▸ Nat.le_of_lt (above ordered used))
+      apply Best.transfer (prefer := (· ≤ ·)) Nat.le_trans _ _ result
+      · intro j uses
+        refine ⟨?_,uses.2⟩
+        exact .inl (uses.1.elim (fun h => has_inner.mpr (.inr (.inr h))) (fun h => Option.some.inj h ▸ present))
+      · intro j uses
+        have root : pool (· ≤ c) r (some key) key := ⟨.inr rfl,admitted⟩
+        rcases uses.1 with seen | saved
+        · rcases has_inner.mp seen with old | rfl | new
+          · exact ⟨key,root,Nat.le_of_lt (below ordered old)⟩
+          · exact ⟨j,root,Nat.le_refl _⟩
+          · exact ⟨j,⟨.inl new,uses.2⟩,Nat.le_refl _⟩
+        · exact ⟨key,root,bound _ _ saved present⟩
+    · rename_i rejected
+      have result := ihl ordered.left left best valid
+        (fun p j eq used => bound p j eq (has_inner.mpr (.inl used)))
+      apply Best.transfer (prefer := (· ≤ ·)) Nat.le_trans _ _ result
+      · intro j uses
+        exact ⟨uses.1.imp (fun h => has_inner.mpr (.inl h)) id,uses.2⟩
+      · intro j uses
+        refine ⟨j,⟨?_,uses.2⟩,Nat.le_refl _⟩
+        rcases uses.1 with seen | saved
+        · rcases has_inner.mp seen with old | rfl | new
+          · exact .inl old
+          · exact False.elim (rejected uses.2)
+          · exact False.elim (rejected (Nat.le_trans (Nat.le_of_lt (above ordered new)) uses.2))
+        · exact .inr saved
+
+/-- Monotone boundary search using the stored value at each node, without a second key lookup. -/
+def lastPassing (table : TreeMap Nat α) (passes : α → Bool) : Option Nat :=
+  lastPassingGo passes none table.inner.inner
+
+/-- A threshold on the key order certifies the result of the value-based boundary search. -/
+theorem lastPassing_exact (table : TreeMap Nat α) (passes : α → Bool) (t : Nat)
+    (agrees : ∀ k v, table[k]? = some v → passes v = decide (k ≤ t)) :
+    Best (· ≤ ·) (fun k => k ∈ table ∧ k ≤ t) (lastPassing table passes) := by
+  have ordered := table.inner.wf.ordered
+  have exactEntry (entry : Sigma (fun _ : Nat => α)) (used : entry ∈ table.inner.inner.toListModel) :
+      table[entry.1]? = some entry.2 := by
+    obtain ⟨key,value⟩ := entry
+    change Impl.Const.get? table.inner.inner key = some value
+    rw [Impl.Const.get?_eq_getValue? ordered]
+    exact (Std.Internal.List.mem_iff_getValue?_eq_some ordered.distinctKeys).mp used
+  have result := lastPassingGo_correct passes t table.inner.inner ordered
+    (fun e used => agrees e.1 e.2 (exactEntry e used)) none (by simp) (by simp)
+  have pool_eq : pool (· ≤ t) table.inner.inner none = (fun p => p ∈ table ∧ p ≤ t) := by
+    funext p
+    simp [pool,mem_map]
+  exact pool_eq ▸ result
+
 end CVLab.OrderedCutKeys
