@@ -1,0 +1,310 @@
+import CVLab.FiniteCutCompact
+import CVLab.FiniteCutDetour
+
+namespace CVLab.FiniteCapacityFlow
+
+open CutReuse
+
+/-- A finite arc inventory indexed by its vertex bound and number of logical occurrences. -/
+inductive ArcProgram (n : Nat) : Nat → Type where
+  | empty : ArcProgram n 0
+  | copies (count : Nat) (arc : WeightedArc) (bounded : arc.bounded n) : ArcProgram n count
+  | join {leftCount rightCount : Nat} (left : ArcProgram n leftCount) (right : ArcProgram n rightCount) :
+      ArcProgram n (leftCount+rightCount)
+
+namespace ArcProgram
+
+variable {n count : Nat}
+
+/-- Materialize the original occurrence sequence when explicitly requested. -/
+def decode : {count : Nat} → ArcProgram n count → List WeightedArc
+  | _,.empty => []
+  | _,.copies count arc _ => List.replicate count arc
+  | _,.join left right => left.decode ++ right.decode
+
+private def decodeOnto : {count : Nat} → ArcProgram n count → List WeightedArc → List WeightedArc
+  | _,.empty,tail => tail
+  | _,.copies count arc _,tail => List.replicate count arc ++ tail
+  | _,.join left right,tail => decodeOnto left (decodeOnto right tail)
+
+private theorem decodeOnto_eq (program : ArcProgram n count) (tail : List WeightedArc) :
+    decodeOnto program tail = program.decode ++ tail := by
+  induction program generalizing tail with
+  | empty | copies => rfl
+  | join left right ihl ihr => simp [decodeOnto,decode,ihl,ihr,List.append_assoc]
+
+private def decodeList (program : ArcProgram n count) : List WeightedArc := decodeOnto program []
+
+@[csimp] private theorem decode_eq_decodeList : @decode = @decodeList := by
+  funext n count program
+  simp [decodeList,decodeOnto_eq]
+
+@[simp] theorem length_decode (program : ArcProgram n count) : program.decode.length = count := by
+  induction program <;> simp_all [decode]
+
+/-- Count the nodes of the finite expression tree, counting a shared subtree once per use. -/
+def nodes : {count : Nat} → ArcProgram n count → Nat
+  | _,.empty | _,.copies _ _ _ => 1
+  | _,.join left right => left.nodes+right.nodes+1
+
+theorem decode_bounded (program : ArcProgram n count) : ∀ a ∈ program.decode, a.bounded n := by
+  induction program with
+  | empty => simp [decode]
+  | copies count arc bound =>
+    intro a used
+    exact (List.mem_replicate.mp used).2 ▸ bound
+  | join left right leftBound rightBound =>
+    intro a used
+    exact (List.mem_append.mp used).elim (leftBound a) (rightBound a)
+
+/-- Read a logical occurrence by following only the branch that contains its original ordinal. -/
+def read : {count : Nat} → ArcProgram n count → Nat → Option WeightedArc
+  | _,.empty,_ => none
+  | _,.copies count arc _,i => if i < count then some arc else none
+  | _,.join (leftCount := leftCount) left right,i => if i < leftCount then left.read i else right.read (i-leftCount)
+
+theorem read_exact (program : ArcProgram n count) (i : Nat) : program.read i = program.decode[i]? := by
+  induction program generalizing i with
+  | empty => rfl
+  | copies count arc bound => by_cases inside : i < count <;> simp [read,decode,List.getElem?_replicate,inside]
+  | @join leftCount rightCount left right leftExact rightExact =>
+    by_cases inside : i < leftCount
+    · have inLeft : i < left.decode.length := by simpa
+      simp [read,decode,inside,List.getElem?_append_left inLeft,leftExact]
+    · have beyond : left.decode.length ≤ i := by simpa using Nat.le_of_not_gt inside
+      simp [read,decode,inside,List.getElem?_append_right beyond,rightExact]
+
+private theorem decode_cast {u v : Nat} (h : u = v) (program : ArcProgram n u) :
+    (h ▸ program : ArcProgram n v).decode = program.decode := by cases h; rfl
+
+/-- Replace one occurrence by copying its path and splitting at most one run. -/
+def replace (arc : WeightedArc) (bound : arc.bounded n) : {count : Nat} → ArcProgram n count → Nat → ArcProgram n count
+  | _,.empty,_ => .empty
+  | _,.copies count old oldBound,i =>
+    if inside : i < count then
+      let front := (ArcProgram.copies i old oldBound).join (.copies 1 arc bound)
+      let next := front.join (.copies (count-i-1) old oldBound)
+      have size : i+1+(count-i-1) = count := by omega
+      size ▸ next
+    else .copies count old oldBound
+  | _,.join (leftCount := leftCount) left right,i =>
+    if i < leftCount then (replace arc bound left i).join right
+    else left.join (replace arc bound right (i-leftCount))
+
+theorem replace_exact (program : ArcProgram n count) (i : Nat) (arc : WeightedArc) (bound : arc.bounded n) :
+    (replace arc bound program i).decode = program.decode.set i arc := by
+  induction program generalizing i with
+  | empty => rfl
+  | copies count old oldBound =>
+    rw [replace,decode]
+    by_cases inside : i < count
+    · rw [dif_pos inside,decode_cast,List.set_eq_take_append_cons_drop,
+        if_pos (by simpa using inside : i < (List.replicate count old).length)]
+      simp [decode,Nat.min_eq_left (Nat.le_of_lt inside),Nat.sub_sub]
+    · rw [dif_neg inside,List.set_eq_of_length_le (by simpa using Nat.le_of_not_gt inside)]
+      rfl
+  | @join leftCount rightCount left right leftExact rightExact =>
+    rw [replace,decode]
+    by_cases inside : i < leftCount
+    · have inLeft : i < left.decode.length := by simpa
+      simp [inside,decode,List.set_append_left _ _ inLeft,leftExact]
+    · have beyond : left.decode.length ≤ i := by simpa using Nat.le_of_not_gt inside
+      simp [inside,decode,List.set_append_right _ _ beyond,rightExact]
+
+private theorem nodes_cast {u v : Nat} (h : u = v) (program : ArcProgram n u) :
+    (h ▸ program : ArcProgram n v).nodes = program.nodes := by cases h; rfl
+
+theorem replace_nodes_le (program : ArcProgram n count) (i : Nat) (arc : WeightedArc) (bound : arc.bounded n) :
+    (replace arc bound program i).nodes ≤ program.nodes+4 := by
+  induction program generalizing i with
+  | empty => simp [replace,nodes]
+  | copies count old oldBound =>
+    by_cases inside : i < count <;> simp [replace,nodes_cast,nodes,inside]
+  | @join leftCount rightCount left right ihl ihr =>
+    by_cases inside : i < leftCount
+    · have le := ihl i
+      simp [replace,nodes,inside]
+      omega
+    · have le := ihr (i-leftCount)
+      simp [replace,nodes,inside]
+      omega
+
+private def scale (arc : WeightedArc) (count : Nat) : WeightedArc := {arc with capacity := count*arc.capacity}
+
+private def aggregateOnto : {count : Nat} → ArcProgram n count → List WeightedArc → List WeightedArc
+  | _,.empty,tail => tail
+  | _,.copies count arc _,tail => if count = 0 then tail else scale arc count :: tail
+  | _,.join left right,tail => aggregateOnto left (aggregateOnto right tail)
+
+/-- One weighted arc per nonempty run gives the same capacities as all of its occurrences. -/
+def aggregate (program : ArcProgram n count) : List WeightedArc := aggregateOnto program []
+
+private theorem aggregateOnto_eq (program : ArcProgram n count) (tail : List WeightedArc) :
+    aggregateOnto program tail = program.aggregate ++ tail := by
+  induction program generalizing tail with
+  | empty => rfl
+  | copies count arc bound => by_cases zero : count = 0 <;> simp [aggregateOnto,aggregate,zero]
+  | join left right ihl ihr =>
+    simp only [aggregate,aggregateOnto]
+    rw [ihl (aggregateOnto right tail),ihl (aggregateOnto right []),ihr tail,List.append_assoc]
+    rfl
+
+private theorem aggregate_join {l r : Nat} (left : ArcProgram n l) (right : ArcProgram n r) :
+    (left.join right).aggregate = left.aggregate ++ right.aggregate :=
+  aggregateOnto_eq left right.aggregate
+
+theorem aggregate_bounded (program : ArcProgram n count) : ∀ a ∈ program.aggregate, a.bounded n := by
+  induction program with
+  | empty => simp [aggregate,aggregateOnto]
+  | copies count arc bound =>
+    by_cases zero : count = 0
+    · simp [aggregate,aggregateOnto,zero]
+    · simpa [aggregate,aggregateOnto,zero,scale,WeightedArc.bounded] using bound
+  | join left right leftBound rightBound =>
+    intro a used
+    rw [aggregate_join] at used
+    exact (List.mem_append.mp used).elim (leftBound a) (rightBound a)
+
+theorem aggregate_length_le (program : ArcProgram n count) : program.aggregate.length ≤ count := by
+  induction program with
+  | empty => simp [aggregate,aggregateOnto]
+  | copies count arc bound => by_cases zero : count = 0 <;> simp [aggregate,aggregateOnto,zero] <;> omega
+  | join left right leftBound rightBound =>
+    simpa [aggregate_join] using Nat.add_le_add leftBound rightBound
+
+theorem aggregate_length_le_nodes (program : ArcProgram n count) : program.aggregate.length ≤ program.nodes := by
+  induction program with
+  | empty => simp [aggregate,aggregateOnto,nodes]
+  | copies count arc bound => by_cases zero : count = 0 <;> simp [aggregate,aggregateOnto,nodes,zero]
+  | join left right leftBound rightBound =>
+    rw [aggregate_join,List.length_append,nodes]
+    omega
+
+private theorem capacity_copies (arc : WeightedArc) (bound : arc.bounded n) (count i j : Nat) :
+    (Network.ofArcs n (List.replicate count arc)).capacity i j =
+      if arc.tail = i ∧ arc.head = j then count*arc.capacity else 0 := by
+  induction count with
+  | zero => simp
+  | succ count ih =>
+    rw [List.replicate_succ,Network.capacity_ofArcs_cons n _ _ bound,ih]
+    split <;> simp [*,Nat.succ_mul]
+
+theorem aggregate_capacity (program : ArcProgram n count) (i j : Nat) :
+    (Network.ofArcs n program.aggregate).capacity i j = (Network.ofArcs n program.decode).capacity i j := by
+  induction program with
+  | empty => rfl
+  | copies count arc bound =>
+    have scaled : (scale arc count).bounded n := bound
+    rw [aggregate,aggregateOnto,decode,capacity_copies arc bound]
+    by_cases zero : count = 0
+    · simp [zero]
+    · rw [if_neg zero,Network.capacity_singleArc n _ scaled]
+      rfl
+  | join left right leftExact rightExact =>
+    rw [aggregate_join,decode,Network.capacity_ofArcs_append n _ _ left.aggregate_bounded,
+      Network.capacity_ofArcs_append n _ _ left.decode_bounded,leftExact,rightExact]
+
+theorem aggregate_network (program : ArcProgram n count) :
+    Network.ofArcs n program.aggregate = Network.ofArcs n program.decode := by
+  apply SparseNetwork.dense_ext (by simp [Network.size_ofArcs]) (Network.square_ofArcs _ _) (Network.square_ofArcs _ _)
+  intro i j _ _
+  exact program.aggregate_capacity i j
+
+theorem aggregate_cost (program : ArcProgram n count) (side : Nat → Bool) :
+    (program.aggregate.map (·.crossing side)).sum = (program.decode.map (·.crossing side)).sum := by
+  rw [← Network.cutCost_ofArcs n _ program.aggregate_bounded,program.aggregate_network,
+    Network.cutCost_ofArcs n _ program.decode_bounded]
+
+/-- Retain the original occurrence type while executing the initial solve on run totals. -/
+def start (program : ArcProgram n count) {source sink : Nat}
+    (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) :
+    Session n program.decode source sink := by
+  let small := startCompact n program.aggregate program.aggregate_bounded sourceBound sinkBound distinct
+  have same := program.aggregate_network
+  have cost := (small.minimum_eq).trans (program.aggregate_cost small.run.cut.reached)
+  have bound : program.aggregate.length ≤ program.decode.length := by simpa using program.aggregate_length_le
+  refine ⟨program.decode_bounded,sourceBound,sinkBound,distinct,
+    small.rows.rebaseNetwork n program.aggregate_bounded program.decode_bounded same,
+    small.run,?_,small.symmetric,small.keysBounded,small.terminal,small.closed,?_,small.minimum,cost⟩
+  · rw [← same]
+    exact small.conserved
+  · exact Nat.le_trans small.slots_le (Nat.mul_le_mul_left _ bound)
+
+theorem start_run_exact (program : ArcProgram n count) {source sink : Nat}
+    (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) :
+    (program.start sourceBound sinkBound distinct).run.searchResult =
+      (CutReuse.start n program.decode program.decode_bounded sourceBound sinkBound distinct).run.searchResult := by
+  change (startCompact n program.aggregate program.aggregate_bounded sourceBound sinkBound distinct).run.searchResult = _
+  rw [startCompact_run_eq]
+  apply Option.some.inj
+  rw [← CutReuse.start_run_exact,← CutReuse.start_run_exact,program.aggregate_network]
+
+/-- Pair a compressed inventory with an editable checkpoint over its logical occurrences. -/
+structure Checkpoint (n count source sink : Nat) where
+  program : ArcProgram n count
+  flow : Session n program.decode source sink
+
+def prepare (program : ArcProgram n count) {source sink : Nat}
+    (sourceBound : source < n) (sinkBound : sink < n) (distinct : source ≠ sink) : Checkpoint n count source sink :=
+  ⟨program,program.start sourceBound sinkBound distinct⟩
+
+-- Keep the occurrence materialization inside the thunk after compilation.
+@[noinline] private def decodeLater (program : ArcProgram n count) (_ : Unit) : List WeightedArc := program.decode
+
+private def Checkpoint.decreaseAt {source sink : Nat} (state : Checkpoint n count source sink)
+    (i : Nat) (old : WeightedArc) (found : state.program.read i = some old)
+    (amount : Nat) (fits : amount ≤ old.capacity) : Checkpoint n count source sink := by
+  have read := (state.program.read_exact i).symm.trans found
+  have selected := List.getElem?_eq_some_iff.mp read
+  have bounded := state.flow.bounded old (List.mem_iff_getElem?.mpr ⟨i,read⟩)
+  let replacement := {old with capacity := old.capacity-amount}
+  let next := replace replacement bounded state.program i
+  let removed := {old with capacity := amount}
+  have capacity (u v : Nat) : (Network.ofArcs n state.program.decode).capacity u v =
+      (Network.ofArcs n next.decode).capacity u v + (Network.ofArcs n [removed]).capacity u v := by
+    rw [replace_exact state.program i replacement bounded]
+    exact (DecreaseEdit.atIndex _ ⟨i,selected.choose⟩ old selected.choose_spec amount fits state.flow.bounded).capacity u v
+  let edit : DecreaseEdit n state.program.decode next.decode :=
+    ⟨removed,bounded,next.decode_bounded,by simp,capacity⟩
+  refine ⟨next,?_⟩
+  let before : Thunk (List WeightedArc) := ⟨decodeLater state.program⟩
+  let after : Thunk (List WeightedArc) := ⟨decodeLater next⟩
+  exact state.flow.decreaseDeferred before after edit
+
+/-- Reduce an individual occurrence. Invalid ordinals or amounts are rejected before editing. -/
+def Checkpoint.decrease {source sink : Nat} (state : Checkpoint n count source sink) (i amount : Nat) :
+    Option (Checkpoint n count source sink) :=
+  match found : state.program.read i with
+  | none => none
+  | some a => if fits : amount ≤ a.capacity then some (state.decreaseAt i a found amount fits) else none
+
+theorem Checkpoint.decrease_isSome {source sink : Nat} (state : Checkpoint n count source sink) (i amount : Nat) :
+    (state.decrease i amount).isSome = true ↔ ∃ a, state.program.read i = some a ∧ amount ≤ a.capacity := by
+  unfold decrease
+  split <;> rename_i found <;> simp [found]
+
+theorem Checkpoint.decrease_inventory {source sink : Nat} (state next : Checkpoint n count source sink)
+    (i amount : Nat) (succeeded : state.decrease i amount = some next) :
+    ∃ a, state.program.read i = some a ∧ amount ≤ a.capacity ∧
+      next.program.decode = state.program.decode.set i {a with capacity := a.capacity-amount} := by
+  unfold decrease at succeeded
+  split at succeeded
+  · contradiction
+  · rename_i a read
+    split at succeeded
+    · rename_i fits
+      obtain rfl := Option.some.inj succeeded
+      exact ⟨a,read,fits,replace_exact _ _ _ _⟩
+    · contradiction
+
+theorem Checkpoint.minimum_exact {source sink : Nat} (state : Checkpoint n count source sink) :
+    state.flow.minimum = (state.program.start state.flow.sourceBound state.flow.sinkBound state.flow.distinct).minimum := by
+  let cold := state.program.start state.flow.sourceBound state.flow.sinkBound state.flow.distinct
+  have less := cold.optimal state.flow.run.cut.reached state.flow.terminal
+  have more := state.flow.optimal cold.run.cut.reached cold.terminal
+  rw [← state.flow.minimum_exact] at less
+  rw [← cold.minimum_exact] at more
+  exact Nat.le_antisymm more less
+
+end ArcProgram
+end CVLab.FiniteCapacityFlow
