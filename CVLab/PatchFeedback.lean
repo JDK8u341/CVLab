@@ -9,6 +9,52 @@ abbrev SiteBits (sites : List Point) := Fin (2 ^ sites.length)
 @[nospecialize] def encodeSites (sites : List Point) (config : Config) : SiteBits sites :=
   ⟨packBits (fun i => config (sites[i]?.getD (0,0))) 0 sites.length, packBits_bound _ _⟩
 
+/-- Prepend one low-order bit to an ordered site key. -/
+def pushSiteBit (bit : Bool) (key : Nat) : Nat :=
+  (key <<< 1) ||| (if bit then 1 else 0)
+
+private theorem pushSiteBit_zero (bit : Bool) (key : Nat) :
+    (pushSiteBit bit key).testBit 0 = bit := by
+  cases bit <;> simp [pushSiteBit, Nat.testBit_or]
+
+private theorem pushSiteBit_succ (bit : Bool) (key i : Nat) :
+    (pushSiteBit bit key).testBit (i + 1) = key.testBit i := by
+  cases bit <;> simp [pushSiteBit, Nat.testBit_or, Nat.testBit_two_pow (n := 0)]
+
+private theorem testBit_foldSites (sites : List Point) (config : Config) (i : Nat) :
+    (sites.foldr (fun p key => pushSiteBit (config p) key) 0).testBit i =
+      ((sites[i]?).map config).getD false := by
+  induction sites generalizing i with
+  | nil => simp
+  | cons p rest ih =>
+    cases i with
+    | zero =>
+      change (pushSiteBit (config p) _).testBit 0 = config p
+      exact pushSiteBit_zero _ _
+    | succ i => simp [pushSiteBit_succ, ih]
+
+private theorem foldSites_eq (sites : List Point) (config : Config) :
+    sites.foldr (fun p key => pushSiteBit (config p) key) 0 = (encodeSites sites config).val := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [testBit_foldSites]
+  by_cases inside : i < sites.length
+  · simp [encodeSites, testBit_packBits, List.getElem?_eq_getElem inside, inside]
+  · have missing : sites[i]? = none := List.getElem?_eq_none (Nat.le_of_not_lt inside)
+    simp [encodeSites, testBit_packBits, missing, inside]
+
+/-- Read each ordered slot once and keep the original little-endian key. -/
+@[nospecialize] def encodeSitesSequential (sites : List Point) (config : Config) : SiteBits sites :=
+  ⟨sites.reverse.foldl (fun key p => pushSiteBit (config p) key) 0, by
+    rw [List.foldl_reverse, foldSites_eq]
+    exact (encodeSites sites config).isLt⟩
+
+@[csimp] theorem encodeSites_eq_sequential : @encodeSites = @encodeSitesSequential := by
+  funext sites config
+  symm
+  apply Fin.ext
+  exact (List.foldl_reverse ..).trans (foldSites_eq sites config)
+
 def decodeSites (sites : List Point) (bits : SiteBits sites) : Config :=
   fun p => bits.val.testBit (sites.idxOf p)
 

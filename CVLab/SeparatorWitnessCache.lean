@@ -1,5 +1,6 @@
 import CVLab.SeparatorWitnessTable
 import CVLab.SeparatorGeometry
+import CVLab.SiteKeyView
 import Std.Data.TreeMap.Lemmas
 
 namespace CVLab.SeparatorTree
@@ -748,14 +749,32 @@ def Demand.interface (cache : Demand tree boundary) : InterfaceSnapshot tree bou
 theorem Demand.interface_branches (cache : Demand (.join left right) boundary) :
     cache.interface.branches = cache.branches := rfl
 
-def Demand.queryWitness (cache : Demand tree boundary) (pin : Config) : Option Witness × Demand tree boundary × CacheWork :=
-  let code := encodeSites cache.keys pin
+@[macro_inline] private def Demand.queryEncodedWitness (cache : Demand tree boundary) (code : SiteBits cache.keys) :
+    Option Witness × Demand tree boundary × CacheWork :=
   let result := memoize code cache.entries cache.state (fun _ => cache.evaluate code cache.state)
   (result.answer.val,{cache with state := result.next.2,entries := result.next.1},result.work)
+
+def Demand.queryWitness (cache : Demand tree boundary) (pin : Config) : Option Witness × Demand tree boundary × CacheWork :=
+  cache.queryEncodedWitness (encodeSites cache.keys pin)
 
 def Demand.query (cache : Demand tree boundary) (pin : Config) : Option Config × Demand tree boundary × CacheWork :=
   let result := cache.queryWitness pin
   (result.1.map Witness.read,result.2)
+
+@[macro_inline] private def Demand.viewCode (cache : Demand tree boundary) (view : SiteKeyView)
+    (same : view.sites = boundary) (pin : Config) : SiteBits cache.keys :=
+  (same.trans cache.keys_eq.symm) ▸ view.encode pin
+
+/-- Query the existing cache using a shared array slice with the original ordered slots. -/
+def Demand.queryView (cache : Demand tree boundary) (view : SiteKeyView)
+    (same : view.sites = boundary) (pin : Config) : Option Config × Demand tree boundary × CacheWork :=
+  let result := cache.queryEncodedWitness (cache.viewCode view same pin)
+  (result.1.map Witness.read,result.2)
+
+theorem Demand.queryView_eq (cache : Demand tree boundary) (view : SiteKeyView)
+    (same : view.sites = boundary) (pin : Config) :
+    cache.queryView view same pin = cache.query pin := by
+  simp only [queryView, viewCode, view.encode_cast pin (same.trans cache.keys_eq.symm), query, queryWitness]
 
 def Demand.cachedWitness (cache : Demand tree boundary) (pin : Config) : Option (Option Witness) :=
   cache.entries.rows[(encodeSites cache.keys pin).val]?
@@ -838,7 +857,7 @@ theorem Demand.query_rehit (cache : Demand tree boundary) {a b : Config}
     let again := first.2.1.query b
     again.1 = first.1 ∧ again.2.2 = {hits := 1} := by
   have agree : ∀ point ∈ cache.keys, a point = b point := cache.keys_eq.symm ▸ same
-  unfold Demand.query Demand.queryWitness
+  unfold Demand.query Demand.queryWitness Demand.queryEncodedWitness
   dsimp only
   rw [← encodeSites_congr cache.keys agree]
   obtain ⟨eq,work⟩ := memoize_hits _ _ _ _ _ (memoize_saved (encodeSites cache.keys a) _ _ _)
@@ -1304,7 +1323,7 @@ theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : L
     simp only [trial,joinTrial,← show ports = pasteRegion boundary trialPin emptySeed from rfl,hit.1,hit.2,and_self]
   have unknownEmpty : freeSites (restrict lo.geometry.sites hi.geometry.sites) boundary = [] := by
     simpa only [lo.geometry_eq,hi.geometry_eq] using noUnknown
-  simp only [Demand.query,Demand.queryWitness,Demand.join,Demand.joinWith,Demand.joinKnown,memoize,Entries.empty,TreeMap.getElem?_emptyc,
+  simp only [Demand.query,Demand.queryWitness,Demand.queryEncodedWitness,Demand.join,Demand.joinWith,Demand.joinKnown,memoize,Entries.empty,TreeMap.getElem?_emptyc,
     joinCore,InterfaceSnapshot.plan,Demand.interface,unknownEmpty,search]
   change trial.answer.map Witness.read = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
     {hits := 1,misses := 1,attempts := 1}

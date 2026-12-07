@@ -895,6 +895,20 @@ def ReadingTree.Sparse.query {tree : ReadingTree p} {rule : LocalPolynomialRule 
   let (answer,next,work) := prepared.cache.query pin
   (answer.map (fun seed => place (rows p prepared.pins seed)),{prepared with cache := next},work)
 
+/-- Query a periodic snapshot with a slice of a shared ordered address array. -/
+def ReadingTree.Sparse.queryView {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (view : SiteKeyView)
+    (same : view.sites = tree.boundary rule expose) (pin : Config) :
+    Option Config × tree.Sparse rule expose × SeparatorTree.CacheWork :=
+  let (answer,next,work) := prepared.cache.queryView view same pin
+  (answer.map (fun seed => place (rows p prepared.pins seed)),{prepared with cache := next},work)
+
+theorem ReadingTree.Sparse.queryView_eq {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (view : SiteKeyView)
+    (same : view.sites = tree.boundary rule expose) (pin : Config) :
+    prepared.queryView view same pin = prepared.query pin := by
+  simp only [queryView, prepared.cache.queryView_eq view same pin, query]
+
 def ReadingTree.Sparse.rootEntries {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (prepared : tree.Sparse rule expose) : Nat := prepared.cache.localEntries
 

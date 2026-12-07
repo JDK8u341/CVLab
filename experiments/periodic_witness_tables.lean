@@ -36,14 +36,26 @@ private def source (configuration : Config) : Config :=
 private def agrees (rule : Rule) (requests : List (Reading p)) (seed : Config) : Bool :=
   requests.all fun q => evolve rule q.age seed q.site == q.value
 
+private def paddedView (keys : List Point) : {view : SiteKeyView // view.sites = keys} :=
+  let array := ([(99,99)] ++ keys ++ [(-99,-99)]).toArray
+  let outer := (SiteKeyView.ofArray array).slice 1 (keys.length+1) (by simp [SiteKeyView.ofArray, array, Nat.add_comm])
+  let inner := outer.slice 0 keys.length (by simp [outer, SiteKeyView.slice])
+  ⟨inner, by
+    rw [show inner = (SiteKeyView.ofArray array).slice 1 keys.length (by simp [SiteKeyView.ofArray, array]; omega)
+      from SiteKeyView.slice_slice ..]
+    simp [SiteKeyView.sites, SiteKeyView.slice, SiteKeyView.ofArray, array]⟩
+
 private def checkKeys (plan : ReadingTree 11) (rule : LocalPolynomialRule r) (expose : List Point)
-    (prepared : plan.Prepared rule expose) (mask : Nat) :
+    (prepared : plan.Prepared rule expose) (mask : Nat)
+    (view : {view : SiteKeyView // view.sites = plan.boundary rule expose}) :
     List Nat → plan.Sparse rule expose → Nat → Except String (Nat × Nat)
   | [], sparse, misses => .ok (sparse.rootEntries,misses)
   | bits::rest, sparse, misses => do
     let exact := agrees r (target mask) (source (pin bits))
     let found := plan.decode rule expose prepared (pin bits)
-    let (demand,next,work) := sparse.query (pin bits)
+    let (demand,next,work) :=
+      if bits.testBit 0 == bits.testBit 2 then sparse.queryView view.val view.property (pin bits)
+      else sparse.query (pin bits)
     unless found.isSome == exact && demand.isSome == exact do
       throw s!"boundary key {bits} gave the wrong admission decision for target {mask}"
     if let some grid := found then
@@ -56,7 +68,7 @@ private def checkKeys (plan : ReadingTree 11) (rule : LocalPolynomialRule r) (ex
     if bits ≥ 4 then
       unless work.hits == 1 && work.misses == 0 && work.attempts == 0 do
         throw "changing an unused address caused a cold lookup"
-    checkKeys plan rule expose prepared mask rest next (misses+work.misses)
+    checkKeys plan rule expose prepared mask view rest next (misses+work.misses)
 
 private def verify (rule : LocalPolynomialRule r) : IO Unit := do
   let expose : List Point := [(3,0),(1,0),(9,40),(1,0)]
@@ -69,7 +81,9 @@ private def verify (rule : LocalPolynomialRule r) : IO Unit := do
     let limit := (plan.clauses rule).witnessTableBudget (plan.boundary rule expose)
     unless prepared.work.rows == limit.rows && prepared.work.attempts ≤ limit.attempts do
       throw (IO.userError "preparation counters disagreed with the structural bounds")
-    let (entries,misses) ← match checkKeys plan rule expose prepared mask (List.range 8) (plan.prepareSparse rule expose) 0 with
+    let view := paddedView (plan.boundary rule expose)
+    let (entries,misses) ← match checkKeys plan rule expose prepared mask view (List.range 8)
+        (plan.prepareSparse rule expose) 0 with
       | .ok counts => pure counts
       | .error msg => throw (IO.userError msg)
     checks := checks+8
@@ -78,6 +92,74 @@ private def verify (rule : LocalPolynomialRule r) : IO Unit := do
     if mask == 7 then
       IO.println s!"Eight lookups used {prepared.work.rows} dense row slots or {misses} sparse entries across all nodes."
   IO.println s!"{checks} conditioned admissions and their witnesses matched planar replay."
+
+private def sharedKeyViews : IO Unit := do
+  let a : Point := (5,0)
+  let b : Point := (-7,0)
+  let c : Point := (1,0)
+  let base := SiteKeyView.ofArray #[(0,0),a,b,a,c,(0,1)]
+  let outer := base.slice 1 4 (by decide)
+  let left := outer.slice 0 3 (by decide)
+  let right := outer.slice 1 3 (by decide)
+  have leftKeys : left.sites = [a,b,a] := by decide
+  have rightKeys : right.sites = [b,a,c] := by decide
+  let onlyA : Config := fun point => point == a
+  let onlyB : Config := fun point => point == b
+  unless (left.encode onlyA).val == 5 && (left.encode onlyB).val == 2 &&
+      (right.encode onlyA).val == 2 && (right.encode onlyB).val == 1 do
+    throw (IO.userError "overlapping views lost duplicate slots or changed variable identities")
+  let clause : LocalClause Point := ⟨[a,b,c],fun seed => seed a && !seed b,fun _ _ same => by
+    dsimp only
+    rw [same a (by simp),same b (by simp)]⟩
+  let cache := (SeparatorTree.leaf clause).demand [a,b,a] (by simp [SeparatorTree.scope,clause])
+  let (pass,warm,_) := cache.queryView left leftKeys onlyA
+  let (fail,full,_) := warm.query onlyB
+  let (passAgain,_,positiveHit) := full.query onlyA
+  let (failAgain,_,negativeHit) := full.queryView left leftKeys onlyB
+  unless (pass.map (fun grid => grid a && !grid b)).getD false &&
+      passAgain.isSome && fail.isNone && failAgain.isNone &&
+      positiveHit.hits == 1 && negativeHit.hits == 1 && full.localEntries == 2 do
+    throw (IO.userError "the two encoding paths did not share positive and negative cache entries")
+  let other := (SeparatorTree.leaf clause).demand [b,a,c] (by simp [SeparatorTree.scope,clause])
+  let (first,warmed,_) := other.queryView right rightKeys onlyA
+  let (second,_,newKey) := warmed.queryView right rightKeys (fun point => onlyA point || point == c)
+  unless (first.map (fun grid => !grid c)).getD false &&
+      (second.map (fun grid => grid c)).getD false && newKey.misses == 1 do
+    throw (IO.userError "sharing the backing array merged distinct inputs")
+  IO.println "Nested overlapping views preserved duplicate slots and shared both cache outcomes."
+
+@[noinline] private def positionalKey (keys : List Point) (config : Config) : Nat :=
+  packBits (fun i => config (keys[i]?.getD (0,0))) 0 keys.length
+
+@[noinline] private def timeKeys (encode : Config → Nat) (rounds : Nat) : IO (Nat × Nat) := do
+  let start ← IO.monoNanosNow
+  let mut checksum := 0
+  for i in [:rounds] do
+    let input : Config := fun p => p.1.toNat % 11 == i % 11 || p.1.toNat % 17 == i % 17
+    checksum := checksum + encode input
+  let finish ← IO.monoNanosNow
+  return ((finish-start)/1000,checksum)
+
+private def keyBenchmark (width rounds : Nat) (viewFirst : Bool) : IO Unit := do
+  let keys : List Point := (List.range width).map (fun i => (Int.ofNat i,1))
+  let view := (paddedView keys).val
+  let reference := timeKeys (positionalKey keys) rounds
+  let sequential := timeKeys (fun input => (encodeSites keys input).val) rounds
+  let shared := timeKeys (fun input => (view.encode input).val) rounds
+  let ((referenceTime,a),(sequentialTime,b),(viewTime,c)) ←
+    if viewFirst then do
+      let x ← shared
+      let y ← sequential
+      let z ← reference
+      pure (z,y,x)
+    else do
+      let x ← reference
+      let y ← sequential
+      let z ← shared
+      pure (x,y,z)
+  unless a == b && b == c do
+    throw (IO.userError "boundary encoding benchmark checksums differed")
+  IO.println s!"{rounds} encodings at width {width}: positional {referenceTime} μs, sequential {sequentialTime} μs, shared view {viewTime} μs."
 
 private def internalInterface : IO Unit := do
   let plan := tree 7
@@ -485,6 +567,12 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args.head? == some "keys" then
+    let first := args == ["keys","view-first"]
+    keyBenchmark 256 64 first
+    keyBenchmark 1024 32 first
+    keyBenchmark 4096 8 first
+    return
   if args.head? == some "geometry" then
     let first := args == ["geometry","index-first"]
     geometryBenchmark 128 first
@@ -493,6 +581,7 @@ def main (args : List String) : IO Unit := do
     return
   verify lifeLocalPolynomial
   verify highLifeLocalPolynomial
+  sharedKeyViews
   internalInterface
   migration lifeLocalPolynomial
   migration highLifeLocalPolynomial
