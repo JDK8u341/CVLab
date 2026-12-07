@@ -157,6 +157,7 @@ import CVLab.PeriodicNinthWitness
 import CVLab.PeriodicNinthIndexed
 import CVLab.PeriodicUniformJumps
 import CVLab.PeriodicLifeBands
+import CVLab.PeriodicLifeBandIndex
 import CVLab.PeriodicNinthHighCut
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence

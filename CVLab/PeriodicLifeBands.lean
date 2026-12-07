@@ -67,6 +67,24 @@ def LifeBandSeed.read (seed : LifeBandSeed) (clock : Nat) (j : Int) : Bool :=
   Bool.xor (if clock = 0 then seed.background else false)
     (transitionParity (fun edge => readLifeTransition clock (j-edge)) seed.edges)
 
+private theorem transitionParity_count (read : Int → Bool) (edges : List Int) :
+    transitionParity read edges = decide (edges.countP read % 2 = 1) := by
+  induction edges with
+  | nil => rfl
+  | cons edge tail ih =>
+    rw [transitionParity_cons,ih]
+    by_cases selected : read edge = true
+    · simp only [selected,List.countP_cons,if_true,Bool.true_xor]
+      apply Bool.eq_iff_iff.mpr
+      simp only [Bool.not_eq_true',decide_eq_false_iff_not,decide_eq_true_eq]
+      omega
+    · simp [Bool.eq_false_iff.mpr selected,List.countP_cons]
+
+theorem LifeBandSeed.read_count (seed : LifeBandSeed) (clock : Nat) (j : Int) :
+    seed.read clock j = Bool.xor (if clock = 0 then seed.background else false)
+      (decide (seed.edges.countP (fun edge => readLifeTransition clock (j-edge)) % 2 = 1)) := by
+  rw [LifeBandSeed.read,transitionParity_count]
+
 private theorem lifeConstant (bit : Bool) (clock : Nat) :
     iterate (uniformBlockStep false) clock (fun _ => bit) =
       fun _ => if clock = 0 then bit else false := by
