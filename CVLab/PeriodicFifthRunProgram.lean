@@ -29,16 +29,80 @@ theorem FifthRunProgram.inputs_congr (row other : Int → Bool) (a : Int) (width
     FifthRunProgram.ofSeed row a width = FifthRunProgram.ofSeed other a width := by
   simp only [ofSeed,left,right]
 
-private def FifthRunProgram.atFive (run : FifthRunProgram) (rule : Rule) (x : Int) : FifthColumn :=
+def FifthRunProgram.atFive (run : FifthRunProgram) (rule : Rule) (x : Int) : FifthColumn :=
   if x = run.start-1 then FifthColumn.pulse run.leftPulse
   else if x = run.start+run.width then FifthColumn.pulse run.rightPulse
   else fifthCone rule (liveInterval run.start run.finish) 5 x
 
-private def FifthRunProgram.atSix (run : FifthRunProgram) (rule : Rule) :
+def FifthRunProgram.atSix (run : FifthRunProgram) (rule : Rule) :
     Vector FifthColumn run.width :=
+  let prior := runFifthPiece rule (Vector.replicate run.width true) 5
   Vector.ofFn fun i =>
-    let x := run.start+i.val
+    let left := if h : 0 < i.val then prior[i.val-1] else FifthColumn.pulse run.leftPulse
+    let right := if h : i.val+1 < run.width then prior[i.val+1] else FifthColumn.pulse run.rightPulse
+    FifthColumn.next rule left prior[i.val] right
+
+private theorem FifthRunProgram.atFive_inside (run : FifthRunProgram) (rule : Rule)
+    (supported : rule = life ∨ rule = highLife) (i : Fin run.width) :
+    (runFifthPiece rule (Vector.replicate run.width true) 5)[i.val] =
+      run.atFive rule (run.start+i.val) := by
+  let a := run.start
+  let width := run.width
+  have fits := i.isLt
+  have noLeft : a+(i.val : Int) ≠ a-1 := by omega
+  have noRight : a+(i.val : Int) ≠ a+width := by omega
+  have same : clipSeed (fun _ => true) a (a+(width : Int)-1) = liveInterval a (a+(width : Int)-1) := by
+    funext x
+    by_cases inside : a ≤ x ∧ x ≤ a+(width : Int)-1 <;> simp [clipSeed,liveInterval,inside]
+  have vec : (Vector.ofFn fun _ : Fin width => true) = Vector.replicate width true := by
+    ext j
+    simp
+  have exactAt := runFifthPiece_exact rule supported (fun _ => true) a width 5 i
+  change (runFifthPiece rule (Vector.ofFn fun _ : Fin width => true) 5)[i.val] = _ at exactAt
+  rw [vec, same] at exactAt
+  change (runFifthPiece rule (Vector.replicate width true) 5)[i.val] =
+    (if a+(i.val : Int) = a-1 then FifthColumn.pulse run.leftPulse
+    else if a+(i.val : Int) = a+width then FifthColumn.pulse run.rightPulse
+    else fifthCone rule _ 5 _)
+  rw [if_neg noLeft,if_neg noRight,fifthCone_exact]
+  exact exactAt
+
+theorem FifthRunProgram.atSix_get (run : FifthRunProgram) (high : Bool) (i : Fin run.width) :
+    (run.atSix (planarRule high)).get i =
+      let x := run.start+i.val
+      FifthColumn.next (planarRule high) (run.atFive (planarRule high) (x-1))
+        (run.atFive (planarRule high) x) (run.atFive (planarRule high) (x+1)) := by
+  let rule := planarRule high
+  have supported : rule = life ∨ rule = highLife := by
+    cases high
+    · exact .inl rfl
+    · exact .inr rfl
+  let prior := runFifthPiece rule (Vector.replicate run.width true) 5
+  let x := run.start+(i.val : Int)
+  have fits := i.isLt
+  change (run.atSix rule)[i.val] = _
+  rw [atSix,Vector.getElem_ofFn]
+  change FifthColumn.next rule
+    (if h : 0 < i.val then prior[i.val-1] else FifthColumn.pulse run.leftPulse)
+    prior[i.val] (if h : i.val+1 < run.width then prior[i.val+1] else FifthColumn.pulse run.rightPulse) =
     FifthColumn.next rule (run.atFive rule (x-1)) (run.atFive rule x) (run.atFive rule (x+1))
+  rw [run.atFive_inside rule supported i]
+  congr 1
+  · split
+    · rename_i pos
+      have place : run.start+((i.val-1 : Nat) : Int) = x-1 := by dsimp [x]; omega
+      rw [run.atFive_inside rule supported ⟨i.val-1,by omega⟩,place]
+    · rename_i zero
+      rw [show x-1 = run.start-1 by dsimp [x]; omega]
+      simp [atFive]
+  · split
+    · rename_i near
+      have place : run.start+((i.val+1 : Nat) : Int) = x+1 := by dsimp [x]; omega
+      rw [run.atFive_inside rule supported ⟨i.val+1,near⟩,place]
+    · rename_i edge
+      have place : x+1 = run.start+(run.width : Int) := by dsimp [x]; omega
+      have notLeft : run.start+(run.width : Int) ≠ run.start-1 := by omega
+      simp [atFive,place,notLeft]
 
 private theorem FifthRunProgram.atFive_exact (row : Int → Bool) (high : Bool) (a : Int) (width : Nat)
     (live : ∀ x, a ≤ x → x < a+width → row x = true)
@@ -73,7 +137,10 @@ private theorem FifthRunProgram.atSix_exact (row : Int → Bool) (high : Bool) (
   have atX (z : Int) (lo : a-1 ≤ z) (hi : z ≤ a+width) :
       run.atFive rule z = FifthRows.column (fifthReplay rule row 5) z :=
     atFive_exact row high a width live left right z lo hi
-  simp only [atSix,cropFifth,Vector.getElem_ofFn,ofSeed]
+  change ((run.atSix rule).get ⟨i,fits⟩) = _
+  have value : (cropFifth (fifthReplay rule row 6) a width)[i] =
+      FifthRows.column (fifthReplay rule row 6) x := Vector.getElem_ofFn fits
+  refine (run.atSix_get high ⟨i,fits⟩).trans (Eq.trans ?_ value.symm)
   change FifthColumn.next rule (run.atFive rule (x-1)) (run.atFive rule x) (run.atFive rule (x+1)) =
     (fifthTick rule (fifthReplay rule row 5)).column x
   rw [atX (x-1) (by dsimp [x]; omega) (by dsimp [x]; omega),

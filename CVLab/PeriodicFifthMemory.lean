@@ -1,0 +1,330 @@
+import CVLab.PeriodicFifthRunProgram
+
+namespace CVLab.PeriodicColumns
+
+def FifthRunProgram.withoutPulses (run : FifthRunProgram) : FifthRunProgram :=
+  { run with leftPulse := false, rightPulse := false }
+
+/-- The age at which both port values may be dropped. -/
+def fifthPortsSettled (width : Nat) : Nat :=
+  if width = 5 then 10 else if width = 7 then 12 else if width < 5 then 6 else 7
+
+private theorem settled_ge_six (width : Nat) : 6 ≤ fifthPortsSettled width := by
+  unfold fifthPortsSettled
+  repeat' first | omega | split
+
+private def sixthColumn (run : FifthRunProgram) (high : Bool) (x : Int) : FifthColumn :=
+  readFifthColumn (run.afterExchange high 0) (x-run.start)
+
+private theorem sixthColumn_exact (run : FifthRunProgram) (high : Bool) (x : Int) :
+    sixthColumn run high x = if run.start ≤ x ∧ x < run.start+run.width then
+      FifthColumn.next (planarRule high) (run.atFive (planarRule high) (x-1))
+        (run.atFive (planarRule high) x) (run.atFive (planarRule high) (x+1))
+      else FifthColumn.seed false := by
+  unfold sixthColumn readFifthColumn
+  let pos := x-run.start
+  have inside : (0 ≤ x-run.start ∧ x-run.start < (run.width : Int)) ↔
+      run.start ≤ x ∧ x < run.start+run.width := by omega
+  split
+  · rename_i fits
+    let i : Fin run.width := ⟨pos.toNat,(Int.toNat_lt fits.1).mpr fits.2⟩
+    have loc : run.start+(i.val : Int) = x := by dsimp [i,pos]; omega
+    rw [if_pos (inside.mp fits)]
+    change (run.atSix (planarRule high)).get i = _
+    rw [run.atSix_get,loc]
+  · rename_i outside
+    rw [if_neg (fun h => outside (inside.mpr h))]
+    rfl
+
+private def seventhColumn (run : FifthRunProgram) (high : Bool) (x : Int) : FifthColumn :=
+  FifthColumn.next (planarRule high) (sixthColumn run high (x-1))
+    (sixthColumn run high x) (sixthColumn run high (x+1))
+
+private theorem seventhColumn_get (run : FifthRunProgram) (high : Bool) (i : Fin run.width) :
+    (run.afterExchange high 1).get i = seventhColumn run high (run.start+i.val) := by
+  have l : run.start+(i.val : Int)-1-run.start = (i.val : Int)-1 := by omega
+  have m : run.start+(i.val : Int)-run.start = (i.val : Int) := by omega
+  have r : run.start+(i.val : Int)+1-run.start = (i.val : Int)+1 := by omega
+  change (stepFifthPiece (planarRule high) (run.afterExchange high 0))[i.val] = _
+  simp only [seventhColumn,sixthColumn,l,m,r,stepFifthPiece,Vector.getElem_ofFn]
+  have fits := i.isLt
+  simp only [readFifthColumn,show 0 ≤ (i.val : Int) ∧ (i.val : Int) < run.width by omega,
+    true_and,dif_pos,Int.toNat_ofNat]
+
+private theorem seventhColumn_congr (high : Bool) (first second : FifthRunProgram) (x y : Int)
+    (inside : ∀ d : Int, -1 ≤ d → d ≤ 1 →
+      ((first.start ≤ x+d ∧ x+d < first.start+first.width) ↔
+        (second.start ≤ y+d ∧ y+d < second.start+second.width)))
+    (agree : ∀ d : Int, -2 ≤ d → d ≤ 2 →
+      first.atFive (planarRule high) (x+d) = second.atFive (planarRule high) (y+d)) :
+    seventhColumn first high x = seventhColumn second high y := by
+  have sameSix (d : Int) (lo : -1 ≤ d) (hi : d ≤ 1) :
+      sixthColumn first high (x+d) = sixthColumn second high (y+d) := by
+    rw [sixthColumn_exact,sixthColumn_exact]
+    by_cases present : first.start ≤ x+d ∧ x+d < first.start+first.width
+    · rw [if_pos present,if_pos ((inside d lo hi).mp present)]
+      rw [show x+d-1 = x+(d-1) by omega, show y+d-1 = y+(d-1) by omega,
+        show x+d+1 = x+(d+1) by omega, show y+d+1 = y+(d+1) by omega,
+        agree (d-1) (by omega) (by omega),agree d (by omega) (by omega),
+        agree (d+1) (by omega) (by omega)]
+    · rw [if_neg present,if_neg (fun h => present ((inside d lo hi).mpr h))]
+  have center := sameSix 0 (by omega) (by omega)
+  simp only [Int.add_zero] at center
+  simp only [seventhColumn,Int.sub_eq_add_neg,sameSix (-1) (by omega) (by omega),center,
+    sameSix 1 (by omega) (by omega)]
+
+private theorem atFive_prefix (u v : FifthRunProgram) (rule : Rule) (uWide : 9 ≤ u.width)
+    (vWide : 9 ≤ v.width) (port : u.leftPulse = v.leftPulse) (d : Int) (lo : -2 ≤ d) (hi : d ≤ 3) :
+    u.atFive rule (u.start+d) = v.atFive rule (v.start+d) := by
+  by_cases guard : d = -1
+  · subst d
+    simp [FifthRunProgram.atFive,show ∀ a : Int, a+(-1) = a-1 by intro a; omega,port]
+  · have left₁ : u.start+d ≠ u.start-1 := by omega
+    have left₂ : v.start+d ≠ v.start-1 := by omega
+    have right₁ : u.start+d ≠ u.start+u.width := by omega
+    have right₂ : v.start+d ≠ v.start+v.width := by omega
+    simp only [FifthRunProgram.atFive,if_neg left₁,if_neg left₂,if_neg right₁,if_neg right₂]
+    apply fifthCone_congr
+    intro j l r
+    have fits₁ : u.start+d+j ≤ u.finish := by unfold FifthRunProgram.finish; omega
+    have fits₂ : v.start+d+j ≤ v.finish := by unfold FifthRunProgram.finish; omega
+    have below : u.start ≤ u.start+d+j ↔ v.start ≤ v.start+d+j := by omega
+    simp [liveInterval,fits₁,fits₂,below]
+
+private theorem atFive_suffix (u v : FifthRunProgram) (rule : Rule) (uWide : 9 ≤ u.width)
+    (vWide : 9 ≤ v.width) (port : u.rightPulse = v.rightPulse) (d : Int) (lo : -3 ≤ d) (hi : d ≤ 2) :
+    u.atFive rule (u.finish+d) = v.atFive rule (v.finish+d) := by
+  have end₁ : u.finish = u.start+(u.width : Int)-1 := rfl
+  have end₂ : v.finish = v.start+(v.width : Int)-1 := rfl
+  have left₁ : u.finish+d ≠ u.start-1 := by omega
+  have left₂ : v.finish+d ≠ v.start-1 := by omega
+  by_cases guard : d = 1
+  · subst d
+    have right₁ : u.finish+1 = u.start+u.width := by omega
+    have right₂ : v.finish+1 = v.start+v.width := by omega
+    simp [FifthRunProgram.atFive,left₁,left₂,right₁,right₂,port,show ∀ (a : Int) (w : Nat), a+w ≠ a-1 by
+      intro a w; omega]
+  · have right₁ : u.finish+d ≠ u.start+u.width := by omega
+    have right₂ : v.finish+d ≠ v.start+v.width := by omega
+    simp only [FifthRunProgram.atFive,if_neg left₁,if_neg left₂,if_neg right₁,if_neg right₂]
+    apply fifthCone_congr
+    intro j l r
+    have fits₁ : u.start ≤ u.finish+d+j := by omega
+    have fits₂ : v.start ≤ v.finish+d+j := by omega
+    have below : u.finish+d+j ≤ u.finish ↔ v.finish+d+j ≤ v.finish := by omega
+    simp [liveInterval,fits₁,fits₂,below]
+
+private theorem afterExchange_no_translation (run : FifthRunProgram) (high : Bool) (n : Nat) :
+    run.afterExchange high n = (FifthRunProgram.mk 0 run.width run.leftPulse run.rightPulse).afterExchange high n := by
+  cases run
+  rfl
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1600000 in
+private theorem bounded_forget (high left right : Bool) : ∀ w : Fin 10,
+    (FifthRunProgram.mk 0 w.val left right).afterExchange high (fifthPortsSettled w.val-6) =
+      (FifthRunProgram.mk 0 w.val false false).afterExchange high (fifthPortsSettled w.val-6) := by
+  cases high <;> cases left <;> cases right <;> decide +kernel
+
+private theorem run_at_seven_wide (run : FifthRunProgram) (high : Bool) (wide : 9 ≤ run.width) :
+    run.afterExchange high 1 = run.withoutPulses.afterExchange high 1 := by
+  let zero := run.withoutPulses
+  let sample := FifthRunProgram.mk 0 9 run.leftPulse run.rightPulse
+  let sampleZero := FifthRunProgram.mk 0 9 false false
+  have sameSample : sample.afterExchange high 1 = sampleZero.afterExchange high 1 :=
+    bounded_forget high run.leftPulse run.rightPulse ⟨9,by decide⟩
+  have zeroStart : zero.start = run.start := rfl
+  have zeroWidth : zero.width = run.width := rfl
+  have zeroEnd : zero.finish = run.finish := rfl
+  apply Vector.ext
+  intro j fits
+  let i : Fin run.width := ⟨j,fits⟩
+  let q : Fin zero.width := ⟨j,fits⟩
+  let x := run.start+(j : Int)
+  change (run.afterExchange high 1).get i = (zero.afterExchange high 1).get q
+  rw [seventhColumn_get run high i,seventhColumn_get zero high q]
+  change seventhColumn run high x = seventhColumn zero high x
+  by_cases first : j ≤ 1
+  · let key : Fin 9 := ⟨j,by omega⟩
+    have read := congrArg (fun (vec : Vector FifthColumn 9) => vec.get key) sameSample
+    change (sample.afterExchange high 1).get key = (sampleZero.afterExchange high 1).get key at read
+    rw [seventhColumn_get sample high key,seventhColumn_get sampleZero high key] at read
+    have normalized : seventhColumn sample high j = seventhColumn sampleZero high j := by
+      simpa only [sample,sampleZero,key,Int.zero_add] using read
+    have move (actual reference : FifthRunProgram) (width : 9 ≤ actual.width) (origin : actual.start+(j : Int) = x)
+        (localStart : reference.start = 0) (localWidth : reference.width = 9)
+        (same : actual.leftPulse = reference.leftPulse) : seventhColumn actual high x = seventhColumn reference high j := by
+      apply seventhColumn_congr
+      · intro d lo hi
+        rw [← origin,localStart,localWidth]
+        omega
+      · intro d lo hi
+        have aLoc : x+d = actual.start+((j : Int)+d) := by omega
+        have vLoc : (j : Int)+d = reference.start+((j : Int)+d) := by omega
+        calc
+          _ = actual.atFive (planarRule high) (actual.start+((j : Int)+d)) := congrArg _ aLoc
+          _ = reference.atFive (planarRule high) (reference.start+((j : Int)+d)) :=
+            atFive_prefix actual reference _ width (by omega) same ((j : Int)+d) (by omega) (by omega)
+          _ = _ := congrArg _ vLoc.symm
+    exact (move run sample wide rfl rfl rfl rfl).trans
+      (normalized.trans (move zero sampleZero (by simpa only [zeroWidth] using wide) rfl rfl rfl rfl).symm)
+  · by_cases last : run.width ≤ j+2
+    · let d := (j : Int)-((run.width : Int)-1)
+      have near : -1 ≤ d ∧ d ≤ 0 := by dsimp [d]; omega
+      let key : Fin 9 := ⟨(8+d).toNat,by omega⟩
+      have place : (key.val : Int) = 8+d := by dsimp [key]; omega
+      have read := congrArg (fun (vec : Vector FifthColumn 9) => vec.get key) sameSample
+      change (sample.afterExchange high 1).get key = (sampleZero.afterExchange high 1).get key at read
+      rw [seventhColumn_get sample high key,seventhColumn_get sampleZero high key] at read
+      have normalized : seventhColumn sample high (8+d) = seventhColumn sampleZero high (8+d) := by
+        have starts₁ : sample.start = 0 := rfl
+        have starts₂ : sampleZero.start = 0 := rfl
+        simpa only [starts₁,starts₂,Int.zero_add,place] using read
+      have move (actual reference : FifthRunProgram) (width : 9 ≤ actual.width) (origin : actual.finish+d = x)
+          (localEnd : reference.finish = 8) (localWidth : reference.width = 9)
+          (same : actual.rightPulse = reference.rightPulse) : seventhColumn actual high x = seventhColumn reference high (8+d) := by
+        have aEnd : actual.finish = actual.start+(actual.width : Int)-1 := rfl
+        have bEnd : reference.finish = reference.start+(reference.width : Int)-1 := rfl
+        apply seventhColumn_congr
+        · intro j lo hi
+          rw [← origin,← localEnd]
+          omega
+        · intro j lo hi
+          have aLoc : x+j = actual.finish+(d+j) := by omega
+          have vLoc : 8+d+j = reference.finish+(d+j) := by omega
+          rw [aLoc,vLoc]
+          exact atFive_suffix actual reference _ width (by omega) same (d+j) (by omega) (by omega)
+      have origin : run.finish+d = x := by dsimp [FifthRunProgram.finish,d,x]; omega
+      exact (move run sample wide origin rfl rfl rfl).trans
+        (normalized.trans (move zero sampleZero (by simpa only [zeroWidth] using wide)
+          (by simpa only [zeroEnd] using origin) rfl rfl rfl).symm)
+    · apply seventhColumn_congr
+      · intro d _ _
+        rw [zeroStart,zeroWidth]
+      · intro d lo hi
+        have left : x+d ≠ run.start-1 := by dsimp [x]; omega
+        have right : x+d ≠ run.start+run.width := by dsimp [x]; omega
+        simp only [FifthRunProgram.atFive,zeroStart,zeroWidth,zeroEnd,if_neg left,if_neg right]
+
+/-- Once the finite prefix has synchronized, subsequent runs do not
+depend on either incoming pulse. The bound covers arbitrary width. -/
+theorem FifthRunProgram.afterExchange_forget (run : FifthRunProgram) (high : Bool)
+    (delta : Nat) (late : fifthPortsSettled run.width ≤ delta+6) :
+    run.afterExchange high delta = run.withoutPulses.afterExchange high delta := by
+  let bound := fifthPortsSettled run.width-6
+  have same : run.afterExchange high bound = run.withoutPulses.afterExchange high bound := by
+    by_cases small : run.width < 9
+    · rw [afterExchange_no_translation run,afterExchange_no_translation run.withoutPulses]
+      exact bounded_forget high run.leftPulse run.rightPulse ⟨run.width,by omega⟩
+    · have one : bound = 1 := by
+        simp [bound,fifthPortsSettled,show run.width ≠ 5 by omega,show run.width ≠ 7 by omega,
+          show ¬ run.width < 5 by omega]
+      rw [one]
+      exact run_at_seven_wide run high (by omega)
+  have age : delta = bound+(delta-bound) := by dsimp [bound]; omega
+  unfold afterExchange at same ⊢
+  rw [age,iterate_split,iterate_split,same]
+
+theorem FifthRunProgram.read_forget (run : FifthRunProgram) (high : Bool) (t : Nat)
+    (i : Fin run.width) (late : fifthPortsSettled run.width ≤ t) :
+    run.read high t i = run.withoutPulses.read high t i := by
+  have widthEq : run.withoutPulses.width = run.width := rfl
+  have past : ¬ t < 6 := by have six := settled_ge_six run.width; omega
+  unfold read
+  simp only [widthEq,past,if_false]
+  by_cases extinct : fifthRunExpiry run.width ≤ t
+  · simp only [if_pos extinct]
+  · simp only [if_neg extinct]
+    have same := run.afterExchange_forget high (t-6) (by omega)
+    exact congrArg (fun data : Vector FifthColumn run.width => (data.get i).fifth) same
+
+/-- Before the exchange or after synchronization, a run's readout can
+be evaluated without inspecting either port input. -/
+def FifthRunProgram.compileForTime (row : Int → Bool) (a : Int) (width t : Nat) : FifthRunProgram :=
+  let inputs := if t < 6 ∨ fifthPortsSettled width ≤ t then (false,false)
+    else (fifthPulse row (a-1),fifthPulse row (a+width))
+  ⟨a,width,inputs.1,inputs.2⟩
+
+theorem FifthRunProgram.compileForTime_read (row : Int → Bool) (high : Bool) (a : Int) (width t : Nat)
+    (i : Fin width) :
+    (FifthRunProgram.compileForTime row a width t).read high t i =
+      (FifthRunProgram.ofSeed row a width).read high t i := by
+  let eval := fun p : Bool × Bool => (FifthRunProgram.mk a width p.1 p.2).read high t i
+  let original := (fifthPulse row (a-1),fifthPulse row (a+width))
+  change eval (if t < 6 ∨ fifthPortsSettled width ≤ t then (false,false) else original) = eval original
+  by_cases early : t < 6
+  · rw [if_pos (Or.inl early)]
+    simp only [eval,original,FifthRunProgram.read,FifthRunProgram.finish,if_pos early]
+  · by_cases done : fifthPortsSettled width ≤ t
+    · have same := (FifthRunProgram.ofSeed row a width).read_forget high t i done
+      rw [if_pos (Or.inr done)]
+      exact same.symm
+    · rw [if_neg (fun h => h.elim early done)]
+
+/-- Both exceptions to early erasure are sharp, with a differing
+central fifth-line cell at their respective last ages. -/
+theorem fifthPorts_exception_witnesses (high : Bool) :
+    (((FifthRunProgram.mk 0 5 true true).afterExchange high 3).get ⟨2,by decide⟩).fifth = true ∧
+    (((FifthRunProgram.mk 0 5 false false).afterExchange high 3).get ⟨2,by decide⟩).fifth = false ∧
+    (((FifthRunProgram.mk 0 7 true true).afterExchange high 5).get ⟨3,by decide⟩).fifth = false ∧
+    (((FifthRunProgram.mk 0 7 false false).afterExchange high 5).get ⟨3,by decide⟩).fifth = true := by
+  cases high <;> decide +kernel
+
+private def firstAtSix (run : FifthRunProgram) (high : Bool) : Bool :=
+  (readFifthColumn (run.afterExchange high 0) 0).fifth
+
+set_option maxRecDepth 4096 in
+private theorem bounded_firstAtSix (high : Bool) :
+    ∀ k : Fin 5, firstAtSix ⟨0,k.val+5,true,false⟩ high ≠
+      firstAtSix ⟨0,k.val+5,false,false⟩ high := by
+  cases high <;> decide +kernel
+
+/-- At age six the first cell can still distinguish port values in
+every run of width at least five. -/
+theorem fifthPorts_age_six_witness (high : Bool) (a : Int) (width : Nat) (wide : 5 ≤ width) :
+    let run : FifthRunProgram := ⟨a,width,true,false⟩
+    (readFifthColumn (run.afterExchange high 0) 0).fifth ≠
+      (readFifthColumn (run.withoutPulses.afterExchange high 0) 0).fifth := by
+  let run : FifthRunProgram := ⟨a,width,true,false⟩
+  change firstAtSix run high ≠ firstAtSix run.withoutPulses high
+  by_cases small : width < 9
+  · let k : Fin 5 := ⟨width-5,by omega⟩
+    have count : k.val+5 = width := by dsimp [k]; omega
+    unfold firstAtSix
+    rw [afterExchange_no_translation run,afterExchange_no_translation run.withoutPulses]
+    simpa only [count] using bounded_firstAtSix high k
+  · have move (l : Bool) : firstAtSix ⟨a,width,l,false⟩ high = firstAtSix ⟨0,9,l,false⟩ high := by
+      let actual : FifthRunProgram := ⟨a,width,l,false⟩
+      let reference : FifthRunProgram := ⟨0,9,l,false⟩
+      have atActual : sixthColumn actual high a =
+          FifthColumn.next (planarRule high) (actual.atFive (planarRule high) (a-1))
+            (actual.atFive (planarRule high) a) (actual.atFive (planarRule high) (a+1)) := by
+        rw [sixthColumn_exact,if_pos]
+        change a ≤ a ∧ a < a+width
+        omega
+      have atRef : sixthColumn reference high 0 =
+          FifthColumn.next (planarRule high) (reference.atFive (planarRule high) (-1))
+            (reference.atFive (planarRule high) 0) (reference.atFive (planarRule high) 1) := by
+        have room : reference.start ≤ 0 ∧ (0 : Int) < reference.start+reference.width := by
+          change 0 ≤ (0 : Int) ∧ 0 < (0 : Int)+9
+          decide
+        rw [sixthColumn_exact,if_pos room]
+        rfl
+      have same (d : Int) (lower : -1 ≤ d) (upper : d ≤ 1) :
+          actual.atFive (planarRule high) (a+d) = reference.atFive (planarRule high) d := by
+        have read := atFive_prefix actual reference (planarRule high) (by change 9 ≤ width; omega)
+          (by change 9 ≤ (9 : Nat); omega) rfl d (by omega) (by omega)
+        simpa only [actual,reference,Int.zero_add] using read
+      have equal : sixthColumn actual high a = sixthColumn reference high 0 := by
+        have lRead := same (-1) (by omega) (by omega)
+        have mRead := same 0 (by omega) (by omega)
+        have rRead := same 1 (by omega) (by omega)
+        rw [show a+(-1) = a-1 by omega] at lRead
+        simp only [Int.add_zero] at mRead
+        rw [atActual,atRef,lRead,mRead,rRead]
+      simpa only [firstAtSix,sixthColumn,actual,reference,Int.sub_self] using congrArg FifthColumn.fifth equal
+    change firstAtSix ⟨a,width,true,false⟩ high ≠ firstAtSix ⟨a,width,false,false⟩ high
+    rw [move true,move false]
+    exact bounded_firstAtSix high ⟨4,by decide⟩
+
+end CVLab.PeriodicColumns

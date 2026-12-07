@@ -1,4 +1,4 @@
-import CVLab.PeriodicFifthRunProgram
+import CVLab.PeriodicFifthMemory
 
 namespace CVLab.PeriodicColumns
 
@@ -50,7 +50,7 @@ private def readFifthDistances (seed : Int → Bool) (high : Bool) (t : Nat) (x 
     if 6 ≤ t ∧ t < fifthRunExpiry width ∧ 2*t+1 ≤ width then
       (fifthCone (planarRule high) seed t x).fifth
     else if fits : i < width then
-      (FifthRunProgram.ofSeed seed (x-left+1) width).read high t ⟨i,fits⟩
+      (FifthRunProgram.compileForTime seed (x-left+1) width t).read high t ⟨i,fits⟩
     else false
 
 private theorem readFifthDistances_exact {p : Nat} (row : Row p) (high : Bool) (t : Nat) (x left right : Int)
@@ -80,13 +80,14 @@ private theorem readFifthDistances_exact {p : Nat} (row : Row p) (high : Bool) (
     have first : a-1 = x-left := by dsimp [a]; omega
     change (if 6 ≤ t ∧ t < fifthRunExpiry width ∧ 2*t+1 ≤ width then
       (fifthCone (planarRule high) seed t x).fifth
-      else if h : i < width then (FifthRunProgram.ofSeed seed a width).read high t ⟨i,h⟩
+      else if h : i < width then (FifthRunProgram.compileForTime seed a width t).read high t ⟨i,h⟩
       else false) = (fifthReplay (planarRule high) seed t).2 x
     split
     · exact congrArg FifthColumn.fifth (fifthCone_exact (planarRule high) seed t x)
     · have result := FifthRunProgram.read_exact seed high a width t ⟨i,fits⟩
         (fun z lower upper => clear z lower (by omega)) (first ▸ leftDead) (last ▸ rightDead)
-      exact result.trans (congrArg ((fifthReplay (planarRule high) seed t).2) coord)
+      exact (FifthRunProgram.compileForTime_read seed high a width t ⟨i,fits⟩).trans
+        (result.trans (congrArg ((fifthReplay (planarRule high) seed t).2) coord))
 
 /-- Read on the fifth moving line using the existing periodic hole
 index and the two pulses of the selected run. -/

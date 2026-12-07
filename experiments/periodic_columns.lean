@@ -205,6 +205,15 @@ private def checkHugeFifthIndex : Bool :=
       !(split.fifth high far (zero-1))) &&
     !(full.fifth false far zero) && full.fifth false (far+2) zero && full.fifth true far zero
 
+private def checkFifthMemory : Bool :=
+  (List.range 41).all fun width => [false,true].all fun high =>
+    let tail := fifthPortsSettled width-6
+    let quiet : FifthRunProgram := ⟨-17,width,false,false⟩
+    let reference := (quiet.afterExchange high tail).toArray
+    [false,true].all fun l => [false,true].all fun r =>
+      let candidate : FifthRunProgram := ⟨24,width,l,r⟩
+      decide ((candidate.afterExchange high tail).toArray = reference)
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -232,6 +241,8 @@ def main : IO Unit := do
     throw (IO.userError "indexed fifth line disagrees with the uncropped light cone")
   unless checkHugeFifthIndex do
     throw (IO.userError "huge fifth-line indexed or uniform seed query disagrees")
+  unless checkFifthMemory do
+    throw (IO.userError "a fifth-line port still affected the synchronized vector")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -244,3 +255,4 @@ def main : IO Unit := do
   IO.println "2808 fenced-piece columns matched the five-row light cone, with both rules and infinite live seed segments beyond the two-hole guards."
   IO.println "A nine-cell piece was empty at the certified bound and decoded directly at time 10^100."
   IO.println "33840 indexed fifth-line queries matched the direct light cone. The same code decoded a fifth-generation pulse and a long-run expiry with period 2^80."
+  IO.println "328 synchronization checks matched shifted runs for all four pulse assignments, two rules, and widths zero through forty."

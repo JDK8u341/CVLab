@@ -121,6 +121,20 @@ theorem fifthCone_exact (rule : Rule) (row : Int → Bool) (time : Nat) (x : Int
     fifthCone rule row time x = FifthRows.column (fifthReplay rule row time) x :=
   runFifthCone_exact rule time (fifthSeed row) x
 
+/-- A light-cone read is invariant under translation and under changes
+outside its input interval. -/
+theorem fifthCone_congr (rule : Rule) (row other : Int → Bool) (time : Nat) (x y : Int)
+    (agree : ∀ d : Int, -(time : Int) ≤ d → d ≤ time → row (x+d) = other (y+d)) :
+    fifthCone rule row time x = fifthCone rule other time y := by
+  unfold fifthCone
+  congr 1
+  apply Vector.ext
+  intro i bound
+  simp only [Vector.getElem_ofFn]
+  have offset : x-(time : Int)+i = x+((i : Int)-time) := by omega
+  have offset' : y-(time : Int)+i = y+((i : Int)-time) := by omega
+  rw [offset,offset',agree _ (by omega) (by omega)]
+
 private theorem blank_last_step (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (front : Int → Bool) :
     innerStep rule front (fun _ => false) (fun _ => false) = rowErode front := by
@@ -294,20 +308,20 @@ theorem fifth_clip (rule : Rule) (supported : rule = life ∨ rule = highLife)
 
 private def blankColumn : FifthColumn := FifthColumn.seed false
 
-private def getColumn (columns : Vector FifthColumn width) (i : Int) : FifthColumn :=
+def readFifthColumn (columns : Vector FifthColumn width) (i : Int) : FifthColumn :=
   if fits : 0 ≤ i ∧ i < width then columns[i.toNat]'((Int.toNat_lt fits.1).mpr fits.2) else blankColumn
 
 def stepFifthPiece (rule : Rule) (columns : Vector FifthColumn width) : Vector FifthColumn width :=
-  Vector.ofFn fun i => FifthColumn.next rule (getColumn columns ((i.val : Int)-1))
-    columns[i.val] (getColumn columns ((i.val : Int)+1))
+  Vector.ofFn fun i => FifthColumn.next rule (readFifthColumn columns ((i.val : Int)-1))
+    columns[i.val] (readFifthColumn columns ((i.val : Int)+1))
 
 theorem stepFifthPiece_exact (rule : Rule) (band : FifthRows) (a : Int) (width : Nat)
     (left : band.column (a-1) = FifthColumn.seed false)
     (right : band.column (a+width) = FifthColumn.seed false) :
     stepFifthPiece rule (cropFifth band a width) = cropFifth (fifthTick rule band) a width := by
   have read (j : Int) (lo : -1 ≤ j) (hi : j ≤ width) :
-      getColumn (cropFifth band a width) j = band.column (a+j) := by
-    unfold getColumn
+      readFifthColumn (cropFifth band a width) j = band.column (a+j) := by
+    unfold readFifthColumn
     split
     · rename_i fits
       simp only [cropFifth,Vector.getElem_ofFn,Int.toNat_of_nonneg fits.1]
@@ -320,8 +334,8 @@ theorem stepFifthPiece_exact (rule : Rule) (band : FifthRows) (a : Int) (width :
   apply Vector.ext
   intro i inBounds
   simp only [stepFifthPiece,cropFifth,Vector.getElem_ofFn,fifthTick_column]
-  change FifthColumn.next rule (getColumn (cropFifth band a width) ((i : Int)-1)) (band.column (a+i))
-    (getColumn (cropFifth band a width) ((i : Int)+1)) = _
+  change FifthColumn.next rule (readFifthColumn (cropFifth band a width) ((i : Int)-1)) (band.column (a+i))
+    (readFifthColumn (cropFifth band a width) ((i : Int)+1)) = _
   rw [read _ (by omega) (by omega),read _ (by omega) (by omega),
     show a+((i : Int)-1) = a+i-1 by omega,show a+((i : Int)+1) = a+i+1 by omega]
 
