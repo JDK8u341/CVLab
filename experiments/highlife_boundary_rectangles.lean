@@ -1,5 +1,5 @@
 import CVLab.HighLifeCompactWitnessCache
-import CVLab.HighLifeBoundaryIntervalCache
+import CVLab.HighLifeBoundaryIntervals
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1195,6 +1195,24 @@ private def checkIndexedHistory : IO Unit := do
         !oldView.read 1 267 && !leftView.read 1 268 && rightView.read 1 268 &&
         leftView.read 268 0 && rightView.read 268 0 do
       throw (IO.userError "sibling extensions failed to reuse the interval or confused their newest edges")
+    let retainedCommon := secondStart.next.cutAt 262 wideStays warm
+    let common := ClassDirectory.History.Cut.rightInterval (p := full) retainedCommon.parts
+    let near := full.compileInterval 260 2 (by decide) wideStays warm
+    let newer := full.compileInterval 261 1 (by decide) wideStays near.next
+    let assembled := near.interval.join common wideStays newer.next
+    let assembledNew := newer.interval.join common wideStays assembled.next
+    let flat := full.compileInterval 260 8 (by decide) wideStays warm
+    let flatNew := full.compileInterval 261 7 (by decide) wideStays flat.next
+    unless retainedCommon.appends == 0 && retainedCommon.parts.suffix.scheduled == 0 &&
+        near.scheduled == 2 && newer.scheduled == 0 && flat.scheduled == 56 && flatNew.scheduled == 42 &&
+        assembled.reads == 0 && assembledNew.reads == 0 &&
+        assembled.linkBits == 4 && assembledNew.linkBits == 4 &&
+        (List.finRange 8).all (fun i => (List.finRange 8).all fun j =>
+          assembled.interval.block.closure.reaches i j == flat.interval.block.closure.reaches i j) &&
+        (List.finRange 7).all (fun i => (List.finRange 7).all fun j =>
+          assembledNew.interval.block.closure.reaches i j == flatNew.interval.block.closure.reaches i j) do
+      throw (IO.userError "overlapping suffixes did not reuse the common retained interval")
+    IO.println "Two overlapping suffixes shared one retained six-occurrence block. Local replay used three appends instead of fifteen and 2 scheduled local probes instead of 98, with all 113 path reads matching."
     IO.println "A complete interval cache hit avoided all 12 appends and all 132 scheduled probes even with an empty physical memo."
     IO.println "Two sibling histories each resumed the cached interval with one append. A delayed refresh replayed exactly two edges. The siblings kept their distinct paths and unchanged ancestor snapshot."
     IO.println "A 268-occurrence history restored its 256-occurrence prefix by index. The 12-occurrence replay served 132 scheduled probes with one cold read, and bridge compilation needed no further reads."
@@ -1202,6 +1220,40 @@ private def checkIndexedHistory : IO Unit := do
   else
     throw (IO.userError "history stored the wrong number of prefix snapshots")
   IO.println "All ten cuts of an ordered history matched 90 cold endpoint reads and 810 cold path reads. The warm cuts needed no new physical reads."
+
+private def checkIntervalReassociation : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let memo : BridgeMemo base := SourceMemo.empty _
+  let root := ClassDirectory.History.empty base Fin.val
+  let a := (root.push stays (0,1)).push stays (6,7)
+  let b := (a.push stays (1,2)).push stays (5,6)
+  let full := (((b.push stays (2,3)).push stays (3,5)).push stays (3,5)).push stays (7,0)
+  let a := full.compileInterval 0 2 (by decide) stays memo
+  let b := full.compileInterval 2 2 (by decide) stays a.next
+  let saved := (ClassDirectory.History.Session.empty full).cutAt 4 stays b.next
+  let c := ClassDirectory.History.Cut.rightInterval (p := full) saved.parts
+  let ab := a.interval.join b.interval stays saved.parts.suffix.next
+  let left := ab.interval.join c stays ab.next
+  let bc := b.interval.join c stays left.next
+  let right := a.interval.join bc.interval stays bc.next
+  let fullCold : Index 8 8 := compile base [(0,1),(6,7),(1,2),(5,6),(2,3),(3,5),(3,5),(7,0)]
+  let tailCold : Index 8 6 := compile base [(1,2),(5,6),(2,3),(3,5),(3,5),(7,0)]
+  let agrees {w : Nat} (actual expected : Fin w → Fin w → Bool) : Bool :=
+    (List.finRange w).all fun i => (List.finRange w).all fun j => actual i j == expected i j
+  unless !a.interval.block.closure.reaches 0 1 && left.interval.block.closure.reaches 0 1 &&
+      left.interval.block.closure.reaches 1 0 && bc.interval.block.closure.reaches 0 1 &&
+      !bc.interval.block.closure.reaches 1 0 && bc.reads == 0 &&
+      agrees left.interval.block.closure.reaches fullCold.link &&
+      agrees right.interval.block.closure.reaches fullCold.link &&
+      agrees bc.interval.block.closure.reaches tailCold.link do
+    throw (IO.userError "rebracketing or sharing a compiled tail altered a directed round trip")
+  let extended := full.push stays (5,0)
+  let newEdge := extended.compileInterval 8 1 (by decide) stays right.next
+  let advanced := (right.interval.advance stays (5,0)).join newEdge.interval stays newEdge.next
+  unless agrees advanced.interval.block.closure.reaches extended.current.index.link do
+    throw (IO.userError "advancing an already composite interval must preserve its old edges")
+  IO.println "Two bracketings matched 128 cold full-range paths, and the shared-tail join matched 36 standalone paths. A route left the first interval and returned to a different original ordinal."
 
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
@@ -1361,4 +1413,5 @@ def main : IO Unit := do
   checkBridgeProducts
   checkProductResegmentation
   checkIndexedHistory
+  checkIntervalReassociation
   checkPriorPairMemo

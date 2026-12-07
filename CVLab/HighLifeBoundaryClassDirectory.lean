@@ -667,16 +667,33 @@ private theorem classifyPorts_exact (classify : Fin k → Nat) (ports : List (Fi
     rw [entriesOf_insert]
     by_cases same : classify port = key <;> simp [same,ih]
 
+/-- The physical endpoint inventory can be backed by a directory or by shared smaller inventories. -/
+structure OccurrencePorts (k n : Nat) where
+  edge : Fin n → Edge k
+  startPorts : List (Fin k)
+  endPorts : List (Fin k)
+  startsAt : Fin k → List (Fin n)
+  endsAt : Fin k → List (Fin n)
+  mem_startPorts : ∀ x, x ∈ startPorts ↔ ∃ i, (edge i).1 = x
+  mem_endPorts : ∀ x, x ∈ endPorts ↔ ∃ i, (edge i).2 = x
+  mem_startsAt : ∀ x i, i ∈ startsAt x ↔ (edge i).1 = x
+  mem_endsAt : ∀ x i, i ∈ endsAt x ↔ (edge i).2 = x
+
+def ClassDirectory.occurrencePorts (p : ClassDirectory base classify m) : OccurrencePorts k m :=
+  ⟨p.index.edges.get,p.startPorts,p.endPorts,p.startsAt,p.endsAt,
+    p.mem_startPorts,p.mem_endPorts,p.mem_startsAt,p.mem_endsAt⟩
+
 /-- Probe distinct physical endpoints first. Only winning keys will read the ordinal buckets. -/
-def ClassDirectory.productProbeKeys (left : ClassDirectory base classify n) (right : ClassDirectory base classify m) :
+def OccurrencePorts.productProbeKeys (left : OccurrencePorts k n) (classify : Fin k → Nat)
+    (right : OccurrencePorts k m) :
     List (Edge k) :=
   let starts := classifyPorts classify right.startPorts
   left.endPorts.flatMap fun x =>
     (entriesOf starts (classify x)).map fun y => (x,y)
 
-theorem ClassDirectory.mem_productProbeKeys (left : ClassDirectory base classify n)
-    (right : ClassDirectory base classify m) (x y : Fin k) :
-    (x,y) ∈ left.productProbeKeys right ↔
+theorem OccurrencePorts.mem_productProbeKeys (left : OccurrencePorts k n)
+    (classify : Fin k → Nat) (right : OccurrencePorts k m) (x y : Fin k) :
+    (x,y) ∈ left.productProbeKeys classify right ↔
       x ∈ left.endPorts ∧ y ∈ right.startPorts ∧ classify x = classify y := by
   constructor
   · intro member
@@ -691,16 +708,16 @@ theorem ClassDirectory.mem_productProbeKeys (left : ClassDirectory base classify
       exact List.mem_filter.mpr ⟨second,beq_iff_eq.mpr tag.symm⟩
     exact List.mem_flatMap.mpr ⟨x,first,List.mem_map.mpr ⟨y,grouped,rfl⟩⟩
 
-private def selectProducts (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+private def selectProducts (left : OccurrencePorts k n) (right : OccurrencePorts k m)
     (keys : List (Edge k)) (bits : List Bool) : List (BridgeProduct n m) :=
   (selectedHits keys bits).map fun (x,y) => ⟨left.endsAt x,right.startsAt y⟩
 
-private theorem selectProducts_exact (left : ClassDirectory base classify n)
-    (right : ClassDirectory base classify m) (stays : base.PreservesClasses classify)
+private theorem selectProducts_exact (left : OccurrencePorts k n)
+    (right : OccurrencePorts k m) (stays : base.PreservesClasses classify)
     (memo : BridgeMemo base) (i : Fin n) (j : Fin m) :
-    (∃ r ∈ selectProducts left right (left.productProbeKeys right)
-        (memo.batch (left.productProbeKeys right)).values,
-      i ∈ r.sources ∧ j ∈ r.targets) ↔ base.reaches (left.index.edges.get i).2 (right.index.edges.get j).1 = true := by
+    (∃ r ∈ selectProducts left right (left.productProbeKeys classify right)
+        (memo.batch (left.productProbeKeys classify right)).values,
+      i ∈ r.sources ∧ j ∈ r.targets) ↔ base.reaches (left.edge i).2 (right.edge j).1 = true := by
   simp only [selectProducts,SourceMemo.Batch.exact,selectedHits_map]
   constructor
   · rintro ⟨r,listed,source,target⟩
@@ -710,32 +727,33 @@ private theorem selectProducts_exact (left : ClassDirectory base classify n)
     rw [right.mem_startsAt] at target
     simpa [source,target] using hit
   · intro hit
-    let x := (left.index.edges.get i).2
-    let y := (right.index.edges.get j).1
-    have key := (left.mem_productProbeKeys right x y).mpr
+    let x := (left.edge i).2
+    let y := (right.edge j).1
+    have key := (left.mem_productProbeKeys classify right x y).mpr
       ⟨(left.mem_endPorts x).mpr ⟨i,rfl⟩,(right.mem_startPorts y).mpr ⟨j,rfl⟩,stays _ _ hit⟩
     exact ⟨⟨left.endsAt x,right.startsAt y⟩,
-      List.mem_map.mpr ⟨(x,y),List.mem_filter.mpr ⟨key,hit⟩,rfl⟩,by simp [x],by simp [y]⟩
+      List.mem_map.mpr ⟨(x,y),List.mem_filter.mpr ⟨key,hit⟩,rfl⟩,
+      (left.mem_endsAt x i).mpr rfl,(right.mem_startsAt y j).mpr rfl⟩
 
-structure ClassDirectory.ProductScan (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
-    (memo : BridgeMemo base) where
+structure OccurrencePorts.ProductScan (left : OccurrencePorts k n) (right : OccurrencePorts k m)
+    (classify : Fin k → Nat) (memo : BridgeMemo base) where
   bridges : BridgeProducts n m
   next : BridgeMemo base
   reads : Nat
   forward : ∀ i j, (i,j) ∈ bridges.expanded.forward ↔
-    base.reaches (left.index.edges.get i).2 (right.index.edges.get j).1 = true
+    base.reaches (left.edge i).2 (right.edge j).1 = true
   backward : ∀ i j, (i,j) ∈ bridges.expanded.backward ↔
-    base.reaches (right.index.edges.get i).2 (left.index.edges.get j).1 = true
-  fresh : memo.FreshReads (left.productProbeKeys right ++ right.productProbeKeys left) reads
+    base.reaches (right.edge i).2 (left.edge j).1 = true
+  fresh : memo.FreshReads (left.productProbeKeys classify right ++ right.productProbeKeys classify left) reads
   growth : next.size = memo.size+reads
   membership : ∀ key, next.contains key = true ↔ memo.contains key = true ∨
-    key ∈ left.productProbeKeys right ++ right.productProbeKeys left
+    key ∈ left.productProbeKeys classify right ++ right.productProbeKeys classify left
 
 /-- Reuse the two physical-port directories, then fetch occurrence lists only for successful probes. -/
-def ClassDirectory.scanProducts (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
-    (stays : base.PreservesClasses classify) (memo : BridgeMemo base) : left.ProductScan right memo :=
-  let ahead := left.productProbeKeys right
-  let behind := right.productProbeKeys left
+def OccurrencePorts.scanProducts (left : OccurrencePorts k n) (right : OccurrencePorts k m)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base) : left.ProductScan right classify memo :=
+  let ahead := left.productProbeKeys classify right
+  let behind := right.productProbeKeys classify left
   let forward := memo.batch ahead
   let backward := forward.next.batch behind
   ⟨⟨selectProducts left right ahead forward.values,selectProducts right left behind backward.values⟩,
@@ -747,10 +765,27 @@ def ClassDirectory.scanProducts (left : ClassDirectory base classify n) (right :
       simpa only [BridgeProducts.expanded,List.mem_flatMap,BridgeProduct.mem_edges] using
         selectProducts_exact right left stays forward.next i j,
     by
-      have count := memo.batch_append_reads (left.productProbeKeys right) (right.productProbeKeys left)
+      have count := memo.batch_append_reads (left.productProbeKeys classify right) (right.productProbeKeys classify left)
       exact count ▸ memo.batch_freshReads _,
     by rw [backward.growth,forward.growth,Nat.add_assoc],
     fun key => by rw [backward.membership,forward.membership,List.mem_append,or_assoc]⟩
+
+def ClassDirectory.productProbeKeys (left : ClassDirectory base classify n) (right : ClassDirectory base classify m) :
+    List (Edge k) :=
+  left.occurrencePorts.productProbeKeys classify right.occurrencePorts
+
+theorem ClassDirectory.mem_productProbeKeys (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) (x y : Fin k) :
+    (x,y) ∈ left.productProbeKeys right ↔ x ∈ left.endPorts ∧ y ∈ right.startPorts ∧ classify x = classify y :=
+  left.occurrencePorts.mem_productProbeKeys classify right.occurrencePorts x y
+
+abbrev ClassDirectory.ProductScan (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+    (memo : BridgeMemo base) :=
+  left.occurrencePorts.ProductScan right.occurrencePorts classify memo
+
+def ClassDirectory.scanProducts (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base) : left.ProductScan right memo :=
+  left.occurrencePorts.scanProducts right.occurrencePorts stays memo
 
 theorem ClassDirectory.ProductScan.noReads_iff {left : ClassDirectory base classify n}
     {right : ClassDirectory base classify m} {memo : BridgeMemo base} (scan : left.ProductScan right memo) :

@@ -300,4 +300,35 @@ theorem BridgeProducts.compile_exact (p : BridgeProducts n m) (left : ClosedView
   unfold compile BridgeList.compile
   rw [ProductIndex.expanded_exact,p.groups_edges]
 
+theorem BridgeProducts.least (p : BridgeProducts n m) (left : ClosedView n) (right : ClosedView m)
+    (read : Fin (n+m) → Fin (n+m) → Bool)
+    (trans : ∀ {x y z}, read x y = true → read y z = true → read x z = true)
+    (onLeft : ∀ i j : Fin n, left.reaches i j = true → read (i.castAdd m) (j.castAdd m) = true)
+    (onRight : ∀ i j : Fin m, right.reaches i j = true → read (i.natAdd n) (j.natAdd n) = true)
+    (forward : ∀ i j, (i,j) ∈ p.expanded.forward → read (i.castAdd m) (j.natAdd n) = true)
+    (backward : ∀ i j, (i,j) ∈ p.expanded.backward → read (i.natAdd n) (j.castAdd m) = true)
+    {x y : Fin (n+m)} (path : (p.compile left right).reaches x y = true) : read x y = true := by
+  rw [p.compile_exact] at path
+  apply (p.expanded.compile left right).least read trans _ _ path
+  · intro a b old
+    change readSeparated left.reaches right.reaches a b = true at old
+    induction a using Fin.addCases <;> induction b using Fin.addCases <;> simp at old
+    · exact onLeft _ _ old
+    · exact onRight _ _ old
+  · intro i
+    have edgeAt : (p.expanded.compile left right).edges.get i = p.expanded.edges[i.val] := by
+      simp [BridgeList.compile,BoundaryRectangles.compile,Vector.get]
+    rw [edgeAt]
+    have member : p.expanded.edges[i.val] ∈ p.expanded.edges := List.getElem_mem _
+    change p.expanded.edges[i.val] ∈
+      p.expanded.forward.map (fun (a,b) => (a.castAdd m,b.natAdd n)) ++
+        p.expanded.backward.map (fun (a,b) => (a.natAdd n,b.castAdd m)) at member
+    rcases List.mem_append.mp member with first | last
+    · obtain ⟨⟨a,b⟩,listed,edge⟩ := List.mem_map.mp first
+      rw [← edge]
+      exact forward a b listed
+    · obtain ⟨⟨a,b⟩,listed,edge⟩ := List.mem_map.mp last
+      rw [← edge]
+      exact backward a b listed
+
 end CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
