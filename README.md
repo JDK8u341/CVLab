@@ -241,6 +241,7 @@ lake env lean --run experiments/period_two_stripe.lean
 lake env lean --run experiments/period_two_phase_seam.lean
 lake env lean --run experiments/period_two_signal_overlap.lean
 lake env lean --run experiments/period_two_receiver_preimage.lean
+lake env lean --run experiments/period_two_projected_preimage.lean
 lake env lean --run experiments/life_bands.lean
 lake env lean --run experiments/life_band_index.lean
 lake env lean --run experiments/life_band_shared_residues.lean

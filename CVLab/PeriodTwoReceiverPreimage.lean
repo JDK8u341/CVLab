@@ -5,9 +5,9 @@ namespace CVLab.PeriodicColumns.ReceiverPreimage
 
 abbrev Block (k : Nat) := Fin (2^(2*(k+1)))
 
-private def stride (k : Nat) : Int := (k : Int)+1
+def stride (k : Nat) : Int := (k : Int)+1
 
-private theorem stride_pos (k : Nat) : 0 < stride k := by unfold stride; omega
+theorem stride_pos (k : Nat) : 0 < stride k := by unfold stride; omega
 
 /-- An observation in the central block of a three-block window.
 Every supported age is at most the block height. -/
@@ -46,20 +46,21 @@ private theorem blockRows_roundtrip (k : Nat) (rows : Signal 1) :
 private def triple {k : Nat} (below here above : Block k) (j : Int) : Block k :=
   if j < 0 then below else if j = 0 then here else above
 
-private def localRead (k : Nat) (below here above : Block k) (q : Reading k) : Bool :=
-  let rows := blockRows k (triple below here above)
-  let patch := crop ((q.row.val : Int)-(q.age.val : Int)) (expandedHeight 1 q.age.val) rows
-  (runBand (encoding true) 1 q.age.val patch)[0][q.lane]
+/-- Evaluate the light cone of a single represented receiver cell. -/
+def readCell (rows : Signal 1) (y : Int) (age : Nat) (lane : Fin 2) : Bool :=
+  let patch := crop (y-age) (expandedHeight 1 age) rows
+  (runBand (encoding true) 1 age patch)[0][lane]
 
-private theorem localRead_planar (k : Nat) (below here above : Block k) (q : Reading k) :
-    localRead k below here above q =
-      evolve highLife q.age.val (place (blockRows k (triple below here above))) (q.lane.val,q.row.val) := by
-  change localRead k below here above q = evolve (planarRule true) _ _ _
-  rw [localRead,runBand_exact,← replay_exact (encoding true)]
+theorem readCell_exact (rows : Signal 1) (y : Int) (age : Nat) (lane : Fin 2) :
+    readCell rows y age lane = evolve highLife age (place rows) (lane.val,y) := by
+  change readCell rows y age lane = evolve (planarRule true) _ _ _
+  rw [readCell,runBand_exact,← replay_exact (encoding true)]
   simp only [crop,Fin.getElem_fin,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
-  change replay (encoding true) q.age.val (blockRows k (triple below here above)) q.row.val q.lane =
-    replay (encoding true) q.age.val (blockRows k (triple below here above)) q.row.val (residue 1 q.lane.val)
+  change replay (encoding true) age rows y lane = replay (encoding true) age rows y (residue 1 lane.val)
   rw [residue_repr]
+
+private def localRead (k : Nat) (below here above : Block k) (q : Reading k) : Bool :=
+  readCell (blockRows k (triple below here above)) q.row.val q.age.val q.lane
 
 def Reading.site {k : Nat} (q : Reading k) (center : Int) : Point :=
   (q.lane.val,center*stride k+q.row.val)
@@ -112,7 +113,7 @@ private theorem localRead_exact (k : Nat) (blocks : Int → Block k) (center : I
   rw [← evolve_local highLife q.age.val agrees,evolve_shift]
   unfold shift
   rw [probe]
-  exact localRead_planar _ _ _ _ _
+  exact readCell_exact _ _ _ _
 
 def edge (k : Nat) : TypedColumnWindowConstraint (2^(2*(k+1))) (List (Reading k)) :=
   fun below here above requests => requests.all (fun q => localRead k below here above q == q.value)

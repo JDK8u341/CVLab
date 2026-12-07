@@ -780,6 +780,25 @@ def receiver_preimage_profiles() -> set[int]:
     return outcomes
 
 
+def pinned_receiver_profiles() -> list[tuple[bool, bool]]:
+    pattern = 0xE8E5B393D
+    results = []
+    for first, second in product((False, True), repeat=2):
+        def value(x, y):
+            bit = 2 * (y + 8) + x % 2
+            if bit == 8:
+                return first
+            if bit == 25:
+                return second
+            return bool(pattern & (1 << bit))
+
+        plane = {(x, y) for x, y in product(range(-8, 10), range(-8, 10)) if value(x, y)}
+        for _ in range(8):
+            plane = step(plane, rule=highlife_rule)
+        results.append(((0, 0) in plane, (1, 1) in plane))
+    return results
+
+
 def check_ninth_run_expiry(rule: Rule) -> int:
     rng = Random(716)
     reads = 0
@@ -912,6 +931,7 @@ if __name__ == "__main__":
     print(f"HighLife: {check_oscillator_signal()} signal edge and exterior cells matched direct planar replay")
     print(f"HighLife: {check_overlapping_oscillator_signals()} receivers shared initial rows in direct planar replay")
     print(f"HighLife: {len(receiver_preimage_profiles())} of 64 receiver profiles realized by local planar replay")
+    print(f"HighLife: pinned age-eight receiver pairs {pinned_receiver_profiles()}")
     periods = (1, 2, 3, 5, 8)
     for rule, expected in ((local_rule, (3, 5, 8, 8, 8)), (highlife_rule, (2, 4, 6, 6, 6))):
         print(f"{rule.__name__}: {check_stripe_triplets(rule)} alternating-column triplet reads "
