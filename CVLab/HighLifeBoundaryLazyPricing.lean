@@ -1,6 +1,7 @@
 import CVLab.HighLifeBoundaryMixedJoin
 import CVLab.HighLifeBoundaryCutCounts
 import CVLab.IntervalCoverPremium
+import CVLab.IntervalCacheMarks
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 namespace JoinPlan
@@ -23,13 +24,14 @@ structure BoundCharts {leaves : Vector (Leaf base) slots} (table : SpanProbeTabl
   upper : IntervalCover.Chart offers.available (table.price memo.cachedPossible) slots
   lowerTerms : CutCounting memo false
   upperTerms : CutCounting memo true
+  layout : IntervalCacheLayout offers.spans slots
 
 def BoundCharts.buildDirect {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbeTable leaves classify)
     (offers : CacheOffers leaves) (memo : BridgeMemo base) : BoundCharts table offers memo :=
   let available (s l : Nat) := inferInstanceAs (Decidable ((offers s l).isSome = true))
   ⟨IntervalCover.Chart.build (table.price memo.cachedTrue) available slots,
     IntervalCover.Chart.build (table.price memo.cachedPossible) available slots,
-    CutCounting.build memo false,CutCounting.build memo true⟩
+    CutCounting.build memo false,CutCounting.build memo true,IntervalCacheLayout.build offers.spans (slots+1)⟩
 
 /-- Initialize exact bounds from observed-key terms and class counts, with
 direct product enumeration available for small candidate sets. -/
@@ -39,7 +41,7 @@ def BoundCharts.build {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbe
   let lower := CutCounting.build memo false
   let upper := CutCounting.build memo true
   ⟨(lower.price_eq table) ▸ IntervalCover.Chart.build (lower.price table) available slots,
-    (upper.price_eq table) ▸ IntervalCover.Chart.build (upper.price table) available slots,lower,upper⟩
+    (upper.price_eq table) ▸ IntervalCover.Chart.build (upper.price table) available slots,lower,upper,IntervalCacheLayout.build offers.spans (slots+1)⟩
 
 private theorem lowerPrice_le_after {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
     (memo : BridgeMemo base) (key : Edge k) (probe : memo.Batch [key]) (verified : probe = memo.batch [key])
@@ -57,10 +59,48 @@ private theorem lowerPrice_le_after {leaves : Vector (Leaf base) slots} (table :
       exact priceSame.symm.trans hit
   exact Nat.mul_le_mul groups groups
 
+private def separatedPriceRise {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
+    (offers : CacheOffers leaves) (layout : IntervalCacheLayout offers.spans slots) (key : Edge k)
+    (marks : IntervalMarkCounts.Prefix (keyMark leaves key) slots)
+    (cls : classify key.1 = classify key.2)
+    (before after : Edge k → Bool) (stable : ∀ other, other ≠ key → before other = after other)
+    (oldBit : before key = false) (newBit : after key = true)
+    (monotone : ∀ s l r, table.price before s l r ≤ table.price after s l r) :
+    IntervalCover.PriceRise offers.available (table.price before) (table.price after) slots :=
+  let picked := layout.representatives (fun i => decide (0 < marks.query i 1))
+  let index := IntervalMarkCounts.build picked.selected slots
+  ⟨fun s w => 4*(index.query s w-1),fun {s w} fits tree => by
+    dsimp only
+    rw [index.query_eq fits]
+    have promotion (s w : Nat) (valid : s+w ≤ slots)
+        (positive : 0 < IntervalMarkCounts.count picked.selected s w) :
+        0 < IntervalMarkCounts.count (keyMark leaves key) s w := by
+      obtain ⟨i,lo,hi,hit⟩ := (IntervalMarkCounts.count_positive picked.selected s w).mp positive
+      have active : 0 < marks.query i 1 := of_decide_eq_true (picked.original hit)
+      rw [marks.query_eq (by omega : i+1 ≤ slots)] at active
+      have marked : keyMark leaves key i = true := by
+        cases mark : keyMark leaves key i <;> simp [IntervalMarkCounts.count,mark] at active ⊢
+      exact (IntervalMarkCounts.count_positive (keyMark leaves key) s w).mpr ⟨i,lo,hi,marked⟩
+    have bound := tree.cost_add_of_bounded_marked_leaves (IntervalMarkCounts.count picked.selected)
+      (table.price before) (table.price after) 1 4 (by decide) fits
+      (fun s l r _ => IntervalMarkCounts.count_split picked.selected s l r)
+      (fun s _ => IntervalMarkCounts.count_le_width picked.selected s 1)
+      (fun s w fits hit => by
+        obtain ⟨a,b,listed,lo,hi⟩ := offers.listed s w fits hit
+        exact picked.count_cached listed lo hi fits)
+      (fun s l r fits => by
+        split
+        · next both =>
+          exact table.price_add_four_of_marks key cls before after stable oldBit newBit fits
+            (promotion s l (by omega) both.1) (promotion (s+l) r fits both.2)
+        · simpa only [Nat.add_zero] using monotone s l r)
+    simpa only [Nat.div_one] using bound⟩
+
 private def lowerPriceRise {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
     (offers : CacheOffers leaves) (memo : BridgeMemo base) (key : Edge k) (probe : memo.Batch [key])
     (verified : probe = memo.batch [key]) (truth : base.reaches key.1 key.2 = true)
-    (ends : Vector Nat slots) (exactEnds : ends = keyEndDirectory leaves classify key) :
+    (ends : Vector Nat slots) (exactEnds : ends = keyEndDirectory leaves classify key)
+    (layout : IntervalCacheLayout offers.spans slots) :
     IntervalCover.PriceRise offers.available (table.price memo.cachedTrue) (table.price probe.next.cachedTrue) slots :=
   let monotone (s l r : Nat) := lowerPrice_le_after table memo key probe verified truth s l r
   if enabled : memo.contains key = false ∧ classify key.1 = classify key.2 ∧ offers.atomCap < slots then
@@ -71,13 +111,18 @@ private def lowerPriceRise {leaves : Vector (Leaf base) slots} (table : SpanProb
       if inside : s < slots then
         offers.atomCap == 1 && decide (ends.get (Fin.rev ⟨s,inside⟩) ≤ s+w)
       else false
-    ⟨fun s w => max (paired s w) (exposed s w).toNat,fun {s w} fits tree => by
-      have stable (other : Edge k) (different : other ≠ key) :
-          memo.cachedTrue other = probe.next.cachedTrue other := by
-        simpa only [verified] using (memo.singleton_other key other different).1
-      have oldBit := memo.cachedTrue_of_absent key enabled.1
-      have known := (probe.membership key).mpr (.inr (by simp))
-      have newBit := (probe.next.cachedTrue_of_present key known).trans truth
+    have stable (other : Edge k) (different : other ≠ key) :
+        memo.cachedTrue other = probe.next.cachedTrue other := by
+      simpa only [verified] using (memo.singleton_other key other different).1
+    have oldBit := memo.cachedTrue_of_absent key enabled.1
+    have known := (probe.membership key).mpr (.inr (by simp))
+    have newBit := (probe.next.cachedTrue_of_present key known).trans truth
+    let spatial := if 1 < offers.atomCap then
+        separatedPriceRise table offers layout key marks enabled.2.1 _ _ stable oldBit newBit monotone
+      else ⟨fun _ _ => 0,fun fits tree => by
+        simpa only [Nat.add_zero] using tree.cost_mono _ _ fits (fun s l r _ => monotone s l r)⟩
+    ⟨fun s w => max (max (paired s w) (exposed s w).toNat) (spatial.bonus s w),fun {s w} fits tree => by
+      have spatialBound := spatial.sound (s := s) (w := w) fits tree
       have baseline := tree.cost_mono _ _ fits (fun s l r _ => monotone s l r)
       have pairedBound : tree.cost (table.price memo.cachedTrue)+paired s w ≤ tree.cost (table.price probe.next.cachedTrue) := by
         unfold paired
@@ -142,9 +187,9 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
     let fastPatch : IntervalCover.RightPricePatch (table.price memo.cachedTrue) (lowerTerms.price table) (slots+1) :=
       priceSame.symm ▸ patch
     let rise : IntervalCover.PriceRise offers.available (table.price memo.cachedTrue) (lowerTerms.price table) (slots+1) :=
-      priceSame.symm ▸ lowerPriceRise table offers memo key probe verified truth patch.firstEnds rfl
+      priceSame.symm ▸ lowerPriceRise table offers memo key probe verified truth patch.firstEnds rfl charts.layout
     let (lower,work) := charts.lower.updateRight fastPatch available (some rise)
-    ⟨⟨priceSame ▸ lower,same.symm ▸ charts.upper,lowerTerms,upperTerms⟩,work⟩
+    ⟨⟨priceSame ▸ lower,same.symm ▸ charts.upper,lowerTerms,upperTerms,charts.layout⟩,work⟩
   else
     have falsity : base.reaches key.1 key.2 = false := by
       rw [probe.exact] at answer
@@ -157,7 +202,7 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
     let fastPatch : IntervalCover.RightPricePatch (table.price memo.cachedPossible) (upperTerms.price table) (slots+1) :=
       priceSame.symm ▸ patch
     let (upper,work) := charts.upper.updateRight fastPatch available
-    ⟨⟨same.symm ▸ charts.lower,priceSame ▸ upper,lowerTerms,upperTerms⟩,work⟩
+    ⟨⟨same.symm ▸ charts.lower,priceSame ▸ upper,lowerTerms,upperTerms,charts.layout⟩,work⟩
 
 /-- A cold true key strictly raises the root minimum whenever it occurs at
 an internal cut and no offered cache leaf can hide an occurrence pair. -/

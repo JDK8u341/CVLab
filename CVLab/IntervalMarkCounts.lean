@@ -47,6 +47,27 @@ theorem count_positive (mark : Nat → Bool) (start width : Nat) :
         have different : i ≠ start+w := fun same => hit (same ▸ seen)
         exact ⟨i,lo,by omega,seen⟩
 
+/-- If any two marked slots in the span are equal, its count is at most one. -/
+theorem count_le_one (mark : Nat → Bool) (start width : Nat)
+    (unique : ∀ i j, start ≤ i → i < j → j < start+width → mark i = true → mark j = true → False) :
+    count mark start width ≤ 1 := by
+  induction width with
+  | zero => simp [count]
+  | succ w ih =>
+    cases last : mark (start+w) with
+    | false =>
+      simpa only [count,last,Bool.toNat_false,Nat.add_zero] using
+        ih (fun i j lo before hi a b => unique i j lo before (by omega) a b)
+    | true =>
+      have none : count mark start w = 0 := by
+        cases on : count mark start w with
+        | zero => rfl
+        | succ n =>
+          have positive : 0 < count mark start w := by omega
+          obtain ⟨i,lo,hi,seen⟩ := (count_positive mark start w).mp positive
+          exact (unique i (start+w) lo hi (by omega) seen last).elim
+      simp only [count,last,Bool.toNat_true,none,Nat.zero_add,Nat.le_refl]
+
 structure Prefix (mark : Nat → Bool) (slots : Nat) where
   entries : Vector Nat (slots+1)
   exactAt : ∀ i : Fin (slots+1), entries.get i = count mark 0 i.val

@@ -1742,9 +1742,9 @@ private def checkBoundedPricing : IO Unit := do
         unless prepared.pricedReads == pricing && prepared.refinements == steps && prepared.fallback == fallback &&
             prepared.remainingReads == 0 && actual.work.baseReads == 0 && actual.work.bridgeBits == full.minimum.value do
           throw (IO.userError s!"bounded pricing reported an unexpected result at limit {fuel} and cache size {memo.size}")
-        let (reused,refreshed,splits) := [(0,0,0),(5,1,2),(8,4,5)][steps]!
+        let (reused,refreshed,splits,early) := [(0,0,0,0),(5,1,1,1),(8,4,4,1)][steps]!
         unless prepared.patchWork.reused == reused && prepared.patchWork.refreshed == refreshed &&
-            prepared.patchWork.splitPrices == splits && prepared.patchWork.visited == refreshed do
+            prepared.patchWork.splitPrices == splits && prepared.patchWork.visited == refreshed && prepared.patchWork.early == early do
           throw (IO.userError s!"unexpected work at limit {fuel}: {repr prepared.patchWork}")
         if width : result.width = 8 then
           let block := cast (congrArg (OccurrenceBlock base) width) actual.block
@@ -1753,7 +1753,7 @@ private def checkBoundedPricing : IO Unit := do
             throw (IO.userError "bounded pricing changed an occurrence or path")
         else
           throw (IO.userError "bounded pricing changed the width")
-      IO.println "Adaptive pricing closed [0,16] after two physical reads and avoided the remaining baseline key. The two sparse updates evaluated five split prices across the lower chart. A warm input closed [16,16] with zero reads. Two forced fallbacks kept the baseline total of three reads. All 256 paths matched."
+      IO.println "Adaptive pricing closed [0,16] after two physical reads and avoided the remaining baseline key. The two sparse updates evaluated four split prices across the lower chart. A warm input closed [16,16] with zero reads. Two forced fallbacks kept the baseline total of three reads. All 256 paths matched."
     | _,_,_ => throw (IO.userError "bounded pricing could not locate its aligned leaf slots")
   else
     throw (IO.userError "the bounded pricing fixture has the wrong width")
@@ -1879,6 +1879,52 @@ private def checkRisingPricePremium : IO Unit := do
         (next.lower.get d s).value == (reference.lower.get d s).value) do
     throw (IO.userError s!"the one-directional premium disagreed with the rebuilt chart: {repr work}")
   IO.println "A sixteen-slot repeated loop lowered the split count from 680 to 120, and an eight-slot directional key lowered it from 28 to 7. A capacity-two chart fell back at the root and chose the better cut. Every new lower cell matched direct reconstruction."
+
+private def checkCachedLayoutPremium : IO Unit := do
+  let spans := [(0,4),(2,6),(6,9),(8,9),(9,9)]
+  let layout := IntervalCacheLayout.build spans 11
+  let marked (i : Nat) := ([1,3,5,6,8,10] : List Nat).contains i
+  let representatives := layout.representatives marked
+  unless layout.groups.toList == [0,0,0,0,0,0,6,6,6,9,10] &&
+      representatives.mask.toList == [false,true,false,false,false,false,true,false,false,false,true] &&
+      (List.finRange 11).all (fun i => (layout.groups.get i == i.val) ==
+        !(spans.any fun (s,e) => s < i.val && i.val < e)) do
+    throw (IO.userError "overlapping cache spans joined the wrong boundary groups")
+
+  let base := identityPorts 2
+  let stays := identity_classes 2
+  let empty := ClassDirectory.empty base Fin.val
+  let leaf (p : Fin 2) : JoinPlan.Leaf base := ⟨1,(empty.push stays (p,p)).occurrenceBlock⟩
+  let leaves : Vector (JoinPlan.Leaf base) 10 :=
+    #v[leaf 0,leaf 0,leaf 0,leaf 0,leaf 0,leaf 0,leaf 1,leaf 1,leaf 1,leaf 1]
+  let two := (empty.push stays (0,0)).push stays (0,0)
+  let four := (two.push stays (0,0)).push stays (0,0)
+  let beforeMarkers := ((four.push stays (0,0)).push stays (0,0)).occurrenceBlock
+  let acrossMarkers := ((((two.push stays (1,1)).push stays (1,1)).push stays (1,1)).push stays (1,1)).occurrenceBlock
+  let first : JoinPlan.CacheOffer leaves 0 6 := ⟨6,beforeMarkers,rfl⟩
+  let second : JoinPlan.CacheOffer leaves 4 6 := ⟨6,acrossMarkers,rfl⟩
+  let original := JoinPlan.CacheOffers.empty leaves
+  let localOffers := original.withEntry 0 6 (some first)
+  let enclosingOffers := original.withEntry 4 6 (some second)
+  let coarseOffers : JoinPlan.CacheOffers leaves :=
+    { localOffers with
+      spans := [(0,10)]
+      listed := fun _ _ fits _ => ⟨0,10,by simp,Nat.zero_le _,fits⟩ }
+  let cold : BridgeMemo base := SourceMemo.empty _
+  let key : Edge 2 := (1,1)
+  let probe := cold.batch [key]
+  let table := JoinPlan.spanProbeTable leaves Fin.val
+  for (offers,root,counts) in [(localOffers,12,some (21,24)),(coarseOffers,12,some (0,109)),(enclosingOffers,0,none)] do
+    let charts := JoinPlan.BoundCharts.build table offers cold
+    let (next,work) := charts.advance key probe rfl
+    let reference := JoinPlan.BoundCharts.buildDirect table offers probe.next
+    unless offers.atomCap == 6 && next.lower.root.value == root &&
+        (counts.map (fun (early,priced) => work.early == early && work.splitPrices == priced)).getD true &&
+        (List.finRange 10).all (fun d => (List.finRange (10-d.val)).all fun s =>
+          (next.lower.get d s).value == (reference.lower.get d s).value &&
+          (next.upper.get d s).value == (reference.upper.get d s).value) do
+      throw (IO.userError s!"cache layout pricing disagreed with reconstruction: {repr work}")
+  IO.println "The cache layout distinguished two width-six offers before versus around the four relevant slots. Position reduced pricing from 109 cuts to 24 at the same capacity and with the same offers. Every lower and upper entry matched direct reconstruction."
 
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
@@ -2368,6 +2414,7 @@ def main : IO Unit := do
   checkSparsePricePatch
   checkRisingPriceShortcut
   checkRisingPricePremium
+  checkCachedLayoutPremium
   checkKeyEndDirectory
   checkCutCounting
   checkWindowJoinCache

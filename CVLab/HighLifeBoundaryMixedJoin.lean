@@ -77,6 +77,8 @@ structure CacheOffers (leaves : Vector (Leaf base) slots) where
   atomCap : Nat
   capPositive : 0 < atomCap
   capSound : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → w ≤ atomCap
+  spans : List (Nat × Nat)
+  listed : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → ∃ a b, (a,b) ∈ spans ∧ a ≤ s ∧ s+w ≤ b
 
 instance {leaves : Vector (Leaf base) slots} :
     CoeFun (CacheOffers leaves) (fun _ => (start length : Nat) → Option (CacheOffer leaves start length)) where
@@ -88,28 +90,46 @@ def CacheOffers.available {leaves : Vector (Leaf base) slots} (offers : CacheOff
 /-- An arbitrary lookup has the full input width as a safe capacity. -/
 def CacheOffers.ofFn {leaves : Vector (Leaf base) slots}
     (lookup : (start length : Nat) → Option (CacheOffer leaves start length)) : CacheOffers leaves :=
-  ⟨lookup,max 1 slots,by omega,fun _ _ fits _ => by omega⟩
+  ⟨lookup,max 1 slots,by omega,fun _ _ fits _ => by omega,
+    [(0,slots)],fun s w fits _ => ⟨0,slots,by simp,Nat.zero_le _,fits⟩⟩
 
 def CacheOffers.empty (leaves : Vector (Leaf base) slots) : CacheOffers leaves :=
-  ⟨fun _ _ => none,1,by decide,fun _ _ _ impossible => by contradiction⟩
+  ⟨fun _ _ => none,1,by decide,fun _ _ _ impossible => by contradiction,
+    [],fun _ _ _ impossible => by contradiction⟩
 
 def CacheOffers.withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
     (start length : Nat) (candidate : Option (CacheOffer leaves start length)) : CacheOffers leaves :=
   let lookup (s w : Nat) :=
     if h : s = start ∧ w = length then h.1.symm ▸ h.2.symm ▸ candidate
     else offers s w
-  let cap := if candidate.isSome && decide (start+length ≤ slots) then max offers.atomCap length else offers.atomCap
+  let add := candidate.isSome && decide (start+length ≤ slots)
+  let cap := if add then max offers.atomCap length else offers.atomCap
+  let spans := if add then (start,start+length) :: offers.spans else offers.spans
+  have staysListed (span : Nat × Nat) (listed : span ∈ offers.spans) : span ∈ spans := by
+    unfold spans
+    split
+    · exact List.mem_cons_of_mem _ listed
+    · exact listed
   ⟨lookup,cap,by have := offers.capPositive; dsimp [cap]; split <;> omega,
-    fun s w fits present => by
+    (fun s w fits present => by
       change (lookup s w).isSome = true at present
       by_cases same : s = start ∧ w = length
       · obtain ⟨rfl,rfl⟩ := same
         have candidatePresent : candidate.isSome = true := by simpa [lookup] using present
-        simpa [cap,candidatePresent,fits] using Nat.le_max_right offers.atomCap w
+        simpa [cap,add,candidatePresent,fits] using Nat.le_max_right offers.atomCap w
       · simp only [lookup,dif_neg same] at present
         have kept := offers.capSound s w fits present
         dsimp [cap]
-        split <;> omega⟩
+        split <;> omega),
+    spans,fun s w fits present => by
+      change (lookup s w).isSome = true at present
+      by_cases same : s = start ∧ w = length
+      · obtain ⟨rfl,rfl⟩ := same
+        have candidatePresent : candidate.isSome = true := by simpa [lookup] using present
+        exact ⟨s,s+w,by simp [spans,add,candidatePresent,fits],Nat.le_refl _,Nat.le_refl _⟩
+      · simp only [lookup,dif_neg same] at present
+        obtain ⟨a,b,listed,lo,hi⟩ := offers.listed s w fits present
+        exact ⟨a,b,staysListed (a,b) listed,lo,hi⟩⟩
 
 structure Covered (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat)
     (start length : Nat) (price : Nat) where
