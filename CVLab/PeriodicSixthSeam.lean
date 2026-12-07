@@ -2,7 +2,7 @@ import CVLab.PeriodicPackedSixth
 
 namespace CVLab.PeriodicColumns
 
-private theorem erodedGapColumns_exact (row : Int → Bool) (z : Int) (hole : row z = false) (l r : Nat) :
+theorem erodedGapColumns_exact (row : Int → Bool) (z : Int) (hole : row z = false) (l r : Nat) :
     erodedGapSixth (sampleWord (rowErode row) (z-l-1) l) (sampleWord (rowErode row) (z+2) r) =
       Vector.ofFn (fun i => SixthColumn.eroded (rowErode row (z-l-1+i.val))) := by
   apply Vector.ext
@@ -59,7 +59,7 @@ private theorem fifth_at_seven_right (high : Bool) (row : Int → Bool) (z : Int
   rw [position,sixthAfterOne_exact, SixthRows.column,sixth_prefix] at check
   exact check
 
-private theorem third_right_after_five (high : Bool) (row : Int → Bool) (z : Int)
+theorem third_right_after_five (high : Bool) (row : Int → Bool) (z : Int)
     (hole : row z = false) (t : Nat) :
     (innerReplay (planarRule high) row (t+5)).2 (z+2) = false := by
   let rule := planarRule high

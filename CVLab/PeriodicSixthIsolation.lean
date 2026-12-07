@@ -77,7 +77,7 @@ private theorem all_at_ten (high : Bool) (row other : Int → Bool) (lo hi : Int
     let j : Fin 10 := ⟨(x-start).toNat,by dsimp [start]; omega⟩
     have pos : start+(j.val : Int) = x := by dsimp [j,start]; omega
     have same := congrArg (fun v : Vector SixthColumn 10 => v[j.val]) eq
-    simpa only [cropSixth,Vector.getElem_ofFn,show edgeStart right lo hi = start from rfl,pos] using same
+    simpa only [cropSixth,cropColumnPiece,Vector.getElem_ofFn,show edgeStart right lo hi = start from rfl,pos] using same
   by_cases atLeft : x < lo+10
   · exact aroundEdge false lower atLeft
   · by_cases atRight : hi-10 < x
@@ -111,14 +111,14 @@ theorem sixth_run_forget (high : Bool) (row other : Int → Bool) (lo hi : Int) 
     rw [prepareSixth_exact,prepareSixth_exact]
     apply Vector.ext
     intro j fits
-    simp only [cropSixth,Vector.getElem_ofFn]
+    simp only [cropSixth,cropColumnPiece,Vector.getElem_ofFn]
     exact all_at_ten high row other lo hi wide live liveOther left rightHole leftOther rightOther
       (lo+j) (by omega) (by omega)
   have a := replaySixthPiece_exact high row lo width (t-10) left (endEq ▸ rightHole)
   have b := replaySixthPiece_exact high other lo width (t-10) leftOther (endEq ▸ rightOther)
   have same := a.symm.trans (Eq.trans (congrArg (iterate (stepSixthPiece high) (t-10)) sync) b)
   have read := congrArg (fun v : Vector SixthColumn width => v[i.val]) same
-  simpa only [cropSixth,Vector.getElem_ofFn,whereAt,show 10+(t-10) = t by omega] using read
+  simpa only [cropSixth,cropColumnPiece,Vector.getElem_ofFn,whereAt,show 10+(t-10) = t by omega] using read
 
 theorem sixth_run_isolate (high : Bool) (row : Int → Bool) (lo hi : Int) (wide : lo+19 ≤ hi)
     (live : ∀ x, lo ≤ x → x ≤ hi → row x = true)

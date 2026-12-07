@@ -378,6 +378,37 @@ def check_sixth_separator(rule: Rule) -> int:
     return count
 
 
+def check_seventh_separator(rule: Rule) -> int:
+    rng = Random(712)
+    high = rule is highlife_rule
+    clock = 11 if high else 9
+    witness = ((*range(-10, -5), *range(-4, 0), *range(1, 6)) if high
+               else tuple(range(1, 8)))
+    replayed = {(x, 0) for x in witness}
+    for _ in range(clock - 1):
+        replayed = step(replayed, rule=rule)
+    assert (0, 6 - (clock - 1)) in replayed
+    count = 0
+    for trial in range(48):
+        start = -15
+        width = trial % 18 + 1
+        end = start + width - 1
+        guards = (start - 1, end + 1)
+        state = {(x, 0) for x in range(start - 18, end + 19)
+                 if x not in guards and rng.randrange(9) <= trial % 9}
+        cropped = {(x, y) for x, y in state if start - clock <= x <= end + clock}
+        for t in range(clock + 10):
+            if t >= clock:
+                assert all((x, 6 - t) not in state and (x, t - 6) not in state for x in guards)
+                inside = {(x, y) for x, y in state if start <= x <= end and -t <= y <= 6 - t}
+                cropped = {(x, y) for x, y in cropped if start <= x <= end and -t <= y <= 6 - t}
+                assert inside == cropped
+                count += width * 7
+            state = step(state, rule=rule)
+            cropped = step(cropped, rule=rule)
+    return count
+
+
 def check_wide_sixth_phases(rule: Rule) -> int:
     rng = Random(602)
     count = 0
@@ -518,6 +549,8 @@ if __name__ == "__main__":
         print(f"{rule.__name__}: {separator} six-line cells matched the generation-ten cut with clipped input")
         wide = check_wide_sixth_phases(rule)
         print(f"{rule.__name__}: {wide} six-line snapshots matched the isolated run, including terminal stages")
+        seventh = check_seventh_separator(rule)
+        print(f"{rule.__name__}: {seventh} seven-line cells matched the compiled cut, with a sharp preceding witness")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

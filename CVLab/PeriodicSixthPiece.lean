@@ -1,4 +1,5 @@
 import CVLab.PeriodicSixthSeam
+import CVLab.PeriodicColumnPiece
 
 namespace CVLab.PeriodicColumns
 
@@ -12,38 +13,17 @@ theorem sixth_hole_column (high : Bool) (row : Int → Bool) (x : Int)
     sixth_hole_after_nine high row x hole t late]
   rfl
 
-private def readSixthColumn (columns : Vector SixthColumn width) (i : Int) : SixthColumn :=
-  if fits : 0 ≤ i ∧ i < width then columns[i.toNat]'((Int.toNat_lt fits.1).mpr fits.2) else SixthColumn.blank
-
 def cropSixth (band : SixthRows) (a : Int) (width : Nat) : Vector SixthColumn width :=
-  Vector.ofFn fun i => band.column (a+i.val)
+  cropColumnPiece SixthRows.column band a width
 
 def stepSixthPiece (high : Bool) (columns : Vector SixthColumn width) : Vector SixthColumn width :=
-  Vector.ofFn fun i => SixthColumn.next (planarRule high)
-    (readSixthColumn columns ((i.val : Int)-1)) columns[i.val]
-    (readSixthColumn columns ((i.val : Int)+1))
+  stepColumnPiece (SixthColumn.next (planarRule high)) SixthColumn.blank columns
 
 private theorem stepSixthPiece_exact (high : Bool) (band : SixthRows) (a : Int) (width : Nat)
     (left : band.column (a-1) = SixthColumn.blank) (right : band.column (a+width) = SixthColumn.blank) :
-    stepSixthPiece high (cropSixth band a width) = cropSixth (sixthTick (planarRule high) band) a width := by
-  have read (j : Int) (lo : -1 ≤ j) (hi : j ≤ width) :
-      readSixthColumn (cropSixth band a width) j = band.column (a+j) := by
-    unfold readSixthColumn
-    split
-    · rename_i fits
-      simp only [cropSixth,Vector.getElem_ofFn,Int.toNat_of_nonneg fits.1]
-    · rename_i outside
-      rcases (show j = -1 ∨ j = width by omega) with before | after
-      · rw [before,show a+(-1) = a-1 by omega,left]
-      · rw [after,right]
-  apply Vector.ext
-  intro i fits
-  simp only [stepSixthPiece,cropSixth,Vector.getElem_ofFn,sixthTick_column]
-  change SixthColumn.next (planarRule high)
-    (readSixthColumn (cropSixth band a width) ((i : Int)-1)) (band.column (a+i))
-    (readSixthColumn (cropSixth band a width) ((i : Int)+1)) = _
-  rw [read _ (by omega) (by omega),read _ (by omega) (by omega),
-    show a+((i : Int)-1) = a+i-1 by omega,show a+((i : Int)+1) = a+i+1 by omega]
+    stepSixthPiece high (cropSixth band a width) = cropSixth (sixthTick (planarRule high) band) a width :=
+  stepColumnPiece_exact (sixthTick (planarRule high)) SixthRows.column (SixthColumn.next (planarRule high))
+    SixthColumn.blank (sixthTick_column (planarRule high)) band a width left right
 
 /-- Compile the generation-ten snapshot from one shared shrinking halo. -/
 def prepareSixth (high : Bool) (row : Int → Bool) (a : Int) (width : Nat) :
@@ -91,7 +71,7 @@ theorem replaySixthPiece_planar (high : Bool) (row : Int → Bool) (a origin : I
       evolve (planarRule high) (10+elapsed) (rowSeed origin row) (a+i.val,origin-(10+elapsed : Nat)+5) := by
   rw [replaySixthPiece_exact high row a width elapsed left right]
   change ((cropSixth _ a width)[i.val]).sixth = _
-  simpa only [cropSixth,Vector.getElem_ofFn,SixthRows.column] using
+  simpa only [cropSixth,cropColumnPiece,Vector.getElem_ofFn,SixthRows.column] using
     sixth_exact (planarRule high) (ruleChoice high) row origin (10+elapsed) (a+i.val)
 
 end CVLab.PeriodicColumns

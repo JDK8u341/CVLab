@@ -1,4 +1,4 @@
-import CVLab.PeriodicSixthBand
+import CVLab.PeriodicSeventhBand
 import CVLab.PackedPlanarReplay
 import CVLab.PackedRowParity
 
@@ -270,5 +270,189 @@ theorem sixthEdgeAfterTen_exact (high right : Bool) (word : BitVec 9) :
       simpa only [Vector.getElem_map] using equality
     exact (congrArg (PackedSixth.read i) eq).trans (broadcast_read _ _ inside)
   exact constant word.toNat word.isLt
+
+private structure PackedSeventh (w : Nat) where
+  outer : PackedSixth w
+  seventh : BitVec w
+
+private def PackedSeventh.read (i : Nat) (c : PackedSeventh w) : SeventhColumn :=
+  ⟨c.outer.read i, c.seventh.getLsbD i⟩
+
+private def PackedSeventh.next (high : Bool) (l m r : PackedSeventh w) : PackedSeventh w :=
+  ⟨PackedSixth.next high l.outer m.outer r.outer,
+    packedLifeLike high m.outer.sixth
+      [l.outer.fifth,m.outer.fifth,r.outer.fifth,l.outer.sixth,r.outer.sixth,l.seventh,m.seventh,r.seventh]⟩
+
+private theorem PackedSeventh.next_read (high : Bool) (i : Nat) (bound : i < w)
+    (l m r : PackedSeventh w) :
+    PackedSeventh.read i (PackedSeventh.next high l m r) =
+      SeventhColumn.next (planarRule high) (PackedSeventh.read i l) (PackedSeventh.read i m)
+        (PackedSeventh.read i r) := by
+  simp only [PackedSeventh.next,PackedSeventh.read,SeventhColumn.next,PackedSixth.next_read high i bound]
+  have read (center : BitVec w) (neighbors : List (BitVec w)) (short : neighbors.length ≤ 8) :=
+    packedLifeLike_bit high center neighbors short i bound
+  simp (disch := (simp only [List.length_cons,List.length_nil]; decide)) only
+    [read, PackedSixth.read,planarRule,List.map_cons,List.map_nil,countP_bits,List.sum_cons,
+      List.sum_nil,Nat.add_zero,Nat.add_assoc]
+
+/-- The same eroded input as the six-row certificate, with an empty
+seventh row at age one. -/
+def erodedGapSeventh (left : BitVec l) (right : BitVec r) : Vector SeventhColumn (l+3+r) :=
+  (erodedGapSixth left right).map fun c => ⟨c,false⟩
+
+private def seventhGapWords (l r : Nat) : Vector (PackedSeventh (2^(l+r))) (l+3+r) :=
+  (packedGapColumns l r).map fun c => ⟨c,0⟩
+
+private theorem seventhGapWords_at (left : BitVec l) (right : BitVec r) :
+    (seventhGapWords l r).map (PackedSeventh.read (right ++ left).toNat) = erodedGapSeventh left right := by
+  have zero : (0 : BitVec (2^(l+r))).getLsbD (right ++ left).toNat = false := BitVec.getLsbD_zero
+  have outer := packedGapColumns_at left right
+  apply Vector.ext
+  intro j fits
+  simp only [seventhGapWords,erodedGapSeventh,Vector.getElem_map,PackedSeventh.read,zero]
+  have col := congrArg (fun v : Vector SixthColumn (l+3+r) => v[j]) outer
+  exact congrArg (fun c => SeventhColumn.mk c false) (by simpa only [Vector.getElem_map] using col)
+
+private def seventhGapPacked (high : Bool) (t l r : Nat) (shape : l+3+r = 2*t+1) :
+    PackedSeventh (2^(l+r)) :=
+  runColumnCone (PackedSeventh.next high) t ((seventhGapWords l r).cast shape)
+
+def checkSeventhGap (high : Bool) (t l r : Nat) (shape : l+3+r = 2*t+1)
+    (left : BitVec l) (right : BitVec r) : SeventhColumn :=
+  runColumnCone (SeventhColumn.next (planarRule high)) t ((erodedGapSeventh left right).cast shape)
+
+private theorem seventhGap_read (high : Bool) (t l r : Nat) (shape : l+3+r = 2*t+1)
+    (left : BitVec l) (right : BitVec r) :
+    (seventhGapPacked high t l r shape).read (right ++ left).toNat =
+      checkSeventhGap high t l r shape left right := by
+  have fits : (right ++ left).toNat < 2^(l+r) := by
+    simpa only [Nat.add_comm] using (right ++ left).isLt
+  have input : ((seventhGapWords l r).cast shape).map (PackedSeventh.read (right ++ left).toNat) =
+      (erodedGapSeventh left right).cast shape := by
+    apply Vector.ext
+    intro j fit
+    simp only [Vector.getElem_map,Vector.getElem_cast]
+    have same := congrArg (fun v : Vector SeventhColumn (l+3+r) => v[j]'(by omega))
+      (seventhGapWords_at left right)
+    simpa only [Vector.getElem_map] using same
+  unfold seventhGapPacked checkSeventhGap
+  rw [runColumnCone_map _ _ _ (PackedSeventh.next_read high _ fits), input]
+
+private theorem rightGapUpper_zero (high : Bool) :
+    (seventhGapPacked high 4 0 6 rfl).outer.second = 0 ∧
+    (seventhGapPacked high 6 2 8 rfl).outer.third = 0 ∧
+    (seventhGapPacked high 6 3 7 rfl).outer.fourth = 0 ∧
+    (seventhGapPacked high 8 5 9 rfl).outer.fifth = 0 := by
+  cases high <;> decide +kernel
+
+theorem second_at_five_gap_check (high : Bool) (l : BitVec 0) (r : BitVec 6) :
+    (checkSeventhGap high 4 0 6 rfl l r).outer.outer.second = false := by
+  have eq := congrArg (fun c : SeventhColumn => c.outer.outer.second) (seventhGap_read high 4 0 6 rfl l r)
+  change ((seventhGapPacked high 4 0 6 rfl).outer.second).getLsbD (r ++ l).toNat = _ at eq
+  rw [(rightGapUpper_zero high).1] at eq
+  exact eq.symm.trans BitVec.getLsbD_zero
+
+theorem third_at_seven_gap_check (high : Bool) (l : BitVec 2) (r : BitVec 8) :
+    (checkSeventhGap high 6 2 8 rfl l r).outer.outer.third = false := by
+  have eq := congrArg (fun c : SeventhColumn => c.outer.outer.third) (seventhGap_read high 6 2 8 rfl l r)
+  change ((seventhGapPacked high 6 2 8 rfl).outer.third).getLsbD (r ++ l).toNat = _ at eq
+  rw [(rightGapUpper_zero high).2.1] at eq
+  exact eq.symm.trans BitVec.getLsbD_zero
+
+theorem fourth_at_seven_gap_check (high : Bool) (l : BitVec 3) (r : BitVec 7) :
+    (checkSeventhGap high 6 3 7 rfl l r).outer.outer.fourth = false := by
+  have eq := congrArg (fun c : SeventhColumn => c.outer.outer.fourth) (seventhGap_read high 6 3 7 rfl l r)
+  change ((seventhGapPacked high 6 3 7 rfl).outer.fourth).getLsbD (r ++ l).toNat = _ at eq
+  rw [(rightGapUpper_zero high).2.2.1] at eq
+  exact eq.symm.trans BitVec.getLsbD_zero
+
+theorem fifth_at_nine_gap_check (high : Bool) (l : BitVec 5) (r : BitVec 9) :
+    (checkSeventhGap high 8 5 9 rfl l r).outer.outer.fifth = false := by
+  have eq := congrArg (fun c : SeventhColumn => c.outer.outer.fifth) (seventhGap_read high 8 5 9 rfl l r)
+  change ((seventhGapPacked high 8 5 9 rfl).outer.fifth).getLsbD (r ++ l).toNat = _ at eq
+  rw [(rightGapUpper_zero high).2.2.2] at eq
+  exact eq.symm.trans BitVec.getLsbD_zero
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 3000000 in
+private theorem rightGapSixth_zero :
+    (seventhGapPacked false 9 7 9 rfl).outer.sixth = 0 ∧
+    (seventhGapPacked true 10 8 10 rfl).outer.sixth = 0 := by
+  decide +kernel
+
+theorem sixth_at_ten_gap_check (l : BitVec 7) (r : BitVec 9) :
+    (checkSeventhGap false 9 7 9 rfl l r).outer.sixth = false := by
+  have eq := congrArg (fun c : SeventhColumn => c.outer.sixth) (seventhGap_read false 9 7 9 rfl l r)
+  change ((seventhGapPacked false 9 7 9 rfl).outer.sixth).getLsbD (r ++ l).toNat = _ at eq
+  rw [rightGapSixth_zero.1] at eq
+  exact eq.symm.trans BitVec.getLsbD_zero
+
+theorem sixth_at_eleven_gap_check (l : BitVec 8) (r : BitVec 10) :
+    (checkSeventhGap true 10 8 10 rfl l r).outer.sixth = false := by
+  have eq := congrArg (fun c : SeventhColumn => c.outer.sixth) (seventhGap_read true 10 8 10 rfl l r)
+  change ((seventhGapPacked true 10 8 10 rfl).outer.sixth).getLsbD (r ++ l).toNat = _ at eq
+  rw [rightGapSixth_zero.2] at eq
+  exact eq.symm.trans BitVec.getLsbD_zero
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 3000000 in
+private theorem centerGapSeventh_zero :
+    (seventhGapPacked false 9 8 8 rfl).seventh = 0 ∧
+    (seventhGapPacked true 10 9 9 rfl).seventh = 0 := by
+  decide +kernel
+
+theorem seventh_at_ten_gap_check (l r : BitVec 8) :
+    (checkSeventhGap false 9 8 8 rfl l r).seventh = false := by
+  have eq := congrArg SeventhColumn.seventh (seventhGap_read false 9 8 8 rfl l r)
+  change ((seventhGapPacked false 9 8 8 rfl).seventh).getLsbD (r ++ l).toNat = _ at eq
+  rw [centerGapSeventh_zero.1] at eq
+  exact eq.symm.trans BitVec.getLsbD_zero
+
+theorem seventh_at_eleven_gap_check (l r : BitVec 9) :
+    (checkSeventhGap true 10 9 9 rfl l r).seventh = false := by
+  have eq := congrArg SeventhColumn.seventh (seventhGap_read true 10 9 9 rfl l r)
+  change ((seventhGapPacked true 10 9 9 rfl).seventh).getLsbD (r ++ l).toNat = _ at eq
+  rw [centerGapSeventh_zero.2] at eq
+  exact eq.symm.trans BitVec.getLsbD_zero
+
+private def erodedWord (slot : Nat) : BitVec (2^14) := BitVec.ofNat _ (inputWord 14 slot)
+
+private def erodedViolation (i : Nat) : BitVec (2^14) :=
+  erodedWord i &&& ~~~(erodedWord (i+1)) &&& erodedWord (i+2)
+
+private theorem filteredCenterLife_zero :
+    (seventhGapPacked false 8 7 7 rfl).seventh &&&
+      ~~~(erodedViolation 2 ||| erodedViolation 9) = 0 := by
+  decide +kernel
+
+theorem seventh_at_nine_life_gap_check (l r : BitVec 7)
+    (validLeft : (l.getLsbD 2 && !(l.getLsbD 3) && l.getLsbD 4) = false)
+    (validRight : (r.getLsbD 2 && !(r.getLsbD 3) && r.getLsbD 4) = false) :
+    (checkSeventhGap false 8 7 7 rfl l r).seventh = false := by
+  let word := r ++ l
+  let j := word.toNat
+  have fits : j < 2^14 := word.isLt
+  have lane (k : Nat) (small : k < 14) : (erodedWord k).getLsbD j = word.getLsbD k := by
+    simp only [erodedWord,BitVec.getLsbD_ofNat,decide_eq_true fits,Bool.true_and,
+      inputWord_bit _ _ _ small fits]
+    exact BitVec.testBit_toNat word
+  have vl : (erodedViolation 2).getLsbD j = false := by
+    simp only [erodedViolation,BitVec.getLsbD_and,BitVec.getLsbD_not,decide_eq_true fits,
+      Bool.true_and,lane _ (by decide : 2 < 14),lane _ (by decide : 3 < 14),lane _ (by decide : 4 < 14)]
+    change (word.getLsbD 2 && !(word.getLsbD 3) && word.getLsbD 4) = false
+    simpa only [word,BitVec.getLsbD_append,if_pos (by decide : 2 < 7),
+      if_pos (by decide : 3 < 7),if_pos (by decide : 4 < 7)] using validLeft
+  have vr : (erodedViolation 9).getLsbD j = false := by
+    simp only [erodedViolation,BitVec.getLsbD_and,BitVec.getLsbD_not,decide_eq_true fits,
+      Bool.true_and,lane _ (by decide : 9 < 14),lane _ (by decide : 10 < 14),lane _ (by decide : 11 < 14)]
+    change (word.getLsbD 9 && !(word.getLsbD 10) && word.getLsbD 11) = false
+    simpa only [word,BitVec.getLsbD_append,if_neg (by decide : ¬ 9 < 7),
+      if_neg (by decide : ¬ 10 < 7),if_neg (by decide : ¬ 11 < 7)] using validRight
+  have eq := congrArg (fun word : BitVec (2^14) => word.getLsbD j) filteredCenterLife_zero
+  have blank : ((seventhGapPacked false 8 7 7 rfl).seventh).getLsbD j = false := by
+    simpa only [BitVec.getLsbD_and,BitVec.getLsbD_or,BitVec.getLsbD_not,decide_eq_true fits,
+      Bool.true_and, vl, vr,Bool.false_or,Bool.not_false,Bool.and_true] using eq.trans BitVec.getLsbD_zero
+  have out := congrArg SeventhColumn.seventh (seventhGap_read false 8 7 7 rfl l r)
+  exact out.symm.trans blank
 
 end CVLab.PeriodicColumns

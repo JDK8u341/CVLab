@@ -2,6 +2,7 @@ import CVLab.PeriodicTrailProgram
 import CVLab.PeriodicFifthFacts
 import CVLab.PeriodicFifthIndexed
 import CVLab.PeriodicSixthPiece
+import CVLab.PeriodicSeventhPiece
 
 open CVLab CVLab.PeriodicColumns
 
@@ -278,6 +279,25 @@ private def checkSixthPiece (width mask : Nat) : Bool :=
       (List.finRange width).all fun i =>
         decide (cut[i.val] = sixthCone (planarRule high) seed (10+elapsed) (a+i.val))
 
+private def checkSeventhPiece (width mask : Nat) : Bool :=
+  let a : Int := -8
+  let seed (x : Int) := (x ≠ a-1 && x ≠ a+width) &&
+    (x < a || a+width ≤ x || mask.testBit (x-a).toNat)
+  [false,true].all fun high =>
+    let clock := seventhHoleSettled high
+    let trim (x : Int) := (a-clock ≤ x && x < a+width+clock) && seed x
+    (compileSeventhPiece high (fun _ => true) a width).isNone &&
+      match compileSeventhPiece high trim a width with
+      | none => false
+      | some piece =>
+        (List.range 8).all fun elapsed =>
+          let t := clock+elapsed
+          let reference := runColumnWindow (SeventhColumn.next (planarRule high)) width t
+            (Vector.ofFn fun i => ⟨⟨FifthColumn.seed (seed (a-t+i.val)),false⟩,false⟩)
+          let direct := (piece.advance elapsed).columns
+          let nested := ((piece.advance (elapsed/2)).advance (elapsed-elapsed/2)).columns
+          decide (direct = reference) && decide (nested = reference)
+
 private def checkSixthIndex (width : Nat) : Bool :=
   let p := width+17
   let a : Int := 7-(p+1 : Nat)
@@ -361,6 +381,8 @@ def main : IO Unit := do
     throw (IO.userError "the sixth-row indexed reader disagrees with its cone")
   unless checkHugeSixthIndex do
     throw (IO.userError "a huge-period sixth-row phase, collision, or uniform read disagrees")
+  unless [0,3,6,11].all (fun width => [0,719,2047].all (checkSeventhPiece width)) do
+    throw (IO.userError "the compiled seventh-row cut disagrees with direct window replay")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -378,3 +400,4 @@ def main : IO Unit := do
   IO.println "3600 planar reads around the terminal collision at period 2^200 matched direct clipped cones. Both rules returned empty on both sides at age 10^100."
   IO.println "1080 six-row piece columns matched the direct cone with the original exterior intact."
   IO.println "7280 sixth-row plane reads matched direct window replay. Period 2^200 exercised phases, terminal reduction, and expiry."
+  IO.println "192 seventh-row snapshots matched direct replay for both single and nested advances. Invalid guards were rejected."
