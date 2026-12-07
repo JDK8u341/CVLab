@@ -1,4 +1,4 @@
-import CVLab.PeriodicFifthMemory
+import CVLab.PeriodicFifthPhases
 
 namespace CVLab.PeriodicColumns
 
@@ -47,11 +47,15 @@ private def readFifthDistances (seed : Int → Bool) (high : Bool) (t : Nat) (x 
   else
     let width := (left+right-1).toNat
     let i := (left-1).toNat
-    if 6 ≤ t ∧ t < fifthRunExpiry width ∧ 2*t+1 ≤ width then
-      (fifthCone (planarRule high) seed t x).fifth
-    else if fits : i < width then
-      (FifthRunProgram.compileForTime seed (x-left+1) width t).read high t ⟨i,fits⟩
-    else false
+    let a := x-left+1
+    match (if fifthPortsSettled width ≤ t then readFifthWide high a (a+width-1) t x else none) with
+    | some value => value
+    | none =>
+      if 6 ≤ t ∧ t < fifthRunExpiry width ∧ 2*t+1 ≤ width then
+        (fifthCone (planarRule high) seed t x).fifth
+      else if fits : i < width then
+        (FifthRunProgram.compileForTime seed a width t).read high t ⟨i,fits⟩
+      else false
 
 private theorem readFifthDistances_exact {p : Nat} (row : Row p) (high : Bool) (t : Nat) (x left right : Int)
     (leftNear : DeadDistance row (leftDistance x) left)
@@ -78,16 +82,34 @@ private theorem readFifthDistances_exact {p : Nat} (row : Row p) (high : Bool) (
     have coord : a+(i : Int) = x := by dsimp [a,i]; omega
     have last : a+(width : Int) = x+right := by dsimp [a,width]; omega
     have first : a-1 = x-left := by dsimp [a]; omega
-    change (if 6 ≤ t ∧ t < fifthRunExpiry width ∧ 2*t+1 ≤ width then
+    have live (z : Int) (lower : a ≤ z) (upper : z < a+width) : seed z = true :=
+      clear z lower (by omega)
+    let fallback := if 6 ≤ t ∧ t < fifthRunExpiry width ∧ 2*t+1 ≤ width then
       (fifthCone (planarRule high) seed t x).fifth
       else if h : i < width then (FifthRunProgram.compileForTime seed a width t).read high t ⟨i,h⟩
-      else false) = (fifthReplay (planarRule high) seed t).2 x
-    split
-    · exact congrArg FifthColumn.fifth (fifthCone_exact (planarRule high) seed t x)
-    · have result := FifthRunProgram.read_exact seed high a width t ⟨i,fits⟩
-        (fun z lower upper => clear z lower (by omega)) (first ▸ leftDead) (last ▸ rightDead)
-      exact (FifthRunProgram.compileForTime_read seed high a width t ⟨i,fits⟩).trans
-        (result.trans (congrArg ((fifthReplay (planarRule high) seed t).2) coord))
+      else false
+    have fallback_exact : fallback = (fifthReplay (planarRule high) seed t).2 x := by
+      dsimp only [fallback]
+      split
+      · exact congrArg FifthColumn.fifth (fifthCone_exact (planarRule high) seed t x)
+      · have result := FifthRunProgram.read_exact seed high a width t ⟨i,fits⟩
+           live (first ▸ leftDead) (last ▸ rightDead)
+        exact (FifthRunProgram.compileForTime_read seed high a width t ⟨i,fits⟩).trans
+          (result.trans (congrArg ((fifthReplay (planarRule high) seed t).2) coord))
+    change (match (if fifthPortsSettled width ≤ t then readFifthWide high a (a+width-1) t x else none) with
+      | some value => value
+      | none => fallback) = (fifthReplay (planarRule high) seed t).2 x
+    by_cases late : fifthPortsSettled width ≤ t
+    · rw [if_pos late]
+      cases choice : readFifthWide high a (a+width-1) t x with
+      | none => exact fallback_exact
+      | some value =>
+        have equal := fifthRun_late_isolate seed high a width t ⟨i,fits⟩
+          live (first ▸ leftDead) (last ▸ rightDead) late
+        rw [coord] at equal
+        exact (readFifthWide_exact high a (a+width-1) t x value choice).trans equal.symm
+    · rw [if_neg late]
+      exact fallback_exact
 
 /-- Read on the fifth moving line using the existing periodic hole
 index and the two pulses of the selected run. -/

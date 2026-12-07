@@ -292,6 +292,37 @@ def fifth_exchange_tail(rule: Rule) -> dict[int, int]:
     return lasts
 
 
+def check_wide_fifth_phases(rule: Rule) -> int:
+    """Compare the stable phase formula with a five-line planar replay."""
+    count = 0
+    start = -23
+    for width in range(24, 129):
+        end = start + width - 1
+        state = {(x, 0) for x in range(start, end + 1)}
+        for t in range((width - 21) // 2 + 4):
+            if t >= 9:
+                cycles, phase = divmod(t - 1, 4)
+                a = start + 1 + 4 * cycles
+                b = end - 1 - 4 * cycles
+                if b - a >= 20:
+                    def interval(d: int) -> set[int]:
+                        return set(range(a + d, b - d + 1))
+
+                    def ends(d: int) -> set[int]:
+                        return {a + d, b - d}
+
+                    if rule is highlife_rule:
+                        expected = (interval(-1), interval(1) | ends(-1), interval(-1), interval(2))
+                    else:
+                        outer = ends(-5) | ends(-4)
+                        expected = (outer, interval(1) | outer, interval(0), ends(-1))
+                    assert {x for x, y in state if y == 4 - t} == expected[phase]
+                    count += 1
+            state = {(x, y) for x, y in step(state, rule=rule)
+                     if start <= x <= end and -t - 1 <= y <= 3 - t}
+    return count
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -385,6 +416,9 @@ if __name__ == "__main__":
         tail = fifth_exchange_tail(rule)
         assert tail == {5: 9, 7: 11}
         print(f"{rule.__name__}: last post-exchange differences by width in the bounded experiment: {tail}")
+        phases = check_wide_fifth_phases(rule)
+        assert phases == 2208
+        print(f"{rule.__name__}: {phases} wide-run fifth-line snapshots matched the phase formula")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

@@ -214,6 +214,31 @@ private def checkFifthMemory : Bool :=
       let candidate : FifthRunProgram := ⟨24,width,l,r⟩
       decide ((candidate.afterExchange high tail).toArray = reference)
 
+private def checkWideFifth (width : Nat) : Bool :=
+  let p := width+12
+  let bits (i : Fin (p+1)) :=
+    i.val < 3 || (4 ≤ i.val && i.val < 4+width) || (5+width ≤ i.val && i.val < 8+width)
+  let row := SparseRow.encode p bits
+  let seed (x : Int) := bits (residue p x)
+  let start : Int := 4-(p+1 : Nat)
+  [false,true].all fun high => (List.range 15).all fun t => (List.range width).all fun j =>
+    let x := start+j
+    row.fifth high t x == (fifthCone (planarRule high) seed t x).fifth
+
+private def checkHugeWideFifth : Bool :=
+  let period : Nat := 2^200
+  let row := (SparseRow.full (period-1)).set ⟨0,by decide⟩ false
+  let cycles : Nat := 10^22
+  let start : Int := -(period : Int)+2+4*(cycles : Int)
+  let age := 1+4*cycles
+  let left := start-5
+  let middle := start+5
+  row.fifth false age left && !(row.fifth true age left) &&
+    !(row.fifth false age middle) && row.fifth true age middle &&
+    row.fifth false (age+1) left && row.fifth true (age+1) (start-1) &&
+    !(row.fifth false (age+2) (start-1)) && row.fifth true (age+2) (start-1) &&
+    row.fifth false (age+3) (start-1) && row.fifth true (age+3) (start+2)
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -243,6 +268,10 @@ def main : IO Unit := do
     throw (IO.userError "huge fifth-line indexed or uniform seed query disagrees")
   unless checkFifthMemory do
     throw (IO.userError "a fifth-line port still affected the synchronized vector")
+  unless [19,20,26,27,35,51,64].all checkWideFifth do
+    throw (IO.userError "wide-run phases disagree with the fifth-line light cone")
+  unless checkHugeWideFifth do
+    throw (IO.userError "the fifth-line wide-run reader missed a long-time phase")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -256,3 +285,4 @@ def main : IO Unit := do
   IO.println "A nine-cell piece was empty at the certified bound and decoded directly at time 10^100."
   IO.println "33840 indexed fifth-line queries matched the direct light cone. The same code decoded a fifth-generation pulse and a long-run expiry with period 2^80."
   IO.println "328 synchronization checks matched shifted runs for all four pulse assignments, two rules, and widths zero through forty."
+  IO.println "7260 fifth-line indexed reads matched clipped cones with external pulses. The same index read four wide-run phases after 4*10^22 ticks at period 2^200."
