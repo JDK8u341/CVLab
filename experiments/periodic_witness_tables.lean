@@ -97,8 +97,63 @@ private def internalInterface : IO Unit := do
     throw (IO.userError "depth-first shared assignments lost the common witness or returned a spurious one")
   IO.println "Two hidden separator bits were recovered jointly, and an incompatible target was rejected."
 
+private def migration (rule : LocalPolynomialRule r) : IO Unit := do
+  let left : ReadingTree 11 := .leaf ⟨0,0,1,true⟩
+  let middleRight : ReadingTree 11 := .join (.leaf ⟨0,2,1,true⟩) (.leaf ⟨0,4,1,true⟩)
+  let first :: rest := fixturePins | throw (IO.userError "missing fixed cells")
+  let fixed := rest.foldl (fun prior q => ReadingTree.join prior (.leaf q)) (.leaf first)
+  let old := (left.join middleRight).join fixed
+  let new := left.join (middleRight.join fixed)
+  let seams : List Point := [(1,0),(3,0)]
+  let (witness,warm,_) := (old.prepareSparse rule seams).query (pin 3)
+  let (failed,mixed,_) := warm.query (pin 0)
+  let moved := mixed.reassociate
+  let (kept,_,goodHit) := moved.query (pin 3)
+  let (stillFailed,_,badHit) := moved.query (pin 0)
+  let (unseen,afterMiss,miss) := moved.query (pin 1)
+  let some before := witness | throw (IO.userError "original witness missing")
+  let some after := kept | throw (IO.userError "reassociated witness missing")
+  let checkedSites := seams ++ fixturePins.map Reading.site
+  unless failed.isNone && stillFailed.isNone && unseen.isNone && agrees r new.requests after &&
+      (checkedSites.all fun point => before point == after point) && moved.rootEntries == 2 &&
+      goodHit.hits == 1 && goodHit.misses == 0 && goodHit.attempts == 0 &&
+      badHit.hits == 1 && badHit.misses == 0 && badHit.attempts == 0 &&
+      miss.misses > 0 && afterMiss.rootEntries == 3 do
+    throw (IO.userError "reassociation lost a prior answer or treated an unseen key as cached")
+  let base := left.join fixed
+  let outer : List Point := [(1,0)]
+  let (found,one,_) := (base.prepareSparse rule outer).query (pin 1)
+  let (absent,two,_) := one.query (pin 0)
+  let right : Reading 11 := ⟨0,4,1,true⟩
+  let retained := two.addReading {right with value := false} (by decide)
+  let replaced := two.addReading right (by decide)
+  let (keptAfterEdit,_,retainedHit) := retained.query (pin 1)
+  let (absentAfterEdit,_,negativeHit) := replaced.query (pin 0)
+  let (foundNew,filled,recovery) := replaced.query (pin 1)
+  let (_,_,replacementHit) := filled.query (pin 1)
+  let some oldGrid := found | throw (IO.userError "the old request should admit a witness")
+  let some newGrid := foundNew | throw (IO.userError "an invalidated witness hid an admissible key")
+  unless two.rootEntries == 2 && retained.rootEntries == 2 && replaced.rootEntries == 1 &&
+      filled.rootEntries == 2 && absent.isNone && absentAfterEdit.isNone &&
+      (keptAfterEdit.map (agrees r (base.requests ++ [{right with value := false}]))).getD false &&
+      !oldGrid (3,0) && newGrid (3,0) && newGrid (1,0) &&
+      agrees r (base.requests ++ [right]) newGrid &&
+      retainedHit.hits == 1 && retainedHit.misses == 0 && retainedHit.attempts == 0 &&
+      negativeHit.hits == 1 && negativeHit.misses == 0 && negativeHit.attempts == 0 &&
+      recovery.misses > 0 && replacementHit.hits == 1 && replacementHit.attempts == 0 do
+    throw (IO.userError "strengthening lost a compatible answer or failed to replace an invalid witness")
+  let (_,initiallyWarm,_) := (base.prepareSparse rule seams).query (pin 1)
+  let widened := initiallyWarm.addReading right (by decide)
+  let (incompatible,_,changedMiss) := widened.query (pin 1)
+  unless initiallyWarm.rootEntries == 1 && widened.rootEntries == 0 &&
+      incompatible.isNone && changedMiss.misses > 0 do
+    throw (IO.userError "an entry was reused after the external boundary gained another variable")
+  IO.println s!"Rebracketing preserved two answers with zero attempts. Adding a reading reused a negative answer and recovered a different witness in {recovery.attempts} attempts."
+
 set_option exponentiation.threshold 1024 in
 private def longChain (n : Nat) : IO Unit := do
+  unless n ≥ 2 do
+    throw (IO.userError "rebracketing requires at least two readings")
   let p := 2^128-1
   let y : Int := 2^300
   let reading (i : Nat) : Reading p := ⟨y,residue p (2*(i : Int)),1,true⟩
@@ -108,8 +163,11 @@ private def longChain (n : Nat) : IO Unit := do
     let lane := residue p x
     if x%2 == 0 then [⟨y-1,lane,0,true⟩,⟨y,lane,0,false⟩,⟨y+1,lane,0,false⟩]
     else [⟨y-1,lane,0,false⟩,⟨y+1,lane,0,false⟩]
-  let core := (queries.drop 1).foldl (fun prior q => ReadingTree.join prior (.leaf q)) (.leaf (reading 0))
-  let plan := withPins core fixed
+  let preceding := ((queries.drop 1).take (n-2)).foldl (fun prior q => ReadingTree.join prior (.leaf q)) (.leaf (reading 0))
+  let last := ReadingTree.leaf (reading (n-1))
+  let firstPin :: rest := fixed | throw (IO.userError "missing fixed cells")
+  let fixedTree := rest.foldl (fun prior q => ReadingTree.join prior (.leaf q)) (.leaf firstPin)
+  let plan := (preceding.join last).join fixedTree
   let rule := lifeLocalPolynomial
   let prepared := plan.prepare rule []
   let some grid := plan.decode rule [] prepared (fun _ => false)
@@ -138,10 +196,25 @@ private def longChain (n : Nat) : IO Unit := do
       (plan.boundary rule exposed).length == n+1 && budget.rows ≥ 2^(n+1) do
     throw (IO.userError s!"root counts {[cold.rootEntries,warm.rootEntries,mixed.rootEntries,separate.rootEntries]}, admissions {[admitted.isSome,rejected.isSome,sameFailure.isSome,sameWitness.isSome]}, after edit {repr second}, repeated failure {repr failHit}, repeated success {repr goodHit}, cold edit {repr againCold}")
   IO.println s!"{n+1} exposed bits: {first.misses} first-query entries, {second.misses} new entries after one edit, {second.hits} child hits. Warm edit: {second.attempts} attempts, cold edit: {againCold.attempts}."
+  let moved := mixed.reassociate
+  let (good,_,movedGood) := moved.query full
+  let (bad,_,movedBad) := moved.query altered
+  let downstream := preceding.join (last.join fixedTree)
+  let (newGood,firstRead,newGoodWork) := (downstream.prepareSparse rule exposed).query full
+  let (newBad,_,newBadWork) := firstRead.query altered
+  unless moved.rootEntries == 2 && (good.map (agrees life downstream.requests)).getD false && bad.isNone &&
+      (newGood.map (agrees life downstream.requests)).getD false && newBad.isNone &&
+      movedGood.hits == 1 && movedGood.misses == 0 && movedGood.attempts == 0 &&
+      movedBad.hits == 1 && movedBad.misses == 0 && movedBad.attempts == 0 &&
+      newGoodWork.attempts > 0 && newBadWork.attempts > 0 do
+    throw (IO.userError "the long chain lost known answers or the cold comparison did not perform search")
+  IO.println s!"Rebracketed {n}-reading chain: two known keys used {movedGood.attempts+movedBad.attempts} attempts after migration and {newGoodWork.attempts+newBadWork.attempts} attempts in a fresh snapshot of the same tree."
 
 def main : IO Unit := do
   verify lifeLocalPolynomial
   verify highLifeLocalPolynomial
   internalInterface
+  migration lifeLocalPolynomial
+  migration highLifeLocalPolynomial
   longChain 32
   longChain 64

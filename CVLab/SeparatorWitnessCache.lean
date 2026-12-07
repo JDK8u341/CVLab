@@ -117,6 +117,83 @@ private theorem Entries.size_le (entries : Entries tree boundary) : entries.rows
     | some answer => exact List.mem_range.mpr (entries.bounded i answer found)
   simpa only [TreeMap.length_keys,List.length_range] using nodup_length_of_subset _ _ unique included
 
+private abbrev EntryMap := TreeMap Nat (Option Config)
+
+/-- Remove failed revalidations by persistent erasure, retaining the
+original map and sharing branches that are untouched. -/
+private def prune (keep : Option Config → Bool) (rows : EntryMap) : EntryMap :=
+  rows.foldl (fun map key answer => if keep answer then map else map.erase key) rows
+
+private theorem pruneFold_read (keep : Option Config → Bool) (items : List (Nat × Option Config))
+    (rows : EntryMap) (key : Nat) :
+    (items.foldl (fun map entry => if keep entry.2 then map else map.erase entry.1) rows)[key]? =
+      if items.any (fun entry => entry.1 == key && !keep entry.2) then none else rows[key]? := by
+  induction items generalizing rows with
+  | nil => rfl
+  | cons item rest ih =>
+    rw [List.foldl_cons,ih,List.any_cons]
+    let later := rest.any fun entry => entry.1 == key && !keep entry.2
+    change (if later then none else (if keep item.2 then rows else rows.erase item.1)[key]?) =
+      if (item.1 == key && !keep item.2) || later then none else rows[key]?
+    cases kept : keep item.2
+    · by_cases same : item.1 = key
+      · subst key
+        simp [kept,TreeMap.getElem?_erase_self]
+      · have different : compare item.1 key ≠ .eq := fun eq => same (compare_eq_iff_eq.mp eq)
+        simp [kept,beq_eq_false_iff_ne.mpr same,TreeMap.getElem?_erase,different]
+    · simp [kept]
+
+private theorem prune_read (keep : Option Config → Bool) (rows : EntryMap) (key : Nat) :
+    (prune keep rows)[key]? = rows[key]?.filter keep := by
+  unfold prune
+  rw [TreeMap.foldl_eq_foldl_toList,pruneFold_read]
+  have drops : (rows.toList.any fun entry => entry.1 == key && !keep entry.2) = true ↔
+      ∃ answer, rows[key]? = some answer ∧ keep answer = false := by
+    simp only [List.any_eq_true,Bool.and_eq_true,beq_iff_eq,Bool.not_eq_true']
+    constructor
+    · rintro ⟨⟨i,answer⟩,listed,same,removed⟩
+      dsimp only at same removed
+      subst i
+      exact ⟨answer,TreeMap.mem_toList_iff_getElem?_eq_some.mp listed,removed⟩
+    · rintro ⟨answer,listed,removed⟩
+      exact ⟨(key,answer),TreeMap.mem_toList_iff_getElem?_eq_some.mpr listed,rfl,removed⟩
+  cases hit : rows[key]? with
+  | none => split <;> rfl
+  | some answer =>
+    cases h : keep answer
+    · rw [if_pos (drops.mpr ⟨answer,hit,h⟩)]
+      simp [Option.filter_some,h]
+    · have kept : ¬ ((rows.toList.any fun entry => entry.1 == key && !keep entry.2) = true) := by
+        rintro drop
+        obtain ⟨other,found,fails⟩ := drops.mp drop
+        have same := Option.some.inj (hit.symm.trans found)
+        simp [← same,h] at fails
+      rw [if_neg kept]
+      simp [Option.filter_some,h]
+
+private def Entries.sameBoundary (source : Entries old before) (same : before = after) : Entries old after :=
+  same ▸ source
+
+private theorem Entries.sameBoundary_rows (source : Entries old before) (same : before = after) :
+    (source.sameBoundary same).rows = source.rows := by cases same; rfl
+
+private def Entries.relabel (source : Entries old boundary)
+    (preserves : ∀ pin answer, ValidAnswer old boundary pin answer → ValidAnswer new boundary pin answer) :
+    Entries new boundary :=
+  ⟨source.rows,fun code answer hit => preserves (decodeSites boundary code) answer (source.valid code answer hit),source.bounded⟩
+
+private def Entries.select (source : Entries old boundary) (keep : Option Config → Bool)
+    (preserves : ∀ pin answer, keep answer = true → ValidAnswer old boundary pin answer → ValidAnswer new boundary pin answer) :
+    Entries new boundary where
+  rows := prune keep source.rows
+  valid code answer found := by
+    rw [prune_read] at found
+    obtain ⟨hit,kept⟩ := Option.filter_eq_some.mp found
+    exact preserves (decodeSites boundary code) answer kept (source.valid code answer (Option.mem_def.mp hit))
+  bounded key answer found := by
+    rw [prune_read] at found
+    exact source.bounded key answer (Option.mem_def.mp (Option.filter_eq_some.mp found).1)
+
 private structure Answered (tree : SeparatorTree Point) (boundary : List Point)
     (code : SiteBits boundary) (σ : Type) where
   answer : CodeAnswer tree boundary code
@@ -176,6 +253,10 @@ def Demand.query (cache : Demand tree boundary) (pin : Config) : Option Config �
 def Demand.cached (cache : Demand tree boundary) (pin : Config) : Option (Option Config) :=
   cache.entries.rows[(encodeSites cache.keys pin).val]?
 
+theorem Demand.query_hit (cache : Demand tree boundary) (pin : Config) {answer : Option Config}
+    (known : cache.cached pin = some answer) : (cache.query pin).1 = answer ∧ (cache.query pin).2.2 = {hits := 1} :=
+  memoize_hits _ _ _ _ _ known
+
 theorem Demand.query_keeps (cache : Demand tree boundary) (next pin : Config) {answer : Option Config}
     (known : cache.cached pin = some answer) : (cache.query next).2.1.cached pin = some answer :=
   memoize_keeps _ _ _ _ _ _ known
@@ -196,6 +277,72 @@ theorem Demand.query_rehit (cache : Demand tree boundary) {a b : Config}
   dsimp only
   rw [← encodeSites_congr cache.keys agree]
   exact memoize_hits _ _ _ _ _ (memoize_saved _ _ _ _)
+
+private def agreeKeys (source : Demand old before) (target : Demand new after) (same : before = after) :
+    source.keys = target.keys := source.keys_eq.trans (same.trans target.keys_eq.symm)
+
+/-- Keep all root entries across an equivalent rewrite with the same ordered
+boundary. A subsequent miss uses the target's own descendants and evaluator. -/
+def Demand.reuseEquivalent (source : Demand old before) (target : Demand new after) (same : before = after)
+    (semantics : ∀ seed, old.accepts seed = new.accepts seed) : Demand new after :=
+  let prior := source.entries.sameBoundary (agreeKeys source target same)
+  { target with entries := prior.relabel (by
+      intro pin answer valid
+      cases answer with
+      | none =>
+        intro ⟨seed,good,pins⟩
+        exact valid ⟨seed,(semantics seed).trans good,pins⟩
+      | some seed => exact ⟨(semantics seed).symm.trans valid.1,valid.2⟩) }
+
+theorem Demand.reuseEquivalent_cached (source : Demand old before) (target : Demand new after) (same : before = after)
+    (semantics : ∀ seed, old.accepts seed = new.accepts seed) (pin : Config) :
+    (source.reuseEquivalent target same semantics).cached pin = source.cached pin := by
+  have eq := agreeKeys source target same
+  change (source.entries.sameBoundary eq).rows[(encodeSites target.keys pin).val]? = _
+  rw [Entries.sameBoundary_rows,← eq]
+  rfl
+
+private def passes (test : Config → Bool) : Option Config → Bool
+  | none => true
+  | some seed => test seed
+
+/-- Conjoining a new test keeps old failures, and keeps only the old
+witnesses that pass the added test. They can remain in the original map. -/
+def Demand.reuseStrengthened (source : Demand old before) (target : Demand new after) (same : before = after)
+    (test : Config → Bool) (semantics : ∀ seed, new.accepts seed = (old.accepts seed && test seed)) : Demand new after :=
+  let prior := source.entries.sameBoundary (agreeKeys source target same)
+  { target with entries := prior.select (passes test) (by
+      intro pin answer kept valid
+      cases answer with
+      | none =>
+        intro ⟨seed,good,pins⟩
+        rw [semantics,Bool.and_eq_true] at good
+        exact valid ⟨seed,good.1,pins⟩
+      | some seed =>
+        refine ⟨?_,valid.2⟩
+        rw [semantics,Bool.and_eq_true]
+        exact ⟨valid.1,kept⟩) }
+
+theorem Demand.reuseStrengthened_cached (source : Demand old before) (target : Demand new after) (same : before = after)
+    (test : Config → Bool) (semantics : ∀ seed, new.accepts seed = (old.accepts seed && test seed)) (pin : Config) :
+    (source.reuseStrengthened target same test semantics).cached pin = (source.cached pin).filter (passes test) := by
+  have eq := agreeKeys source target same
+  change (prune (passes test) (source.entries.sameBoundary eq).rows)[(encodeSites target.keys pin).val]? = _
+  rw [prune_read,Entries.sameBoundary_rows,← eq]
+  rfl
+
+theorem Demand.reuseStrengthened_failure (source : Demand old before) (target : Demand new after) (same : before = after)
+    (test : Config → Bool) (semantics : ∀ seed, new.accepts seed = (old.accepts seed && test seed)) (pin : Config)
+    (failed : source.cached pin = some none) : (source.reuseStrengthened target same test semantics).cached pin = some none := by
+  rw [reuseStrengthened_cached,failed]
+  rfl
+
+theorem Demand.reuseStrengthened_witness (source : Demand old before) (target : Demand new after) (same : before = after)
+    (test : Config → Bool) (semantics : ∀ seed, new.accepts seed = (old.accepts seed && test seed)) (pin seed : Config)
+    (found : source.cached pin = some (some seed)) : (source.reuseStrengthened target same test semantics).cached pin =
+      if test seed then some (some seed) else none := by
+  rw [reuseStrengthened_cached,found]
+  rfl
 
 private theorem adjustAnswer {tree : SeparatorTree Point} {boundary : List Point} {a b : Config}
     (same : ∀ point ∈ boundary, a point = b point) (answer : Option Config) :

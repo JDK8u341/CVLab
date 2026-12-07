@@ -924,4 +924,103 @@ theorem ReadingTree.Sparse.query_rehit {tree : ReadingTree p} {rule : LocalPolyn
   obtain ⟨value,work⟩ := prepared.cache.query_rehit same
   exact ⟨congrArg (Option.map fun seed => place (rows p prepared.pins seed)) value,work⟩
 
+/-- A missing entry denotes pending work. An entry containing `none`
+certifies that the given boundary has no periodic witness. -/
+def ReadingTree.Sparse.cached {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) : Option (Option Config) :=
+  (prepared.cache.cached pin).map (Option.map fun seed => place (rows p prepared.pins seed))
+
+theorem ReadingTree.Sparse.query_hit {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) {answer : Option Config}
+    (known : prepared.cached pin = some answer) :
+    (prepared.query pin).1 = answer ∧ (prepared.query pin).2.2 = {hits := 1} := by
+  obtain ⟨raw,hit,read⟩ := Option.map_eq_some'.mp known
+  obtain ⟨value,work⟩ := prepared.cache.query_hit pin hit
+  exact ⟨(congrArg (Option.map fun seed => place (rows p prepared.pins seed)) value).trans read,work⟩
+
+private theorem ReadingTree.reassociate_boundary (a b c : ReadingTree p)
+    (rule : LocalPolynomialRule r) (expose : List Point) :
+    ((a.join b).join c).boundary rule expose = (a.join (b.join c)).boundary rule expose := by
+  simp only [boundary,clauses,requests,List.append_assoc,localTree,exposedSites,SeparatorTree.scope_assoc]
+
+private theorem ReadingTree.reassociate_accepts (a b c : ReadingTree p)
+    (rule : LocalPolynomialRule r) (seed : Config) :
+    (((a.join b).join c).clauses rule).accepts seed = ((a.join (b.join c)).clauses rule).accepts seed := by
+  simp only [clauses,requests,List.append_assoc,localTree,SeparatorTree.accepts,Bool.and_assoc]
+
+/-- Rebuild the new cut geometry and retain the root's admissible and
+rejected boundary assignments together with the original witnesses. -/
+def ReadingTree.Sparse.reassociate {a b c : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (source : ((a.join b).join c).Sparse rule expose) : (a.join (b.join c)).Sparse rule expose :=
+  let target := (a.join (b.join c)).prepareSparse rule expose
+  let cache := source.cache.reuseEquivalent target.cache
+    (a.reassociate_boundary b c rule expose) (a.reassociate_accepts b c rule)
+  { target with cache := cache }
+
+theorem ReadingTree.Sparse.reassociate_cached {a b c : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (source : ((a.join b).join c).Sparse rule expose) (pin : Config) :
+    source.reassociate.cached pin = source.cached pin := by
+  unfold reassociate cached
+  dsimp only
+  rw [SeparatorTree.Demand.reuseEquivalent_cached, source.pins_eq]
+  simp only [prepareSparse,requests,List.append_assoc]
+
+private theorem collectPins_append_later (tree : ReadingTree p) (q : Reading p) (later : q.age ≠ 0) :
+    collectPins (tree.join (.leaf q)).requests = collectPins tree.requests := by
+  simp [ReadingTree.requests,collectPins,List.filterMap_append,later]
+
+private theorem ReadingTree.append_accepts (tree : ReadingTree p) (rule : LocalPolynomialRule r) (q : Reading p)
+    (later : q.age ≠ 0) (seed : Config) :
+    ((tree.join (.leaf q)).clauses rule).accepts seed =
+      ((tree.clauses rule).accepts seed && (clause rule (collectPins tree.requests) q).accepts seed) := by
+  simp only [clauses,collectPins_append_later tree q later,localTree,SeparatorTree.accepts]
+
+/-- Append a reading at positive age, so the fixed initial cells stay
+unchanged. If the exposed representatives change, start a fresh snapshot. -/
+def ReadingTree.Sparse.addReading {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (source : tree.Sparse rule expose) (q : Reading p) (later : q.age ≠ 0) : (tree.join (.leaf q)).Sparse rule expose :=
+  let target := (tree.join (.leaf q)).prepareSparse rule expose
+  if same : tree.boundary rule expose = (tree.join (.leaf q)).boundary rule expose then
+    let test := (clause rule source.pins q).accepts
+    { target with cache := source.cache.reuseStrengthened target.cache same test (by
+        simp only [test,source.pins_eq]
+        exact tree.append_accepts rule q later) }
+  else target
+
+theorem ReadingTree.Sparse.addReading_cached {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (source : tree.Sparse rule expose) (q : Reading p) (later : q.age ≠ 0) (pin : Config)
+    (same : tree.boundary rule expose = (tree.join (.leaf q)).boundary rule expose) :
+    (source.addReading q later).cached pin =
+      (source.cached pin).filter (fun answer => (answer.map fun grid => evolve r q.age grid q.site == q.value).getD true) := by
+  unfold addReading
+  rw [dif_pos same]
+  unfold cached
+  dsimp only
+  rw [SeparatorTree.Demand.reuseStrengthened_cached]
+  have fixed := collectPins_append_later tree q later
+  change _ = (Option.map (Option.map fun seed => place (rows p source.pins seed)) (source.cache.cached pin)).filter _
+  have pins : ((tree.join (.leaf q)).prepareSparse rule expose).pins = source.pins :=
+    fixed.trans source.pins_eq.symm
+  rw [pins]
+  cases row : source.cache.cached pin with
+  | none => rfl
+  | some answer =>
+    cases answer with
+    | none => rfl
+    | some raw =>
+      let grid := place (rows p source.pins raw)
+      change (if readBand rule q (rows p source.pins raw) == q.value then some (some raw) else none).map
+        (Option.map fun seed => place (rows p source.pins seed)) =
+          if evolve r q.age grid q.site == q.value then some (some grid) else none
+      rw [readBand_exact]
+      split <;> rfl
+
+theorem ReadingTree.Sparse.addReading_empty {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (source : tree.Sparse rule expose) (q : Reading p) (later : q.age ≠ 0)
+    (changed : tree.boundary rule expose ≠ (tree.join (.leaf q)).boundary rule expose) :
+    (source.addReading q later).rootEntries = 0 := by
+  unfold addReading
+  rw [dif_neg changed]
+  exact ReadingTree.prepareSparse_empty _ _ _
+
 end CVLab.PeriodicColumns.FrontierPreimage
