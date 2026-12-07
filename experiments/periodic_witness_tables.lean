@@ -111,6 +111,7 @@ private def migration (rule : LocalPolynomialRule r) : IO Unit := do
   let (kept,_,goodHit) := moved.query (pin 3)
   let (stillFailed,_,badHit) := moved.query (pin 0)
   let (unseen,afterMiss,miss) := moved.query (pin 1)
+  let (freshUnseen,_,coldMiss) := (new.prepareSparse rule seams).query (pin 1)
   let some before := witness | throw (IO.userError "original witness missing")
   let some after := kept | throw (IO.userError "reassociated witness missing")
   let checkedSites := seams ++ fixturePins.map Reading.site
@@ -118,8 +119,10 @@ private def migration (rule : LocalPolynomialRule r) : IO Unit := do
       (checkedSites.all fun point => before point == after point) && moved.rootEntries == 2 &&
       goodHit.hits == 1 && goodHit.misses == 0 && goodHit.attempts == 0 &&
       badHit.hits == 1 && badHit.misses == 0 && badHit.attempts == 0 &&
+      freshUnseen.isNone && miss.hits > 0 && miss.attempts < coldMiss.attempts &&
       miss.misses > 0 && afterMiss.rootEntries == 3 do
     throw (IO.userError "reassociation lost a prior answer or treated an unseen key as cached")
+  IO.println s!"A previously unseen root key after rotation took {miss.attempts} attempts with the prior branches and {coldMiss.attempts} from scratch."
   let base := left.join fixed
   let outer : List Point := [(1,0)]
   let (found,one,_) := (base.prepareSparse rule outer).query (pin 1)
@@ -163,6 +166,38 @@ private def migration (rule : LocalPolynomialRule r) : IO Unit := do
       childWork.attempts == coldChildWork.attempts do
     throw (IO.userError "a subtree was reused after adding a hidden shared variable to its interface")
   IO.println s!"Rebracketing preserved two answers with zero attempts. Adding a reading recovered a different witness in {recovery.attempts} attempts with the old subtree and {coldRecovery.attempts} from scratch."
+
+private theorem orderChange_keys :
+    let x : Point := (0,0)
+    let y : Point := (1,0)
+    let ab := SeparatorTree.childBoundary [] (regionUnion [x,y] [x]) [y]
+    let before := SeparatorTree.childBoundary ab [x,y] [x]
+    let after := SeparatorTree.childBoundary [] [x,y] (regionUnion [x] [y])
+    before = [y,x] ∧ after = [x,y] ∧
+      (encodeSites before (fun point => point == x)).val = (encodeSites after (fun point => point == y)).val := by
+  decide
+
+private def orderChange : IO Unit := do
+  let x : Point := (0,0)
+  let y : Point := (1,0)
+  let a : SeparatorTree Point := .leaf ⟨[x,y],fun seed => seed x,fun _ _ same => same x (by simp)⟩
+  let b : SeparatorTree Point := .leaf ⟨[x],fun _ => true,fun _ _ _ => rfl⟩
+  let c : SeparatorTree Point := .leaf ⟨[y],fun _ => true,fun _ _ _ => rfl⟩
+  let withX : Config := fun point => point == x
+  let withY : Config := fun point => point == y
+  let (accepted,warm,_) := ((a.join b).join c).demand [] (by simp) |>.query withX
+  let changed := warm.rotate a b c (by simp)
+  let (oldA,_) := warm.branches.1.branches
+  let (newA,newBC) := changed.branches
+  let (newB,newC) := newBC.branches
+  let (correct,_,_) := newA.query withY
+  let (_,_,retainedB) := newB.query withX
+  let (_,_,retainedC) := newC.query withX
+  unless accepted.isSome && (oldA.cached withX).any Option.isSome && newA.localEntries == 0 &&
+      correct.isNone && retainedB.hits == 1 && retainedB.attempts == 0 &&
+      retainedC.hits == 1 && retainedC.attempts == 0 do
+    throw (IO.userError "rotation lost an unchanged branch or reused the encoding after a bit permutation")
+  IO.println "A rotation swapped two key bits. That branch reset, while the other two retained their cached rows."
 
 set_option exponentiation.threshold 1024 in
 private def longChain (n : Nat) : IO Unit := do
@@ -223,6 +258,14 @@ private def longChain (n : Nat) : IO Unit := do
       newGoodWork.attempts > 0 && newBadWork.attempts > 0 do
     throw (IO.userError "the long chain lost known answers or the cold comparison did not perform search")
   IO.println s!"Rebracketed {n}-reading chain: two known keys used {movedGood.attempts+movedBad.attempts} attempts after migration and {newGoodWork.attempts+newBadWork.attempts} attempts in a fresh snapshot of the same tree."
+  let exclusive : Point := (2*(n : Int)-1,y)
+  let lateEdit : Config := fun point => point != exclusive
+  let (newKey,_,newKeyWork) := moved.query lateEdit
+  let (coldKey,_,coldKeyWork) := (downstream.prepareSparse rule exposed).query lateEdit
+  unless (moved.cached lateEdit).isNone && newKey.isNone && coldKey.isNone &&
+      newKeyWork.hits > 0 && newKeyWork.attempts < coldKeyWork.attempts do
+    throw (IO.userError "an unseen key did not benefit from the reused prefix")
+  IO.println s!"An unseen key after rotating the {n}-reading chain took {newKeyWork.attempts} attempts with reuse and {coldKeyWork.attempts} from scratch."
   let followup : Reading p := ⟨y+8,residue p 0,1,true⟩
   let edited := plan.join (.leaf followup)
   let attached := mixed.addReading followup (by decide)
@@ -241,5 +284,6 @@ def main : IO Unit := do
   internalInterface
   migration lifeLocalPolynomial
   migration highLifeLocalPolynomial
+  orderChange
   longChain 32
   longChain 64

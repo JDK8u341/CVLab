@@ -943,27 +943,35 @@ private theorem ReadingTree.reassociate_boundary (a b c : ReadingTree p)
     ((a.join b).join c).boundary rule expose = (a.join (b.join c)).boundary rule expose := by
   simp only [boundary,clauses,requests,List.append_assoc,localTree,exposedSites,SeparatorTree.scope_assoc]
 
-private theorem ReadingTree.reassociate_accepts (a b c : ReadingTree p)
-    (rule : LocalPolynomialRule r) (seed : Config) :
-    (((a.join b).join c).clauses rule).accepts seed = ((a.join (b.join c)).clauses rule).accepts seed := by
-  simp only [clauses,requests,List.append_assoc,localTree,SeparatorTree.accepts,Bool.and_assoc]
-
-/-- Rebuild the new cut geometry and retain the root's admissible and
-rejected boundary assignments together with the original witnesses. -/
+/-- Keep the root's existing answers and reattach compatible child
+snapshots at their new positions. -/
 def ReadingTree.Sparse.reassociate {a b c : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (source : ((a.join b).join c).Sparse rule expose) : (a.join (b.join c)).Sparse rule expose :=
-  let target := (a.join (b.join c)).prepareSparse rule expose
-  let cache := source.cache.reuseEquivalent target.cache
-    (a.reassociate_boundary b c rule expose) (a.reassociate_accepts b c rule)
-  { target with cache := cache }
+  let left := a.localTree rule source.pins
+  let middle := b.localTree rule source.pins
+  let right := c.localTree rule source.pins
+  have samePins : source.pins = collectPins (a.join (b.join c)).requests :=
+    source.pins_eq.trans (by simp only [requests,List.append_assoc])
+  have oldEq : ((a.join b).join c).clauses rule = .join (.join left middle) right := by
+    simp only [left,middle,right,source.pins_eq,clauses,localTree]
+  have newEq : (a.join (b.join c)).clauses rule = .join left (.join middle right) := by
+    simp only [left,middle,right,samePins,clauses,localTree]
+  have boundaryEq := a.reassociate_boundary b c rule expose
+  have within : ∀ point ∈ ((a.join b).join c).boundary rule expose,
+      point ∈ (SeparatorTree.join left (.join middle right)).scope := by
+    intro point found
+    exact newEq ▸ (((a.join (b.join c)).mem_boundary rule expose point).mp (boundaryEq ▸ found)).2
+  let original : SeparatorTree.Demand (.join (.join left middle) right) _ := oldEq ▸ source.cache
+  let moved := original.rotate left middle right within
+  ⟨source.pins,newEq.symm ▸ boundaryEq ▸ moved,samePins⟩
 
 theorem ReadingTree.Sparse.reassociate_cached {a b c : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (source : ((a.join b).join c).Sparse rule expose) (pin : Config) :
     source.reassociate.cached pin = source.cached pin := by
   unfold reassociate cached
   dsimp only
-  rw [SeparatorTree.Demand.reuseEquivalent_cached, source.pins_eq]
-  simp only [prepareSparse,requests,List.append_assoc]
+  simp only [SeparatorTree.Demand.cached_cast,SeparatorTree.Demand.rotate_cached]
+  rw [SeparatorTree.Demand.cached_treeCast]
 
 private theorem collectPins_append_later (tree : ReadingTree p) (q : Reading p) (later : q.age ≠ 0) :
     collectPins (tree.join (.leaf q)).requests = collectPins tree.requests := by
