@@ -129,6 +129,9 @@ structure MatrixPrices (leaves : Vector (Leaf base) slots) (classify : Fin k →
 /-- The endpoint directory for each span is computed once. Each split can then
 generate its physical candidate keys against these two directories. -/
 structure SpanProbeTable (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat) where
+  directory : Nat → Nat → LeafPorts k
+  exactDirectory : ∀ start width, start+width ≤ slots →
+    directory start width = summarize (slice leaves.toList start width)
   keys : Nat → Nat → Nat → List (Edge k)
   exactKeys : ∀ start left right, start+left+right ≤ slots →
     keys start left right = spanKeys leaves classify start left right
@@ -143,13 +146,14 @@ def spanProbeTable (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat
     let a := get start left
     let b := get (start+left) right
     productProbeKeysFrom classify a.ends b.starts ++ productProbeKeysFrom classify b.ends a.starts
-  ⟨keys,fun start left right fits => by
-    have same (s w : Nat) (hs : s < slots+1) (hw : w < slots+1) :
-        get s w = summarize (slice leaves.toList s w) := by
-      simp only [get,hs,hw,dif_pos,summaries,summaryTable,Vector.getElem_ofFn]
-      rfl
+  have same (s w : Nat) (within : s+w ≤ slots) :
+      get s w = summarize (slice leaves.toList s w) := by
+    simp only [get,show s < slots+1 by omega,show w < slots+1 by omega,
+      dif_pos,summaries,summaryTable,Vector.getElem_ofFn]
+    rfl
+  ⟨get,same,keys,fun start left right fits => by
     dsimp only [keys]
-    rw [same start left (by omega) (by omega),same (start+left) right (by omega) (by omega)]
+    rw [same start left (by omega),same (start+left) right fits]
     rfl⟩
 
 def SpanProbeTable.price {leaves : Vector (Leaf base) slots} {classify : Fin k → Nat}

@@ -1,4 +1,5 @@
 import CVLab.HighLifeBoundaryMixedJoin
+import CVLab.HighLifeBoundaryPricePatch
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 namespace JoinPlan
@@ -15,14 +16,53 @@ structure MixedBounds (allowed : Nat → Nat → Prop) (price : Nat → Nat → 
   lowerValid : ∀ other : IntervalCover allowed 0 slots, lower ≤ other.cost price
   upperValid : conservative.cost price ≤ upper
 
-def mixedBounds {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbeTable leaves classify)
-    (prices : MatrixPrices leaves classify) (offers : CacheOffers leaves) (memo : BridgeMemo base) :
-    MixedBounds offers.available prices.price (slots+1) :=
+structure BoundCharts {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
+    (offers : CacheOffers leaves) (memo : BridgeMemo base) where
+  lower : IntervalCover.Chart offers.available (table.price memo.cachedTrue) slots
+  upper : IntervalCover.Chart offers.available (table.price memo.cachedPossible) slots
+
+def BoundCharts.build {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbeTable leaves classify)
+    (offers : CacheOffers leaves) (memo : BridgeMemo base) : BoundCharts table offers memo :=
+  let available (s l : Nat) := inferInstanceAs (Decidable ((offers s l).isSome = true))
+  ⟨IntervalCover.Chart.build (table.price memo.cachedTrue) available slots,
+    IntervalCover.Chart.build (table.price memo.cachedPossible) available slots⟩
+
+/-- A new true bit can only change the lower chart, and a new false bit can
+only change the upper chart. The other chart is retained by equality. -/
+def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanProbeTable leaves classify}
+    {offers : CacheOffers leaves} {memo : BridgeMemo base} (charts : BoundCharts table offers memo) (key : Edge k)
+    (probe : memo.Batch [key]) (verified : probe = memo.batch [key]) :
+    BoundCharts table offers probe.next × IntervalCover.PatchWork :=
+  let next := probe.next
+  let available (s l : Nat) := inferInstanceAs (Decidable ((offers s l).isSome = true))
+  if answer : probe.values.headD false = true then
+    have truth : base.reaches key.1 key.2 = true := by
+      rw [probe.exact] at answer
+      exact answer
+    have same : next.cachedPossible = memo.cachedPossible := by
+      simpa only [next,verified] using memo.singleton_upper_same key truth
+    let patch := table.pricePatch key memo.cachedTrue next.cachedTrue (fun other differs =>
+      by simpa only [next,verified] using (memo.singleton_other key other differs).1)
+    let (lower,work) := charts.lower.update patch available
+    ⟨⟨lower,same.symm ▸ charts.upper⟩,work⟩
+  else
+    have falsity : base.reaches key.1 key.2 = false := by
+      rw [probe.exact] at answer
+      exact Bool.eq_false_iff.mpr answer
+    have same : next.cachedTrue = memo.cachedTrue := by
+      simpa only [next,verified] using memo.singleton_lower_same key falsity
+    let patch := table.pricePatch key memo.cachedPossible next.cachedPossible (fun other differs =>
+      by simpa only [next,verified] using (memo.singleton_other key other differs).2)
+    let (upper,work) := charts.upper.update patch available
+    ⟨⟨same.symm ▸ charts.lower,upper⟩,work⟩
+
+def BoundCharts.bounds {leaves : Vector (Leaf base) (slots+1)} {table : SpanProbeTable leaves classify}
+    {offers : CacheOffers leaves} {memo : BridgeMemo base} (charts : BoundCharts table offers memo)
+    (prices : MatrixPrices leaves classify) : MixedBounds offers.available prices.price (slots+1) :=
   let lower := table.price memo.cachedTrue
   let upper := table.price memo.cachedPossible
-  let available (s l : Nat) := inferInstanceAs (Decidable ((offers s l).isSome = true))
-  let optimistic := IntervalCover.minimize (allowed := offers.available) lower available slots
-  let conservative := IntervalCover.minimize (allowed := offers.available) upper available slots
+  let optimistic := charts.lower.root
+  let conservative := charts.upper.root
   have compare (s l r : Nat) (fits : s+l+r ≤ slots+1) :
       lower s l r ≤ prices.price s l r ∧ prices.price s l r ≤ upper s l r := by
     have first : (table.keys s l r).countP memo.cachedTrue ≤
@@ -39,6 +79,18 @@ def mixedBounds {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbeTable 
     by
       rw [conservative.exactCost]
       exact conservative.tree.cost_mono prices.price upper (by omega) (fun s l r bound => (compare s l r bound).2)⟩
+
+def mixedBounds {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbeTable leaves classify)
+    (prices : MatrixPrices leaves classify) (offers : CacheOffers leaves) (memo : BridgeMemo base) :
+    MixedBounds offers.available prices.price (slots+1) :=
+  (BoundCharts.build table offers memo).bounds prices
+
+theorem BoundCharts.bounds_eq_rebuild {leaves : Vector (Leaf base) (slots+1)}
+    {table : SpanProbeTable leaves classify} {offers : CacheOffers leaves} {memo : BridgeMemo base}
+    (charts : BoundCharts table offers memo) (prices : MatrixPrices leaves classify) :
+    (charts.bounds prices).lower = (mixedBounds table prices offers memo).lower ∧
+      (charts.bounds prices).upper = (mixedBounds table prices offers memo).upper :=
+  ⟨charts.lower.root.value_eq _,charts.upper.root.value_eq _⟩
 
 /-- Meeting bounds certify a minimum without querying any of the unknown bits. -/
 def MixedBounds.finish {leaves : Vector (Leaf base) slots} {offers : CacheOffers leaves}
@@ -57,6 +109,7 @@ structure BoundedPricing (leaves : Vector (Leaf base) slots) (classify : Fin k �
   pricedReads : Nat
   remainingReads : Nat
   refinements : Nat
+  patchWork : IntervalCover.PatchWork
   fallback : Bool
   refinementReads : refinements ≤ pricedReads
   exactRemaining : remainingReads = minimum.result.plan.forecastReads classify next
@@ -97,7 +150,7 @@ private def fallbackPricing (leaves : Vector (Leaf base) (slots+1)) (classify : 
     (offers : CacheOffers leaves) (baseline : JoinPlan base n) (same : baseline.inventory = leaves.toList)
     (memo : BridgeMemo base) : BoundedPricing leaves classify offers baseline memo :=
   let prepared := prepareMixed leaves classify offers baseline same memo
-  ⟨prepared.prices,prepared.minimum,prepared.next,prepared.reads,0,0,true,Nat.zero_le _,by
+  ⟨prepared.prices,prepared.minimum,prepared.next,prepared.reads,0,0,{},true,Nat.zero_le _,by
     rw [forecastReads_eq]
     exact ((prepared.next.forecastReads_zero _).mpr prepared.covered).symm,
     by simpa using prepared.budget⟩
@@ -106,7 +159,7 @@ private def finishedPricing {leaves : Vector (Leaf base) slots} {offers : CacheO
     (baseline : JoinPlan base n) (same : baseline.inventory = leaves.toList)
     (prices : MatrixPrices leaves classify) (minimum : MixedMinimum leaves classify offers prices)
     (memo : BridgeMemo base) : BoundedPricing leaves classify offers baseline memo :=
-  ⟨prices,minimum,memo,0,minimum.result.plan.forecastReads classify memo,0,false,Nat.le_refl _,rfl,by
+  ⟨prices,minimum,memo,0,minimum.result.plan.forecastReads classify memo,0,{},false,Nat.le_refl _,rfl,by
     rw [Nat.zero_add,forecastReads_eq,forecastReads_eq]
     have part := memo.forecastReads_subset (minimum.result.plan.probeKeys classify) (baseline.probeKeys classify)
       (minimum.result.baselineKeys baseline same)
@@ -115,23 +168,28 @@ private def finishedPricing {leaves : Vector (Leaf base) slots} {offers : CacheO
 
 private def addPricingRead {leaves : Vector (Leaf base) slots} {offers : CacheOffers leaves}
     {baseline : JoinPlan base n} {memo : BridgeMemo base} (key : Edge k) (used : key ∈ baseline.probeKeys classify)
-    (cold : memo.contains key = false)
-    (next : BoundedPricing leaves classify offers baseline (memo.batch [key]).next) :
+    (cold : memo.contains key = false) (probe : memo.Batch [key]) (verified : probe = memo.batch [key])
+    (work : IntervalCover.PatchWork) (next : BoundedPricing leaves classify offers baseline probe.next) :
     BoundedPricing leaves classify offers baseline memo :=
-  ⟨next.prices,next.minimum,next.next,(memo.batch [key]).reads+next.pricedReads,next.remainingReads,
-    next.refinements+1,next.fallback,by
-      rw [memo.batch_reads_eq_forecast,memo.forecastReads_singleton,cold]
+  ⟨next.prices,next.minimum,next.next,probe.reads+next.pricedReads,next.remainingReads,
+    next.refinements+1,work.add next.patchWork,next.fallback,by
+      have single : probe.reads = 1 := by
+        simp only [verified,memo.batch_reads_eq_forecast,memo.forecastReads_singleton,cold,Bool.false_eq_true,if_false]
+      rw [single]
       simpa only [Bool.false_eq_true,if_false,Nat.one_add,Nat.add_one] using Nat.succ_le_succ next.refinementReads,
     next.exactRemaining,by
-      rw [Nat.add_assoc,← oneKeyBudget baseline classify memo key used]
+      have step : probe.reads + baseline.forecastReads classify probe.next = baseline.forecastReads classify memo := by
+        simpa only [verified] using oneKeyBudget baseline classify memo key used
+      rw [Nat.add_assoc,← step]
       exact Nat.add_le_add_left next.budget _⟩
 
 private def refinePricing (leaves : Vector (Leaf base) (slots+1)) (classify : Fin k → Nat)
     (offers : CacheOffers leaves) (baseline : JoinPlan base n) (same : baseline.inventory = leaves.toList)
     (table : SpanProbeTable leaves classify) (prices : MatrixPrices leaves classify) :
-    (fuel : Nat) → (memo : BridgeMemo base) → BoundedPricing leaves classify offers baseline memo
-  | fuel, memo =>
-    let bounds := mixedBounds table prices offers memo
+    (fuel : Nat) → (memo : BridgeMemo base) → BoundCharts table offers memo →
+    BoundedPricing leaves classify offers baseline memo
+  | fuel, memo, charts =>
+    let bounds := charts.bounds prices
     if closed : bounds.lower = bounds.upper then
       finishedPricing baseline same prices (bounds.finish closed) memo
     else
@@ -143,10 +201,11 @@ private def refinePricing (leaves : Vector (Leaf base) (slots+1)) (classify : Fi
         | none => fallbackPricing leaves classify offers baseline same memo
         | some selected =>
           let probe := memo.batch [selected.val]
-          let next := refinePricing leaves classify offers baseline same table prices remaining probe.next
+          let (updated,work) := charts.advance selected.val probe rfl
+          let next := refinePricing leaves classify offers baseline same table prices remaining probe.next updated
           addPricingRead selected.val (candidate.baselineKeys baseline same selected.val selected.property.1)
-            selected.property.2 next
-termination_by structural fuel _ => fuel
+            selected.property.2 probe rfl work next
+termination_by structural fuel _ _ => fuel
 
 /-- Try to close the gap with at most the chosen number of single-key
 refinements. The full-price fallback preserves optimality and the read budget. -/
@@ -158,7 +217,7 @@ def prepareBoundedMixed (leaves : Vector (Leaf base) (slots+1)) (classify : Fin 
   else
     let table := spanProbeTable leaves classify
     let prices := table.exactPrices (fun key => base.reaches key.1 key.2) (fun _ _ _ _ _ _ => rfl)
-    refinePricing leaves classify offers baseline same table prices fuel memo
+    refinePricing leaves classify offers baseline same table prices fuel memo (BoundCharts.build table offers memo)
 
 theorem BoundedPricing.compile_budget {leaves : Vector (Leaf base) slots}
     {offers : CacheOffers leaves} {baseline : JoinPlan base n} {memo : BridgeMemo base}

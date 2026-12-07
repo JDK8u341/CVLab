@@ -1742,6 +1742,9 @@ private def checkBoundedPricing : IO Unit := do
         unless prepared.pricedReads == pricing && prepared.refinements == steps && prepared.fallback == fallback &&
             prepared.remainingReads == 0 && actual.work.baseReads == 0 && actual.work.bridgeBits == full.minimum.value do
           throw (IO.userError s!"bounded pricing reported an unexpected result at limit {fuel} and cache size {memo.size}")
+        unless prepared.patchWork.reused == 3*steps && prepared.patchWork.refreshed == 3*steps &&
+            prepared.patchWork.splitPrices == 3*steps do
+          throw (IO.userError "a single true read should refresh only the lower chart in this fixture")
         if width : result.width = 8 then
           let block := cast (congrArg (OccurrenceBlock base) width) actual.block
           unless (List.finRange 8).all (fun i => block.ports.edge i == ref.ports.edge i &&
@@ -1749,10 +1752,34 @@ private def checkBoundedPricing : IO Unit := do
             throw (IO.userError "bounded pricing changed an occurrence or path")
         else
           throw (IO.userError "bounded pricing changed the width")
-      IO.println "Adaptive pricing closed [0,16] after two physical reads and avoided the remaining baseline key. A warm input closed [16,16] with zero reads. Two forced fallbacks kept the baseline total of three reads. All 256 paths matched."
+      IO.println "Adaptive pricing closed [0,16] after two physical reads and avoided the remaining baseline key. The two updates evaluated six split prices across the lower chart. A warm input closed [16,16] with zero reads. Two forced fallbacks kept the baseline total of three reads. All 256 paths matched."
     | _,_,_ => throw (IO.userError "bounded pricing could not locate its aligned leaf slots")
   else
     throw (IO.userError "the bounded pricing fixture has the wrong width")
+
+private def checkSparsePricePatch : IO Unit := do
+  let base := identityPorts (2^129)
+  let classify (_ : Fin (2^129)) : Nat := 0
+  let directory := ClassDirectory.empty base classify
+  have stays : base.PreservesClasses classify := fun _ _ _ => rfl
+  let leaves : Vector (JoinPlan.Leaf base) 8 := Vector.ofFn fun i =>
+    let port : Fin (2^129) := ⟨i.val,by have small := i.isLt; omega⟩
+    ⟨1,(directory.push stays (port,port)).occurrenceBlock⟩
+  let offers := JoinPlan.CacheOffers.empty leaves
+  let table := JoinPlan.spanProbeTable leaves classify
+  let prices := JoinPlan.matrixPrices leaves classify
+  let cold : BridgeMemo base := SourceMemo.empty _
+  let charts := JoinPlan.BoundCharts.build table offers cold
+  let key : Edge (2^129) := (0,7)
+  let probe := cold.batch [key]
+  let (updated,work) := charts.advance key probe rfl
+  let incremental := updated.bounds prices
+  let fresh := JoinPlan.mixedBounds table prices offers probe.next
+  unless probe.values == [false] && work.reused == 35 && work.refreshed == 1 && work.splitPrices == 7 &&
+      incremental.lower == fresh.lower && incremental.upper == fresh.upper &&
+      charts.lower.root.value == updated.lower.root.value do
+    throw (IO.userError "the sparse false-key update disagreed with a fresh chart or refreshed extra intervals")
+  IO.println "One false key marked only the full span of an eight-slot chart. The lower chart was retained, and the upper reused 35 cells and re-priced seven root cuts. Both bounds matched complete rebuilding."
 
 private def checkWindowJoinCache : IO Unit := do
   let base := identityPorts 2
@@ -2158,6 +2185,7 @@ def main : IO Unit := do
   checkDirectoryCut
   checkJoinPlan
   checkBoundedPricing
+  checkSparsePricePatch
   checkWindowJoinCache
   checkSlidingOverlap
   checkSlidingGroups
