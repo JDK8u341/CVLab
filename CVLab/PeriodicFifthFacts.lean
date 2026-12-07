@@ -1,5 +1,5 @@
 import CVLab.PeriodicFifthBand
-import CVLab.PeriodicFrontProgram
+import CVLab.PeriodicSparseRow
 
 namespace CVLab.PeriodicColumns
 

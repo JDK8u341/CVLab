@@ -222,8 +222,11 @@ private def checkWideFifth (width : Nat) : Bool :=
   let seed (x : Int) := bits (residue p x)
   let start : Int := 4-(p+1 : Nat)
   [false,true].all fun high => (List.range 15).all fun t => (List.range width).all fun j =>
+    let program : FrontProgram p := ⟨row,-11,t⟩
     let x := start+j
-    row.fifth high t x == (fifthCone (planarRule high) seed t x).fifth
+    let expected := (fifthCone (planarRule high) seed t x).fifth
+    program.read high (x,program.origin-t+4) == expected &&
+      program.read high (x,program.origin+t-4) == expected
 
 private def checkHugeWideFifth : Bool :=
   let period : Nat := 2^200
@@ -233,11 +236,15 @@ private def checkHugeWideFifth : Bool :=
   let age := 1+4*cycles
   let left := start-5
   let middle := start+5
-  row.fifth false age left && !(row.fifth true age left) &&
-    !(row.fifth false age middle) && row.fifth true age middle &&
-    row.fifth false (age+1) left && row.fifth true (age+1) (start-1) &&
-    !(row.fifth false (age+2) (start-1)) && row.fifth true (age+2) (start-1) &&
-    row.fifth false (age+3) (start-1) && row.fifth true (age+3) (start+2)
+  let both (high : Bool) (t : Nat) (x : Int) (expected : Bool) :=
+    let program : FrontProgram (period-1) := ⟨row,17,t⟩
+    program.read high (x,17-(t : Int)+4) == expected &&
+      program.read high (x,17+(t : Int)-4) == expected
+  both false age left true && both true age left false &&
+    both false age middle false && both true age middle true &&
+    both false (age+1) left true && both true (age+1) (start-1) true &&
+    both false (age+2) (start-1) false && both true (age+2) (start-1) true &&
+    both false (age+3) (start-1) true && both true (age+3) (start+2) true
 
 private def checkHugeFifthTerminal : Bool :=
   let period : Nat := 2^200
@@ -247,12 +254,17 @@ private def checkHugeFifthTerminal : Bool :=
   let start := -(period : Int)+1+(skipped : Int)
   let small := liveInterval start (start+38)
   [false,true].all fun high =>
-    !(row.fifth high (10^100) start) &&
+    let late : FrontProgram (period-1) := ⟨row,23,10^100⟩
+    !(late.read high (start,23-(10^100 : Int)+4)) &&
+    !(late.read high (start,23+(10^100 : Int)-4)) &&
     (List.range 20).all fun k =>
       let localClock := k+9
+      let program : FrontProgram (period-1) := ⟨row,23,skipped+localClock⟩
       (List.range 45).all fun j =>
         let x := start+(j : Int)-3
-        row.fifth high (skipped+localClock) x == (fifthCone (planarRule high) small localClock x).fifth
+        let expected := (fifthCone (planarRule high) small localClock x).fifth
+        program.read high (x,program.origin-program.time+4) == expected &&
+          program.read high (x,program.origin+program.time-4) == expected
 
 def main : IO Unit := do
   unless checkCyclic do
@@ -302,5 +314,5 @@ def main : IO Unit := do
   IO.println "A nine-cell piece was empty at the certified bound and decoded directly at time 10^100."
   IO.println "33840 indexed fifth-line queries matched the direct light cone. The same code decoded a fifth-generation pulse and a long-run expiry with period 2^80."
   IO.println "328 synchronization checks matched shifted runs for all four pulse assignments, two rules, and widths zero through forty."
-  IO.println "7260 fifth-line indexed reads matched clipped cones with external pulses. The same index read four wide-run phases after 4*10^22 ticks at period 2^200."
-  IO.println "1800 reads around the terminal collision at period 2^200 matched direct clipped cones. Both rules returned empty at age 10^100."
+  IO.println "14520 planar fifth-line reads matched clipped cones with external pulses. The main decoder read both sides in four phases after 4*10^22 ticks at period 2^200."
+  IO.println "3600 planar reads around the terminal collision at period 2^200 matched direct clipped cones. Both rules returned empty on both sides at age 10^100."
