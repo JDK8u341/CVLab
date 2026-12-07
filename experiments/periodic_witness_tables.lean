@@ -180,24 +180,54 @@ private theorem orderChange_keys :
 private def orderChange : IO Unit := do
   let x : Point := (0,0)
   let y : Point := (1,0)
-  let a : SeparatorTree Point := .leaf ⟨[x,y],fun seed => seed x,fun _ _ same => same x (by simp)⟩
+  let active : SeparatorTree Point := .leaf ⟨[x,y],fun seed => seed x,fun _ _ same => same x (by simp)⟩
+  let inert : SeparatorTree Point := .leaf ⟨[],fun _ => true,fun _ _ _ => rfl⟩
+  let a := active.join inert
   let b : SeparatorTree Point := .leaf ⟨[x],fun _ => true,fun _ _ _ => rfl⟩
   let c : SeparatorTree Point := .leaf ⟨[y],fun _ => true,fun _ _ _ => rfl⟩
   let withX : Config := fun point => point == x
   let withY : Config := fun point => point == y
+  let neither : Config := fun _ => false
   let (accepted,warm,_) := ((a.join b).join c).demand [] (by simp) |>.query withX
   let changed := warm.rotate a b c (by simp)
   let (oldA,_) := warm.branches.1.branches
   let (newA,newBC) := changed.branches
   let (newB,newC) := newBC.branches
-  let (correct,_,_) := newA.query withY
+  let (rightAssignment,_,successHit) := newA.query withX
+  let (knownFailure,_,negativeHit) := newA.query neither
+  let (newFailure,updated,miss) := newA.query withY
+  let (_,_,nestedHit) := newA.branches.1.query withX
   let (_,_,retainedB) := newB.query withX
   let (_,_,retainedC) := newC.query withX
-  unless accepted.isSome && (oldA.cached withX).any Option.isSome && newA.localEntries == 0 &&
-      correct.isNone && retainedB.hits == 1 && retainedB.attempts == 0 &&
+  unless accepted.isSome && (oldA.cached withX).any Option.isSome && newA.localEntries == oldA.localEntries &&
+      (rightAssignment.map (fun seed => seed x && !seed y)).getD false &&
+      (newA.cached withY).isNone && newFailure.isNone && miss.misses > 0 &&
+      (updated.cached withY).any Option.isNone &&
+      successHit.hits == 1 && successHit.attempts == 0 && knownFailure.isNone &&
+      negativeHit.hits == 1 && negativeHit.attempts == 0 &&
+      nestedHit.hits == 1 && nestedHit.attempts == 0 &&
+      retainedB.hits == 1 && retainedB.attempts == 0 &&
       retainedC.hits == 1 && retainedC.attempts == 0 do
-    throw (IO.userError "rotation lost an unchanged branch or reused the encoding after a bit permutation")
-  IO.println "A rotation swapped two key bits. That branch reset, while the other two retained their cached rows."
+    throw (IO.userError "rotation lost a prior key, its child cache, or its address interpretation")
+  IO.println "Across a bit permutation, a prior success, a prior failure, and a nested entry all hit. The unseen assignment sharing the old integer code was rejected."
+
+private def physicalOrderChange (rule : LocalPolynomialRule r) : IO Unit := do
+  let a : ReadingTree 11 := .leaf ⟨0,2,1,true⟩
+  let b : ReadingTree 11 := .leaf ⟨0,0,1,true⟩
+  let c := withPins (ReadingTree.leaf (⟨0,4,1,true⟩ : Reading 11)) fixturePins
+  let old := (a.join b).join c
+  let .join (.join left middle) right := old.clauses rule | throw (IO.userError "unexpected clause structure")
+  let oldLeft := SeparatorTree.childBoundary
+    (SeparatorTree.childBoundary [] (left.join middle).scope right.scope) left.scope middle.scope
+  let newLeft := SeparatorTree.childBoundary [] left.scope (middle.join right).scope
+  unless oldLeft == [(3,0),(1,0)] && newLeft == [(1,0),(3,0)] do
+    throw (IO.userError s!"expected a physical boundary permutation, obtained {oldLeft} and {newLeft}")
+  let (_,warm,_) := ((left.join middle).join right).demand [] (by simp) |>.query (pin 0)
+  let moved := warm.rotate left middle right (by simp)
+  let (answer,_,work) := moved.branches.1.query (pin 3)
+  unless (answer.map (fun seed => agrees r old.requests (source seed))).getD false && work.hits == 1 && work.attempts == 0 do
+    throw (IO.userError "a translated physical boundary key failed to select the original witness")
+  IO.println "A reordered physical interface hit an existing entry and agreed with planar replay."
 
 set_option exponentiation.threshold 1024 in
 private def longChain (n : Nat) : IO Unit := do
@@ -285,5 +315,7 @@ def main : IO Unit := do
   migration lifeLocalPolynomial
   migration highLifeLocalPolynomial
   orderChange
+  physicalOrderChange lifeLocalPolynomial
+  physicalOrderChange highLifeLocalPolynomial
   longChain 32
   longChain 64

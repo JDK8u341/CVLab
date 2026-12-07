@@ -234,10 +234,32 @@ private theorem memoize_keeps (code : SiteBits boundary) (old : Entries tree bou
     rw [TreeMap.getElem?_insert,if_neg (by simpa only [compare_eq_iff_eq] using different)]
     exact known
 
+/-- The boundary identifies the input variables by their addresses. -/
+def SameSites (first second : List Point) : Prop :=
+  ∀ point, point ∈ first ↔ point ∈ second
+
+private theorem SameSites.child (same : SameSites before after) (child sibling : List Point) :
+    SameSites (childBoundary before child sibling) (childBoundary after child sibling) := by
+  intro point
+  simp only [mem_childBoundary,same point]
+
+private theorem realizes_sameSites (tree : SeparatorTree Point) (same : SameSites before after) (pin : Config) :
+    tree.realizes before pin ↔ tree.realizes after pin := by
+  constructor <;> rintro ⟨seed,good,agrees⟩
+  · exact ⟨seed,good,fun point listed => agrees point ((same point).mpr listed)⟩
+  · exact ⟨seed,good,fun point listed => agrees point ((same point).mp listed)⟩
+
+private theorem ValidAnswer.sameSites (tree : SeparatorTree Point) (same : SameSites before after)
+    (pin : Config) (answer : Option Config) (valid : ValidAnswer tree before pin answer) :
+    ValidAnswer tree after pin answer := by
+  cases answer with
+  | none => exact fun found => valid ((realizes_sameSites tree same pin).mpr found)
+  | some seed => exact ⟨valid.1,fun point listed => valid.2 point ((same point).mpr listed)⟩
+
 private structure NodePlan (tree : SeparatorTree Point) (boundary : List Point) where
   State : Type
   keys : List Point
-  keys_eq : keys = boundary
+  keys_match : SameSites keys boundary
   evaluate : (code : SiteBits keys) → State → Answered tree keys code State
 
 /-- Each child plan describes how to resume the current state stored in
@@ -247,8 +269,8 @@ private inductive ChildPlans : (tree : SeparatorTree Point) → List Point → T
   | join {left right : SeparatorTree Point} {boundary : List Point}
       (lo : NodePlan left (childBoundary boundary left.scope right.scope))
       (hi : NodePlan right (childBoundary boundary right.scope left.scope))
-      (loChildren : ChildPlans left (childBoundary boundary left.scope right.scope) lo.State)
-      (hiChildren : ChildPlans right (childBoundary boundary right.scope left.scope) hi.State) :
+      (loChildren : ChildPlans left lo.keys lo.State)
+      (hiChildren : ChildPlans right hi.keys hi.State) :
       ChildPlans (.join left right) boundary ((Entries left lo.keys × lo.State) × (Entries right hi.keys × hi.State))
 
 /-- A persistent typed snapshot of one prepared tree. Data stored at one
@@ -263,25 +285,52 @@ structure Demand (tree : SeparatorTree Point) (boundary : List Point) where
   private evaluate : (code : SiteBits keys) → State → Answered tree keys code State
   private children : ChildPlans tree boundary State
 
-private def Demand.plan (cache : Demand tree boundary) : NodePlan tree boundary :=
-  ⟨cache.State,cache.keys,cache.keys_eq,cache.evaluate⟩
+/-- A child snapshot with its original key encoding and the addresses
+required at its current position. -/
+structure InterfaceSnapshot (tree : SeparatorTree Point) (boundary : List Point) where
+  private mk ::
+  private layout : List Point
+  private inner : Demand tree layout
+  private addresses : SameSites layout boundary
 
-private def NodePlan.snapshot (plan : NodePlan tree boundary) (children : ChildPlans tree boundary plan.State)
-    (saved : Entries tree plan.keys × plan.State) : Demand tree boundary :=
-  ⟨plan.State,saved.2,plan.keys,plan.keys_eq,saved.1,plan.evaluate,children⟩
+def Demand.interface (cache : Demand tree boundary) : InterfaceSnapshot tree boundary :=
+  ⟨boundary,cache,fun _ => Iff.rfl⟩
 
-private def ChildPlans.snapshots (children : ChildPlans (.join left right) boundary σ) :
-    σ → Demand left (childBoundary boundary left.scope right.scope) ×
-      Demand right (childBoundary boundary right.scope left.scope) :=
+/-- Relabel by address. The inner solver and its stored keys stay in place. -/
+@[macro_inline] def InterfaceSnapshot.retarget (cache : InterfaceSnapshot tree before) (same : SameSites before after) :
+    InterfaceSnapshot tree after :=
+  ⟨cache.layout,cache.inner,fun point => (cache.addresses point).trans (same point)⟩
+
+@[macro_inline] private def InterfaceSnapshot.plan (cache : InterfaceSnapshot tree boundary) : NodePlan tree boundary :=
+  let inner := cache.inner
+  ⟨inner.State,inner.keys,inner.keys_eq.symm ▸ cache.addresses,inner.evaluate⟩
+
+@[macro_inline] private def NodePlan.snapshot (plan : NodePlan tree boundary) (children : ChildPlans tree plan.keys plan.State)
+    (saved : Entries tree plan.keys × plan.State) : InterfaceSnapshot tree boundary :=
+  ⟨plan.keys,⟨plan.State,saved.2,plan.keys,rfl,saved.1,plan.evaluate,children⟩,plan.keys_match⟩
+
+@[macro_inline] private def ChildPlans.snapshots (children : ChildPlans (.join left right) boundary σ) :
+    σ → InterfaceSnapshot left (childBoundary boundary left.scope right.scope) ×
+      InterfaceSnapshot right (childBoundary boundary right.scope left.scope) :=
   match children with
   | .join lo hi loChildren hiChildren =>
     fun saved => (lo.snapshot loChildren saved.1,hi.snapshot hiChildren saved.2)
 
 /-- Read both immediate child snapshots from the current state. -/
-def Demand.branches (cache : Demand (.join left right) boundary) :
-    Demand left (childBoundary boundary left.scope right.scope) ×
-      Demand right (childBoundary boundary right.scope left.scope) :=
+@[macro_inline] def Demand.branches (cache : Demand (.join left right) boundary) :
+    InterfaceSnapshot left (childBoundary boundary left.scope right.scope) ×
+      InterfaceSnapshot right (childBoundary boundary right.scope left.scope) :=
   cache.children.snapshots cache.state
+
+@[macro_inline] def InterfaceSnapshot.branches (cache : InterfaceSnapshot (.join left right) boundary) :
+    InterfaceSnapshot left (childBoundary boundary left.scope right.scope) ×
+      InterfaceSnapshot right (childBoundary boundary right.scope left.scope) :=
+  let branches := cache.inner.branches
+  (branches.1.retarget (cache.addresses.child left.scope right.scope),
+    branches.2.retarget (cache.addresses.child right.scope left.scope))
+
+theorem Demand.interface_branches (cache : Demand (.join left right) boundary) :
+    cache.interface.branches = cache.branches := rfl
 
 def Demand.query (cache : Demand tree boundary) (pin : Config) : Option Config × Demand tree boundary × CacheWork :=
   let code := encodeSites cache.keys pin
@@ -443,6 +492,47 @@ theorem Demand.query_exact (cache : Demand tree boundary) (pin : Config) :
     simp only [found,ValidAnswer] at checked
     exact ⟨fun _ => ⟨seed,checked⟩,fun _ => rfl⟩
 
+def InterfaceSnapshot.cached (cache : InterfaceSnapshot tree boundary) (pin : Config) : Option (Option Config) :=
+  cache.inner.cached pin
+
+def InterfaceSnapshot.query (cache : InterfaceSnapshot tree boundary) (pin : Config) :
+    Option Config × InterfaceSnapshot tree boundary × CacheWork :=
+  let (answer,next,work) := cache.inner.query pin
+  (answer,{cache with inner := next},work)
+
+def InterfaceSnapshot.localEntries (cache : InterfaceSnapshot tree boundary) : Nat :=
+  cache.inner.localEntries
+
+theorem InterfaceSnapshot.retarget_cached (cache : InterfaceSnapshot tree before) (same : SameSites before after)
+    (pin : Config) : (cache.retarget same).cached pin = cache.cached pin := rfl
+
+theorem InterfaceSnapshot.retarget_localEntries (cache : InterfaceSnapshot tree before) (same : SameSites before after) :
+    (cache.retarget same).localEntries = cache.localEntries := rfl
+
+theorem InterfaceSnapshot.retarget_trans (cache : InterfaceSnapshot tree before)
+    (first : SameSites before middle) (second : SameSites middle after) :
+    (cache.retarget first).retarget second = cache.retarget (fun point => (first point).trans (second point)) := rfl
+
+theorem InterfaceSnapshot.query_hit (cache : InterfaceSnapshot tree boundary) (pin : Config) {answer : Option Config}
+    (known : cache.cached pin = some answer) : (cache.query pin).1 = answer ∧ (cache.query pin).2.2 = {hits := 1} :=
+  cache.inner.query_hit pin known
+
+theorem InterfaceSnapshot.query_sound (cache : InterfaceSnapshot tree boundary) (pin : Config) {seed : Config}
+    (found : (cache.query pin).1 = some seed) :
+    tree.accepts seed = true ∧ ∀ point ∈ boundary, seed point = pin point :=
+  have accepted := cache.inner.query_sound pin found
+  ⟨accepted.1,fun point listed => accepted.2 point ((cache.addresses point).mpr listed)⟩
+
+theorem InterfaceSnapshot.query_exact (cache : InterfaceSnapshot tree boundary) (pin : Config) :
+    (cache.query pin).1.isSome = true ↔ tree.realizes boundary pin :=
+  (cache.inner.query_exact pin).trans (realizes_sameSites tree cache.addresses pin)
+
+theorem InterfaceSnapshot.retarget_branches (cache : InterfaceSnapshot (.join left right) before)
+    (same : SameSites before after) :
+    (cache.retarget same).branches =
+      (cache.branches.1.retarget (same.child left.scope right.scope),
+        cache.branches.2.retarget (same.child right.scope left.scope)) := rfl
+
 private def leafTrial (clause : LocalClause Point) (boundary : List Point) (pin row : Config) (_ : Unit) : Trial Unit :=
   let seed := pasteRegion boundary pin row
   ⟨if clause.accepts seed then some seed else none,(),{}⟩
@@ -493,10 +583,10 @@ private def NodePlan.port (cache : NodePlan tree boundary) : PortSolver tree bou
     let result := memoize code saved.1 saved.2 (fun _ => cache.evaluate code saved.2)
     change ValidAnswer tree boundary pin result.answer.val
     have good := adjustAnswer (fun point listed => decodeSites_encode_at cache.keys pin listed) _ result.answer.property
-    exact Eq.mp (congrArg (fun sites => ValidAnswer tree sites pin result.answer.val) cache.keys_eq) good
+    exact ValidAnswer.sameSites tree cache.keys_match pin _ good
 
 private abbrev Demand.port (cache : Demand tree boundary) : PortSolver tree boundary (Entries tree cache.keys × cache.State) :=
-  cache.plan.port
+  cache.interface.plan.port
 
 private def joinTrial (leftScope boundary : List Point) (lo : PortSolver left loBoundary σ)
     (hi : PortSolver right hiBoundary τ) (pin row : Config) (prior : σ × τ) : Trial (σ × τ) :=
@@ -609,10 +699,10 @@ private def joinCore (left right : SeparatorTree Point) (leftScope boundary unkn
 
 /-- Prepare a new parent using the supplied child snapshots, which may
 already contain solved keys. The parent starts with its own empty map. -/
-@[nospecialize] def Demand.join (left right : SeparatorTree Point) (boundary : List Point)
+@[nospecialize] def Demand.joinWith (left right : SeparatorTree Point) (boundary : List Point)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
-    (lo : Demand left (childBoundary boundary left.scope right.scope))
-    (hi : Demand right (childBoundary boundary right.scope left.scope)) :
+    (lo : InterfaceSnapshot left (childBoundary boundary left.scope right.scope))
+    (hi : InterfaceSnapshot right (childBoundary boundary right.scope left.scope)) :
     Demand (SeparatorTree.join left right) boundary :=
   let leftScope := left.scope
   let unknowns := freeSites (restrict leftScope right.scope) boundary
@@ -620,19 +710,45 @@ already contain solved keys. The parent starts with its own empty map. -/
   let hiPlan := hi.plan
   let loPort := loPlan.port
   let hiPort := hiPlan.port
-  ⟨(Entries left lo.keys × lo.State) × (Entries right hi.keys × hi.State),
-    ((lo.entries,lo.state),(hi.entries,hi.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
+  let loChildren := Eq.mp (congrArg (fun layout => ChildPlans left layout lo.inner.State) lo.inner.keys_eq.symm)
+    lo.inner.children
+  let hiChildren := Eq.mp (congrArg (fun layout => ChildPlans right layout hi.inner.State) hi.inner.keys_eq.symm)
+    hi.inner.children
+  ⟨(Entries left loPlan.keys × loPlan.State) × (Entries right hiPlan.keys × hiPlan.State),
+    ((lo.inner.entries,lo.inner.state),(hi.inner.entries,hi.inner.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
       joinCore left right leftScope boundary unknowns rfl rfl within loPort hiPort code saved,
-    .join loPlan hiPlan lo.children hi.children⟩
+    .join loPlan hiPlan loChildren hiChildren⟩
+
+theorem Demand.joinWith_branches (left right : SeparatorTree Point) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
+    (lo : InterfaceSnapshot left (childBoundary boundary left.scope right.scope))
+    (hi : InterfaceSnapshot right (childBoundary boundary right.scope left.scope)) :
+    (Demand.joinWith left right boundary within lo hi).branches = (lo,hi) := by
+  cases lo
+  rename_i inner _
+  cases inner
+  rename_i eq _ _ _
+  cases eq
+  cases hi
+  rename_i inner _
+  cases inner
+  rename_i eq _ _ _
+  cases eq
+  rfl
+
+@[nospecialize] def Demand.join (left right : SeparatorTree Point) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
+    (lo : Demand left (childBoundary boundary left.scope right.scope))
+    (hi : Demand right (childBoundary boundary right.scope left.scope)) :
+    Demand (SeparatorTree.join left right) boundary :=
+  Demand.joinWith left right boundary within lo.interface hi.interface
 
 theorem Demand.join_branches (left right : SeparatorTree Point) (boundary : List Point)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
     (lo : Demand left (childBoundary boundary left.scope right.scope))
     (hi : Demand right (childBoundary boundary right.scope left.scope)) :
-    (Demand.join left right boundary within lo hi).branches = (lo,hi) := by
-  cases lo
-  cases hi
-  rfl
+    (Demand.join left right boundary within lo hi).branches = (lo.interface,hi.interface) :=
+  joinWith_branches _ _ _ _ _ _
 
 theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : List Point)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
@@ -665,7 +781,7 @@ theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : L
     ((lo.entries,lo.state),(hi.entries,hi.state))
   have tried : trial.answer = none ∧ trial.work = {hits := 1} := by
     simp only [trial,joinTrial,← show ports = pasteRegion boundary trialPin emptySeed from rfl,hit.1,hit.2,and_self]
-  simp only [Demand.query,Demand.join,memoize,Entries.empty,TreeMap.getElem?_emptyc,joinCore,noUnknown,search]
+  simp only [Demand.query,Demand.join,Demand.joinWith,memoize,Entries.empty,TreeMap.getElem?_emptyc,joinCore,noUnknown,search]
   change trial.answer = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
     {hits := 1,misses := 1,attempts := 1}
   rw [tried.1,tried.2]
@@ -751,8 +867,8 @@ private theorem Demand.reuseEquivalent_branches (source : Demand old before)
     (semantics : ∀ seed, old.accepts seed = (SeparatorTree.join left right).accepts seed) :
     (source.reuseEquivalent target same semantics).branches = target.branches := rfl
 
-/-- Rotate a join, sharing each unchanged subtree whose ordered interface
-agrees. The new inner join prepares its own map. The root keeps its map. -/
+/-- Rotate a join and retain all three unchanged subtrees. The new inner
+join prepares its own map and the root keeps its map. -/
 @[nospecialize] def Demand.rotate (a b c : SeparatorTree Point)
     (source : Demand (.join (.join a b) c) boundary)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a (.join b c)).scope) :
@@ -760,15 +876,12 @@ agrees. The new inner join prepares its own map. The root keeps its map. -/
   let old := source.branches
   let earlier := old.1.branches
   let bc := SeparatorTree.join b c
-  let outerA := childBoundary boundary a.scope bc.scope
   let inner := childBoundary boundary bc.scope a.scope
-  let outerB := childBoundary inner b.scope c.scope
-  let outerC := childBoundary inner c.scope b.scope
-  let lo := earlier.1.atBoundary outerA (childBoundary_subset _ _ _)
-  let middle := earlier.2.atBoundary outerB (childBoundary_subset _ _ _)
-  let hi := old.2.atBoundary outerC (childBoundary_subset _ _ _)
-  let right := Demand.join b c inner (childBoundary_subset _ _ _) middle hi
-  let target := Demand.join a bc boundary within lo right
+  let lo := earlier.1.retarget fun point => (rotate_boundary_membership a b c boundary point).1
+  let middle := earlier.2.retarget fun point => (rotate_boundary_membership a b c boundary point).2.1
+  let hi := old.2.retarget fun point => (rotate_boundary_membership a b c boundary point).2.2
+  let right := Demand.joinWith b c inner (childBoundary_subset _ _ _) middle hi
+  let target := Demand.joinWith a bc boundary within lo right.interface
   source.reuseEquivalent target rfl (fun _ => by simp only [accepts,Bool.and_assoc])
 
 theorem Demand.rotate_cached (a b c : SeparatorTree Point) (source : Demand (.join (.join a b) c) boundary)
@@ -779,14 +892,10 @@ theorem Demand.rotate_cached (a b c : SeparatorTree Point) (source : Demand (.jo
 
 theorem Demand.rotate_branches (a b c : SeparatorTree Point) (source : Demand (.join (.join a b) c) boundary)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a (.join b c)).scope) :
-    let inner := childBoundary boundary (SeparatorTree.join b c).scope a.scope
     let moved := (source.rotate a b c within).branches
-    moved.1 = source.branches.1.branches.1.atBoundary
-      (childBoundary boundary a.scope (SeparatorTree.join b c).scope) (childBoundary_subset _ _ _) ∧
-    moved.2.branches.1 = source.branches.1.branches.2.atBoundary
-      (childBoundary inner b.scope c.scope) (childBoundary_subset _ _ _) ∧
-    moved.2.branches.2 = source.branches.2.atBoundary
-      (childBoundary inner c.scope b.scope) (childBoundary_subset _ _ _) := by
-  simp only [rotate,reuseEquivalent_branches,join_branches,and_self]
+    moved.1 = source.branches.1.branches.1.retarget (fun point => (rotate_boundary_membership a b c boundary point).1) ∧
+    moved.2.branches.1 = source.branches.1.branches.2.retarget (fun point => (rotate_boundary_membership a b c boundary point).2.1) ∧
+    moved.2.branches.2 = source.branches.2.retarget (fun point => (rotate_boundary_membership a b c boundary point).2.2) := by
+  simp only [rotate,reuseEquivalent_branches,joinWith_branches,interface_branches,and_self]
 
 end CVLab.SeparatorTree
