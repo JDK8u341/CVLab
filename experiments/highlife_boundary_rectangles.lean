@@ -1314,6 +1314,30 @@ private def runForest (base : ClosedView k) {tag : Fin k → Nat} (stays : base.
     ⟨⟨state.result.1+1,added.forestNext⟩,added.next,state.joins+added.work.joins⟩)
     ⟨⟨0,OccurrenceForest.empty base⟩,SourceMemo.empty _,0⟩
 
+private def checkForestWindows {k n : Nat} {base : ClosedView k} (forest : OccurrenceForest base n)
+    (reference : Vector (Edge k) n) {tag : Fin k → Nat} (stays : base.PreservesClasses tag)
+    (memo : BridgeMemo base) : IO (Nat × Nat) := do
+  let mut tested := 0
+  let mut pairs := 0
+  for offset in List.finRange (n+1) do
+    for count in List.finRange (n+1-offset.val) do
+      let bound : offset.val+count.val ≤ n := by have lo := offset.isLt; have hi := count.isLt; omega
+      let selected := forest.compileWindow offset.val count.val bound stays memo
+      let raw := List.ofFn (fun j : Fin count.val =>
+        reference.get ⟨offset.val+j.val,by have slot := j.isLt; omega⟩)
+      let coldIndex : Index k count.val := cast (congrArg (Index k) (by simp [raw])) (compile base raw)
+      let window := selected.result.aligned.block
+      unless selected.result.work.rootVisits ≤ forest.rootCount &&
+          selected.result.work.treeVisits ≤ forest.rootCount+4*n.log2 &&
+          selected.result.work.joins+(if count.val == 0 then 0 else 1) == selected.result.work.reusedBlocks &&
+          (List.finRange count.val).all (fun i =>
+            window.ports.edge i == coldIndex.edges.get i &&
+            (List.finRange count.val).all fun j => window.closure.reaches i j == coldIndex.link i j) do
+        throw (IO.userError s!"forest window changed a path or occurrence at [{offset.val}, {offset.val+count.val})")
+      tested := tested+1
+      pairs := pairs+count.val*count.val
+  pure (tested,pairs)
+
 private def checkIntervalForest : IO Unit := do
   let base := identityPorts 8
   let stays := identity_classes 8
@@ -1335,6 +1359,15 @@ private def checkIntervalForest : IO Unit := do
         agrees before.block.closure.reaches ref.link && agrees after.block.closure.reaches newRef.link &&
         !before.block.closure.reaches 1 0 && after.block.closure.reaches 1 0 do
       throw (IO.userError "online carries changed the original occurrence order or directed closure")
+    let (oldRanges,oldPairs) ← checkForestWindows old ref.edges stays grown.memo
+    let (newRanges,newPairs) ← checkForestWindows last.forestNext newRef.edges stays last.next
+    let middle := old.compileWindow 1 6 (by decide) stays grown.memo
+    let cropped := last.forestNext.compileWindow 0 7 (by decide) stays last.next
+    unless middle.result.work.bridgeBits > 0 && middle.result.work.reusedBlocks == 4 &&
+        !cropped.result.aligned.block.closure.reaches 1 0 &&
+        after.block.closure.reaches 1 0 do
+      throw (IO.userError "cross-root windows missed their bridges or took paths through discarded occurrences")
+    IO.println s!"Automatic windows matched {oldRanges+newRanges} ranges and {oldPairs+newPairs} cold path reads, including empty windows. One crossing query rebuilt {middle.result.work.bridgeBits} bridge bits."
   else
     throw (IO.userError "the seven-occurrence forest has the wrong width")
   let wide := identityPorts (2^129)
@@ -1367,6 +1400,16 @@ private def checkIntervalForest : IO Unit := do
           (b.block.ports.edge 127).1 == 127 && !b.block.closure.reaches 0 1 do
         throw (IO.userError "a retained child block changed after the carry")
     | _,_ => throw (IO.userError "the retained 128-occurrence subtree was not located")
+    let spanning := old.compileWindow 5 230 (by decide) wideStays built.memo
+    let window := spanning.result.aligned.block
+    let allPorts := (List.finRange 230).all fun i => (window.ports.edge i).1.val == 5+i.val
+    unless spanning.result.work.rootVisits == 8 && spanning.result.work.reusedBlocks == 11 &&
+        spanning.result.work.joins == 10 && spanning.result.work.baseReads == 0 &&
+        spanning.result.work.bridgeBits == 0 && allPorts &&
+        window.closure.reaches 0 0 && window.closure.reaches 229 229 &&
+        !window.closure.reaches 0 229 && !window.closure.reaches 229 0 do
+      throw (IO.userError "the wide window did not reuse the canonical forest fragments")
+    IO.println s!"A 230-occurrence window in the 255-occurrence forest visited {spanning.result.work.rootVisits} roots and {spanning.result.work.treeVisits} tree nodes. It reused {spanning.result.work.reusedBlocks} blocks without replaying occurrences."
   else
     throw (IO.userError "the wide forest has the wrong width")
   IO.println "Two online histories matched 113 cold path reads through a carry. At width 255 both sibling appends made eight merges. Distinct ports needed no reads or bridge bits, while a repeated port needed one read and four bits."
