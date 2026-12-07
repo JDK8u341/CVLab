@@ -46,32 +46,38 @@ private theorem SortedRanks.above_mono (index : SortedRanks le keys) (x : α) (i
 def SortedRanks.rank (index : SortedRanks le keys) (x : α) : Result :=
   search (index.above x) 0 index.entries.size
 
-private theorem count_prefix (xs : List α) (p : α → Bool) (n : Nat) (fits : n ≤ xs.length)
+private theorem prefix_filters (xs : List α) (p : α → Bool) (n : Nat) (fits : n ≤ xs.length)
     (left : ∀ i (h : i < xs.length), i < n → p xs[i] = true)
-    (right : ∀ i (h : i < xs.length), n ≤ i → p xs[i] = false) : xs.countP p = n := by
+    (right : ∀ i (h : i < xs.length), n ≤ i → p xs[i] = false) :
+    xs.filter p = xs.take n ∧ xs.filter (fun e => !p e) = xs.drop n := by
   induction xs generalizing n with
-  | nil => simp at fits; simp [fits]
+  | nil => simp
   | cons a xs ih =>
     cases n with
     | zero =>
-      rw [List.countP_eq_zero]
-      intro y member
-      obtain ⟨i,bound,rfl⟩ := List.mem_iff_getElem.mp member
-      exact Bool.eq_false_iff.mp (right i bound (Nat.zero_le _))
+      have clear (y : α) (member : y ∈ a::xs) : p y = false := by
+        obtain ⟨i,bound,rfl⟩ := List.mem_iff_getElem.mp member
+        exact right i bound (Nat.zero_le _)
+      exact ⟨List.filter_eq_nil_iff.mpr (fun y mem => Bool.eq_false_iff.mp (clear y mem)),
+        List.filter_eq_self.mpr (fun y mem => by simp [clear y mem])⟩
     | succ m =>
       change m+1 ≤ xs.length+1 at fits
       have first : p a = true := left 0 (by simp) (by omega)
-      rw [List.countP_cons,first,if_pos rfl,ih m (by omega)]
-      · intro i bound earlier
-        simpa using left (i+1) (by simpa using bound) (by omega)
-      · intro i bound later
-        simpa using right (i+1) (by simpa using bound) (by omega)
+      have tail := ih m (by omega)
+        (fun i bound earlier => by simpa using left (i+1) (by simpa using bound) (by omega))
+        (fun i bound later => by simpa using right (i+1) (by simpa using bound) (by omega))
+      simp [List.filter_cons,first,tail.1,tail.2]
 
-theorem SortedRanks.rank_exact (index : SortedRanks le keys) (x : α) :
-    (index.rank x).index = keys.countP (fun e => le e x) := by
+/-- A rank is an ordinal cut of the sorted sequence. Its two sides
+are the stable filters given by the comparison and its complement. -/
+theorem SortedRanks.rank_partition (index : SortedRanks le keys) (x : α) :
+    let n := (index.rank x).index
+    n ≤ index.entries.size ∧
+      index.entries.toList.filter (fun e => le e x) = index.entries.toList.take n ∧
+      index.entries.toList.filter (fun e => !(le e x)) = index.entries.toList.drop n := by
   have split := search_spec (index.above x) (index.above_mono x) 0 index.entries.size (Nat.zero_le _)
   change _ ∧ (index.rank x).index ≤ index.entries.size ∧ _ at split
-  have counted := count_prefix index.entries.toList (fun e => le e x) (index.rank x).index
+  exact ⟨split.2.1,prefix_filters index.entries.toList (fun e => le e x) (index.rank x).index
     (by simpa using split.2.1)
     (fun i bound earlier => by
       have hit := split.2.2.1 i (Nat.zero_le _) earlier
@@ -80,9 +86,13 @@ theorem SortedRanks.rank_exact (index : SortedRanks le keys) (x : α) :
     (fun i bound later => by
       have hit := split.2.2.2 i later (by simpa using bound)
       rw [above_at _ _ _ (by simpa using bound),Bool.not_eq_true'] at hit
-      simpa using hit)
-  rw [← counted,List.countP_eq_length_filter,List.countP_eq_length_filter]
-  exact (index.perm.filter _).length_eq
+      simpa using hit)⟩
+
+theorem SortedRanks.rank_exact (index : SortedRanks le keys) (x : α) :
+    (index.rank x).index = keys.countP (fun e => le e x) := by
+  have partition := index.rank_partition x
+  rw [List.countP_eq_length_filter,← (index.perm.filter (fun e => le e x)).length_eq,
+    partition.2.1,List.length_take_of_le (by simpa using partition.1)]
 
 theorem SortedRanks.rank_comparisons (index : SortedRanks le keys) (x : α) :
     (index.rank x).comparisons ≤ index.entries.size.log2+1 := by

@@ -1,0 +1,76 @@
+import CVLab.PeriodicLifeBandSharedResidues
+
+open CVLab CVLab.PeriodicColumns
+
+private def seeds : List LifeBandSeed :=
+  let repeated := (List.range 257).map fun i => ((29*i)%53 : Nat)-(31 : Int)
+  [⟨true,[]⟩,⟨false,[-8,-8,12,0,-2,-17,12]⟩,⟨true,repeated.reverse⟩]
+
+private def checkRanges (seed : LifeBandSeed) : Bool :=
+  let index := LifeSharedResidueIndex.prepare 6 seed.edges
+  index.residues.rankSlots ≤ 12*seed.edges.length &&
+    (List.finRange 7).all fun bits =>
+      let scale : LifeResidueScale 6 := .atBits bits.val (by omega)
+      (List.range 11).all fun rCode =>
+        let r := (rCode : Int)-5
+        (List.range 9).all fun start =>
+          let lo := (start : Int)-4
+          (List.range 6).all fun width =>
+            let hi := lo+width
+            let result := index.readRange scale r lo hi
+            let expected := seed.edges.countP (fun e =>
+              decide (e%scale.modulus = r%scale.modulus ∧ lo ≤ e/scale.modulus ∧ e/scale.modulus ≤ hi))
+            result.1 == (expected%2 == 1) && result.2 ≤ 2*(seed.edges.length.log2+1)+2*bits.val
+
+private def checkPlane (seed : LifeBandSeed) : Bool :=
+  let initial := SharedResidueLifeBandProgram.prepare 6 ⟨seed,0⟩
+  let first : Int := -29
+  let width := 80
+  (List.range 24).all fun age =>
+    let reference := runColumnWindow (uniformLocal false) width age
+      (Vector.ofFn fun i => uniformBlockBand false (seed.read 0) (first-age+i.val))
+    let program := initial.advance age
+    let limit := if age/2 = 0 then seed.edges.length.log2+1 else seed.edges.length
+    (List.finRange width).all fun i =>
+      let y := first+i.val
+      program.decode (-3,y) == reference[i.val] && (program.readBlock ((y+age)/4)).2 ≤ limit
+
+private def selected : SharedResidueClock depth q → Option (Nat × Nat)
+  | .ordinary _ => none
+  | .strided _ scale _ plan _ => some (scale.bits,plan.rangeCalls)
+
+set_option exponentiation.threshold 1024 in
+private def checkHuge : Bool × Nat × List Nat :=
+  let near := (List.range 32768).reverse.map fun (i : Nat) => (i : Int)-16384
+  let far : Nat := 2^180
+  let seed : LifeBandSeed := ⟨true,[0,-1,0]++near++near.map (·-(far : Int))⟩
+  let initial := SharedResidueLifeBandProgram.prepare 9 ⟨seed,0⟩
+  let sample : List Int := [-(far : Int)-16385,-(far : Int),-16384,-2,-1,0,1,17,16383,16384]
+  let tests := [1,2,4,7,9].map fun bits =>
+    let q := 2^bits*(2^256-1)+1
+    let program := (initial.advance 7).advance (2*q-6)
+    let peak := sample.foldl (fun known j => max known (program.readBlock j).2) 0
+    let agrees := sample.all fun j => program.decode (7,4*j-program.age) == seed.read q j
+    (selected program.clock == some (bits,1) && agrees && peak ≤ 34+2*bits,peak)
+  let ordinary := initial.advance (2*(2^120))
+  let two := initial.advance (2*(16*(2^120+3)+1))
+  let stillCorrect := sample.all fun j =>
+    (initial.readBlock j).1 == seed.read 0 j &&
+      (ordinary.readBlock j).1 == seed.read (ordinary.age/2) j &&
+      (two.readBlock j).1 == seed.read (two.age/2) j
+  let slots := initial.index.residues.rankSlots
+  (initial.index.regular.entries.size == 65539 && slots ≤ 2*9*65539 &&
+    selected ordinary.clock == none && selected two.clock == some (4,2) &&
+    tests.all Prod.fst && stillCorrect,slots,tests.map Prod.snd)
+
+def main : IO Unit := do
+  unless seeds.all checkRanges do
+    throw (IO.userError "a shared residue range disagreed with the direct count or exceeded its work bound")
+  unless seeds.all checkPlane do
+    throw (IO.userError "a shared residue snapshot disagreed with scalar replay")
+  let (passed,slots,work) := checkHuge
+  unless passed do
+    throw (IO.userError "large shared residue snapshots or prefix storage did not match their specifications")
+  IO.println "12,474 range queries and 5,760 plane reads matched direct references."
+  IO.println s!"One 65,539-endpoint ordering and {slots} prefix slots served moduli 2^1, 2^2, 2^4, 2^7 and 2^9."
+  IO.println s!"Peak coordinate comparisons plus prefix reads at the five large clocks: {work}."
