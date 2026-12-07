@@ -120,6 +120,96 @@ theorem SparseRow.fifth_exact (row : SparseRow p) (high : Bool) (t : Nat) (x : I
     rw [full,fifth_full_exact]
   · exact readFifthDistances_exact row.alive high t x
 
+private def uniformSixth (high : Bool) (t : Nat) : Bool :=
+  if high then decide (3 ≤ t ∧ t%2 = 1) else t%4 == 3
+
+private theorem uniformSixth_exact (high : Bool) (t : Nat) :
+    (sixthReplay (planarRule high) (fun _ => true) t).2 = fun _ => uniformSixth high t := by
+  let rule := planarRule high
+  have update (a b : Bool) :
+      innerStep rule (fun _ => false) (fun _ => a) (fun _ => b) = fun _ => Bool.xor a b := by
+    cases high <;> cases a <;> cases b <;> rfl
+  induction t with
+  | zero => cases high <;> rfl
+  | succ t ih =>
+    change innerStep rule (sixthReplay rule (fun _ => true) t).1.1.2
+      (sixthReplay rule (fun _ => true) t).1.2 (sixthReplay rule (fun _ => true) t).2 = _
+    rw [sixth_prefix,fifth_prefix,fourth_full rule (ruleChoice high),fifth_full_exact,ih,update]
+    funext x
+    cases high
+    · rcases (show t%4 = 0 ∨ t%4 = 1 ∨ t%4 = 2 ∨ t%4 = 3 by omega) with c | c | c | c <;>
+        have hf : t/2%2 = (t%4)/2 := by omega
+      all_goals
+        have next : (t+1)%4 = (t%4+1)%4 := by omega
+        simp [uniformFifth,uniformSixth,hf,next,c]
+    · by_cases early : t < 2
+      · rcases (show t = 0 ∨ t = 1 by omega) with rfl | rfl <;> rfl
+      · have past : 2 ≤ t := by omega
+        by_cases odd : t%2 = 1
+        · simp [uniformFifth,uniformSixth,past,odd,show 3 ≤ t by omega,show (t+1)%2 ≠ 1 by omega]
+        · simp [uniformFifth,uniformSixth,past,odd,show 3 ≤ t+1 by omega,show (t+1)%2 = 1 by omega]
+
+private def readSixthDistances (seed : Int → Bool) (high : Bool) (t : Nat) (x left right : Int) : Bool :=
+  if left = 0 ∨ right = 0 then
+    if 10 ≤ t then false else (sixthCone (planarRule high) seed t x).sixth
+  else
+    let width := (left+right-1).toNat
+    if 10 ≤ t ∧ 20 ≤ width then readSixthIsolated high (x-left+1) (x+right-1) t x
+    else readSixthFinite high seed width t x
+
+private theorem readSixthDistances_exact {p : Nat} (row : Row p) (high : Bool) (t : Nat) (x left right : Int)
+    (leftNear : DeadDistance row (leftDistance x) left)
+    (rightNear : DeadDistance row (rightDistance x) right) :
+    readSixthDistances (fun z => row (residue p z)) high t x left right =
+      (sixthReplay (planarRule high) (fun z => row (residue p z)) t).2 x := by
+  let seed := fun z => row (residue p z)
+  obtain ⟨leftDead,rightDead,clear⟩ := deadDistance_bounds row x left right leftNear rightNear
+  unfold readSixthDistances
+  split
+  · next found =>
+    have hole : seed x = false := by
+      rcases found with h | h
+      · simpa [seed,h] using leftDead
+      · simpa [seed,h] using rightDead
+    split
+    · next late => exact (sixth_hole_after_nine high seed x hole t late).symm
+    · exact congrArg SixthColumn.sixth (sixthCone_exact _ _ _ _)
+  · next off =>
+    let a := x-left+1
+    let b := x+right-1
+    let width := (left+right-1).toNat
+    have l := leftNear.nonneg
+    have r := rightNear.nonneg
+    have edges : a-1 = x-left ∧ b+1 = x+right := by dsimp [a,b]; omega
+    have order : a ≤ x ∧ x ≤ b := by dsimp [a,b]; omega
+    have count : a+(width : Int) = b+1 := by dsimp [width,a,b]; omega
+    have on (z : Int) (lower : a ≤ z) (upper : z ≤ b) : seed z = true :=
+      clear z lower upper
+    change (if 10 ≤ t ∧ 20 ≤ width then readSixthIsolated high a b t x
+      else readSixthFinite high seed width t x) = _
+    split
+    · next usable =>
+      have isolated := sixth_run_isolate high seed a b (by omega) on
+        (edges.1 ▸ leftDead) (edges.2 ▸ rightDead) t usable.1 x order.1 order.2
+      exact (readSixthIsolated_exact high a b t x (by omega)).trans
+        (congrArg SixthColumn.sixth isolated).symm
+    · exact readSixthFinite_exact high seed a width t x (fun z lo hi => on z lo (by omega))
+        (edges.1 ▸ leftDead) (count ▸ edges.2 ▸ rightDead) order.1 (by omega)
+
+/-- Read the sixth moving line through the indexed endpoints of its run. -/
+def SparseRow.sixth (row : SparseRow p) (high : Bool) (t : Nat) (x : Int) : Bool :=
+  row.readSeparated x (uniformSixth high t)
+    (readSixthDistances (fun z => row.alive (residue p z)) high t x)
+
+theorem SparseRow.sixth_exact (row : SparseRow p) (high : Bool) (t : Nat) (x : Int) :
+    row.sixth high t x =
+      (sixthReplay (planarRule high) (fun z => row.alive (residue p z)) t).2 x := by
+  apply row.readSeparated_exact x
+  · intro all
+    have full : (fun z => row.alive (residue p z)) = fun _ => true := funext fun z => all (residue p z)
+    rw [full,uniformSixth_exact]
+  · exact readSixthDistances_exact row.alive high t x
+
 /-- A finite seed representation with a time parameter. Every point of the
 resulting infinite periodic configuration has a total decoder. -/
 structure FrontProgram (p : Nat) where
@@ -166,7 +256,20 @@ theorem FrontProgram.fifth_above (program : FrontProgram p) (high : Bool) (x : I
   rw [SparseRow.fifth_exact,CVLab.PeriodicColumns.fifth_above _ supported]
   rfl
 
-/-- Fast readout at both arrival boundaries and four lines immediately
+theorem FrontProgram.sixth_exact (program : FrontProgram p) (high : Bool) (x : Int) :
+    program.row.sixth high program.time x = evolve (planarRule high) program.time program.initial
+      (x,program.origin-program.time+5) := by
+  rw [SparseRow.sixth_exact,CVLab.PeriodicColumns.sixth_exact _ (ruleChoice high)]
+  rfl
+
+theorem FrontProgram.sixth_above (program : FrontProgram p) (high : Bool) (x : Int) :
+    program.row.sixth high program.time x = evolve (planarRule high) program.time program.initial
+      (x,program.origin+program.time-5) := by
+  rw [SparseRow.sixth_exact]
+  exact (congrArg SixthColumn.sixth (sixthCone_exact _ _ _ _)).symm.trans
+    (sixthCone_above _ (ruleChoice high) _ _ _ _)
+
+/-- Fast readout at both arrival boundaries and five lines immediately
 inside each one, with local periodic-band evaluation farther inside. -/
 def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : Bool :=
   let lo := program.origin-(program.time : Int)
@@ -177,6 +280,7 @@ def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : 
   else if site.2 = lo+2 ∨ site.2 = hi-2 then program.row.inner program.time site.1
   else if site.2 = lo+3 ∨ site.2 = hi-3 then program.row.fourth program.time site.1
   else if site.2 = lo+4 ∨ site.2 = hi-4 then program.row.fifth high program.time site.1
+  else if site.2 = lo+5 ∨ site.2 = hi-5 then program.row.sixth high program.time site.1
   else program.interior high site
 
 theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site : Point) :
@@ -250,15 +354,24 @@ theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site :
               · have point : site = (site.1,program.origin+program.time-4) := Prod.ext rfl top
                 exact (program.fifth_above high site.1).trans
                   (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
-            · unfold interior
-              dsimp only
-              rw [runBand_exact (encoding high) site.2 1 program.time program.seedRows]
-              change ((crop site.2 1 (replay (encoding high) program.time program.seedRows))[0])[residue p site.1] = _
-              simp only [crop,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
-              change (Vector.ofFn (fun i => replay (encoding high) program.time program.seedRows site.2 i))[
-                (residue p site.1).val] = _
-              rw [Vector.getElem_ofFn]
-              exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
+            · split
+              · next edge =>
+                rcases edge with bottom | top
+                · have point : site = (site.1,program.origin-program.time+5) := Prod.ext rfl bottom
+                  exact (program.sixth_exact high site.1).trans
+                    (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
+                · have point : site = (site.1,program.origin+program.time-5) := Prod.ext rfl top
+                  exact (program.sixth_above high site.1).trans
+                    (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
+              · unfold interior
+                dsimp only
+                rw [runBand_exact (encoding high) site.2 1 program.time program.seedRows]
+                change ((crop site.2 1 (replay (encoding high) program.time program.seedRows))[0])[residue p site.1] = _
+                simp only [crop,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
+                change (Vector.ofFn (fun i => replay (encoding high) program.time program.seedRows site.2 i))[
+                  (residue p site.1).val] = _
+                rw [Vector.getElem_ofFn]
+                exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
 
 theorem FrontProgram.advance_exact (program : FrontProgram p) (high : Bool) (delta : Nat) :
     (program.advance delta).read high = evolve (planarRule high) delta (program.read high) := by

@@ -12,6 +12,24 @@ def runColumnWindow (step : α → α → α → α) (width : Nat) :
   | 0, columns => columns
   | t+1, columns => runColumnWindow step width t (shrinkColumnCone step columns)
 
+theorem runColumnWindow_map (step : α → α → α → α) (other : β → β → β → β) (read : α → β)
+    (commutes : ∀ l m r, read (step l m r) = other (read l) (read m) (read r))
+    (width time : Nat) (input : Vector α (width+2*time)) :
+    (runColumnWindow step width time input).map read =
+      runColumnWindow other width time (input.map read) := by
+  induction time with
+  | zero => rfl
+  | succ t ih =>
+    simp only [runColumnWindow,ih]
+    congr 1
+    apply Vector.ext
+    intro j inside
+    simp only [shrinkColumnCone,Vector.getElem_map,Vector.getElem_ofFn,commutes]
+    have entry (k : Nat) (room : k < width+2*(t+1)) : (input.map read)[k] = read input[k] :=
+      Vector.getElem_map read room
+    exact congr (congr (congrArg other (entry j (by omega)).symm)
+      (entry (j+1) (by omega)).symm) (entry (j+2) (by omega)).symm
+
 /-- Evaluate a radius-one rule on a shrinking horizontal cone. Each
 intermediate column is computed once and shared by its neighbors. -/
 def runColumnCone (step : α → α → α → α) : (time : Nat) → Vector α (2*time+1) → α

@@ -378,6 +378,43 @@ def check_sixth_separator(rule: Rule) -> int:
     return count
 
 
+def check_wide_sixth_phases(rule: Rule) -> int:
+    rng = Random(602)
+    count = 0
+    start = -21
+    for width in (19, 20, 21, 27, 35, 62, 97):
+        end = start + width - 1
+        center = {(x, 0) for x in range(start, end + 1)}
+        exterior = (*range(start - 10, start - 1), *range(end + 2, end + 11))
+        for trial in range(12):
+            isolated = center
+            state = center | {(x, 0) for x in exterior if rng.randrange(11) <= trial}
+            for t in range(width // 2 + 16):
+                if t >= 10 and width >= 20:
+                    same = lambda s: {(x, y) for x, y in s if start <= x <= end and -t <= y <= 5 - t}
+                    assert same(isolated) == same(state)
+                    count += 1
+                if t >= 9:
+                    cycles, phase = divmod(t - 1, 4)
+                    a = start + 1 + 4 * cycles
+                    b = end - 1 - 4 * cycles
+                    if b - a >= 16:
+                        def span(d: int) -> set[int]:
+                            return set(range(a + d, b - d + 1))
+
+                        def tips(*offsets: int) -> set[int]:
+                            return {x for d in offsets for x in (a + d, b - d)}
+
+                        if rule is highlife_rule:
+                            phases = (span(-1), tips(-1), span(1) | tips(-1), tips(-2))
+                        else:
+                            phases = (tips(-6, -5, -4), tips(-6, -3), span(1) | tips(-5, -4), tips(-1))
+                        assert {x for x, y in isolated if y == 5 - t} == phases[phase]
+                state = {(x, y) for x, y in step(state, rule=rule) if -t-1 <= y <= 4-t}
+                isolated = {(x, y) for x, y in step(isolated, rule=rule) if -t-1 <= y <= 4-t}
+    return count
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -479,6 +516,8 @@ if __name__ == "__main__":
               "distinguished all four exterior choices on both sides")
         separator = check_sixth_separator(rule)
         print(f"{rule.__name__}: {separator} six-line cells matched the generation-ten cut with clipped input")
+        wide = check_wide_sixth_phases(rule)
+        print(f"{rule.__name__}: {wide} six-line snapshots matched the isolated run, including terminal stages")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

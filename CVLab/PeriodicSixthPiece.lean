@@ -15,7 +15,7 @@ theorem sixth_hole_column (high : Bool) (row : Int → Bool) (x : Int)
 private def readSixthColumn (columns : Vector SixthColumn width) (i : Int) : SixthColumn :=
   if fits : 0 ≤ i ∧ i < width then columns[i.toNat]'((Int.toNat_lt fits.1).mpr fits.2) else SixthColumn.blank
 
-private def cropSixth (band : SixthRows) (a : Int) (width : Nat) : Vector SixthColumn width :=
+def cropSixth (band : SixthRows) (a : Int) (width : Nat) : Vector SixthColumn width :=
   Vector.ofFn fun i => band.column (a+i.val)
 
 def stepSixthPiece (high : Bool) (columns : Vector SixthColumn width) : Vector SixthColumn width :=
@@ -46,12 +46,12 @@ private theorem stepSixthPiece_exact (high : Bool) (band : SixthRows) (a : Int) 
     show a+((i : Int)-1) = a+i-1 by omega,show a+((i : Int)+1) = a+i+1 by omega]
 
 /-- Compile the generation-ten snapshot from one shared shrinking halo. -/
-private def prepareSixth (high : Bool) (row : Int → Bool) (a : Int) (width : Nat) :
+def prepareSixth (high : Bool) (row : Int → Bool) (a : Int) (width : Nat) :
     Vector SixthColumn width :=
   runColumnWindow (SixthColumn.next (planarRule high)) width 10
     (Vector.ofFn fun i => ⟨FifthColumn.seed (row (a-10+i.val)),false⟩)
 
-private theorem prepareSixth_exact (high : Bool) (row : Int → Bool) (a : Int) (width : Nat) :
+theorem prepareSixth_exact (high : Bool) (row : Int → Bool) (a : Int) (width : Nat) :
     prepareSixth high row a width = cropSixth (sixthReplay (planarRule high) row 10) a width := by
   exact runColumnWindow_exact (sixthTick (planarRule high)) SixthRows.column
     (SixthColumn.next (planarRule high)) (sixthTick_column (planarRule high)) width 10 (sixthSeed row) a

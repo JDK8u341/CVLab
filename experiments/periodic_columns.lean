@@ -278,6 +278,48 @@ private def checkSixthPiece (width mask : Nat) : Bool :=
       (List.finRange width).all fun i =>
         decide (cut[i.val] = sixthCone (planarRule high) seed (10+elapsed) (a+i.val))
 
+private def checkSixthIndex (width : Nat) : Bool :=
+  let p := width+17
+  let a : Int := 7-(p+1 : Nat)
+  let row := SparseRow.ofZeros p [⟨6,by omega⟩,⟨width+7,by omega⟩,⟨width+13,by omega⟩]
+  let seed (x : Int) := row.alive (residue p x)
+  [false,true].all fun high =>
+    [5,8,9,10,11,12,13,18,24,32].all fun t =>
+      let program : FrontProgram p := ⟨row,13,t⟩
+      let reference := runColumnWindow (SixthColumn.next (planarRule high)) (width+2) t
+        (Vector.ofFn fun i => ⟨FifthColumn.seed (seed (a-1-t+i.val)),false⟩)
+      (List.finRange (width+2)).all fun j =>
+        let x := a-1+j.val
+        let expected := (reference.get j).sixth
+        program.read high (x,13-(t : Int)+5) == expected &&
+        program.read high (x,13+(t : Int)-5) == expected
+
+private def checkHugeSixthIndex : Bool :=
+  let period : Nat := 2^200
+  let full := SparseRow.full (period-1)
+  let row := full.set ⟨0,by decide⟩ false
+  let initial : Int := -(period : Int)+1
+  let n : Nat := 10^22
+  let a := initial+1+4*(n : Int)
+  let age := 4*n+1
+  let both (row : SparseRow (period-1)) (high : Bool) (t : Nat) (x : Int) (expected : Bool) :=
+    let p : FrontProgram (period-1) := ⟨row,-17,t⟩
+    p.read high (x,p.origin-(t : Int)+5) == expected &&
+      p.read high (x,p.origin+(t : Int)-5) == expected
+  let trim := 4*((period-20)/8-2)
+  let short := liveInterval (initial+trim) (initial+trim+38)
+  let x := initial+(period : Int)/2
+  let far : Nat := 10^100
+  both row false age (a-6) true && both row true age a true &&
+  both row false (age+1) (a-3) true && both row true (age+1) a false &&
+  both row false (age+2) a false && both row true (age+2) (a-1) true &&
+  both row false (age+3) (a-1) true && both row true (age+3) (a-2) true &&
+  both full false (far+3) x true && both full true (far+2) x false &&
+  [false,true].all fun high =>
+    both row high far x false &&
+    [9,12,16,21,29].all fun t => [-3,0,3].all fun (d : Int) =>
+      both row high (trim+t) (x+d) ((sixthCone (planarRule high) short t (x+d)).sixth)
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -315,6 +357,10 @@ def main : IO Unit := do
     throw (IO.userError "the fifth-line terminal reader disagrees with a direct short-run replay")
   unless [3,6,11].all (fun width => [0,719,2047].all (checkSixthPiece width)) do
     throw (IO.userError "the six-row piece disagrees with the original unbounded seed")
+  unless [4,7,19,20,21,35,62].all checkSixthIndex do
+    throw (IO.userError "the sixth-row indexed reader disagrees with its cone")
+  unless checkHugeSixthIndex do
+    throw (IO.userError "a huge-period sixth-row phase, collision, or uniform read disagrees")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -331,3 +377,4 @@ def main : IO Unit := do
   IO.println "14520 planar fifth-line reads matched clipped cones with external pulses. The main decoder read both sides in four phases after 4*10^22 ticks at period 2^200."
   IO.println "3600 planar reads around the terminal collision at period 2^200 matched direct clipped cones. Both rules returned empty on both sides at age 10^100."
   IO.println "1080 six-row piece columns matched the direct cone with the original exterior intact."
+  IO.println "7280 sixth-row plane reads matched direct window replay. Period 2^200 exercised phases, terminal reduction, and expiry."

@@ -1,14 +1,15 @@
 import CVLab.PeriodicFifthMemory
+import CVLab.PeriodicSixthBand
 
 namespace CVLab.PeriodicColumns
 
-private abbrev PhaseOffset := Fin 9
+private abbrev PhaseOffset := Fin 10
 
-private def offsetValue (o : PhaseOffset) : Int := (o.val : Int)-5
+private def offsetValue (o : PhaseOffset) : Int := (o.val : Int)-6
 
-private def offset (d : Int) (lo : -5 ≤ d := by decide) (hi : d ≤ 3 := by decide) :
+private def offset (d : Int) (lo : -6 ≤ d := by decide) (hi : d ≤ 3 := by decide) :
     PhaseOffset :=
-  ⟨(d+5).toNat,by omega⟩
+  ⟨(d+6).toNat,by omega⟩
 
 /-- A row consists of an optional central interval and a list of symmetric
 positions measured inward from its two anchors. -/
@@ -70,9 +71,12 @@ private def fifthPhaseBand (high : Bool) (stage : Fin 3) (phase : Fin 4) : Phase
 private def nextStage (stage : Fin 3) : Fin 3 :=
   ⟨min 2 (stage.val+1),by have := Nat.min_le_left 2 (stage.val+1); omega⟩
 
+private def nextPhaseShape (table : Fin 3 → Fin 4 → α) (stage : Fin 3) (phase : Fin 4) : α :=
+  if h : phase.val+1 < 4 then table stage ⟨phase.val+1,h⟩
+  else table (nextStage stage) 0
+
 private def nextBand (high : Bool) (stage : Fin 3) (phase : Fin 4) : PhaseBand :=
-  if h : phase.val+1 < 4 then fifthPhaseBand high stage ⟨phase.val+1,h⟩
-  else fifthPhaseBand high (nextStage stage) 0
+  nextPhaseShape (fifthPhaseBand high) stage phase
 
 private def nextShift (phase : Fin 4) : Int := if phase.val+1 < 4 then 0 else 4
 
@@ -103,7 +107,7 @@ private theorem phaseClip_compare (n d : Int) (dl : -4 ≤ d) (dh : d ≤ 1)
     (o : PhaseOffset) :
     (offsetValue o ≤ n+d ↔ offsetValue o ≤ phaseClip n+d) ∧
       (n+d = offsetValue o ↔ phaseClip n+d = offsetValue o) := by
-  have low : -5 ≤ offsetValue o := by unfold offsetValue; omega
+  have low : -6 ≤ offsetValue o := by unfold offsetValue; omega
   have high : offsetValue o ≤ 3 := by unfold offsetValue; have := o.isLt; omega
   by_cases below : n < -8
   · have eq : phaseClip n = -8 := by unfold phaseClip; omega
@@ -138,35 +142,48 @@ private theorem PhaseBand.clip_column (band : PhaseBand) (l r dl dr : Int)
     band.column (l+dl) (r+dr) = band.column (phaseClip l+dl) (phaseClip r+dr) := by
   simp only [PhaseBand.column, PhaseRow.clip_read _ l r dl dr leftLo leftHi rightLo rightHi]
 
-private theorem phaseStep_wide (high : Bool) (stage : Fin 3) (phase : Fin 4)
-    (l r : Int) (gap : 16 ≤ l+r) : PhaseStep high stage phase l r := by
+private theorem wide_step (step : α → α → α → α) (old new : Int → Int → α)
+    (l r shift : Int) (gap : 16 ≤ l+r) (shiftLo : 0 ≤ shift) (shiftHi : shift ≤ 4)
+    (oldClip : ∀ l r dl dr : Int, -4 ≤ dl → dl ≤ 1 → -4 ≤ dr → dr ≤ 1 →
+      old (l+dl) (r+dr) = old (phaseClip l+dl) (phaseClip r+dr))
+    (newClip : ∀ l r dl dr : Int, -4 ≤ dl → dl ≤ 1 → -4 ≤ dr → dr ≤ 1 →
+      new (l+dl) (r+dr) = new (phaseClip l+dl) (phaseClip r+dr))
+    (localStep : ∀ k : Fin 17, let i := (k.val : Int)-8;
+      (step (old (i-1) 9) (old i 8) (old (i+1) 7) = new (i-shift) (8-shift)) ∧
+      (step (old 7 (i+1)) (old 8 i) (old 9 (i-1)) = new (8-shift) (i-shift))) :
+    step (old (l-1) (r+1)) (old l r) (old (l+1) (r-1)) = new (l-shift) (r-shift) := by
   have cover (n : Int) : ∃ i : Fin 17, phaseClip n = (i.val : Int)-8 := by
     have bound : -8 ≤ phaseClip n ∧ phaseClip n ≤ 8 := by unfold phaseClip; omega
     let i : Fin 17 := ⟨(phaseClip n+8).toNat,by omega⟩
     exact ⟨i,by dsimp [i]; omega⟩
   have clipFull (n : Int) (far : 8 ≤ n) : phaseClip n = 8 := by unfold phaseClip; omega
-  have cert : PhaseStep high stage phase (phaseClip l) (phaseClip r) := by
+  let L := phaseClip l
+  let R := phaseClip r
+  have cert : step (old (L-1) (R+1)) (old L R) (old (L+1) (R-1)) =
+      new (L-shift) (R-shift) := by
+    dsimp only [L,R]
     by_cases left : 8 ≤ l
     · obtain ⟨i,eq⟩ := cover r
       rw [clipFull l left,eq]
-      exact (phaseStep_certificate high stage phase i).2
+      exact (localStep i).2
     · obtain ⟨i,eq⟩ := cover l
       rw [clipFull r (by omega),eq]
-      exact (phaseStep_certificate high stage phase i).1
-  have lo : -4 ≤ -nextShift phase := by unfold nextShift; split <;> omega
-  have hi : -nextShift phase ≤ 1 := by unfold nextShift; split <;> omega
-  let old := fifthPhaseBand high stage phase
-  let new := nextBand high stage phase
-  let d := -nextShift phase
-  change FifthColumn.next (planarRule high) (old.column (l+(-1)) (r+1))
-    (old.column l r) (old.column (l+1) (r+(-1))) = new.column (l+d) (r+d)
-  rw [old.clip_column l r (-1) 1 (by decide) (by decide) (by decide) (by decide),
-    old.clip_column l r 1 (-1) (by decide) (by decide) (by decide) (by decide),
-    new.clip_column l r d d lo hi lo hi]
-  have center := old.clip_column l r 0 0 (by decide) (by decide) (by decide) (by decide)
+      exact (localStep i).1
+  simp only [Int.sub_eq_add_neg] at cert ⊢
+  rw [oldClip l r (-1) 1 (by decide) (by decide) (by decide) (by decide),
+    oldClip l r 1 (-1) (by decide) (by decide) (by decide) (by decide),
+    newClip l r (-shift) (-shift) (by omega) (by omega) (by omega) (by omega)]
+  have center := oldClip l r 0 0 (by decide) (by decide) (by decide) (by decide)
   simp only [Int.add_zero] at center
   rw [center]
   exact cert
+
+private theorem phaseStep_wide (high : Bool) (stage : Fin 3) (phase : Fin 4)
+    (l r : Int) (gap : 16 ≤ l+r) : PhaseStep high stage phase l r :=
+  wide_step (FifthColumn.next (planarRule high)) (fifthPhaseBand high stage phase).column
+    (nextBand high stage phase).column l r (nextShift phase) gap
+    (by unfold nextShift; split <;> omega) (by unfold nextShift; split <;> omega)
+    (PhaseBand.clip_column _) (PhaseBand.clip_column _) (phaseStep_certificate high stage phase)
 
 private theorem fifthRows_ext {s t : FifthRows} (agree : ∀ x, s.column x = t.column x) : s = t :=
   Prod.ext (Prod.ext (Prod.ext
@@ -200,10 +217,11 @@ private def phaseAt (steps : Nat) : Fin 4 := ⟨steps%4,by omega⟩
 
 private def phaseAnchor (steps : Nat) : Int := 4*((steps/4 : Nat) : Int)
 
-private theorem phase_clock (high : Bool) (n : Nat) (a b : Int) :
-    (nextBand high (stageAt n) (phaseAt n)).decode
+private theorem phase_clock_shape (table : Fin 3 → Fin 4 → α) (decode : α → Int → Int → β)
+    (n : Nat) (a b : Int) :
+    decode (nextPhaseShape table (stageAt n) (phaseAt n))
         (a+phaseAnchor n+nextShift (phaseAt n)) (b-phaseAnchor n-nextShift (phaseAt n)) =
-      (fifthPhaseBand high (stageAt (n+1)) (phaseAt (n+1))).decode
+      decode (table (stageAt (n+1)) (phaseAt (n+1)))
         (a+phaseAnchor (n+1)) (b-phaseAnchor (n+1)) := by
   by_cases step : (phaseAt n).val+1 < 4
   · have mod : n%4+1 < 4 := step
@@ -213,7 +231,7 @@ private theorem phase_clock (high : Bool) (n : Nat) (a b : Int) :
       apply Fin.ext
       change (n+1)%4 = n%4+1
       omega
-    simp [nextBand,nextShift,step,sameStage,samePhase,phaseAnchor,cycle]
+    simp [nextPhaseShape,nextShift,step,sameStage,samePhase,phaseAnchor,cycle]
   · have mod : ¬ n%4+1 < 4 := step
     have cycle : (n+1)/4 = n/4+1 := by omega
     have sameStage : stageAt (n+1) = nextStage (stageAt n) := by
@@ -228,8 +246,15 @@ private theorem phase_clock (high : Bool) (n : Nat) (a b : Int) :
     have advance : phaseAnchor (n+1) = phaseAnchor n+4 := by
       simp only [phaseAnchor,cycle,Int.natCast_add,Int.natCast_one]
       omega
-    simp only [nextBand,nextShift,dif_neg step,if_neg step,sameStage,samePhase,advance]
+    simp only [nextPhaseShape,nextShift,dif_neg step,if_neg step,sameStage,samePhase,advance]
     rw [Int.add_assoc,Int.sub_sub]
+
+private theorem phase_clock (high : Bool) (n : Nat) (a b : Int) :
+    (nextBand high (stageAt n) (phaseAt n)).decode
+        (a+phaseAnchor n+nextShift (phaseAt n)) (b-phaseAnchor n-nextShift (phaseAt n)) =
+      (fifthPhaseBand high (stageAt (n+1)) (phaseAt (n+1))).decode
+        (a+phaseAnchor (n+1)) (b-phaseAnchor (n+1)) :=
+  phase_clock_shape (fifthPhaseBand high) PhaseBand.decode n a b
 
 private theorem phase_first (high : Bool) (a b : Int) :
     fifthReplay (planarRule high) (liveInterval (a-1) (b+1)) 1 =
@@ -296,18 +321,18 @@ theorem readFifthWide_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (bit
     exact (Option.some.inj success).symm.trans (congrArg (fun b : FifthRows => b.2 x) exactAt).symm
   · contradiction
 
-/-- At the same phase-zero anchors, all cycles after the second have
-identical five-row states. Thus a late query can use a shorter isolated
-seed, with its clock reduced by exactly the skipped distance. -/
-theorem fifthReplay_trim (high : Bool) (lo hi : Int) (cycles t : Nat)
+private theorem phase_replay_trim {α : Type} (tick : α → α) (seed : Int → Int → α)
+    (table : Fin 3 → Fin 4 → β) (decode : β → Int → Int → α)
+    (phases : ∀ a b : Int, ∀ n : Nat, a+16+2*phaseAnchor n ≤ b →
+      iterate tick (n+1) (seed (a-1) (b+1)) =
+        decode (table (stageAt n) (phaseAt n)) (a+phaseAnchor n) (b-phaseAnchor n))
+    (lo hi : Int) (cycles t : Nat)
     (wide : lo+18+8*(cycles : Int) ≤ hi) (reached : 4*cycles+1 ≤ t) :
     let skipped := 4*(cycles-min 2 cycles)
-    fifthReplay (planarRule high) (liveInterval lo hi) t =
-      fifthReplay (planarRule high) (liveInterval (lo+skipped) (hi-skipped)) (t-skipped) := by
+    iterate tick t (seed lo hi) = iterate tick (t-skipped) (seed (lo+skipped) (hi-skipped)) := by
   let keep := min 2 cycles
   let skipped := 4*(cycles-keep)
   let tail := t-(4*cycles+1)
-  let rule := planarRule high
   have keepLe : keep ≤ cycles := Nat.min_le_right ..
   have cap : min 2 keep = keep := by dsimp [keep]; omega
   have distance : (skipped : Int)+4*(keep : Int) = 4*(cycles : Int) := by dsimp [skipped]; omega
@@ -317,8 +342,8 @@ theorem fifthReplay_trim (high : Bool) (lo hi : Int) (cycles t : Nat)
   have smallGap : lo+(skipped : Int)+1+16+2*phaseAnchor (4*keep) ≤ hi-skipped-1 := by
     simp [phaseAnchor]
     omega
-  have old := phase_replay high (lo+1) (hi-1) (4*cycles) bigGap
-  have shorter := phase_replay high (lo+(skipped : Int)+1) (hi-skipped-1) (4*keep) smallGap
+  have old := phases (lo+1) (hi-1) (4*cycles) bigGap
+  have shorter := phases (lo+(skipped : Int)+1) (hi-skipped-1) (4*keep) smallGap
   have reset (n : Nat) : phaseAt (4*n) = 0 := by
     apply Fin.ext
     simp [phaseAt]
@@ -338,15 +363,24 @@ theorem fifthReplay_trim (high : Bool) (lo hi : Int) (cycles t : Nat)
   have agree := old.trans shorter.symm
   have oldClock : t = (4*cycles+1)+tail := by dsimp [tail]; omega
   have newClock : t-skipped = (4*keep+1)+tail := by dsimp [tail,skipped]; omega
-  change fifthReplay rule (liveInterval lo hi) t =
-    fifthReplay rule (liveInterval (lo+skipped) (hi-skipped)) (t-skipped)
-  simp only [fifthReplay] at agree ⊢
+  change iterate tick t (seed lo hi) = iterate tick (t-skipped) (seed (lo+skipped) (hi-skipped))
   rw [newClock]
   conv =>
     lhs
     rw [oldClock]
-  rw [iterate_split (fifthTick rule) (4*cycles+1) tail,iterate_split (fifthTick rule) (4*keep+1) tail]
-  exact congrArg (iterate (fifthTick rule) tail) agree
+  rw [iterate_split tick (4*cycles+1) tail,iterate_split tick (4*keep+1) tail]
+  exact congrArg (iterate tick tail) agree
+
+/-- At the same phase-zero anchors, all cycles after the second have
+identical five-row states. Thus a late query can use a shorter isolated
+seed, with its clock reduced by exactly the skipped distance. -/
+theorem fifthReplay_trim (high : Bool) (lo hi : Int) (cycles t : Nat)
+    (wide : lo+18+8*(cycles : Int) ≤ hi) (reached : 4*cycles+1 ≤ t) :
+    let skipped := 4*(cycles-min 2 cycles)
+    fifthReplay (planarRule high) (liveInterval lo hi) t =
+      fifthReplay (planarRule high) (liveInterval (lo+skipped) (hi-skipped)) (t-skipped) :=
+  phase_replay_trim (fifthTick (planarRule high)) (fun a b => fifthSeed (liveInterval a b))
+    (fifthPhaseBand high) PhaseBand.decode (phase_replay high) lo hi cycles t wide reached
 
 /-- Compare a live interval with an isolated copy after its port values
 have ceased to affect its readout. -/
@@ -366,5 +400,144 @@ theorem fifthRun_late_isolate (row : Int → Bool) (high : Bool) (a : Int) (widt
   have originalQuiet := (FifthRunProgram.ofSeed row a width).read_forget high t i late
   have separateQuiet := (FifthRunProgram.ofSeed isolated a width).read_forget high t i late
   exact original.symm.trans (originalQuiet.trans (separateQuiet.symm.trans separate))
+
+private def sixthPhaseRow (high : Bool) (stage : Fin 3) (phase : Fin 4) : PhaseRow :=
+  let early := stage.val = 0
+  let middle := stage.val = 1
+  let margin := [offset (-5),offset (-4)]
+  match phase.val with
+  | 0 =>
+    if early then tips []
+    else if high then ⟨some (offset (-1)),if middle then offset (-6)::margin else []⟩
+    else tips (offset (-6)::margin)
+  | 1 =>
+    if early then tips []
+    else if high then tips (if middle then [offset (-6),offset (-3),offset (-1)] else [offset (-1)])
+    else tips [offset (-6),offset (-3)]
+  | 2 =>
+    if early then span (offset 1)
+    else if high then ⟨some (offset 1),if middle then offset (-2)::offset (-1)::margin else [offset (-1)]⟩
+    else ⟨some (offset 1),margin⟩
+  | _ =>
+    if high && !(decide early) then tips (if middle then [] else [offset (-2)])
+    else tips [offset (-1)]
+
+private abbrev SixthPhaseShape := PhaseBand × PhaseRow
+
+private def sixthPhaseShape (high : Bool) (stage : Fin 3) (phase : Fin 4) : SixthPhaseShape :=
+  (fifthPhaseBand high stage phase,sixthPhaseRow high stage phase)
+
+private def sixthPhaseColumn (shape : SixthPhaseShape) (l r : Int) : SixthColumn :=
+  ⟨shape.1.column l r,shape.2.read l r⟩
+
+private def decodeSixthPhase (shape : SixthPhaseShape) (a b : Int) : SixthRows :=
+  (shape.1.decode a b,fun x => shape.2.read (x-a) (b-x))
+
+private theorem sixth_clip_column (shape : SixthPhaseShape) (l r dl dr : Int)
+    (leftLo : -4 ≤ dl) (leftHi : dl ≤ 1) (rightLo : -4 ≤ dr) (rightHi : dr ≤ 1) :
+    sixthPhaseColumn shape (l+dl) (r+dr) =
+      sixthPhaseColumn shape (phaseClip l+dl) (phaseClip r+dr) := by
+  simp only [sixthPhaseColumn,PhaseBand.clip_column _ l r dl dr leftLo leftHi rightLo rightHi,
+    PhaseRow.clip_read _ l r dl dr leftLo leftHi rightLo rightHi]
+
+private def SixthPhaseStep (high : Bool) (stage : Fin 3) (phase : Fin 4) (l r : Int) : Prop :=
+  let old := sixthPhaseColumn (sixthPhaseShape high stage phase)
+  let new := sixthPhaseColumn (nextPhaseShape (sixthPhaseShape high) stage phase)
+  let shift := nextShift phase
+  SixthColumn.next (planarRule high) (old (l-1) (r+1)) (old l r) (old (l+1) (r-1)) =
+    new (l-shift) (r-shift)
+
+private instance sixthPhaseStepDecidable (high : Bool) (stage : Fin 3) (phase : Fin 4)
+    (l r : Int) : Decidable (SixthPhaseStep high stage phase l r) := by
+  unfold SixthPhaseStep
+  infer_instance
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 2300000 in
+private theorem sixthPhase_certificate (high : Bool) (stage : Fin 3) (phase : Fin 4) :
+    ∀ i : Fin 17, SixthPhaseStep high stage phase ((i.val : Int)-8) 8 ∧
+      SixthPhaseStep high stage phase 8 ((i.val : Int)-8) := by
+  revert stage phase
+  cases high <;> decide +kernel
+
+private theorem sixthPhase_tick (high : Bool) (stage : Fin 3) (phase : Fin 4)
+    (a b : Int) (wide : a+16 ≤ b) :
+    sixthTick (planarRule high) (decodeSixthPhase (sixthPhaseShape high stage phase) a b) =
+      decodeSixthPhase (nextPhaseShape (sixthPhaseShape high) stage phase)
+        (a+nextShift phase) (b-nextShift phase) := by
+  have same (x : Int) :
+      (sixthTick (planarRule high) (decodeSixthPhase (sixthPhaseShape high stage phase) a b)).column x =
+        (decodeSixthPhase (nextPhaseShape (sixthPhaseShape high) stage phase)
+          (a+nextShift phase) (b-nextShift phase)).column x := by
+    rw [sixthTick_column]
+    change SixthColumn.next (planarRule high)
+      (sixthPhaseColumn _ (x-1-a) (b-(x-1))) (sixthPhaseColumn _ (x-a) (b-x))
+      (sixthPhaseColumn _ (x+1-a) (b-(x+1))) = sixthPhaseColumn _
+        (x-(a+nextShift phase)) (b-nextShift phase-x)
+    rw [show x-1-a = x-a-1 by omega,show b-(x-1) = b-x+1 by omega,
+      show x+1-a = x-a+1 by omega,show b-(x+1) = b-x-1 by omega,
+      show x-(a+nextShift phase) = x-a-nextShift phase by omega,
+      show b-nextShift phase-x = b-x-nextShift phase by omega]
+    exact wide_step (SixthColumn.next (planarRule high)) (sixthPhaseColumn (sixthPhaseShape high stage phase))
+      (sixthPhaseColumn (nextPhaseShape (sixthPhaseShape high) stage phase)) (x-a) (b-x)
+      (nextShift phase) (by omega) (by unfold nextShift; split <;> omega)
+      (by unfold nextShift; split <;> omega) (sixth_clip_column _) (sixth_clip_column _)
+      (sixthPhase_certificate high stage phase)
+  exact Prod.ext
+    (fifthRows_ext (fun x => congrArg SixthColumn.outer (same x)))
+    (funext fun x => congrArg SixthColumn.sixth (same x))
+
+private theorem sixthPhase_replay (high : Bool) (a b : Int) (n : Nat)
+    (wide : a+16+2*phaseAnchor n ≤ b) :
+    sixthReplay (planarRule high) (liveInterval (a-1) (b+1)) (n+1) =
+      decodeSixthPhase (sixthPhaseShape high (stageAt n) (phaseAt n))
+        (a+phaseAnchor n) (b-phaseAnchor n) := by
+  induction n with
+  | zero =>
+    have zero : phaseAnchor 0 = 0 := rfl
+    simp only [zero,Int.add_zero,Int.sub_zero]
+    apply Prod.ext
+    · exact (sixth_prefix _ _ _).trans (phase_first high a b)
+    · cases high <;> rfl
+  | succ n ih =>
+    have monotone : phaseAnchor n ≤ phaseAnchor (n+1) := by unfold phaseAnchor; omega
+    have near : a+16+2*phaseAnchor n ≤ b := by omega
+    change sixthTick (planarRule high)
+      (sixthReplay (planarRule high) (liveInterval (a-1) (b+1)) (n+1)) = _
+    rw [ih near,sixthPhase_tick high (stageAt n) (phaseAt n) _ _ (by omega),
+      phase_clock_shape (sixthPhaseShape high) decodeSixthPhase]
+
+/-- Direct sixth-line query when the shrinking interval remains wide. -/
+def readSixthWide (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Option Bool :=
+  let steps := t-1
+  let left := lo+1+phaseAnchor steps
+  let right := hi-1-phaseAnchor steps
+  if 0 < t ∧ left+16 ≤ right then
+    some ((sixthPhaseRow high (stageAt steps) (phaseAt steps)).read (x-left) (right-x))
+  else none
+
+theorem readSixthWide_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (bit : Bool)
+    (success : readSixthWide high lo hi t x = some bit) :
+    bit = (sixthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
+  dsimp only [readSixthWide] at success
+  split at success
+  · rename_i ready
+    have old : t-1+1 = t := by omega
+    have seedLeft : lo+1-1 = lo := by omega
+    have seedRight : hi-1+1 = hi := by omega
+    have exactAt := sixthPhase_replay high (lo+1) (hi-1) (t-1) (by omega)
+    rw [seedLeft,seedRight,old] at exactAt
+    exact (Option.some.inj success).symm.trans (congrArg (fun b : SixthRows => b.2 x) exactAt).symm
+  · contradiction
+
+/-- Wide whole-cycle reductions preserve all six rows through the
+remaining collision and terminal evolution. -/
+theorem sixthReplay_trim (high : Bool) (lo hi : Int) (cycles t : Nat)
+    (wide : lo+18+8*(cycles : Int) ≤ hi) (reached : 4*cycles+1 ≤ t) :
+    let skipped := 4*(cycles-min 2 cycles)
+    sixthReplay (planarRule high) (liveInterval lo hi) t =
+      sixthReplay (planarRule high) (liveInterval (lo+skipped) (hi-skipped)) (t-skipped) :=
+  phase_replay_trim (sixthTick (planarRule high)) (fun a b => sixthSeed (liveInterval a b))
+    (sixthPhaseShape high) decodeSixthPhase (sixthPhase_replay high) lo hi cycles t wide reached
 
 end CVLab.PeriodicColumns

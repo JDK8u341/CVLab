@@ -1,4 +1,5 @@
 import CVLab.PeriodicFifthPhases
+import CVLab.PeriodicSixthIsolation
 
 namespace CVLab.PeriodicColumns
 
@@ -20,6 +21,12 @@ private theorem final_width_bound (lo hi : Int) : finalWidth lo hi ≤ 42 := by
   · have cycles : finalCycles lo hi = 0 := by unfold finalCycles; omega
     simp only [cycles]
     omega
+
+private theorem finalSixthExpiry_bound (lo hi : Int) : sixthRunExpiry (finalWidth lo hi) ≤ 126 := by
+  have width := final_width_bound lo hi
+  unfold sixthRunExpiry fifthRunExpiry
+  dsimp only
+  omega
 
 private theorem readShort_bounds (a : Int) (width : Nat) (x : Int)
     (inside : 0 ≤ x-a ∧ x-a < width) : (x-a).toNat < width := by omega
@@ -62,6 +69,20 @@ private theorem readFifthShort_exact (high : Bool) (a : Int) (width t : Nat) (x 
     rw [areas] at clip
     exact (congrArg FifthColumn.fifth clip).symm
 
+private theorem final_endpoints (lo hi : Int) (order : lo ≤ hi) :
+    lo+(finalSkip lo hi : Int)+(finalWidth lo hi : Int)-1 = hi-finalSkip lo hi := by
+  have enough : 0 ≤ hi-lo-2*(finalSkip lo hi : Int)+1 := by
+    have hold := Nat.min_le_right 2 (finalCycles lo hi)
+    by_cases large : lo+18 ≤ hi
+    · dsimp [finalSkip,finalCycles] at hold ⊢
+      omega
+    · have zero : finalCycles lo hi = 0 := by unfold finalCycles; omega
+      simp [finalSkip,zero]
+      omega
+  dsimp [finalWidth] at enough ⊢
+  rw [Int.toNat_of_nonneg enough]
+  omega
+
 /-- A fixed-cost fallback for the end of a wide trajectory. It keeps at
 most two whole cycles of the original seed and the terminal interaction. -/
 private def readFifthFinal (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Bool :=
@@ -73,18 +94,7 @@ private theorem readFifthFinal_exact (high : Bool) (lo hi : Int) (t : Nat) (x : 
     readFifthFinal high lo hi t x = (fifthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
   let skip := finalSkip lo hi
   let width := finalWidth lo hi
-  have endEq : lo+(skip : Int)+(width : Int)-1 = hi-skip := by
-    have enough : 0 ≤ hi-lo-2*(skip : Int)+1 := by
-      have hold := Nat.min_le_right 2 (finalCycles lo hi)
-      by_cases large : lo+18 ≤ hi
-      · dsimp [skip,finalSkip,finalCycles] at hold ⊢
-        omega
-      · have zero : finalCycles lo hi = 0 := by unfold finalCycles; omega
-        simp [skip,finalSkip,zero]
-        omega
-    dsimp [width,finalWidth,skip] at enough ⊢
-    rw [Int.toNat_of_nonneg enough]
-    omega
+  have endEq : lo+(skip : Int)+(width : Int)-1 = hi-skip := final_endpoints lo hi order
   change readFifthShort high (lo+skip) width (t-skip) x = _
   rw [readFifthShort_exact,endEq]
   by_cases large : lo+18 ≤ hi
@@ -122,5 +132,89 @@ theorem readFifthIsolated_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) 
     cases val : readFifthWide high lo hi t x with
     | none => exact readFifthFinal_exact high lo hi t x order (by omega) val
     | some value => exact readFifthWide_exact high lo hi t x value val
+
+/-- A finite live run can be read through its cone until its certified
+extinction. It shares the original seed for the bounded early queries. -/
+def readSixthFinite (high : Bool) (row : Int → Bool) (width t : Nat) (x : Int) : Bool :=
+  if sixthRunExpiry width ≤ t then false else (sixthCone (planarRule high) row t x).sixth
+
+theorem readSixthFinite_exact (high : Bool) (row : Int → Bool) (a : Int) (width t : Nat) (x : Int)
+    (live : ∀ z, a ≤ z → z < a+width → row z = true)
+    (left : row (a-1) = false) (right : row (a+width) = false)
+    (lo : a ≤ x) (hi : x < a+width) :
+    readSixthFinite high row width t x = (sixthReplay (planarRule high) row t).2 x := by
+  unfold readSixthFinite
+  split
+  · next late => exact (sixth_run_expired high row a width t live left right late x lo hi).symm
+  · exact congrArg SixthColumn.sixth (sixthCone_exact _ _ _ _)
+
+private def readSixthFinal (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Bool :=
+  let skip := finalSkip lo hi
+  readSixthFinite high (liveInterval (lo+skip) (hi-skip)) (finalWidth lo hi) (t-skip) x
+
+private theorem readSixthFinal_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
+    (order : lo ≤ hi) (late : 10 ≤ t) (terminal : readSixthWide high lo hi t x = none) :
+    readSixthFinal high lo hi t x = (sixthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
+  let skip := finalSkip lo hi
+  let width := finalWidth lo hi
+  let rule := planarRule high
+  let a := lo+(skip : Int)
+  let b := hi-(skip : Int)
+  let short := liveInterval a b
+  have endEq : a+(width : Int)-1 = b := final_endpoints lo hi order
+  have largeTime : (sixthReplay rule (liveInterval lo hi) t) =
+      sixthReplay rule short (t-skip) := by
+    by_cases large : lo+18 ≤ hi
+    · have failed : ¬ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) := by
+        intro would
+        have yes : 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) :=
+          ⟨by omega,would⟩
+        dsimp only [readSixthWide] at terminal
+        change (if 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int)
+          then some _ else none) = none at terminal
+        rw [if_pos yes] at terminal
+        contradiction
+      have room : lo+18+8*(finalCycles lo hi : Int) ≤ hi := by unfold finalCycles; omega
+      have passed : 4*finalCycles lo hi+1 ≤ t := by unfold finalCycles; omega
+      exact sixthReplay_trim high lo hi (finalCycles lo hi) t room passed
+    · have none : finalCycles lo hi = 0 := by unfold finalCycles; omega
+      simp [a,b,short,skip,finalSkip,none]
+  change readSixthFinite high short width (t-skip) x = (sixthReplay rule (liveInterval lo hi) t).2 x
+  rw [largeTime]
+  have here (z : Int) (l : a ≤ z) (u : z < a+width) : short z = true :=
+    decide_eq_true ⟨l,by omega⟩
+  have left : short (a-1) = false := decide_eq_false (by omega)
+  have right : short (a+width) = false := decide_eq_false (by omega)
+  by_cases within : a ≤ x ∧ x < a+width
+  · exact readSixthFinite_exact high short a width (t-skip) x here left right within.1 within.2
+  · unfold readSixthFinite
+    split
+    · next expired =>
+      have far : 10 ≤ t-skip := by
+        have min := Nat.le_max_left 10 (fifthRunExpiry width)
+        unfold sixthRunExpiry at expired
+        omega
+      have hole : short x = false := decide_eq_false (by omega)
+      exact (sixth_hole_after_nine high short x hole (t-skip) far).symm
+    · exact congrArg SixthColumn.sixth (sixthCone_exact _ _ _ _)
+
+/-- Sixth-line counterpart of the fifth-line isolated reader. It uses a
+fixed shape or a terminal interval of at most forty-two cells. -/
+def readSixthIsolated (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Bool :=
+  if t < 10 then (sixthCone (planarRule high) (liveInterval lo hi) t x).sixth
+  else match readSixthWide high lo hi t x with
+    | some value => value
+    | none => readSixthFinal high lo hi t x
+
+theorem readSixthIsolated_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (order : lo ≤ hi) :
+    readSixthIsolated high lo hi t x = (sixthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
+  unfold readSixthIsolated
+  by_cases early : t < 10
+  · rw [if_pos early]
+    exact congrArg SixthColumn.sixth (sixthCone_exact _ _ _ _)
+  · rw [if_neg early]
+    cases val : readSixthWide high lo hi t x with
+    | none => exact readSixthFinal_exact high lo hi t x order (by omega) val
+    | some value => exact readSixthWide_exact high lo hi t x value val
 
 end CVLab.PeriodicColumns
