@@ -40,6 +40,30 @@ def compare_plane(period: int, rule: Rule, horizon: int) -> None:
             cyclic = cyclic_step(period, cyclic, rule)
 
 
+def compare_arrival(period: int, rule: Rule, horizon: int) -> int:
+    random = Random(4080 + period)
+    reads = 0
+    for row in (set(range(period)), {0}, {x for x in range(period) if random.getrandbits(1)}):
+        origin = -3
+        margin = horizon + period
+        # Add arbitrary rows on the populated side of the line.
+        initial = {
+            (x, y) for x in range(period) for y in range(origin + 1, origin + 5)
+            if random.getrandbits(1)
+        }
+        initial.update((x, origin) for x in row)
+        plane = {(x, y) for x in range(-margin, margin + 1) for i, y in initial if x % period == i}
+        for t in range(horizon + 1):
+            for x in range(-period, period + 1):
+                expected = all((x+d) % period in row for d in range(-t, t+1))
+                assert ((x, origin-t) in plane) == expected
+                assert (x, origin-t-1) not in plane
+                reads += 2
+            if t < horizon:
+                plane = step(plane, rule=rule)
+    return reads
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -107,11 +131,14 @@ if __name__ == "__main__":
     periods = (1, 2, 3, 5, 8)
     for rule, expected in ((local_rule, (3, 5, 8, 8, 8)), (highlife_rule, (2, 4, 6, 6, 6))):
         degrees = []
+        arrival_reads = 0
         for period in periods:
             compare_plane(period, rule, 12)
+            arrival_reads += compare_arrival(period, rule, 8)
             degrees.append(local_degree(period, rule))
         assert tuple(degrees) == expected
-        print(f"{rule.__name__}: {list(zip(periods, degrees))}, 12 matching generations")
+        print(f"{rule.__name__}: {list(zip(periods, degrees))}, 12 matching generations, "
+              f"{arrival_reads} matching half-plane boundary and exterior reads")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),
