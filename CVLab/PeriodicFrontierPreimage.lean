@@ -425,6 +425,339 @@ private theorem Reading.guardKey_eq_iff (q : Reading p) (a b : Pins) :
     refine Prod.ext rfl (pinsOn_congr _ _ _ fun point listed => ?_)
     simpa only [pinIndex_exact] using same point listed
 
+private abbrev ConeUsers (n : Nat) := Std.TreeMap Point (List (Fin n))
+
+private def usersAt (users : ConeUsers n) (point : Point) : List (Fin n) :=
+  users[point]?.getD []
+
+private def addUser (i : Fin n) (users : ConeUsers n) (point : Point) : ConeUsers n :=
+  users.insert point (i :: usersAt users point)
+
+private theorem addUser_fold (i : Fin n) (points : List Point) (unique : points.Nodup)
+    (users : ConeUsers n) (point : Point) :
+    usersAt (points.foldl (addUser i) users) point =
+      if point ∈ points then i :: usersAt users point else usersAt users point := by
+  induction points generalizing users with
+  | nil => simp
+  | cons head rest ih =>
+    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp unique
+    rw [List.foldl_cons,ih tail]
+    have headLookup : usersAt (addUser i users head) point =
+        if head = point then i :: usersAt users point else usersAt users point := by
+      by_cases same : head = point <;>
+        simp_all [addUser,usersAt,Std.TreeMap.getElem?_insert,Std.compare_eq_iff_eq]
+    rw [headLookup]
+    by_cases same : head = point
+    · subst head
+      simp [fresh]
+    · simp [same,Ne.symm same]
+
+private def collectUsers (requests : Vector (Reading p) n) (users : ConeUsers n) (i : Fin n) : ConeUsers n :=
+  (coneSites (requests.get i)).foldl (addUser i) users
+
+private theorem collectUsers_fold (requests : Vector (Reading p) n) (indices : List (Fin n)) (users : ConeUsers n)
+    (point : Point) :
+    usersAt (indices.foldr (fun i tab => collectUsers requests tab i) users) point =
+      indices.filter (fun i => decide (point ∈ coneSites (requests.get i))) ++ usersAt users point := by
+  induction indices with
+  | nil => rfl
+  | cons i rest ih =>
+    rw [List.foldr_cons,collectUsers,addUser_fold _ _ (coneSites_nodup _),ih]
+    by_cases present : point ∈ coneSites (requests.get i) <;> simp [present]
+
+/-- The incidence table is shared by every pin snapshot of this catalog.
+An index refers to an occurrence, so repeated readings keep distinct IDs. -/
+structure PinGeometry (requests : Vector (Reading p) n) where
+  private mk ::
+  private users : ConeUsers n
+  private exactAt : ∀ point, usersAt users point =
+    (List.finRange n).filter (fun i => decide (point ∈ coneSites (requests.get i)))
+
+def PinGeometry.prepare (requests : Vector (Reading p) n) : PinGeometry requests :=
+  ⟨(List.finRange n).foldr (fun i tab => collectUsers requests tab i) ∅,by
+    intro point
+    rw [collectUsers_fold]
+    simp [usersAt]⟩
+
+def PinGeometry.affected {requests : Vector (Reading p) n} (geometry : PinGeometry requests)
+    (point : Point) : List (Fin n) :=
+  usersAt geometry.users point
+
+private theorem mem_allIndices (i : Fin n) : i ∈ List.finRange n := by
+  apply List.mem_iff_getElem?.mpr
+  refine ⟨i.val,?_⟩
+  rw [List.getElem?_eq_getElem (by simp),List.getElem_finRange]
+  exact congrArg some (Fin.ext rfl)
+
+theorem PinGeometry.affected_exact {requests : Vector (Reading p) n} (geometry : PinGeometry requests)
+    (point : Point) (i : Fin n) : i ∈ geometry.affected point ↔ point ∈ coneSites (requests.get i) := by
+  rw [affected,geometry.exactAt]
+  simp [mem_allIndices]
+
+theorem PinGeometry.affected_nodup {requests : Vector (Reading p) n} (geometry : PinGeometry requests)
+    (point : Point) : (geometry.affected point).Nodup := by
+  rw [affected,geometry.exactAt]
+  apply List.Pairwise.filter
+  apply List.pairwise_iff_getElem.mpr
+  intro i j ilt jlt before eq
+  have same : i = j := by simpa using congrArg Fin.val eq
+  omega
+
+private abbrev PinKeys (p n : Nat) := Std.TreeMap (Fin n) (ReadingGuardKey p)
+
+private def rewriteKeys (requests : Vector (Reading p) n) (fixed : Std.TreeMap Point Bool)
+    (ids : List (Fin n)) (keys : PinKeys p n) : PinKeys p n :=
+  ids.foldl (fun tab i => tab.insert i ((requests.get i).guardKey fixed)) keys
+
+private theorem rewriteKeys_lookup (requests : Vector (Reading p) n) (fixed : Std.TreeMap Point Bool)
+    (ids : List (Fin n)) (keys : PinKeys p n) (i : Fin n) :
+    (rewriteKeys requests fixed ids keys)[i]? =
+      if i ∈ ids then some ((requests.get i).guardKey fixed) else keys[i]? := by
+  induction ids generalizing keys with
+  | nil => simp [rewriteKeys]
+  | cons head rest ih =>
+    unfold rewriteKeys
+    rw [List.foldl_cons]
+    change (rewriteKeys requests fixed rest (keys.insert head ((requests.get head).guardKey fixed)))[i]? = _
+    rw [ih,Std.TreeMap.getElem?_insert]
+    by_cases same : head = i
+    · subst head
+      by_cases inTail : i ∈ rest <;> simp [inTail]
+    · simp [Std.compare_eq_iff_eq,same,Ne.symm same]
+
+private def setPin (fixed : Std.TreeMap Point Bool) (point : Point) : Option Bool → Std.TreeMap Point Bool
+  | some bit => fixed.insert point bit
+  | none => fixed.erase point
+
+private theorem setPin_lookup (fixed : Std.TreeMap Point Bool) (point other : Point) (value : Option Bool) :
+    (setPin fixed point value)[other]? = if point = other then value else fixed[other]? := by
+  cases value <;> simp [setPin,Std.TreeMap.getElem?_erase,Std.TreeMap.getElem?_insert,Std.compare_eq_iff_eq]
+
+/-- A persistent key table with a fixed catalog and separately editable
+time-zero values. Its keys agree with full recomputation at every index. -/
+structure PinKeySnapshot (requests : Vector (Reading p) n) where
+  private mk ::
+  private geometry : PinGeometry requests
+  private fixed : Std.TreeMap Point Bool
+  private keys : PinKeys p n
+  private exactAt : ∀ i, keys[i]? = some ((requests.get i).guardKey fixed)
+
+def PinGeometry.snapshot {requests : Vector (Reading p) n} (geometry : PinGeometry requests)
+    (pins : List (Point × Bool)) : PinKeySnapshot requests :=
+  let fixed := pinIndex pins
+  ⟨geometry,fixed,rewriteKeys requests fixed (List.finRange n) ∅,by
+    intro i
+    rw [rewriteKeys_lookup]
+    simp [mem_allIndices]⟩
+
+def PinKeySnapshot.readPin {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (point : Point) : Option Bool :=
+  snapshot.fixed[point]?
+
+theorem PinGeometry.snapshot_readPin {requests : Vector (Reading p) n} (geometry : PinGeometry requests)
+    (pins : List (Point × Bool)) (point : Point) :
+    (geometry.snapshot pins).readPin point = (pins.find? fun entry => entry.1 == point).map Prod.snd :=
+  pinIndex_exact pins point
+
+private def PinKeySnapshot.key {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (i : Fin n) : ReadingGuardKey p :=
+  snapshot.keys[i]'(Std.TreeMap.mem_iff_isSome_getElem?.mpr (by rw [snapshot.exactAt]; rfl))
+
+private theorem PinKeySnapshot.key_exact {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (i : Fin n) : snapshot.key i = (requests.get i).guardKey snapshot.fixed := by
+  have hit := snapshot.exactAt i
+  rw [Std.TreeMap.getElem?_eq_some_getElem (h := Std.TreeMap.mem_iff_isSome_getElem?.mpr
+    (by rw [snapshot.exactAt]; rfl))] at hit
+  exact Option.some.inj hit
+
+/-- The exact list of keys that change when the effective value is edited. -/
+def PinKeySnapshot.changes {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (point : Point) (value : Option Bool) : List (Fin n) :=
+  if snapshot.readPin point = value then [] else snapshot.geometry.affected point
+
+def PinKeySnapshot.setPin {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (point : Point) (value : Option Bool) : PinKeySnapshot requests :=
+  if snapshot.readPin point = value then snapshot else
+    let changed := CVLab.PeriodicColumns.FrontierPreimage.setPin snapshot.fixed point value
+    let ids := snapshot.geometry.affected point
+    ⟨snapshot.geometry,changed,rewriteKeys requests changed ids snapshot.keys,by
+      intro i
+      rw [rewriteKeys_lookup]
+      by_cases affected : i ∈ ids
+      · simp [affected]
+      · rw [if_neg affected,snapshot.exactAt]
+        apply congrArg some
+        unfold Reading.guardKey
+        apply congrArg (Prod.mk (requests.get i).key)
+        apply pinsOn_congr
+        intro other inCone
+        have away : point ≠ other := fun eq => affected
+          ((snapshot.geometry.affected_exact point i).mpr (eq.symm ▸ inCone))
+        simp [changed,setPin_lookup,away]⟩
+
+theorem PinKeySnapshot.setPin_read {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (point other : Point) (value : Option Bool) :
+    (snapshot.setPin point value).readPin other =
+      if point = other then value else snapshot.readPin other := by
+  unfold setPin
+  split
+  · rename_i same
+    by_cases eq : point = other <;> simp_all
+  · exact setPin_lookup _ _ _ _
+
+theorem PinKeySnapshot.changes_iff {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (point : Point) (value : Option Bool) (i : Fin n) :
+    i ∈ snapshot.changes point value ↔ snapshot.readPin point ≠ value ∧ point ∈ coneSites (requests.get i) := by
+  unfold changes
+  by_cases same : snapshot.readPin point = value
+  · simp [same]
+  · simp [same,snapshot.geometry.affected_exact]
+
+private theorem PinKeySnapshot.key_setPin_iff {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (point : Point) (value : Option Bool) (i : Fin n) :
+    (snapshot.setPin point value).key i = snapshot.key i ↔ i ∉ snapshot.changes point value := by
+  rw [(snapshot.setPin point value).key_exact,snapshot.key_exact,snapshot.changes_iff,not_and]
+  constructor
+  · intro same edited listed
+    have atPoint := congrArg (fun key : ReadingGuardKey p => pinned key.2 point) same
+    simp only [Reading.guardKey,Prod.snd,pinned_pinsOn,if_pos listed] at atPoint
+    change (snapshot.setPin point value).readPin point = snapshot.readPin point at atPoint
+    rw [snapshot.setPin_read,if_pos rfl] at atPoint
+    exact edited atPoint.symm
+  · intro h
+    unfold Reading.guardKey
+    apply congrArg (Prod.mk (requests.get i).key)
+    apply pinsOn_congr
+    intro other listed
+    change (snapshot.setPin point value).readPin other = snapshot.readPin other
+    rw [snapshot.setPin_read]
+    split
+    · rename_i eq
+      subst other
+      exact (Decidable.byContradiction fun edited => h edited listed).symm
+    · rfl
+
+/-- Query a single observation against an arbitrary shared seed. The catalog
+and pins are finite, while the seed may be an infinite configuration. -/
+def PinKeySnapshot.check {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (rule : LocalPolynomialRule r) (i : Fin n) (seed : Config) : Bool :=
+  (readingGuard rule (snapshot.key i)).accepts seed
+
+theorem PinKeySnapshot.check_exact {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (rule : LocalPolynomialRule r) (i : Fin n) (seed : Config) :
+    snapshot.check rule i seed =
+      (evolve r (requests.get i).age
+        (place (p := p) (fun y lane => (snapshot.readPin (lane.val,y)).getD (seed (lane.val,y))))
+        (requests.get i).site == (requests.get i).value) := by
+  rw [check,snapshot.key_exact]
+  let q := requests.get i
+  let pins := pinsOn (coneSites q) snapshot.fixed
+  change (readBand rule q (rows p pins seed) == q.value) = _
+  rw [readBand_exact]
+  apply congrArg (fun bit => bit == q.value)
+  apply evolve_local
+  intro point near
+  let rep : Point := ((residue p point.1).val,point.2)
+  have listed : rep ∈ coneSites q := (coneSites_exact q _).mpr ⟨point,near,rfl⟩
+  change readSite pins seed rep = (snapshot.readPin rep).getD (seed rep)
+  rw [readSite,show pinned pins rep = snapshot.readPin rep by
+    simp [pins,pinned_pinsOn,listed,readPin]]
+  cases snapshot.readPin rep <;> rfl
+
+/-- Unrelated observations give exactly the old verdict for every shared seed. -/
+theorem PinKeySnapshot.check_setPin_of_unaffected {requests : Vector (Reading p) n}
+    (snapshot : PinKeySnapshot requests) (point : Point) (value : Option Bool) (i : Fin n)
+    (absent : i ∉ snapshot.changes point value) (rule : LocalPolynomialRule r) (seed : Config) :
+    (snapshot.setPin point value).check rule i seed = snapshot.check rule i seed := by
+  unfold check
+  rw [(snapshot.key_setPin_iff point value i).mpr absent]
+
+private def pinMemoKey (rule : LocalPolynomialRule r) (label : ReadingGuardKey p) (seed : Config) :
+    ReadingGuardKey p × Nat :=
+  (label,(encodeSites (readingGuard rule label).sites seed).val)
+
+/-- Saved answers are tied to a rule and a period. Different pin snapshots
+and catalogs can reuse a record when the full local label and input agree. -/
+structure PinCheckCache (p : Nat) (rule : LocalPolynomialRule r) where
+  private mk ::
+  private rows : Std.TreeMap (ReadingGuardKey p × Nat) Bool
+  private exactAt : ∀ (label : ReadingGuardKey p) seed answer, rows[pinMemoKey rule label seed]? = some answer →
+    (readingGuard rule label).accepts seed = answer
+
+def PinCheckCache.empty (p : Nat) (rule : LocalPolynomialRule r) : PinCheckCache p rule :=
+  ⟨∅,by simp⟩
+
+def PinCheckCache.entries (memo : PinCheckCache p rule) : Nat :=
+  memo.rows.size
+
+private def PinCheckCache.save (memo : PinCheckCache p rule) (label : ReadingGuardKey p) (seed : Config)
+    (address : ReadingGuardKey p × Nat) (keyExact : address = pinMemoKey rule label seed)
+    (answer : Bool) (exactAnswer : (readingGuard rule label).accepts seed = answer) : PinCheckCache p rule :=
+  ⟨memo.rows.insert address answer,by
+    intro other row value found
+    rw [Std.TreeMap.getElem?_insert,keyExact] at found
+    split at found
+    · rename_i eq
+      have ⟨sameLabel,sameBits⟩ := Prod.mk.inj (Std.compare_eq_iff_eq.mp eq)
+      subst other
+      let guard := readingGuard rule label
+      have bits : encodeSites guard.sites seed = encodeSites guard.sites row := Fin.ext sameBits
+      have sameVerdict : guard.accepts row = guard.accepts seed :=
+        guard.localCongr _ _ fun point listed => by
+          rw [← decodeSites_encode_at guard.sites seed listed,bits,decodeSites_encode_at guard.sites row listed]
+      exact sameVerdict.trans (exactAnswer.trans (Option.some.inj found))
+    · exact memo.exactAt other row value found⟩
+
+private def PinCheckCache.queryKey (memo : PinCheckCache p rule) (label : ReadingGuardKey p) (seed : Config) :
+    Bool × Bool × PinCheckCache p rule :=
+  let address := pinMemoKey rule label seed
+  match memo.rows[address]? with
+  | some answer => (answer,true,memo)
+  | none =>
+    let answer := (readingGuard rule label).accepts seed
+    (answer,false,memo.save label seed address rfl answer rfl)
+
+/-- Check one catalog observation. The middle component records a cache hit.
+The old cache can also be used with any earlier or later snapshot. -/
+@[nospecialize] def PinCheckCache.query (memo : PinCheckCache p rule) {requests : Vector (Reading p) n}
+    (snapshot : PinKeySnapshot requests) (i : Fin n) (seed : Config) :
+    Bool × Bool × PinCheckCache p rule :=
+  memo.queryKey (snapshot.key i) seed
+
+theorem PinCheckCache.query_exact (memo : PinCheckCache p rule) {requests : Vector (Reading p) n}
+    (snapshot : PinKeySnapshot requests) (i : Fin n) (seed : Config) :
+    (memo.query snapshot i seed).1 = snapshot.check rule i seed := by
+  unfold query queryKey PinKeySnapshot.check
+  dsimp only
+  split
+  · rename_i answer found
+    exact (memo.exactAt _ _ _ found).symm
+  · rfl
+
+theorem PinCheckCache.query_entries (memo : PinCheckCache p rule) {requests : Vector (Reading p) n}
+    (snapshot : PinKeySnapshot requests) (i : Fin n) (seed : Config) :
+    let result := memo.query snapshot i seed
+    result.2.2.entries = memo.entries + (if result.2.1 then 0 else 1) := by
+  unfold query queryKey
+  dsimp only
+  split
+  · simp
+  · rename_i absent
+    simp [entries,save,Std.TreeMap.size_insert,Std.TreeMap.contains_eq_isSome_getElem?,absent]
+
+theorem PinCheckCache.query_unaffected_hit (memo : PinCheckCache p rule) {requests : Vector (Reading p) n}
+    (snapshot : PinKeySnapshot requests) (i : Fin n) (seed : Config) (point : Point) (value : Option Bool)
+    (absent : i ∉ snapshot.changes point value) :
+    ((memo.query snapshot i seed).2.2.query (snapshot.setPin point value) i seed).2.1 = true := by
+  have same := (snapshot.key_setPin_iff point value i).mpr absent
+  simp only [query]
+  rw [same]
+  unfold queryKey
+  dsimp only
+  cases found : memo.rows[pinMemoKey rule (snapshot.key i) seed]? with
+  | some answer => simp [found]
+  | none => simp [found,save,Std.TreeMap.getElem?_insert_self]
+
 /-- All fixed observations must be respected by each side of a split. -/
 def pinsOnly (requests : List (Reading p)) : List (Reading p) :=
   requests.filter fun q => q.age == 0

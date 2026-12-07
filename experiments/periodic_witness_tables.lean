@@ -356,6 +356,72 @@ private def prefixAutoBenchmark (rule : LocalPolynomialRule r) : IO Unit := do
   IO.println s!"Automatic migration, {movedEntries}/{warm.entries} entries retained, {work.cacheHits}/{work.guardChecks} checks reused."
   IO.println s!"Preparation {(endPrepare-startPrepare)/1000} μs. Migration {(endMove-startMove)/1000} μs. Direct query {(endDirect-endMove)/1000} μs. Reused query {(endReuse-endDirect)/1000} μs."
 
+private def indexedPinEdit (rule : LocalPolynomialRule r) : IO Unit := do
+  let a : Reading 15 := ⟨10,7,1,true⟩
+  let b : Reading 15 := ⟨20,7,1,false⟩
+  let catalog := #v[a,b,a,{a with value := false}]
+  let geometry := PinGeometry.prepare catalog
+  let edited : Point := (7,9)
+  let far : Point := (7,200)
+  let snapshot := geometry.snapshot [(edited,false),(edited,true)]
+  let seed : Config := fun point => point == (6,9) || point == (8,9)
+  let next := snapshot.setPin edited (some true)
+  let removed := next.setPin edited none
+  let noOp := next.setPin edited (some true)
+  let independent := next.setPin far (some true)
+  let checkReference (pins : Config) (index : Fin 4) :=
+    let reading := catalog.get index
+    evolve r reading.age (place (p := 15) fun row lane => pins (lane.val,row)) reading.site == reading.value
+  let base := PinCheckCache.empty 15 rule
+  let (low,firstHit,one) := base.query snapshot 0 seed
+  let (duplicate,sharedHit,two) := one.query snapshot 2 seed
+  let (farResult,_,warm) := two.query snapshot 1 seed
+  let (maintained,reused,still) := warm.query next 1 seed
+  let (high,afterEdit,toggled) := still.query next 0 seed
+  let (oppositeName,oppositeHit,extended) := toggled.query next 3 seed
+  let (original,oldHit,again) := extended.query snapshot 0 seed
+  let (oldFailure,restoredHit,_) := again.query (next.setPin edited (some false)) 0 seed
+  unless geometry.affected edited == [0,2,3] && (geometry.affected far).isEmpty &&
+      snapshot.changes edited (some true) == [0,2,3] && (next.changes edited (some true)).isEmpty &&
+      (next.changes far (some true)).isEmpty &&
+      snapshot.readPin edited == some false && next.readPin edited == some true &&
+      removed.readPin edited == none && noOp.readPin edited == some true && independent.readPin far == some true &&
+      !low && !firstHit && !duplicate && sharedHit && farResult && maintained && reused &&
+      high && !afterEdit && !oppositeName && !oppositeHit && !original && oldHit && !oldFailure && restoredHit &&
+      base.entries == 0 && one.entries == 1 && two.entries == 1 && warm.entries == 2 &&
+      still.entries == 2 && toggled.entries == 3 && extended.entries == 4 &&
+      high == checkReference (fun point => seed point || point == edited) 0 &&
+      (removed.check rule 0 seed) == checkReference seed 0 do
+    throw (IO.userError "the persistent incidence index lost a pin edit, an occurrence, or a cached verdict")
+
+private def indexedPinBenchmark : IO Unit := do
+  let catalog : Vector (Reading 15) 64 := Vector.ofFn fun i => ⟨11*Int.ofNat i.val,7,4,false⟩
+  let edited : Point := (7,0)
+  let edits := 80
+  let value (i : Nat) := i % 2 == 0
+  let start ← IO.monoNanosNow
+  let geometry := PinGeometry.prepare catalog
+  let snapshot := geometry.snapshot [(edited,false)]
+  let affected := geometry.affected edited
+  unless affected == [0] && snapshot.readPin edited == some false do
+    throw (IO.userError "the benchmark edit should touch exactly one indexed observation")
+  let prepared ← IO.monoNanosNow
+  let mut incremental := snapshot
+  for i in [:edits] do
+    incremental := incremental.setPin edited (some (value i))
+  let endIncremental ← IO.monoNanosNow
+  let mut rebuilt := snapshot
+  for i in [:edits] do
+    rebuilt := geometry.snapshot [(edited,value i)]
+  let endRebuild ← IO.monoNanosNow
+  let seed : Config := fun _ => false
+  unless incremental.readPin edited == some false && rebuilt.readPin edited == some false &&
+      (List.finRange 64).all (fun i => incremental.check lifeLocalPolynomial i seed ==
+        rebuilt.check lifeLocalPolynomial i seed) do
+    throw (IO.userError "incremental signatures disagree with rebuilding against the same geometry")
+  IO.println s!"64 observations, {edits} edits. Each edit indexed {affected.length} observation."
+  IO.println s!"Preparation {(prepared-start)/1000} μs. Incremental {(endIncremental-prepared)/1000} μs. Rebuilt {(endRebuild-endIncremental)/1000} μs."
+
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
   let pins : List (Reading 15) :=
@@ -1096,6 +1162,11 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args == ["prefix-pin-index"] then
+    indexedPinEdit lifeLocalPolynomial
+    indexedPinEdit highLifeLocalPolynomial
+    indexedPinBenchmark
+    return
   if args == ["prefix-auto"] then
     prefixAutoBenchmark lifeLocalPolynomial
     prefixAutoBenchmark highLifeLocalPolynomial
@@ -1154,6 +1225,8 @@ def main (args : List String) : IO Unit := do
   prefixCacheEdit highLifeLocalPolynomial 3 2 false
   prefixCacheAutoReindex lifeLocalPolynomial
   prefixCacheAutoReindex highLifeLocalPolynomial
+  indexedPinEdit lifeLocalPolynomial
+  indexedPinEdit highLifeLocalPolynomial
   prefixPhysical lifeLocalPolynomial 1
   prefixPhysical highLifeLocalPolynomial 1
   sharedKeyViews
