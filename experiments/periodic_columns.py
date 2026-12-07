@@ -64,6 +64,41 @@ def compare_arrival(period: int, rule: Rule, horizon: int) -> int:
     return reads
 
 
+def sparse_trail(period: int, holes: tuple[int, ...], time: int, x: int) -> bool:
+    if not holes:
+        return time % 2 == 1
+    left = min((x - hole) % period for hole in holes)
+    right = min((hole - x) % period for hole in holes)
+    if not left or not right or not time:
+        return False
+    lo, hi = x - left + 2, x + right - 2
+    cycles = min((time - 1) // 4, max(0, hi - lo) // 8)
+    lo += 4 * cycles
+    hi -= 4 * cycles
+    remaining = min(8, time - 1 - 4 * cycles)
+    front = [lo <= z <= hi for z in range(x - remaining, x + remaining + 1)]
+    trail = front.copy()
+    for _ in range(remaining):
+        trail = [
+            local_rule(b, a + c + d + e + f)
+            for a, b, c, d, e, f in zip(front, front[1:], front[2:], trail, trail[1:], trail[2:])
+        ]
+        front = [a and b and c for a, b, c in zip(front, front[1:], front[2:])]
+    return trail[0]
+
+
+def compare_trail(period: int, holes: tuple[int, ...], rule: Rule, horizon: int) -> int:
+    grid = {(x, 0) for x in range(period) if x not in holes}
+    for time in range(horizon + 1):
+        for x in range(-period, period + 1):
+            read = sparse_trail(period, holes, time, x)
+            assert read == ((x % period, 1 - time) in grid), (period, holes, time, x)
+            assert read == ((x % period, time - 1) in grid), (period, holes, time, x)
+        if time < horizon:
+            grid = cyclic_step(period, grid, rule)
+    return 2 * (horizon + 1) * (2 * period + 1)
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -139,6 +174,14 @@ if __name__ == "__main__":
         assert tuple(degrees) == expected
         print(f"{rule.__name__}: {list(zip(periods, degrees))}, 12 matching generations, "
               f"{arrival_reads} matching half-plane boundary and exterior reads")
+        trail_reads = sum(
+            compare_trail(period, tuple(x for x in range(period) if mask >> x & 1), rule, 12)
+            for period in range(1, 8)
+            for mask in range(1 << period)
+        )
+        trail_reads += compare_trail(65, (0,), rule, 40)
+        trail_reads += compare_trail(65, (3, 3, 7, 18, 54), rule, 40)
+        print(f"{rule.__name__}: {trail_reads} sparse trail reads matched direct cyclic updates")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

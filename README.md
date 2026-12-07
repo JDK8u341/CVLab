@@ -223,7 +223,7 @@ lake env lean experiments/highlife_verified_coefficients.lean
 g++ -O3 -std=c++20 -fopenmp experiments/highlife_row_coefficients.cpp -o /tmp/cvlab-highlife-row-coefficients
 OMP_NUM_THREADS=3 /tmp/cvlab-highlife-row-coefficients 23
 python experiments/periodic_columns.py
-lake env lean experiments/periodic_columns.lean
+lake env lean --run experiments/periodic_columns.lean
 python experiments/stencil_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilEndsLife.lean
 python experiments/stencil_endpoint_certificates.py highlife | cmp - CVLab/Certificates/StencilEndsHighLife.lean
 python experiments/stencil_repeated_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilRepeatedEndsLife.lean

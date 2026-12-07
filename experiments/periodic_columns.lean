@@ -1,5 +1,4 @@
-import CVLab.PeriodicFrontProgram
-import CVLab.PeriodicFrontBand
+import CVLab.PeriodicTrailProgram
 
 open CVLab CVLab.PeriodicColumns
 
@@ -23,6 +22,7 @@ def checks : List Bool :=
 private def checkFront (p mask : Nat) : Bool :=
   let bits (i : Fin (p+1)) := mask.testBit i.val
   let row := SparseRow.encode p bits
+  let holes := (List.finRange (p+1)).filter fun i => !bits i
   let base : FrontProgram p := ⟨row,-2,0⟩
   (List.range 4).all fun t => [false,true].all fun high =>
     let program := (base.advance (t/2)).advance (t-t/2)
@@ -30,6 +30,8 @@ private def checkFront (p mask : Nat) : Bool :=
     (List.range 8).all fun x =>
       let col : Int := (x : Int)-4
       trailingRow bits (fun _ => false) t col == reference (col,-1-(t : Int)) &&
+        readPeriodicTrail holes t col == reference (col,-1-(t : Int)) &&
+        readPeriodicTrail holes t col == reference (col,-3+(t : Int)) &&
         (List.range (2*t+3)).all fun y =>
           let site : Point := (col,(y : Int)-3-t)
           program.read high site == reference site
@@ -69,6 +71,23 @@ private def checkLargeFront : Bool :=
     !(dead.front 1 0) && dead.front 1 3 && restored.front t x && !(dead.front t x) &&
     ((edited.advance t).leadingWindow x 4).toList == [false,false,false,false]
 
+private def checkLargeTrail : Bool :=
+  let period := 2^80
+  let holes : List (Fin (period-1+1)) := [⟨0,by decide⟩]
+  let cycles := 10^22
+  let time := 1+4*cycles
+  let middle : Int := -((3*period : Nat) : Int)+((period/2 : Nat) : Int)
+  let endpoint : Int := 2+(4*cycles : Nat)
+  (trailingWindow holes time middle 3).toList == [true,true,true] &&
+    (trailingWindow holes (time+1) middle 3).toList == [false,false,false] &&
+    (trailingWindow holes (time+2) middle 3).toList == [true,true,true] &&
+    (trailingWindow holes (time+3) middle 3).toList == [false,false,false] &&
+    (trailingWindow holes (time+1) (endpoint-1) 3).toList == [false,true,false] &&
+    !(readPeriodicTrail holes time (-(period : Int))) &&
+    !(readPeriodicTrail holes (10^100) middle) &&
+    readPeriodicTrail ([] : List (Fin (period-1+1))) (10^100+1) middle &&
+    !(readPeriodicTrail ([] : List (Fin (period-1+1))) (10^100) middle)
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -78,7 +97,11 @@ def main : IO Unit := do
     throw (IO.userError "large time, negative coordinate, or a persistent edit decoded incorrectly")
   unless checkTrailing do
     throw (IO.userError "the trailing-row snapshot disagrees with the two-row recurrence")
+  unless checkLargeTrail do
+    throw (IO.userError "sparse trail phases or their terminal states decoded incorrectly")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
+  IO.println "3840 sparse trail reads matched both sides of the seed in Life and HighLife."
   IO.println "A 2^80 period and time 10^100 used the sparse front reader. A persistent single-cell edit changed both leading rows while the original snapshot and the restored row still read live."
+  IO.println "The sparse trail reader decoded windows in all four phases of one run after 4*10^22 ticks, and its terminal state at time 10^100."

@@ -62,7 +62,7 @@ theorem trailingRow_exact (rule : Rule) (supported : rule = life ∨ rule = high
     · intro z
       exact beforeFront rule quiet origin initial blank t (z,origin-t-1) (by change origin-t-1 < origin-t; omega)
 
-private theorem blankFront_trailStep (back : Int → Bool) :
+theorem blankFront_trailStep (back : Int → Bool) :
     trailStep (fun _ => false) back = rowErode back := by
   funext x
   unfold trailStep rowErode

@@ -1,0 +1,323 @@
+import CVLab.PeriodicFrontBand
+
+namespace CVLab.PeriodicColumns
+
+/-- Both moving rows, viewed as signals on the integer line. -/
+abbrev MovingRows := (Int → Bool) × (Int → Bool)
+
+def movingTick (band : MovingRows) : MovingRows :=
+  (rowErode band.1,trailStep band.1 band.2)
+
+def movingSeed (row : Int → Bool) : MovingRows := (row,fun _ => false)
+
+def movingReplay (row : Int → Bool) (t : Nat) : MovingRows :=
+  iterate movingTick t (movingSeed row)
+
+def liveInterval (lo hi : Int) (x : Int) : Bool := decide (lo ≤ x ∧ x ≤ hi)
+
+private def endpointPair (lo hi : Int) (x : Int) : Bool := decide (x = lo ∨ x = hi)
+
+@[simp] theorem erode_interval (a b : Int) :
+    rowErode (liveInterval a b) = liveInterval (a+1) (b-1) := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  simp only [rowErode,liveInterval,Bool.and_eq_true,decide_eq_true_eq]
+  omega
+
+private theorem trail_from_seed (a b : Int) :
+    trailStep (liveInterval a b) (fun _ => false) = liveInterval (a+1) (b-1) := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  simp only [trailStep,life,bit,liveInterval,endpointPair,Bool.or_eq_true,Bool.and_eq_true,
+    beq_iff_eq,decide_eq_true_eq,Bool.false_eq_true,if_false,Nat.add_zero]
+  repeat' first | omega | split
+
+private theorem trail_from_pair (a b : Int) (wide : a+8 ≤ b) :
+    trailStep (liveInterval a b) (liveInterval a b) = endpointPair a b := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  simp only [trailStep,life,bit,liveInterval,endpointPair,Bool.or_eq_true,Bool.and_eq_true,
+    beq_iff_eq,decide_eq_true_eq,Bool.false_eq_true,if_false,Nat.add_zero]
+  repeat' first | omega | split
+
+private theorem trail_after_pair (a b : Int) (wide : a+8 ≤ b) :
+    trailStep (liveInterval (a+1) (b-1)) (endpointPair a b) = liveInterval (a+1) (b-1) := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  simp only [trailStep,life,bit,liveInterval,endpointPair,Bool.or_eq_true,Bool.and_eq_true,
+    beq_iff_eq,decide_eq_true_eq,Bool.false_eq_true,if_false,Nat.add_zero]
+  repeat' first | omega | split
+
+private theorem trail_after_thick (a b : Int) (wide : a+8 ≤ b) :
+    trailStep (liveInterval (a+2) (b-2)) (liveInterval (a+1) (b-1)) = endpointPair (a+1) (b-1) := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  simp only [trailStep,life,bit,liveInterval,endpointPair,Bool.or_eq_true,Bool.and_eq_true,
+    beq_iff_eq,decide_eq_true_eq,Bool.false_eq_true,if_false,Nat.add_zero]
+  repeat' first | omega | split
+
+private theorem trail_reset (a b : Int) (wide : a+8 ≤ b) :
+    trailStep (liveInterval (a+3) (b-3)) (endpointPair (a+1) (b-1)) = liveInterval (a+4) (b-4) := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  simp only [trailStep,life,bit,liveInterval,endpointPair,Bool.or_eq_true,Bool.and_eq_true,
+    beq_iff_eq,decide_eq_true_eq,Bool.false_eq_true,if_false,Nat.add_zero]
+  repeat' first | omega | split
+
+/-- In the wide phase, four ticks translate both interval ends inwards by
+four and restore identical leading and trailing rows. -/
+theorem moving_four (a b : Int) (wide : a+8 ≤ b) :
+    iterate movingTick 4 (liveInterval a b,liveInterval a b) =
+      (liveInterval (a+4) (b-4),liveInterval (a+4) (b-4)) := by
+  have left₂ : a+1+1 = a+2 := by omega
+  have left₃ : a+2+1 = a+3 := by omega
+  have left₄ : a+3+1 = a+4 := by omega
+  have right₂ : b-1-1 = b-2 := by omega
+  have right₃ : b-2-1 = b-3 := by omega
+  have right₄ : b-3-1 = b-4 := by omega
+  simp only [iterate,movingTick,erode_interval,left₂,left₃,left₄,right₂,right₃,right₄,
+    trail_from_pair _ _ wide,trail_after_pair _ _ wide,trail_after_thick _ _ wide,trail_reset _ _ wide]
+
+private theorem iterate_split {α : Type} (f : α → α) (u v : Nat) (seed : α) :
+    iterate f (u+v) seed = iterate f v (iterate f u seed) := by
+  induction v with
+  | zero => rfl
+  | succ n ih => rw [Nat.add_succ,iterate,iterate,ih]
+
+private def pairedInterval (a b : Int) : MovingRows := (liveInterval a b,liveInterval a b)
+
+private theorem moving_cycles (a b : Int) (n : Nat) (wide : n = 0 ∨ (8 : Int)*(n : Int) ≤ b-a) :
+    iterate movingTick (4*n) (pairedInterval a b) =
+      pairedInterval (a+4*(n : Int)) (b-4*(n : Int)) := by
+  induction n with
+  | zero => simp [iterate]
+  | succ n ih =>
+    have next : (8 : Int)*((n+1 : Nat) : Int) ≤ b-a := wide.resolve_left (by omega)
+    have oldWide : n = 0 ∨ (8 : Int)*(n : Int) ≤ b-a := .inr (by omega)
+    have room : (a+4*(n : Int))+8 ≤ b-4*(n : Int) := by omega
+    rw [Nat.mul_succ,iterate_split,ih oldWide]
+    have four := moving_four (a+4*(n : Int)) (b-4*(n : Int)) room
+    change iterate movingTick 4 (pairedInterval (a+4*(n : Int)) (b-4*(n : Int))) = _ at four
+    have lo : a+4*(n : Int)+4 = a+4*((n+1 : Nat) : Int) := by omega
+    have hi : b-4*(n : Int)-4 = b-4*((n+1 : Nat) : Int) := by omega
+    rwa [lo,hi] at four
+
+private def SupportedOn (band : MovingRows) (a b : Int) : Prop :=
+  ∀ x, x < a ∨ b < x → band.1 x = false ∧ band.2 x = false
+
+private theorem moving_supported (band : MovingRows) (a b : Int) (h : SupportedOn band a b) :
+    SupportedOn (movingTick band) a b := by
+  intro x outside
+  obtain ⟨f0,b0⟩ := h x outside
+  refine ⟨by simp [movingTick,rowErode,f0],?_⟩
+  change trailStep band.1 band.2 x = false
+  rcases outside with below | above
+  · obtain ⟨f1,b1⟩ := h (x-1) (.inl (by omega))
+    simp only [trailStep,f0,b0,f1,b1]
+    cases band.1 (x+1) <;> cases band.2 (x+1) <;> decide
+  · obtain ⟨f1,b1⟩ := h (x+1) (.inr (by omega))
+    simp only [trailStep,f0,b0,f1,b1]
+    cases band.1 (x-1) <;> cases band.2 (x-1) <;> decide
+
+private theorem replay_supported (band : MovingRows) (a b : Int) (within : SupportedOn band a b) (t : Nat) :
+    SupportedOn (iterate movingTick t band) a b := by
+  induction t with
+  | zero => exact within
+  | succ n ih => exact moving_supported _ a b ih
+
+private theorem leading_iterate (band : MovingRows) (t : Nat) :
+    (iterate movingTick t band).1 = iterate rowErode t band.1 := by
+  induction t with
+  | zero => rfl
+  | succ n ih => rw [iterate,iterate]; exact congrArg rowErode ih
+
+private theorem blank_iterate (back : Int → Bool) (t : Nat) :
+    iterate movingTick t (fun _ => false,back) = (fun _ => false,iterate rowErode t back) := by
+  induction t with
+  | zero => rfl
+  | succ n ih =>
+    rw [iterate,ih,iterate]
+    simp only [movingTick,blankFront_trailStep]
+    rfl
+
+private theorem narrow_dies (a b : Int) (n : Nat) (short : b < a+8) (late : 8 ≤ n) :
+    iterate movingTick n (pairedInterval a b) = (fun _ => false,fun _ => false) := by
+  let seed := pairedInterval a b
+  let half := iterate movingTick 4 seed
+  have extent : SupportedOn seed a b := by
+    intro x outside
+    have absent : ¬(a ≤ x ∧ x ≤ b) := by omega
+    simp [seed,pairedInterval,liveInterval,absent]
+  have first : half.1 = fun _ => false := by
+    funext x
+    apply Bool.eq_false_iff.mpr
+    intro yes
+    rw [show half = iterate movingTick 4 seed by rfl,leading_iterate,iterate_rowErode] at yes
+    have l := yes (x-4) (by omega) (by omega)
+    have r := yes (x+4) (by omega) (by omega)
+    simp only [seed,pairedInterval,liveInterval,decide_eq_true_eq] at l r
+    omega
+  have both : half = (fun _ => false,half.2) := Prod.ext first rfl
+  have size : n = 4+(n-4) := by omega
+  rw [size,iterate_split]
+  change iterate movingTick (n-4) half = _
+  rw [both,blank_iterate]
+  refine Prod.ext rfl ?_
+  change iterate rowErode (n-4) half.2 = fun _ => false
+  funext x
+  apply Bool.eq_false_iff.mpr
+  intro yes
+  rw [iterate_rowErode] at yes
+  have within := replay_supported seed a b extent 4
+  have disjoint : x-4 < a ∨ b < x+4 := by omega
+  rcases disjoint with below | above
+  · have contradicts := (within (x-4) (.inl below)).2
+    rw [yes (x-4) (by omega) (by omega)] at contradicts
+    contradiction
+  · have contradicts := (within (x+4) (.inr above)).2
+    rw [yes (x+4) (by omega) (by omega)] at contradicts
+    contradiction
+
+/-- Read one isolated run using a closed four-phase jump followed by at
+most eight steps on its terminal state. -/
+def readRun (lo hi : Int) (t : Nat) (x : Int) : Bool :=
+  if t = 0 then false else
+    let a := lo+1
+    let b := hi-1
+    let cycles := min ((t-1)/4) ((b-a).toNat/8)
+    let remain := t-(1+4*cycles)
+    (iterate movingTick (min 8 remain)
+      (pairedInterval (a+4*(cycles : Int)) (b-4*(cycles : Int)))).2 x
+
+theorem readRun_exact (lo hi : Int) (t : Nat) (x : Int) :
+    readRun lo hi t x = (movingReplay (liveInterval lo hi) t).2 x := by
+  by_cases zero : t = 0
+  · simp [zero,readRun,movingReplay,movingSeed,iterate]
+  · let a := lo+1
+    let b := hi-1
+    let cycles := min ((t-1)/4) ((b-a).toNat/8)
+    let remain := t-(1+4*cycles)
+    have timeLimit : cycles ≤ (t-1)/4 := Nat.min_le_left ..
+    have spaceLimit : cycles ≤ (b-a).toNat/8 := Nat.min_le_right ..
+    have next : t = 1+4*cycles+remain := by dsimp [remain]; omega
+    have enough : cycles = 0 ∨ (8 : Int)*(cycles : Int) ≤ b-a := by omega
+    have first : iterate movingTick 1 (movingSeed (liveInterval lo hi)) = pairedInterval a b := by
+      unfold movingSeed pairedInterval
+      simp only [iterate,movingTick,erode_interval,trail_from_seed,a,b]
+    have actual : movingReplay (liveInterval lo hi) t =
+        iterate movingTick remain (pairedInterval (a+4*(cycles : Int)) (b-4*(cycles : Int))) := by
+      unfold movingReplay
+      rw [next,iterate_split movingTick (1+4*cycles) remain,iterate_split movingTick 1 (4*cycles),
+        first,moving_cycles a b cycles enough]
+    simp only [readRun,if_neg zero]
+    change (iterate movingTick (min 8 remain)
+      (pairedInterval (a+4*(cycles : Int)) (b-4*(cycles : Int)))).2 x = _
+    rw [actual]
+    by_cases early : remain ≤ 8
+    · rw [Nat.min_eq_right early]
+    · have maxCycles : cycles = (b-a).toNat/8 := by
+        have moreTime : (b-a).toNat/8 ≤ (t-1)/4 := by
+          apply Nat.le_of_not_gt
+          intro forbidden
+          have least : cycles = (t-1)/4 := Nat.min_eq_left (by omega)
+          omega
+        exact Nat.min_eq_right moreTime
+      have terminal : b-4*(cycles : Int) < a+4*(cycles : Int)+8 := by omega
+      rw [Nat.min_eq_left (by omega),narrow_dies _ _ 8 terminal (by omega),
+        narrow_dies _ _ remain terminal (by omega)]
+
+private theorem moving_front_dead (row : Int → Bool) (t : Nat) (x z : Int)
+    (dead : row z = false) (lo : x-t ≤ z) (hi : z ≤ x+t) :
+    (movingReplay row t).1 x = false := by
+  apply Bool.eq_false_iff.mpr
+  intro live
+  rw [movingReplay,leading_iterate,iterate_rowErode] at live
+  have atHole := live z lo hi
+  simp [movingSeed,dead] at atHole
+
+/-- A hole of the seed line stays dead on both moving rows at every age.
+In particular one hole suffices to separate adjacent live runs. -/
+theorem moving_dead (row : Int → Bool) (z : Int) (dead : row z = false) (t : Nat) :
+    (movingReplay row t).1 z = false ∧ (movingReplay row t).2 z = false := by
+  refine ⟨moving_front_dead row t z z dead (by omega) (by omega),?_⟩
+  induction t with
+  | zero => rfl
+  | succ t ih =>
+    change trailStep (movingReplay row t).1 (movingReplay row t).2 z = false
+    cases t with
+    | zero =>
+      change trailStep row (fun _ => false) z = false
+      simp only [trailStep,dead]
+      cases row (z-1) <;> cases row (z+1) <;> decide
+    | succ t =>
+      have f0 := moving_front_dead row (t+1) z z dead (by omega) (by omega)
+      have fL := moving_front_dead row (t+1) (z-1) z dead (by omega) (by omega)
+      have fR := moving_front_dead row (t+1) (z+1) z dead (by omega) (by omega)
+      simp only [trailStep,f0,fL,fR,ih]
+      cases (movingReplay row (t+1)).2 (z-1) <;>
+        cases (movingReplay row (t+1)).2 (z+1) <;> decide
+
+/-- Both moving rows over an isolated live run are determined by the
+endpoints of that run. The initial row beyond its two holes is arbitrary. -/
+theorem moving_isolate (row : Int → Bool) (a b : Int)
+    (live : ∀ x, a ≤ x → x ≤ b → row x = true)
+    (left : row (a-1) = false) (right : row (b+1) = false)
+    (t : Nat) (x : Int) (lo : a ≤ x) (hi : x ≤ b) :
+    (movingReplay row t).1 x = (movingReplay (liveInterval a b) t).1 x ∧
+    (movingReplay row t).2 x = (movingReplay (liveInterval a b) t).2 x := by
+  induction t generalizing x with
+  | zero =>
+    exact ⟨by simpa [movingReplay,movingSeed,iterate,liveInterval,lo,hi] using live x lo hi,rfl⟩
+  | succ t ih =>
+    let run := liveInterval a b
+    have agrees (z : Int) (l : a-1 ≤ z) (r : z ≤ b+1) :
+        (movingReplay row t).1 z = (movingReplay run t).1 z ∧
+        (movingReplay row t).2 z = (movingReplay run t).2 z := by
+      by_cases inRun : a ≤ z ∧ z ≤ b
+      · exact ih z inRun.1 inRun.2
+      · have edge : z = a-1 ∨ z = b+1 := by omega
+        have actual : row z = false := by rcases edge with rfl | rfl <;> assumption
+        have isolated : run z = false := by
+          simp [run,liveInterval,inRun]
+        obtain ⟨f,b⟩ := moving_dead row z actual t
+        obtain ⟨g,c⟩ := moving_dead run z isolated t
+        exact ⟨f.trans g.symm,b.trans c.symm⟩
+    obtain ⟨fL,bL⟩ := agrees (x-1) (by omega) (by omega)
+    obtain ⟨f0,b0⟩ := agrees x (by omega) (by omega)
+    obtain ⟨fR,bR⟩ := agrees (x+1) (by omega) (by omega)
+    change rowErode (movingReplay row t).1 x = rowErode (movingReplay run t).1 x ∧
+      trailStep (movingReplay row t).1 (movingReplay row t).2 x =
+        trailStep (movingReplay run t).1 (movingReplay run t).2 x
+    simp only [rowErode,trailStep,fL,f0,fR,bL,b0,bR,and_self]
+
+theorem moving_periodic_trail {p : Nat} (row : Row p) (t : Nat) :
+    (movingReplay (fun z => row (residue p z)) t).2 = trailingRow row (fun _ => false) t := by
+  induction t with
+  | zero => rfl
+  | succ t ih =>
+    have front : (movingReplay (fun z => row (residue p z)) t).1 = leadingRow row t := by
+      funext x
+      rw [movingReplay,leading_iterate]
+      exact Bool.eq_iff_iff.mpr ((iterate_rowErode t _ x).trans (leadingRow_iff row t x).symm)
+    change trailStep (movingReplay (fun z => row (residue p z)) t).1
+      (movingReplay (fun z => row (residue p z)) t).2 = _
+    rw [trailingRow,front,ih]
+
+theorem moving_full (t : Nat) :
+    movingReplay (fun _ => true) t = (fun _ => true,fun _ => t % 2 == 1) := by
+  induction t with
+  | zero => rfl
+  | succ t ih =>
+    change movingTick (movingReplay (fun _ => true) t) = _
+    rw [ih]
+    refine Prod.ext rfl ?_
+    funext x
+    change trailStep (fun _ => true) (fun _ => t % 2 == 1) x = ((t+1) % 2 == 1)
+    by_cases odd : t % 2 = 1
+    · have even : (t+1) % 2 = 0 := by omega
+      simp [trailStep,odd,even,life,bit]
+    · have even : t % 2 = 0 := by omega
+      have next : (t+1) % 2 = 1 := by omega
+      simp [trailStep,even,next,life,bit]
+
+end CVLab.PeriodicColumns

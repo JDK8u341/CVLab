@@ -144,6 +144,7 @@ import CVLab.HighLifeFrontBand
 import CVLab.PeriodicColumnDegree
 import CVLab.PeriodicFrontProgram
 import CVLab.PeriodicFrontBand
+import CVLab.PeriodicTrailProgram
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat
