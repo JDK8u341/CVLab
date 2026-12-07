@@ -4,6 +4,7 @@ import CVLab.FrontierWitness
 import CVLab.PackedBitRouting
 import CVLab.SupportComponents
 import CVLab.SeparatorWitnessTable
+import CVLab.SeparatorWitnessCache
 
 namespace CVLab.PeriodicColumns.FrontierPreimage
 
@@ -818,6 +819,35 @@ theorem ReadingTree.decode_congr (tree : ReadingTree p) (rule : LocalPolynomialR
     tree.decode rule expose table a = tree.decode rule expose table b := by
   simp only [decode,table.table.read_congr same]
 
+private theorem ReadingTree.physical_sound (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
+    (pin seed : Config) (accepted : (tree.clauses rule).accepts seed = true)
+    (fixed : ∀ point ∈ tree.boundary rule expose, seed point = pin point) :
+    let grid := place (rows p (collectPins tree.requests) seed)
+    Periodic p grid ∧ Fits r tree.requests grid ∧ ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
+  dsimp only
+  refine ⟨place_periodic _,(tree.localTree_exact rule _ seed).mp accepted,?_⟩
+  intro point listed
+  have inScope := ((tree.mem_boundary rule expose point).mp listed).2
+  obtain ⟨q,_,appears⟩ := (tree.scope_exact rule _ point).mp inScope
+  have unpinned := (List.mem_filter.mp appears).2
+  obtain ⟨_,_,loc⟩ := (coneSites_exact q point).mp (List.mem_filter.mp appears).1
+  have normalized : (((residue p point.1).val : Int),point.2) = point := by
+    rw [← loc]
+    simp only [Prod.fst,Prod.snd,residue_repr]
+  change readSite (collectPins tree.requests) seed (((residue p point.1).val : Int),point.2) = _
+  rw [normalized,readSite,Option.isNone_iff_eq_none.mp unpinned]
+  exact fixed point listed
+
+theorem ReadingTree.realizes_iff (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) (pin : Config) :
+    (tree.clauses rule).realizes (tree.boundary rule expose) pin ↔ ∃ grid : Config,
+      Periodic p grid ∧ Fits r tree.requests grid ∧ ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
+  constructor
+  · rintro ⟨seed,accepted,fixed⟩
+    exact ⟨_,tree.physical_sound rule expose pin seed accepted fixed⟩
+  · rintro ⟨seed,period,fit,fixed⟩
+    have same := place_rows_of_fits period fit
+    exact ⟨seed,(tree.localTree_exact rule _ seed).mpr (same.symm ▸ fit),fixed⟩
+
 theorem ReadingTree.decode_sound (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
     (table : tree.Prepared rule expose) (pin grid : Config)
     (found : tree.decode rule expose table pin = some grid) :
@@ -830,32 +860,68 @@ theorem ReadingTree.decode_sound (tree : ReadingTree p) (rule : LocalPolynomialR
     have same : place (rows p (collectPins tree.requests) seed) = grid := by simpa [row] using found
     subst grid
     obtain ⟨accepted,fixed⟩ := table.table.read_sound pin seed row
-    refine ⟨place_periodic _,(tree.localTree_exact rule _ seed).mp accepted,?_⟩
-    intro point listed
-    have inScope := ((tree.mem_boundary rule expose point).mp listed).2
-    obtain ⟨q,_,appears⟩ := (tree.scope_exact rule _ point).mp inScope
-    have unpinned := (List.mem_filter.mp appears).2
-    obtain ⟨physical,_,loc⟩ := (coneSites_exact q point).mp (List.mem_filter.mp appears).1
-    have normalized : (((residue p point.1).val : Int),point.2) = point := by
-      rw [← loc]
-      simp only [Prod.fst,Prod.snd,residue_repr]
-    change readSite (collectPins tree.requests) seed (((residue p point.1).val : Int),point.2) = _
-    rw [normalized,readSite,Option.isNone_iff_eq_none.mp unpinned]
-    exact fixed point listed
+    exact tree.physical_sound rule expose pin seed accepted fixed
 
 theorem ReadingTree.decode_exact (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
     (table : tree.Prepared rule expose) (pin : Config) :
     (tree.decode rule expose table pin).isSome = true ↔ ∃ grid : Config,
       Periodic p grid ∧ Fits r tree.requests grid ∧ ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
-  constructor
-  · intro available
-    cases found : tree.decode rule expose table pin with
-    | none => simp [found] at available
-    | some grid => exact ⟨grid,tree.decode_sound rule expose table pin grid found⟩
-  · rintro ⟨seed,period,fit,fixed⟩
-    simp only [decode,Option.isSome_map']
-    apply (table.table.read_exact pin).mpr
-    have same := place_rows_of_fits period fit
-    exact ⟨seed,(tree.localTree_exact rule _ seed).mpr (same.symm ▸ fit),fixed⟩
+  simp only [decode,Option.isSome_map',table.table.read_exact,tree.realizes_iff]
+
+/-- The original fixed cells and the per-node sparse snapshot persist
+across queries. Every snapshot is tied to one rule and one request tree. -/
+structure ReadingTree.Sparse (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) where
+  private mk ::
+  private pins : Pins
+  private cache : SeparatorTree.Demand (tree.clauses rule) (tree.boundary rule expose)
+  private pins_eq : pins = collectPins tree.requests
+
+def ReadingTree.prepareSparse (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) :
+    tree.Sparse rule expose :=
+  let pins := collectPins tree.requests
+  let raw := tree.localTree rule pins
+  ⟨pins,raw.demand (exposedSites raw expose) (fun point listed => ((tree.mem_boundary rule expose point).mp listed).2),rfl⟩
+
+def ReadingTree.Sparse.query {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) :
+    Option Config × tree.Sparse rule expose × SeparatorTree.CacheWork :=
+  let (answer,next,work) := prepared.cache.query pin
+  (answer.map (fun seed => place (rows p prepared.pins seed)),{prepared with cache := next},work)
+
+def ReadingTree.Sparse.rootEntries {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) : Nat := prepared.cache.localEntries
+
+theorem ReadingTree.Sparse.rootEntries_le {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) : prepared.rootEntries ≤ 2^(tree.boundary rule expose).length :=
+  prepared.cache.localEntries_le
+
+theorem ReadingTree.prepareSparse_empty (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) :
+    (tree.prepareSparse rule expose).rootEntries = 0 := SeparatorTree.demand_localEntries _ _ _
+
+theorem ReadingTree.Sparse.query_exact {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) : (prepared.query pin).1.isSome = true ↔ ∃ grid : Config,
+      Periodic p grid ∧ Fits r tree.requests grid ∧ ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
+  simp only [query,Option.isSome_map',prepared.cache.query_exact,tree.realizes_iff]
+
+theorem ReadingTree.Sparse.query_sound {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin grid : Config) (found : (prepared.query pin).1 = some grid) :
+    Periodic p grid ∧ Fits r tree.requests grid ∧ ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
+  change ((prepared.cache.query pin).1.map (fun seed => place (rows p prepared.pins seed))) = some grid at found
+  rw [prepared.pins_eq] at found
+  cases row : (prepared.cache.query pin).1 with
+  | none => simp [row] at found
+  | some seed =>
+    have same : place (rows p (collectPins tree.requests) seed) = grid := by simpa [row] using found
+    subst grid
+    obtain ⟨accepted,fixed⟩ := prepared.cache.query_sound pin row
+    exact tree.physical_sound rule expose pin seed accepted fixed
+
+theorem ReadingTree.Sparse.query_rehit {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) {a b : Config} (same : ∀ point ∈ tree.boundary rule expose, a point = b point) :
+    let first := prepared.query a
+    let again := first.2.1.query b
+    again.1 = first.1 ∧ again.2.2 = {hits := 1} := by
+  obtain ⟨value,work⟩ := prepared.cache.query_rehit same
+  exact ⟨congrArg (Option.map fun seed => place (rows p prepared.pins seed)) value,work⟩
 
 end CVLab.PeriodicColumns.FrontierPreimage

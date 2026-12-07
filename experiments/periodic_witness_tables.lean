@@ -36,6 +36,28 @@ private def source (configuration : Config) : Config :=
 private def agrees (rule : Rule) (requests : List (Reading p)) (seed : Config) : Bool :=
   requests.all fun q => evolve rule q.age seed q.site == q.value
 
+private def checkKeys (plan : ReadingTree 11) (rule : LocalPolynomialRule r) (expose : List Point)
+    (prepared : plan.Prepared rule expose) (mask : Nat) :
+    List Nat → plan.Sparse rule expose → Nat → Except String (Nat × Nat)
+  | [], sparse, misses => .ok (sparse.rootEntries,misses)
+  | bits::rest, sparse, misses => do
+    let exact := agrees r (target mask) (source (pin bits))
+    let found := plan.decode rule expose prepared (pin bits)
+    let (demand,next,work) := sparse.query (pin bits)
+    unless found.isSome == exact && demand.isSome == exact do
+      throw s!"boundary key {bits} gave the wrong admission decision for target {mask}"
+    if let some grid := found then
+      unless agrees r plan.requests grid && grid (1,0) == (pin bits (1,0)) && grid (3,0) == (pin bits (3,0)) &&
+          grid (-11,0) == grid (1,0) do
+        throw "the decoded witness lost a shared or wrapped address"
+    if let some grid := demand then
+      unless agrees r plan.requests grid && grid (1,0) == (pin bits (1,0)) && grid (3,0) == (pin bits (3,0)) do
+        throw "the sparse snapshot lost a boundary assignment"
+    if bits ≥ 4 then
+      unless work.hits == 1 && work.misses == 0 && work.attempts == 0 do
+        throw "changing an unused address caused a cold lookup"
+    checkKeys plan rule expose prepared mask rest next (misses+work.misses)
+
 private def verify (rule : LocalPolynomialRule r) : IO Unit := do
   let expose : List Point := [(3,0),(1,0),(9,40),(1,0)]
   let mut checks := 0
@@ -47,18 +69,14 @@ private def verify (rule : LocalPolynomialRule r) : IO Unit := do
     let limit := (plan.clauses rule).witnessTableBudget (plan.boundary rule expose)
     unless prepared.work.rows == limit.rows && prepared.work.attempts ≤ limit.attempts do
       throw (IO.userError "preparation counters disagreed with the structural bounds")
-    for bits in List.range 8 do
-      let exact := agrees r (target mask) (source (pin bits))
-      let found := plan.decode rule expose prepared (pin bits)
-      unless found.isSome == exact do
-        throw (IO.userError s!"boundary key {bits} gave the wrong admission decision for target {mask}")
-      if let some grid := found then
-        unless agrees r plan.requests grid && grid (1,0) == (pin bits (1,0)) && grid (3,0) == (pin bits (3,0)) &&
-            grid (-11,0) == grid (1,0) do
-          throw (IO.userError "the decoded witness lost a shared or wrapped address")
-      checks := checks+1
+    let (entries,misses) ← match checkKeys plan rule expose prepared mask (List.range 8) (plan.prepareSparse rule expose) 0 with
+      | .ok counts => pure counts
+      | .error msg => throw (IO.userError msg)
+    checks := checks+8
+    unless entries == 4 do
+      throw (IO.userError "root entries failed to distinguish the four observable keys")
     if mask == 7 then
-      IO.println s!"Prepared one nested table for eight lookups: {prepared.work.rows} row slots, {prepared.work.attempts} attempts (bound {limit.attempts})."
+      IO.println s!"Eight lookups used {prepared.work.rows} dense row slots or {misses} sparse entries across all nodes."
   IO.println s!"{checks} conditioned admissions and their witnesses matched planar replay."
 
 private def internalInterface : IO Unit := do
@@ -72,6 +90,11 @@ private def internalInterface : IO Unit := do
   let impossible := tree 5
   unless (impossible.decode rule [] (impossible.prepare rule []) (fun _ => false)).isNone do
     throw (IO.userError "locally possible requests with conflicting internal bits were admitted")
+  let (sparse,_,_) := (plan.prepareSparse rule []).query (fun _ => false)
+  let (sparseFailure,_,_) := (impossible.prepareSparse rule []).query (fun _ => false)
+  unless (sparse.map (fun seed => seed (1,0) && seed (3,0) && agrees life plan.requests seed)).getD false &&
+      sparseFailure.isNone do
+    throw (IO.userError "depth-first shared assignments lost the common witness or returned a spurious one")
   IO.println "Two hidden separator bits were recovered jointly, and an incompatible target was rejected."
 
 set_option exponentiation.threshold 1024 in
@@ -95,6 +118,26 @@ private def longChain (n : Nat) : IO Unit := do
       ((List.range (n+1)).all fun (i : Nat) => grid (2*(i : Int)-1,y)) do
     throw (IO.userError "nested connected chain disagreed with the expected table size or planar reads")
   IO.println s!"Connected chain of {n} readings with {n+1} free initial bits: {prepared.work.rows} row slots and {prepared.work.attempts} attempts."
+  let exposed : List Point := (List.range (n+1)).map fun (i : Nat) => ((residue p (2*(i : Int)-1)).val,y)
+  let cold := plan.prepareSparse rule exposed
+  let full : Config := fun _ => true
+  let alteredSite : Point := (2*((n/2 : Nat) : Int)-1,y)
+  let altered : Config := fun point => point != alteredSite
+  let (admitted,warm,first) := cold.query full
+  let (rejected,mixed,second) := warm.query altered
+  let (sameFailure,afterFailure,failHit) := mixed.query altered
+  let (sameWitness,_,goodHit) := afterFailure.query full
+  let (_,separate,againCold) := cold.query altered
+  let budget := (plan.clauses rule).witnessTableBudget (plan.boundary rule exposed)
+  unless cold.rootEntries == 0 && warm.rootEntries == 1 && mixed.rootEntries == 2 && separate.rootEntries == 1 &&
+      (admitted.map (agrees life plan.requests)).getD false && rejected.isNone && sameFailure.isNone &&
+      (sameWitness.map (agrees life plan.requests)).getD false &&
+      failHit.hits == 1 && failHit.misses == 0 && failHit.attempts == 0 && goodHit.hits == 1 &&
+      goodHit.attempts == 0 && first.misses == 12*n+3 &&
+      second.hits == 1 && second.misses == n/2+3 && second.attempts == n/2+3 && againCold.attempts == n+n/2 &&
+      (plan.boundary rule exposed).length == n+1 && budget.rows ≥ 2^(n+1) do
+    throw (IO.userError s!"root counts {[cold.rootEntries,warm.rootEntries,mixed.rootEntries,separate.rootEntries]}, admissions {[admitted.isSome,rejected.isSome,sameFailure.isSome,sameWitness.isSome]}, after edit {repr second}, repeated failure {repr failHit}, repeated success {repr goodHit}, cold edit {repr againCold}")
+  IO.println s!"{n+1} exposed bits: {first.misses} first-query entries, {second.misses} new entries after one edit, {second.hits} child hits. Warm edit: {second.attempts} attempts, cold edit: {againCold.attempts}."
 
 def main : IO Unit := do
   verify lifeLocalPolynomial

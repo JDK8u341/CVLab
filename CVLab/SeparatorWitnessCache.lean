@@ -1,0 +1,413 @@
+import CVLab.SeparatorWitnessTable
+import Std.Data.TreeMap.Lemmas
+
+namespace CVLab.SeparatorTree
+
+open Std
+
+private def freeSites (sites boundary : List Point) : List Point :=
+  sites.filter fun point => !boundary.contains point
+
+private theorem mem_freeSites {sites boundary : List Point} {point : Point} :
+    point ∈ freeSites sites boundary ↔ point ∈ sites ∧ point ∉ boundary := by simp [freeSites]
+
+private def ValidAnswer (tree : SeparatorTree Point) (boundary : List Point) (pin : Config) :
+    Option Config → Prop
+  | none => ¬ tree.realizes boundary pin
+  | some seed => tree.accepts seed = true ∧ ∀ point ∈ boundary, seed point = pin point
+
+structure CacheWork where
+  hits : Nat := 0
+  misses : Nat := 0
+  attempts : Nat := 0
+  deriving Repr
+
+private def CacheWork.plus (a b : CacheWork) : CacheWork :=
+  ⟨a.hits+b.hits,a.misses+b.misses,a.attempts+b.attempts⟩
+
+private structure Trial (σ : Type) where
+  answer : Option Config
+  next : σ
+  work : CacheWork
+
+private def update (base : Config) (site : Point) (value : Bool) : Config :=
+  fun point => if point = site then value else base point
+
+/-- Visit assignments depth first, keeping the latest child snapshots even
+when a candidate fails. No list of potential assignments is constructed. -/
+private def search (test : Config → σ → Trial σ) : List Point → Config → σ → Trial σ
+  | [], base, state =>
+    let result := test base state
+    { result with work := {result.work with attempts := result.work.attempts+1} }
+  | site::rest, base, state =>
+    let first := search test rest (update base site false) state
+    if first.answer.isSome then first else
+      let second := search test rest (update base site true) first.next
+      { second with work := first.work.plus second.work }
+
+private theorem search_sound {property : Config → Prop} (test : Config → σ → Trial σ) (sites : List Point) (base : Config) (state : σ)
+    (valid : ∀ pin cache seed, (test pin cache).answer = some seed → property seed)
+    {seed : Config} (found : (search test sites base state).answer = some seed) : property seed := by
+  induction sites generalizing base state with
+  | nil => exact valid base state seed found
+  | cons site rest ih =>
+    rw [search] at found
+    split at found
+    · exact ih _ _ found
+    · exact ih _ _ found
+
+private theorem search_complete (test : Config → σ → Trial σ) (sites scope : List Point) (target base : Config)
+    (state : σ) (outside : ∀ point ∈ scope, point ∉ sites → base point = target point)
+    (valid : ∀ row cache, (∀ point ∈ scope, row point = target point) → (test row cache).answer.isSome = true) :
+    (search test sites base state).answer.isSome = true := by
+  induction sites generalizing base state with
+  | nil => exact valid base state (fun point listed => outside point listed List.not_mem_nil)
+  | cons site rest ih =>
+    have keeps : ∀ point ∈ scope, point ∉ rest → update base site (target site) point = target point := by
+      intro point listed later
+      by_cases same : point = site
+      · simp [update,same]
+      · exact (if_neg same).trans (outside point listed (by simp [same,later]))
+    rw [search]
+    split
+    · assumption
+    · rename_i missing
+      cases bit : target site with
+      | false => exact (missing (by simpa only [bit] using ih _ state keeps)).elim
+      | true => simpa only [bit] using ih _ _ keeps
+
+private def CodeAnswer (tree : SeparatorTree Point) (boundary : List Point) (code : SiteBits boundary) :=
+  { answer : Option Config // ValidAnswer tree boundary (decodeSites boundary code) answer }
+
+/-- Local keys distinguish an unvisited query, a cached failure, and an
+admitted query with its witness. All stored answers carry erased proofs. -/
+private structure Entries (tree : SeparatorTree Point) (boundary : List Point) where
+  rows : TreeMap Nat (Option Config)
+  valid : ∀ code : SiteBits boundary, ∀ answer, rows[code.val]? = some answer →
+    ValidAnswer tree boundary (decodeSites boundary code) answer
+  bounded : ∀ key answer, rows[key]? = some answer → key < 2^boundary.length
+
+private def Entries.empty (tree : SeparatorTree Point) (boundary : List Point) : Entries tree boundary :=
+  ⟨∅,by simp,by simp⟩
+
+private def Entries.save (old : Entries tree boundary) (code : SiteBits boundary)
+    (answer : CodeAnswer tree boundary code) : Entries tree boundary where
+  rows := old.rows.insert code.val answer.val
+  valid other result found := by
+    by_cases same : code.val = other.val
+    · have equal : code = other := Fin.ext same
+      subst other
+      rw [TreeMap.getElem?_insert_self] at found
+      exact Option.some.inj found ▸ answer.property
+    · rw [TreeMap.getElem?_insert,if_neg (by simpa only [compare_eq_iff_eq] using same)] at found
+      exact old.valid other result found
+  bounded key result found := by
+    by_cases same : code.val = key
+    · exact same ▸ code.isLt
+    · rw [TreeMap.getElem?_insert,if_neg (by simpa only [compare_eq_iff_eq] using same)] at found
+      exact old.bounded key result found
+
+private theorem Entries.size_le (entries : Entries tree boundary) : entries.rows.size ≤ 2^boundary.length := by
+  have unique : entries.rows.keys.Nodup :=
+    (TreeMap.distinct_keys (t := entries.rows)).imp (fun apart eq => apart (compare_eq_iff_eq.mpr eq))
+  have included (i : Nat) (listed : i ∈ entries.rows.keys) : i ∈ List.range (2^boundary.length) := by
+    have hit := TreeMap.mem_iff_isSome_getElem?.mp (TreeMap.mem_keys.mp listed)
+    cases found : entries.rows[i]? with
+    | none => simp [found] at hit
+    | some answer => exact List.mem_range.mpr (entries.bounded i answer found)
+  simpa only [TreeMap.length_keys,List.length_range] using nodup_length_of_subset _ _ unique included
+
+private structure Answered (tree : SeparatorTree Point) (boundary : List Point)
+    (code : SiteBits boundary) (σ : Type) where
+  answer : CodeAnswer tree boundary code
+  next : σ
+  work : CacheWork
+
+private def memoize (code : SiteBits boundary) (old : Entries tree boundary) (state : σ)
+    (evaluate : Unit → Answered tree boundary code σ) : Answered tree boundary code (Entries tree boundary × σ) :=
+  match known : old.rows[code.val]? with
+  | some answer => ⟨⟨answer,old.valid code answer known⟩,(old,state),{hits := 1}⟩
+  | none =>
+    let fresh := evaluate ()
+    ⟨fresh.answer,(old.save code fresh.answer,fresh.next),{fresh.work with misses := fresh.work.misses+1}⟩
+
+private theorem memoize_saved (code : SiteBits boundary) (old : Entries tree boundary) (state : σ)
+    (evaluate : Unit → Answered tree boundary code σ) :
+    (memoize code old state evaluate).next.1.rows[code.val]? = some (memoize code old state evaluate).answer.val := by
+  unfold memoize
+  split
+  · assumption
+  · exact TreeMap.getElem?_insert_self
+
+private theorem memoize_hits (code : SiteBits boundary) (old : Entries tree boundary) (state : σ)
+    (evaluate : Unit → Answered tree boundary code σ) (answer : Option Config) (known : old.rows[code.val]? = some answer) :
+    (memoize code old state evaluate).answer.val = answer ∧ (memoize code old state evaluate).work = {hits := 1} := by
+  unfold memoize
+  split <;> simp_all
+
+private theorem memoize_keeps (code : SiteBits boundary) (old : Entries tree boundary) (state : σ)
+    (evaluate : Unit → Answered tree boundary code σ) (key : Nat) (answer : Option Config)
+    (known : old.rows[key]? = some answer) : (memoize code old state evaluate).next.1.rows[key]? = some answer := by
+  unfold memoize
+  split
+  · exact known
+  · rename_i missing
+    have different : code.val ≠ key := fun same => by rw [same,known] at missing; cases missing
+    change (old.rows.insert code.val (evaluate ()).answer.val)[key]? = some answer
+    rw [TreeMap.getElem?_insert,if_neg (by simpa only [compare_eq_iff_eq] using different)]
+    exact known
+
+/-- A persistent typed snapshot of one prepared tree. Data stored at one
+node can only be used for that node's clause semantics and boundary. -/
+structure Demand (tree : SeparatorTree Point) (boundary : List Point) where
+  private mk ::
+  private State : Type
+  private state : State
+  private keys : List Point
+  private keys_eq : keys = boundary
+  private entries : Entries tree keys
+  private evaluate : (code : SiteBits keys) → State → Answered tree keys code State
+
+def Demand.query (cache : Demand tree boundary) (pin : Config) : Option Config × Demand tree boundary × CacheWork :=
+  let code := encodeSites cache.keys pin
+  let result := memoize code cache.entries cache.state (fun _ => cache.evaluate code cache.state)
+  (result.answer.val,{cache with state := result.next.2,entries := result.next.1},result.work)
+
+def Demand.cached (cache : Demand tree boundary) (pin : Config) : Option (Option Config) :=
+  cache.entries.rows[(encodeSites cache.keys pin).val]?
+
+theorem Demand.query_keeps (cache : Demand tree boundary) (next pin : Config) {answer : Option Config}
+    (known : cache.cached pin = some answer) : (cache.query next).2.1.cached pin = some answer :=
+  memoize_keeps _ _ _ _ _ _ known
+
+def Demand.localEntries (cache : Demand tree boundary) : Nat := cache.entries.rows.size
+
+theorem Demand.localEntries_le (cache : Demand tree boundary) : cache.localEntries ≤ 2^boundary.length := by
+  have bound : cache.localEntries ≤ 2^cache.keys.length := cache.entries.size_le
+  simpa only [cache.keys_eq] using bound
+
+theorem Demand.query_rehit (cache : Demand tree boundary) {a b : Config}
+    (same : ∀ point ∈ boundary, a point = b point) :
+    let first := cache.query a
+    let again := first.2.1.query b
+    again.1 = first.1 ∧ again.2.2 = {hits := 1} := by
+  have agree : ∀ point ∈ cache.keys, a point = b point := cache.keys_eq.symm ▸ same
+  unfold Demand.query
+  dsimp only
+  rw [← encodeSites_congr cache.keys agree]
+  exact memoize_hits _ _ _ _ _ (memoize_saved _ _ _ _)
+
+private theorem adjustAnswer {tree : SeparatorTree Point} {boundary : List Point} {a b : Config}
+    (same : ∀ point ∈ boundary, a point = b point) (answer : Option Config) :
+    ValidAnswer tree boundary a answer → ValidAnswer tree boundary b answer := by
+  cases answer with
+  | none =>
+    intro absent ⟨seed,good,fixed⟩
+    exact absent ⟨seed,good,fun point listed => (fixed point listed).trans (same point listed).symm⟩
+  | some seed => exact fun ⟨good,fixed⟩ => ⟨good,fun point listed => (fixed point listed).trans (same point listed)⟩
+
+private theorem Demand.query_valid (cache : Demand tree boundary) (pin : Config) :
+    ValidAnswer tree boundary pin (cache.query pin).1 := by
+  let code := encodeSites cache.keys pin
+  have valid := (memoize code cache.entries cache.state (fun _ => cache.evaluate code cache.state)).answer.property
+  have good := adjustAnswer (fun point listed => decodeSites_encode_at cache.keys pin listed) _ valid
+  exact Eq.mp (congrArg (fun sites => ValidAnswer tree sites pin (cache.query pin).1) cache.keys_eq) good
+
+theorem Demand.query_sound (cache : Demand tree boundary) (pin : Config) {seed : Config}
+    (found : (cache.query pin).1 = some seed) :
+    tree.accepts seed = true ∧ ∀ point ∈ boundary, seed point = pin point := by
+  have checked := cache.query_valid pin
+  rwa [found] at checked
+
+theorem Demand.query_exact (cache : Demand tree boundary) (pin : Config) :
+    (cache.query pin).1.isSome = true ↔ tree.realizes boundary pin := by
+  have checked := cache.query_valid pin
+  cases found : (cache.query pin).1 with
+  | none => simp only [found,ValidAnswer] at checked; simp [checked]
+  | some seed =>
+    simp only [found,ValidAnswer] at checked
+    exact ⟨fun _ => ⟨seed,checked⟩,fun _ => rfl⟩
+
+private def leafTrial (clause : LocalClause Point) (boundary : List Point) (pin row : Config) (_ : Unit) : Trial Unit :=
+  let seed := pasteRegion boundary pin row
+  ⟨if clause.accepts seed then some seed else none,(),{}⟩
+
+private def emptySeed : Config := fun _ => false
+
+private def leafCore (clause : LocalClause Point) (boundary unknowns : List Point)
+    (correct : unknowns = freeSites clause.sites boundary) (code : SiteBits boundary) :
+    Answered (.leaf clause) boundary code Unit :=
+  let pin := decodeSites boundary code
+  let tested := search (leafTrial clause boundary pin) unknowns emptySeed ()
+  ⟨⟨tested.answer,by
+    cases found : tested.answer with
+    | none =>
+      intro ⟨seed,good,fixed⟩
+      have accepted := search_complete (leafTrial clause boundary pin) unknowns unknowns seed emptySeed ()
+        (fun _ included absent => (absent included).elim) (by
+          intro row _ same
+          have works : clause.accepts (pasteRegion boundary pin row) = true := (clause.localCongr _ _ (by
+            intro point listed
+            by_cases known : point ∈ boundary
+            · exact (pasteRegion_left _ _ _ _ known).trans (fixed point known).symm
+            · exact (if_neg known).trans (same point (correct.symm ▸ mem_freeSites.mpr ⟨listed,known⟩)))).trans good
+          simp [leafTrial,works])
+      change tested.answer.isSome = true at accepted
+      simp [found] at accepted
+    | some seed =>
+      apply search_sound (leafTrial clause boundary pin) unknowns emptySeed () _ found
+      intro row _ candidate hit
+      change (if clause.accepts (pasteRegion boundary pin row) then some (pasteRegion boundary pin row) else none) = some candidate at hit
+      split at hit
+      · rename_i good
+        cases hit
+        exact ⟨good,pasteRegion_left _ _ _⟩
+      · cases hit⟩,(),tested.work⟩
+
+private structure PortSolver (tree : SeparatorTree Point) (boundary : List Point) (σ : Type) where
+  pull : Config → σ → Trial σ
+  correct : ∀ pin state, ValidAnswer tree boundary pin (pull pin state).answer
+
+private def Demand.port (cache : Demand tree boundary) : PortSolver tree boundary (Entries tree cache.keys × cache.State) where
+  pull pin saved :=
+    let code := encodeSites cache.keys pin
+    let result := memoize code saved.1 saved.2 (fun _ => cache.evaluate code saved.2)
+    ⟨result.answer.val,result.next,result.work⟩
+  correct pin saved := by
+    let code := encodeSites cache.keys pin
+    let result := memoize code saved.1 saved.2 (fun _ => cache.evaluate code saved.2)
+    change ValidAnswer tree boundary pin result.answer.val
+    have good := adjustAnswer (fun point listed => decodeSites_encode_at cache.keys pin listed) _ result.answer.property
+    exact Eq.mp (congrArg (fun sites => ValidAnswer tree sites pin result.answer.val) cache.keys_eq) good
+
+private def joinTrial (leftScope boundary : List Point) (lo : PortSolver left loBoundary σ)
+    (hi : PortSolver right hiBoundary τ) (pin row : Config) (prior : σ × τ) : Trial (σ × τ) :=
+  let ports := pasteRegion boundary pin row
+  let a := lo.pull ports prior.1
+  match a.answer with
+  | none => ⟨none,(a.next,prior.2),a.work⟩
+  | some seedA =>
+    let b := hi.pull ports prior.2
+    ⟨b.answer.map (pasteRegion leftScope seedA),(a.next,b.next),a.work.plus b.work⟩
+
+private theorem joinTrial_sound (left right : SeparatorTree Point) (boundary : List Point)
+    (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
+    (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
+    (within : ∀ point ∈ boundary, point ∈ (join left right).scope) (pin row : Config) (state : σ × τ)
+    {seed : Config} (found : (joinTrial left.scope boundary lo hi pin row state).answer = some seed) :
+    ValidAnswer (.join left right) boundary pin (some seed) := by
+  let ports := pasteRegion boundary pin row
+  have checkedA := lo.correct ports state.1
+  have checkedB := hi.correct ports state.2
+  unfold joinTrial at found
+  dsimp only at found
+  rw [show pasteRegion boundary pin row = ports from rfl] at found
+  cases atA : (lo.pull ports state.1).answer with
+  | none => simp [atA] at found
+  | some a =>
+    cases atB : (hi.pull ports state.2).answer with
+    | none => simp [atA,atB] at found
+    | some b =>
+      have eq : pasteRegion left.scope a b = seed := by simpa [atA,atB] using found
+      subst seed
+      rw [atA] at checkedA
+      rw [atB] at checkedB
+      obtain ⟨acceptA,pinA⟩ := checkedA
+      obtain ⟨acceptB,pinB⟩ := checkedB
+      have same : compatibleRegions left.scope right.scope a b := fun point ha hb =>
+        (pinA point (mem_childBoundary.mpr ⟨ha,.inr hb⟩)).trans
+          (pinB point (mem_childBoundary.mpr ⟨hb,.inr ha⟩)).symm
+      refine ⟨pasteRegion_accepts left.localCongr right.localCongr acceptA acceptB same,?_⟩
+      intro point fixed
+      have value : ports point = pin point := pasteRegion_left _ _ _ _ fixed
+      rcases (mem_join_scope ..).mp (within point fixed) with ha | hb
+      · exact (pasteRegion_left _ _ _ _ ha).trans ((pinA point (mem_childBoundary.mpr ⟨ha,.inl fixed⟩)).trans value)
+      · exact (pasteRegion_right same point hb).trans ((pinB point (mem_childBoundary.mpr ⟨hb,.inl fixed⟩)).trans value)
+
+private theorem joinTrial_complete (left right : SeparatorTree Point) (boundary : List Point)
+    (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
+    (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
+    (pin row seed : Config) (state : σ × τ) (good : (join left right).accepts seed = true)
+    (fixed : ∀ point ∈ boundary, seed point = pin point)
+    (shared : ∀ point ∈ freeSites (restrict left.scope right.scope) boundary, row point = seed point) :
+    (joinTrial left.scope boundary lo hi pin row state).answer.isSome = true := by
+  let ports := pasteRegion boundary pin row
+  have agrees (point : Point) (used : point ∈ boundary ∨ point ∈ left.scope ∧ point ∈ right.scope) :
+      seed point = ports point := by
+    by_cases known : point ∈ boundary
+    · exact (fixed point known).trans (pasteRegion_left _ _ _ _ known).symm
+    · have same := shared point (mem_freeSites.mpr ⟨(mem_restrict ..).mpr (used.resolve_left known),known⟩)
+      exact same.symm.trans (if_neg known).symm
+  have both := Bool.and_eq_true_iff.mp good
+  have feasibleA : left.realizes (childBoundary boundary left.scope right.scope) ports := by
+    refine ⟨seed,both.1,fun point found => agrees point ?_⟩
+    obtain ⟨ha,known|hb⟩ := mem_childBoundary.mp found
+    · exact .inl known
+    · exact .inr ⟨ha,hb⟩
+  have feasibleB : right.realizes (childBoundary boundary right.scope left.scope) ports := by
+    refine ⟨seed,both.2,fun point found => agrees point ?_⟩
+    obtain ⟨hb,known|ha⟩ := mem_childBoundary.mp found
+    · exact .inl known
+    · exact .inr ⟨ha,hb⟩
+  unfold joinTrial
+  dsimp only
+  cases atA : (lo.pull ports state.1).answer with
+  | none =>
+    have no := lo.correct ports state.1
+    rw [atA] at no
+    exact (no feasibleA).elim
+  | some a =>
+    cases atB : (hi.pull ports state.2).answer with
+    | none =>
+      have no := hi.correct ports state.2
+      rw [atB] at no
+      exact (no feasibleB).elim
+    | some b => simp [ports,atA,atB]
+
+private def joinCore (left right : SeparatorTree Point) (leftScope boundary unknowns : List Point)
+    (leftAt : leftScope = left.scope) (correct : unknowns = freeSites (restrict left.scope right.scope) boundary)
+    (within : ∀ point ∈ boundary, point ∈ (join left right).scope)
+    (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
+    (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
+    (code : SiteBits boundary) (state : σ × τ) : Answered (.join left right) boundary code (σ × τ) :=
+  let pin := decodeSites boundary code
+  let tested := search (joinTrial leftScope boundary lo hi pin) unknowns emptySeed state
+  ⟨⟨tested.answer,by
+    cases found : tested.answer with
+    | none =>
+      intro ⟨seed,good,fixed⟩
+      have accepted := search_complete (joinTrial leftScope boundary lo hi pin) unknowns unknowns seed emptySeed state
+        (fun _ present absent => (absent present).elim) (by
+          intro row cache agrees
+          rw [leftAt]
+          exact joinTrial_complete left right boundary lo hi pin row seed cache good fixed (fun point listed => agrees point (correct.symm ▸ listed)))
+      change tested.answer.isSome = true at accepted
+      simp [found] at accepted
+    | some seed =>
+      apply search_sound (joinTrial leftScope boundary lo hi pin) unknowns emptySeed state _ found
+      intro row cache candidate hit
+      rw [leftAt] at hit
+      exact joinTrial_sound left right boundary lo hi within pin row cache hit⟩,tested.next,tested.work⟩
+
+/-- Prepare geometry and empty maps. Evaluating one key recursively fills
+only child keys reached while searching that key's shared assignments. -/
+@[nospecialize] def demand : (tree : SeparatorTree Point) → (boundary : List Point) →
+    (∀ point ∈ boundary, point ∈ tree.scope) → Demand tree boundary
+  | .leaf clause, boundary, _ =>
+    let unknowns := freeSites clause.sites boundary
+    ⟨Unit,(),boundary,rfl,Entries.empty _ _,fun code _ => leafCore clause boundary unknowns rfl code⟩
+  | .join left right, boundary, within =>
+    let leftScope := left.scope
+    let rightScope := right.scope
+    let lo := demand left (childBoundary boundary leftScope rightScope) (childBoundary_subset _ _ _)
+    let hi := demand right (childBoundary boundary rightScope leftScope) (childBoundary_subset _ _ _)
+    let unknowns := freeSites (restrict leftScope rightScope) boundary
+    ⟨(Entries left lo.keys × lo.State) × (Entries right hi.keys × hi.State),
+      ((lo.entries,lo.state),(hi.entries,hi.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
+        joinCore left right leftScope boundary unknowns rfl rfl within lo.port hi.port code saved⟩
+
+theorem demand_localEntries (tree : SeparatorTree Point) (boundary : List Point)
+    (valid : ∀ point ∈ boundary, point ∈ tree.scope) : (tree.demand boundary valid).localEntries = 0 := by
+  cases tree <;> rfl
+
+end CVLab.SeparatorTree
