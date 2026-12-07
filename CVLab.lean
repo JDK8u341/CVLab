@@ -42,6 +42,7 @@ import CVLab.HighLifeWitnessWindow
 import CVLab.HighLifeBoundaryInsert
 import CVLab.HighLifeBoundaryRectangles
 import CVLab.HighLifeBridgeEndpoints
+import CVLab.HighLifeBridgeProducts
 import CVLab.HighLifeBoundaryClassDirectory
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeCompactWitnessCache

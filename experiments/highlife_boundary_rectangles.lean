@@ -981,6 +981,70 @@ private def checkBridgeDiscovery : IO Unit := do
   IO.println "Of 26 shortlisted occurrence pairs, 13 ordered physical reads sufficed. A warm extension inserted three new bridge pairs with zero new reads. All 181 path comparisons agreed."
   IO.println "Across two 128-occurrence lists at 2^129 physical ports, the directory shortlisted two of 32768 candidate pairs. Both shared one physical read, and the bridge matrix kept four Boolean entries."
 
+private theorem productNeedsAllPairs :
+    let base := identityPorts 2
+    let links : BridgeList 2 2 := ⟨[(0,0),(1,1)],[]⟩
+    let product : BridgeProducts 2 2 := ⟨[⟨[0,1],[0,1]⟩],[]⟩
+    (links.compile base base).reaches 0 3 = false ∧
+      (product.compile base base).reaches 0 3 = true := by
+  decide
+
+private def checkBridgeProducts : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let empty := ClassDirectory.empty base Fin.val
+  let leftEdges : List (Edge 8) := [(0,1),(0,1),(4,5),(6,7)]
+  let rightEdges : List (Edge 8) := [(1,2),(1,2),(2,4)]
+  let left := (((empty.push stays (0,1)).push stays (0,1)).push stays (4,5)).push stays (6,7)
+  let right := ((empty.push stays (1,2)).push stays (1,2)).push stays (2,4)
+  let memo : BridgeMemo base := SourceMemo.empty _
+  let scan := left.scanProducts right stays memo
+  let product := scan.bridges.compile left.index.linkBoundary right.index.linkBoundary
+  let plain : Index 8 7 := compile base (leftEdges ++ rightEdges)
+  let agrees {w : Nat} (read expected : Fin w → Fin w → Bool) :=
+    (List.finRange w).all fun i => (List.finRange w).all fun j => read i j == expected i j
+  unless scan.reads == 2 && scan.next.size == 2 && scan.bridges.forward.length == 1 &&
+      scan.bridges.backward.length == 1 && product.linkBits == 4 &&
+      !left.index.link 0 2 && product.reaches 0 2 && !product.reaches 2 0 && !product.reaches 3 2 &&
+      agrees product.reaches plain.link do
+    throw (IO.userError "grouping cross edges lost a duplicate occurrence or a round trip")
+  let explicit := left.scanBridges right stays memo
+  let replay := left.scanProducts right stays explicit.next
+  unless replay.reads == 0 && replay.next.size == explicit.next.size do
+    throw (IO.userError "product discovery did not accept the existing physical memo")
+  let wide := identityPorts (2^129)
+  let wideStays := identity_classes (2^129)
+  let loops : List (Edge (2^129)) := List.replicate 12 (0,0)
+  let (repeated,_) := runDirectory (ClassDirectory.empty wide Fin.val) wideStays loops
+  let mixed := repeated.2.scanProducts repeated.2 wideStays (SourceMemo.empty _)
+  let closed := mixed.bridges.compile repeated.2.index.linkBoundary repeated.2.index.linkBoundary
+  let explicitWide := repeated.2.scanBridges repeated.2 wideStays (SourceMemo.empty _)
+  let reference := explicitWide.bridges.compile repeated.2.index.linkBoundary repeated.2.index.linkBoundary
+  let memberships := (closed.groups.toList.map fun r => r.sources.length+r.targets.length).sum
+  unless repeated.1 == 12 && mixed.reads == 1 &&
+      mixed.bridges.forward.length == 1 && mixed.bridges.backward.length == 1 &&
+      memberships == 48 && closed.linkBits == 4 && reference.linkBits == 82944 &&
+      agrees closed.reaches reference.guardedReach do
+    throw (IO.userError "the two products did not reproduce all pairs of the 288-edge expansion")
+  let enormous := identityPorts (2^128)
+  let far := Fin.last (2^128-1)
+  let withEmpty : BridgeProducts (2^128) (2^128) := ⟨
+    [⟨[0,1],[far]⟩,⟨[2],[]⟩,⟨[],[2]⟩], [⟨[far],[3]⟩]⟩
+  let huge := withEmpty.compile enormous enormous
+  unless huge.reaches 0 3 && huge.reaches 1 3 && !huge.reaches 2 3 && !huge.reaches 3 0 do
+    throw (IO.userError "empty products introduced a route or the wide round trip was lost")
+  let roots := identityPorts 6
+  let first : List (BridgeProduct 6 6) := [⟨[0,1],[2]⟩,⟨[2],[3,4]⟩]
+  let added : List (BridgeProduct 6 6) := [⟨[4],[5]⟩]
+  let existing := ProductIndex.build roots first
+  let nested := ProductIndex.build existing.pathBoundary added
+  let flat := ProductIndex.build roots (first ++ added)
+  unless !existing.reaches 0 5 && nested.reaches 0 5 && agrees nested.reaches flat.reaches do
+    throw (IO.userError "the nested extension changed the flat closure")
+  IO.println "Grouped discovery matched all 49 mixed occurrence paths and reused the existing physical memo."
+  IO.println "Two products with 48 ordinal memberships replaced 288 explicit cross edges. Four auxiliary entries matched 82944 in the expanded matrix, with agreement on all 576 original path reads."
+  IO.println "A nested product extension matched all 36 reads of its flat counterpart."
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -1136,4 +1200,5 @@ def main : IO Unit := do
   checkCertifiedOneWay
   checkMixedBridges
   checkBridgeDiscovery
+  checkBridgeProducts
   checkPriorPairMemo

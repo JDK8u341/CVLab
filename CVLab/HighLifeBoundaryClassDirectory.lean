@@ -1,5 +1,6 @@
-import CVLab.HighLifeBridgeEndpoints
+import CVLab.HighLifeBridgeProducts
 import Std.Data.TreeMap.Lemmas
+import Std.Data.TreeSet.Lemmas
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
@@ -66,6 +67,11 @@ private def OrdinalBuckets.extend {tag : Fin m → Nat} (old : OrdinalBuckets ta
       obtain ⟨i,rfl,_⟩ := (old.exact key j).mp found
       exact i.isLt
     · exact old.ordered key
+
+private def OrdinalBuckets.ofFn : (width : Nat) → (tag : Fin width → Nat) → OrdinalBuckets tag
+  | 0, tag => OrdinalBuckets.empty tag
+  | width+1, tag =>
+    (OrdinalBuckets.ofFn width (fun i => tag i.castSucc)).extend tag fun _ => rfl
 
 private def OrdinalBuckets.indices {tag : Fin m → Nat} (buckets : OrdinalBuckets tag) (key : Nat) :
     List (Fin m) :=
@@ -522,6 +528,133 @@ theorem ClassDirectory.BridgeScan.link_exact {left : ClassDirectory base classif
     leftEdges rightEdges (fun a b => by rw [sameBase]; exact scan.forward a b)
     (fun a b => by rw [sameBase]; exact scan.backward a b)
   rw [equal]
+
+private structure PortGroup (k w : Nat) where
+  port : Fin k
+  ordinals : List (Fin w)
+
+private def portGroups {w : Nat} (port : Fin w → Fin k) : List (PortGroup k w) :=
+  let buckets := OrdinalBuckets.ofFn w (fun i => (port i).val)
+  let keys := (Std.TreeSet.ofList ((List.finRange w).map port)).toList
+  keys.map fun z => ⟨z,buckets.indices z.val⟩
+
+private theorem portGroups_exact {w : Nat} (port : Fin w → Fin k) (i : Fin w) (x : Fin k) :
+    (∃ group ∈ portGroups port, group.port = x ∧ i ∈ group.ordinals) ↔ port i = x := by
+  let buckets := OrdinalBuckets.ofFn w (fun i => (port i).val)
+  let keys := (Std.TreeSet.ofList ((List.finRange w).map port)).toList
+  change (∃ group : PortGroup k w, group ∈ keys.map (fun z => ⟨z,buckets.indices z.val⟩) ∧
+    group.port = x ∧ i ∈ group.ordinals) ↔ _
+  constructor
+  · rintro ⟨group,member,portEq,inGroup⟩
+    obtain ⟨z,_,rfl⟩ := List.mem_map.mp member
+    exact (Fin.ext ((buckets.mem_indices z.val i).mp inGroup)).trans portEq
+  · intro same
+    have listed : x ∈ keys := Std.TreeSet.mem_toList.mpr (Std.TreeSet.mem_ofList.mpr
+      (List.contains_iff_mem.mpr (List.mem_map.mpr ⟨i,mem_finRange i,same⟩)))
+    exact ⟨⟨x,buckets.indices x.val⟩,List.mem_map.mpr ⟨x,listed,rfl⟩,rfl,
+      (buckets.mem_indices x.val i).mpr (congrArg Fin.val same)⟩
+
+private def productCandidates (left : ClassDirectory base classify n) (right : ClassDirectory base classify m) :
+    List (PortGroup k n × PortGroup k m) :=
+  let starts := portGroups (fun j => (right.index.edges.get j).1)
+  (portGroups (fun i => (left.index.edges.get i).2)).flatMap fun a =>
+    (starts.filter fun z => classify a.port == classify z.port).map fun z => (a,z)
+
+private theorem mem_productCandidates (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+    (a : PortGroup k n) (z : PortGroup k m) :
+    (a,z) ∈ productCandidates left right ↔
+      a ∈ portGroups (fun i => (left.index.edges.get i).2) ∧
+      z ∈ portGroups (fun j => (right.index.edges.get j).1) ∧ classify a.port = classify z.port := by
+  constructor
+  · intro member
+    obtain ⟨x,first,row⟩ := List.mem_flatMap.mp member
+    obtain ⟨y,second,pair⟩ := List.mem_map.mp row
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj pair
+    exact ⟨first,(List.mem_filter.mp second).1,beq_iff_eq.mp (List.mem_filter.mp second).2⟩
+  · rintro ⟨first,second,tag⟩
+    exact List.mem_flatMap.mpr ⟨a,first,List.mem_map.mpr
+      ⟨z,List.mem_filter.mpr ⟨second,beq_iff_eq.mpr tag⟩,rfl⟩⟩
+
+private def productKey (pair : PortGroup k n × PortGroup k m) : Edge k :=
+  (pair.1.port,pair.2.port)
+
+private def selectProducts (candidates : List (PortGroup k n × PortGroup k m)) (bits : List Bool) :
+    List (BridgeProduct n m) :=
+  (selectedHits candidates bits).map fun (x,y) => ⟨x.ordinals,y.ordinals⟩
+
+private theorem selectProducts_exact (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) (stays : base.PreservesClasses classify)
+    (memo : BridgeMemo base) (i : Fin n) (j : Fin m) :
+    (∃ r ∈ selectProducts (productCandidates left right)
+        (memo.batch ((productCandidates left right).map productKey)).values,
+      i ∈ r.sources ∧ j ∈ r.targets) ↔ base.reaches (left.index.edges.get i).2 (right.index.edges.get j).1 = true := by
+  simp only [selectProducts,SourceMemo.Batch.exact,List.map_map,selectedHits_map]
+  constructor
+  · rintro ⟨r,listed,source,target⟩
+    obtain ⟨⟨a,z⟩,used,rfl⟩ := List.mem_map.mp listed
+    obtain ⟨candidate,hit⟩ := List.mem_filter.mp used
+    obtain ⟨aGroup,zGroup,_⟩ := (mem_productCandidates left right a z).mp candidate
+    have aPort := (portGroups_exact (fun x => (left.index.edges.get x).2) i a.port).mp ⟨a,aGroup,rfl,source⟩
+    have zPort := (portGroups_exact (fun y => (right.index.edges.get y).1) j z.port).mp ⟨z,zGroup,rfl,target⟩
+    simpa [Function.comp_def,productKey,aPort,zPort] using hit
+  · intro hit
+    obtain ⟨a,aGroup,aPort,source⟩ :=
+      (portGroups_exact (fun x => (left.index.edges.get x).2) i (left.index.edges.get i).2).mpr rfl
+    obtain ⟨z,zGroup,zPort,target⟩ :=
+      (portGroups_exact (fun y => (right.index.edges.get y).1) j (right.index.edges.get j).1).mpr rfl
+    have candidate := (mem_productCandidates left right a z).mpr
+      ⟨aGroup,zGroup,by rw [aPort,zPort]; exact stays _ _ hit⟩
+    have saved : (a,z) ∈ (productCandidates left right).filter
+        ((fun pair : Edge k => base.reaches pair.1 pair.2) ∘ productKey) :=
+      List.mem_filter.mpr ⟨candidate,by simpa [Function.comp_def,productKey,aPort,zPort] using hit⟩
+    exact ⟨⟨a.ordinals,z.ordinals⟩,List.mem_map.mpr ⟨(a,z),saved,rfl⟩,source,target⟩
+
+def ClassDirectory.productProbeKeys (left : ClassDirectory base classify n) (right : ClassDirectory base classify m) :
+    List (Edge k) := (productCandidates left right).map productKey
+
+structure ClassDirectory.ProductScan (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+    (memo : BridgeMemo base) where
+  bridges : BridgeProducts n m
+  next : BridgeMemo base
+  reads : Nat
+  forward : ∀ i j, (i,j) ∈ bridges.expanded.forward ↔
+    base.reaches (left.index.edges.get i).2 (right.index.edges.get j).1 = true
+  backward : ∀ i j, (i,j) ∈ bridges.expanded.backward ↔
+    base.reaches (right.index.edges.get i).2 (left.index.edges.get j).1 = true
+  fresh : memo.FreshReads (left.productProbeKeys right ++ right.productProbeKeys left) reads
+  growth : next.size = memo.size+reads
+
+/-- Group occurrences by their physical ports before probing the cross-block relation. -/
+def ClassDirectory.scanProducts (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base) : left.ProductScan right memo :=
+  let ahead := productCandidates left right
+  let behind := productCandidates right left
+  let forward := memo.batch (ahead.map productKey)
+  let backward := forward.next.batch (behind.map productKey)
+  ⟨⟨selectProducts ahead forward.values,selectProducts behind backward.values⟩,
+    backward.next,forward.reads+backward.reads,
+    fun i j => by
+      simpa only [BridgeProducts.expanded,List.mem_flatMap,BridgeProduct.mem_edges] using
+        selectProducts_exact left right stays memo i j,
+    fun i j => by
+      simpa only [BridgeProducts.expanded,List.mem_flatMap,BridgeProduct.mem_edges] using
+        selectProducts_exact right left stays forward.next i j,
+    by
+      have count := memo.batch_append_reads (left.productProbeKeys right) (right.productProbeKeys left)
+      exact count ▸ memo.batch_freshReads _,
+    by rw [backward.growth,forward.growth,Nat.add_assoc]⟩
+
+theorem ClassDirectory.ProductScan.link_exact {left : ClassDirectory base classify n}
+    {right : ClassDirectory base classify m} {memo : BridgeMemo base} (scan : left.ProductScan right memo)
+    (full : Index k (n+m)) (sameBase : full.base = base)
+    (leftEdges : ∀ i, full.edges.get (i.castAdd m) = left.index.edges.get i)
+    (rightEdges : ∀ j, full.edges.get (j.natAdd n) = right.index.edges.get j) :
+    (scan.bridges.compile left.index.linkBoundary right.index.linkBoundary).reaches = full.link := by
+  rw [scan.bridges.compile_exact]
+  exact (full.link_bridgeClosure left.index right.index scan.bridges.expanded
+    (left.base_eq.trans sameBase.symm) (right.base_eq.trans sameBase.symm)
+    leftEdges rightEdges (fun a b => by rw [sameBase]; exact scan.forward a b)
+    (fun a b => by rw [sameBase]; exact scan.backward a b)).symm
 
 private def candidatePaths (hidden : Option (Fin m)) (i j : Fin (m+1)) : Bool :=
   (i == j) || (hidden.any fun a => (i == a.castSucc) && (j == Fin.last m))
