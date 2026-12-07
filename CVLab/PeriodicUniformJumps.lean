@@ -86,6 +86,9 @@ algebra. Each use of an input coordinate keeps the same Boolean value. -/
 def uniformBlockMerge (high : Bool) (a b : Int → Bool) (j : Int) : Bool :=
   blockMergeBit high (a j) (b j)
 
+theorem uniformBlockMerge_life (a b : Int → Bool) (j : Int) :
+    uniformBlockMerge false a b j = Bool.xor (a j) (b j) := rfl
+
 private theorem blockMerge_exchange (high a b c d : Bool) :
     blockMergeBit high (blockMergeBit high a b) (blockMergeBit high c d) =
       blockMergeBit high (blockMergeBit high a c) (blockMergeBit high b d) := by
@@ -152,7 +155,7 @@ private theorem blockStep_shift (high : Bool) (a : Int) (row : Int → Bool) :
   dsimp only
   rw [show j-1-a = j-a-1 by omega]
 
-private theorem blockIterate_shift (high : Bool) (a : Int) (row : Int → Bool) (q : Nat) :
+theorem uniformBlockEvolution_shift (high : Bool) (a : Int) (row : Int → Bool) (q : Nat) :
     iterate (uniformBlockStep high) q (fun j => row (j-a)) =
       fun j => iterate (uniformBlockStep high) q row (j-a) := by
   induction q with
@@ -172,7 +175,7 @@ from the all-zero input. -/
 theorem lifeBlockImpulse_changes (q k : Nat) (submask : k &&& q = k) (j : Int) :
     lifeBlockPower q 1 (fun _ => false) j = false ∧
     lifeBlockPower q 1 (fun x => uniformBlockImpulse (x-(j-k))) j = true := by
-  rw [lifeBlockPower_one_exact,lifeBlockPower_one_exact,lifeBlock_blank,blockIterate_shift,← readLifeBlock_exact]
+  rw [lifeBlockPower_one_exact,lifeBlockPower_one_exact,lifeBlock_blank,uniformBlockEvolution_shift,← readLifeBlock_exact]
   constructor
   · rfl
   · have atK : j-(j-(k : Int)) = k := by omega

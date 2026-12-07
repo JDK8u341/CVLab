@@ -71,15 +71,19 @@ theorem uniformBlockPlane_odd (high : Bool) (blocks : Int → Bool) (q : Nat) :
   rw [evolve,uniformBlockPlane_even,uniformBlockPlane_step]
   rfl
 
-/-- The even-phase encoding retains every input block independently. -/
-theorem uniformBlockPlane_read_even (age : Nat) (blocks : Int → Bool) (x j : Int) :
-    uniformBlockPlane age false blocks (x,4*j-age) = blocks j := by
+/-- The first cell of a block retains its value in either phase. -/
+theorem uniformBlockPlane_read_anchor (age : Nat) (odd : Bool) (blocks : Int → Bool) (x j : Int) :
+    uniformBlockPlane age odd blocks (x,4*j-age) = blocks j := by
   have eq : 4*j-(age : Int)+age = 4*j := by omega
   unfold uniformBlockPlane uniformPlane uniformBlockBand blockPhaseBit
-  change ((if false then decide ((4*j-(age : Int)+age)%4 < 3)
+  change ((if odd then decide ((4*j-(age : Int)+age)%4 < 3)
       else decide ((4*j-(age : Int)+age)%4 = 0)) && blocks ((4*j-(age : Int)+age)/4)) = _
   rw [eq,show (4*j)%4 = 0 by omega,show (4*j)/4 = j by omega]
-  rfl
+  cases odd <;> rfl
+
+theorem uniformBlockPlane_read_even (age : Nat) (blocks : Int → Bool) (x j : Int) :
+    uniformBlockPlane age false blocks (x,4*j-age) = blocks j :=
+  uniformBlockPlane_read_anchor age false blocks x j
 
 theorem uniformBlockPlane_evolve (high : Bool) (blocks : Int → Bool) (age : Nat) :
     evolve (planarRule high) age (uniformBlockPlane 0 false blocks) =
