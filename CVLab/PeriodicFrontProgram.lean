@@ -1,4 +1,4 @@
-import CVLab.PeriodicFront
+import CVLab.PeriodicTrailRuns
 import CVLab.PersistentRangeMaximum
 
 namespace CVLab.PeriodicColumns
@@ -168,6 +168,211 @@ theorem SparseRow.front_exact (row : SparseRow p) (t : Nat) (x : Int) :
     rw [translate_residue]
     exact all _ (List.mem_map.mpr ⟨⟨j,fits⟩,by simp [List.finRange],rfl⟩)
 
+private def ringGap {p : Nat} (stop start : Fin (p+1)) : Int :=
+  if start.val ≤ stop.val then (stop.val : Int)-start.val else (stop.val : Int)-start.val+(p+1 : Nat)
+
+private theorem ringGap_mod {p : Nat} (stop start : Fin (p+1)) :
+    ((stop.val : Int)-start.val) % ((p+1 : Nat) : Int) = ringGap stop start := by
+  have stopFits := stop.isLt
+  have startFits := start.isLt
+  unfold ringGap
+  split
+  · exact Int.emod_eq_of_lt (by omega) (by omega)
+  · rw [Int.emod_eq_add_self_emod]
+    exact Int.emod_eq_of_lt (by omega) (by omega)
+
+private theorem leftDistance_gap {p : Nat} (x : Int) (i : Fin (p+1)) :
+    leftDistance x i = ringGap (residue p x) i := by
+  rw [leftDistance,← ringGap_mod,residue_value,Int.emod_sub_emod]
+
+private theorem rightDistance_gap {p : Nat} (x : Int) (i : Fin (p+1)) :
+    rightDistance x i = ringGap i (residue p x) := by
+  rw [rightDistance,← ringGap_mod,residue_value,Int.sub_emod_emod]
+
+private theorem SparseRow.dead_iff (row : SparseRow p) (i : Fin (p+1)) :
+    row.alive i = false ↔ 0 < row.zeros.get i.val := by
+  simp only [SparseRow.alive,beq_eq_false_iff_ne]
+  omega
+
+private inductive NearestHole (row : Row p) (measure : Fin (p+1) → Int) where
+  | full (alive : ∀ i, row i = true)
+  | found (distance : Int) (nearest : DeadDistance row measure distance)
+
+private def SparseRow.nearestLeft (row : SparseRow p) (r : Fin (p+1)) :
+    NearestHole row.alive (ringGap r) :=
+  let localHit := row.zeros.lastPositive r.val
+  match localEq : localHit.index with
+  | some j =>
+    let bound := localHit.sound j localEq
+    let i : Fin (p+1) := ⟨j,by have := r.isLt; omega⟩
+    .found ((r.val : Int)-j) ⟨by omega,
+      ⟨i,(row.dead_iff i).mpr bound.2.2,by simp [ringGap,i,bound.2.1]⟩,
+      fun k dead => by
+        have fits := r.isLt
+        have fitsK := k.isLt
+        by_cases localK : k.val ≤ r.val
+        · obtain ⟨q,hit,below⟩ := localHit.ceiling _ (withinTree k) localK ((row.dead_iff k).mp dead)
+          have same := Option.some.inj (localEq.symm.trans hit)
+          simp only [ringGap,if_pos localK]
+          omega
+        · simp only [ringGap,if_neg localK]
+          omega⟩
+  | none =>
+    let wrap := row.zeros.lastPositive p
+    match wrapEq : wrap.index with
+    | none =>
+      .full fun i => by
+        cases bit : row.alive i with
+        | true => rfl
+        | false =>
+          obtain ⟨q,hit,_⟩ := wrap.ceiling _ (withinTree i) (by have := i.isLt; omega)
+            ((row.dead_iff i).mp bit)
+          rw [wrapEq] at hit
+          contradiction
+    | some j =>
+      let bound := wrap.sound j wrapEq
+      let i : Fin (p+1) := ⟨j,by omega⟩
+      have off (k : Fin (p+1)) (dead : row.alive k = false) : ¬ k.val ≤ r.val := by
+        intro localK
+        obtain ⟨q,hit,_⟩ := localHit.ceiling _ (withinTree k) localK ((row.dead_iff k).mp dead)
+        rw [localEq] at hit
+        contradiction
+      have dead := (row.dead_iff i).mpr bound.2.2
+      .found ((r.val : Int)-j+(p+1 : Nat)) ⟨by omega,
+        ⟨i,dead,by simp [ringGap,off i dead,i]⟩,
+        fun k deadK => by
+          obtain ⟨q,hit,below⟩ := wrap.ceiling _ (withinTree k) (by have := k.isLt; omega)
+            ((row.dead_iff k).mp deadK)
+          have same := Option.some.inj (wrapEq.symm.trans hit)
+          simp only [ringGap,if_neg (off k deadK)]
+          omega⟩
+
+private structure FirstDead (row : SparseRow p) (start : Nat) where
+  index : Option (Fin (p+1))
+  sound : ∀ i, index = some i → start ≤ i.val ∧ row.alive i = false
+  floor : ∀ i : Fin (p+1), start ≤ i.val → row.alive i = false →
+    ∃ j : Fin (p+1), index = some j ∧ j.val ≤ i.val
+
+private def SparseRow.firstDead (row : SparseRow p) (start : Nat) : FirstDead row start :=
+  let hit := row.zeros.firstPositive start
+  match eq : hit.index with
+  | none =>
+    ⟨none,fun _ same => by contradiction,fun i begins dead => by
+      obtain ⟨k,h,_⟩ := hit.floor _ (withinTree i) begins ((row.dead_iff i).mp dead)
+      rw [eq] at h
+      contradiction⟩
+  | some j =>
+    if fits : j < p+1 then
+      let key : Fin (p+1) := ⟨j,fits⟩
+      ⟨some key,fun i same => by
+        obtain rfl := Option.some.inj same
+        have spec := hit.sound j eq
+        exact ⟨spec.2.1,(row.dead_iff key).mpr spec.2.2⟩,
+      fun i begins dead => by
+        obtain ⟨k,h,bound⟩ := hit.floor _ (withinTree i) begins ((row.dead_iff i).mp dead)
+        have same := Option.some.inj (eq.symm.trans h)
+        exact ⟨key,rfl,by dsimp [key]; omega⟩⟩
+    else
+      ⟨none,fun _ same => by contradiction,fun i begins dead => by
+        obtain ⟨k,h,bound⟩ := hit.floor _ (withinTree i) begins ((row.dead_iff i).mp dead)
+        have same := Option.some.inj (eq.symm.trans h)
+        have := i.isLt
+        omega⟩
+
+private def SparseRow.nearestRight (row : SparseRow p) (r : Fin (p+1)) :
+    NearestHole row.alive (fun i => ringGap i r) :=
+  let localHit := row.firstDead r.val
+  match localEq : localHit.index with
+  | some i =>
+    let bound := localHit.sound i localEq
+    .found ((i.val : Int)-r.val) ⟨by omega,
+      ⟨i,bound.2,by simp [ringGap,bound.1]⟩,
+      fun k dead => by
+        have fits := i.isLt
+        have rFits := r.isLt
+        by_cases localK : r.val ≤ k.val
+        · obtain ⟨j,hit,above⟩ := localHit.floor k localK dead
+          have same := Option.some.inj (localEq.symm.trans hit)
+          subst j
+          simp only [ringGap,if_pos localK]
+          omega
+        · simp only [ringGap,if_neg localK]
+          omega⟩
+  | none =>
+    let wrap := row.firstDead 0
+    match wrapEq : wrap.index with
+    | none =>
+      .full fun i => by
+        cases bit : row.alive i with
+        | true => rfl
+        | false =>
+          obtain ⟨j,hit,_⟩ := wrap.floor i (by omega) bit
+          rw [wrapEq] at hit
+          contradiction
+    | some i =>
+      let dead := (wrap.sound i wrapEq).2
+      have off (k : Fin (p+1)) (dead : row.alive k = false) : ¬ r.val ≤ k.val := by
+        intro localK
+        obtain ⟨j,hit,_⟩ := localHit.floor k localK dead
+        rw [localEq] at hit
+        contradiction
+      .found ((i.val : Int)-r.val+(p+1 : Nat)) ⟨by have := r.isLt; omega,
+        ⟨i,dead,by simp [ringGap,off i dead]⟩,
+        fun k deadK => by
+          obtain ⟨j,hit,above⟩ := wrap.floor k (by omega) deadK
+          have same := Option.some.inj (wrapEq.symm.trans hit)
+          subst j
+          simp only [ringGap,if_neg (off k deadK)]
+          omega⟩
+
+/-- Read the second moving row using the same sparse index as the front
+row. An unsuccessful search wraps at most once per direction. -/
+def SparseRow.trail (row : SparseRow p) (t : Nat) (x : Int) : Bool :=
+  let r := residue p x
+  match row.nearestLeft r with
+  | .full _ => t%2 == 1
+  | .found left _ =>
+    match row.nearestRight r with
+    | .full _ => t%2 == 1
+    | .found right _ => readTrailDistances left right t x
+
+theorem SparseRow.trail_exact (row : SparseRow p) (t : Nat) (x : Int) :
+    row.trail t x = trailingRow row.alive (fun _ => false) t x := by
+  cases leftHit : row.nearestLeft (residue p x) with
+  | full full =>
+    simpa only [SparseRow.trail,leftHit] using trailingRow_full row.alive full t x
+  | found left lSpec =>
+    cases rightHit : row.nearestRight (residue p x) with
+    | full full =>
+      simpa only [SparseRow.trail,leftHit,rightHit] using trailingRow_full row.alive full t x
+    | found right rSpec =>
+      have l : (leftDistance x : Fin (p+1) → Int) = ringGap (residue p x) :=
+        funext (leftDistance_gap x)
+      have r : (rightDistance x : Fin (p+1) → Int) = fun i => ringGap i (residue p x) :=
+        funext (rightDistance_gap x)
+      simpa only [SparseRow.trail,leftHit,rightHit] using
+        readTrailDistances_exact row.alive x t left right (l.symm ▸ lSpec) (r.symm ▸ rSpec)
+
+/-- Editing a different run preserves the read at every clock. The
+address exclusion includes both delimiting holes and periodic aliases. -/
+theorem SparseRow.trail_set_outside_run (row : SparseRow p) (edit : Fin (p+1)) (newValue : Bool)
+    (a b x : Int) (t : Nat) (lo : a ≤ x) (hi : x ≤ b)
+    (live : ∀ z, a ≤ z → z ≤ b → row.alive (residue p z) = true)
+    (left : row.alive (residue p (a-1)) = false) (right : row.alive (residue p (b+1)) = false)
+    (separate : ∀ z, a-1 ≤ z → z ≤ b+1 → edit ≠ residue p z) :
+    (row.set edit newValue).trail t x = row.trail t x := by
+  let initial := fun z => row.alive (residue p z)
+  let changed := fun z => (row.set edit newValue).alive (residue p z)
+  have same (z : Int) (lower : a-1 ≤ z) (upper : z ≤ b+1) : changed z = initial z := by
+    simp [initial,changed,SparseRow.alive_set,separate z lower upper]
+  have old := (moving_isolate initial a b live left right t x lo hi).2
+  have revised := (moving_isolate changed a b
+    (fun z lower upper => (same z (by omega) (by omega)).trans (live z lower upper))
+    ((same (a-1) (by omega) (by omega)).trans left)
+    ((same (b+1) (by omega) (by omega)).trans right) t x lo hi).2
+  rw [SparseRow.trail_exact,SparseRow.trail_exact,← moving_periodic_trail,← moving_periodic_trail]
+  exact revised.trans old.symm
+
 /-- A finite seed representation with a time parameter. Every point of the
 resulting infinite periodic configuration has a total decoder. -/
 structure FrontProgram (p : Nat) where
@@ -194,13 +399,14 @@ private def FrontProgram.interior (program : FrontProgram p) (high : Bool) (site
   let grid := crop (site.2-program.time) (expandedHeight 1 program.time) program.seedRows
   ((runBand (encoding high) 1 program.time grid).get 0).get (residue p site.1)
 
-/-- Fast readout at both arrival boundaries, with a local periodic-band
-evaluation for sites strictly between them. -/
+/-- Fast readout at both arrival boundaries and the lines immediately
+inside them, with local periodic-band evaluation farther inside. -/
 def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : Bool :=
   let lo := program.origin-(program.time : Int)
   let hi := program.origin+(program.time : Int)
   if site.2 < lo ∨ hi < site.2 then false
   else if site.2 = lo ∨ site.2 = hi then program.row.front program.time site.1
+  else if site.2 = lo+1 ∨ site.2 = hi-1 then program.row.trail program.time site.1
   else program.interior high site
 
 theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site : Point) :
@@ -235,15 +441,25 @@ theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site :
       · have point : site = (site.1,program.origin+program.time) := Prod.ext rfl top
         exact (leadingRow_above_exact _ supported program.row.alive program.origin program.time site.1).trans
           (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
-    · unfold interior
-      dsimp only
-      rw [runBand_exact (encoding high) site.2 1 program.time program.seedRows]
-      change ((crop site.2 1 (replay (encoding high) program.time program.seedRows))[0])[residue p site.1] = _
-      simp only [crop,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
-      change (Vector.ofFn (fun i => replay (encoding high) program.time program.seedRows site.2 i))[
-        (residue p site.1).val] = _
-      rw [Vector.getElem_ofFn]
-      exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
+    · split
+      · next edge =>
+        rw [SparseRow.trail_exact]
+        rcases edge with bottom | top
+        · have point : site = (site.1,program.origin-program.time+1) := Prod.ext rfl bottom
+          exact (trailingRow_seed _ supported program.row.alive program.origin program.time site.1).trans
+            (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
+        · have point : site = (site.1,program.origin+program.time-1) := Prod.ext rfl top
+          exact (trailingRow_seed_above _ supported program.row.alive program.origin program.time site.1).trans
+            (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
+      · unfold interior
+        dsimp only
+        rw [runBand_exact (encoding high) site.2 1 program.time program.seedRows]
+        change ((crop site.2 1 (replay (encoding high) program.time program.seedRows))[0])[residue p site.1] = _
+        simp only [crop,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
+        change (Vector.ofFn (fun i => replay (encoding high) program.time program.seedRows site.2 i))[
+          (residue p site.1).val] = _
+        rw [Vector.getElem_ofFn]
+        exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
 
 theorem FrontProgram.advance_exact (program : FrontProgram p) (high : Bool) (delta : Nat) :
     (program.advance delta).read high = evolve (planarRule high) delta (program.read high) := by
@@ -272,5 +488,21 @@ theorem FrontProgram.leadingWindow_exact (program : FrontProgram p) (high : Bool
   change (program.leadingWindow start width)[i.val] = _
   rw [leadingWindow,Vector.getElem_ofFn,SparseRow.front_exact]
   exact leadingRow_exact _ supported program.row.alive program.origin program.time (start+i.val)
+
+def FrontProgram.trailingWindow (program : FrontProgram p) (start : Int) (width : Nat) :
+    Vector Bool width :=
+  Vector.ofFn fun i => program.row.trail program.time (start+i.val)
+
+theorem FrontProgram.trailingWindow_exact (program : FrontProgram p) (high : Bool)
+    (start : Int) (width : Nat) (i : Fin width) :
+    (program.trailingWindow start width).get i =
+      evolve (planarRule high) program.time program.initial (start+(i.val : Int),program.origin-program.time+1) := by
+  have supported : planarRule high = life ∨ planarRule high = highLife := by
+    cases high
+    · exact .inl rfl
+    · exact .inr rfl
+  change (program.trailingWindow start width)[i.val] = _
+  rw [trailingWindow,Vector.getElem_ofFn,SparseRow.trail_exact]
+  exact trailingRow_seed _ supported program.row.alive program.origin program.time (start+i.val)
 
 end CVLab.PeriodicColumns

@@ -178,16 +178,17 @@ private theorem narrow_dies (a b : Int) (n : Nat) (short : b < a+8) (late : 8 �
     rw [yes (x+4) (by omega) (by omega)] at contradicts
     contradiction
 
-/-- Read one isolated run using a closed four-phase jump followed by at
-most eight steps on its terminal state. -/
+/-- Read one isolated run using a closed four-phase jump followed by a
+short replay. A remainder of at least eight is already extinct. -/
 def readRun (lo hi : Int) (t : Nat) (x : Int) : Bool :=
   if t = 0 then false else
     let a := lo+1
     let b := hi-1
     let cycles := min ((t-1)/4) ((b-a).toNat/8)
     let remain := t-(1+4*cycles)
-    (iterate movingTick (min 8 remain)
-      (pairedInterval (a+4*(cycles : Int)) (b-4*(cycles : Int)))).2 x
+    if 8 ≤ remain then false else
+      (iterate movingTick remain
+        (pairedInterval (a+4*(cycles : Int)) (b-4*(cycles : Int)))).2 x
 
 theorem readRun_exact (lo hi : Int) (t : Nat) (x : Int) :
     readRun lo hi t x = (movingReplay (liveInterval lo hi) t).2 x := by
@@ -210,11 +211,11 @@ theorem readRun_exact (lo hi : Int) (t : Nat) (x : Int) :
       rw [next,iterate_split movingTick (1+4*cycles) remain,iterate_split movingTick 1 (4*cycles),
         first,moving_cycles a b cycles enough]
     simp only [readRun,if_neg zero]
-    change (iterate movingTick (min 8 remain)
-      (pairedInterval (a+4*(cycles : Int)) (b-4*(cycles : Int)))).2 x = _
+    change (if 8 ≤ remain then false else
+      (iterate movingTick remain
+        (pairedInterval (a+4*(cycles : Int)) (b-4*(cycles : Int)))).2 x) = _
     rw [actual]
-    by_cases early : remain ≤ 8
-    · rw [Nat.min_eq_right early]
+    by_cases late : 8 ≤ remain
     · have maxCycles : cycles = (b-a).toNat/8 := by
         have moreTime : (b-a).toNat/8 ≤ (t-1)/4 := by
           apply Nat.le_of_not_gt
@@ -223,8 +224,8 @@ theorem readRun_exact (lo hi : Int) (t : Nat) (x : Int) :
           omega
         exact Nat.min_eq_right moreTime
       have terminal : b-4*(cycles : Int) < a+4*(cycles : Int)+8 := by omega
-      rw [Nat.min_eq_left (by omega),narrow_dies _ _ 8 terminal (by omega),
-        narrow_dies _ _ remain terminal (by omega)]
+      rw [if_pos late,narrow_dies _ _ remain terminal late]
+    · rw [if_neg late]
 
 private theorem moving_front_dead (row : Int → Bool) (t : Nat) (x z : Int)
     (dead : row z = false) (lo : x-t ≤ z) (hi : z ≤ x+t) :
@@ -319,5 +320,102 @@ theorem moving_full (t : Nat) :
     · have even : t % 2 = 0 := by omega
       have next : (t+1) % 2 = 1 := by omega
       simp [trailStep,even,next,life,bit]
+
+def leftDistance {p : Nat} (x : Int) (i : Fin (p+1)) : Int :=
+  (x-(i.val : Int)) % ((p+1 : Nat) : Int)
+
+def rightDistance {p : Nat} (x : Int) (i : Fin (p+1)) : Int :=
+  ((i.val : Int)-x) % ((p+1 : Nat) : Int)
+
+private theorem residue_leftDistance {p : Nat} (x : Int) (i : Fin (p+1)) :
+    residue p (x-leftDistance x i) = i := by
+  apply Fin.ext
+  apply Int.ofNat.inj
+  change ((residue p (x-leftDistance x i)).val : Int) = (i.val : Int)
+  rw [residue_value,leftDistance,Int.sub_emod_emod,
+    show x-(x-(i.val : Int)) = i.val by omega,Int.emod_eq_of_lt (by omega) (by have := i.isLt; omega)]
+
+private theorem residue_rightDistance {p : Nat} (x : Int) (i : Fin (p+1)) :
+    residue p (x+rightDistance x i) = i := by
+  apply Fin.ext
+  apply Int.ofNat.inj
+  change ((residue p (x+rightDistance x i)).val : Int) = (i.val : Int)
+  rw [residue_value,rightDistance,Int.add_emod_emod,
+    show x+((i.val : Int)-x) = i.val by omega,Int.emod_eq_of_lt (by omega) (by have := i.isLt; omega)]
+
+private theorem nonneg_emod_le (a n : Int) (nonneg : 0 ≤ a) (pos : 0 < n) : a%n ≤ a := by
+  have q := Int.ediv_nonneg nonneg (by omega : 0 ≤ n)
+  have product := Int.mul_nonneg (by omega : 0 ≤ n) q
+  have division := Int.emod_add_ediv a n
+  omega
+
+structure DeadDistance {p : Nat} (row : Row p) (measure : Fin (p+1) → Int) (distance : Int) : Prop where
+  nonneg : 0 ≤ distance
+  attained : ∃ i, row i = false ∧ distance = measure i
+  least : ∀ i, row i = false → distance ≤ measure i
+
+def readTrailDistances (left right : Int) (t : Nat) (x : Int) : Bool :=
+  if left = 0 ∨ right = 0 then false else readRun (x-left+1) (x+right-1) t x
+
+/-- A pair of nearest-hole certificates suffices for a sparse trail read.
+The choice of index used to obtain the certificates is independent. -/
+theorem readTrailDistances_exact {p : Nat} (row : Row p) (x : Int) (t : Nat) (left right : Int)
+    (leftNear : DeadDistance row (leftDistance x) left)
+    (rightNear : DeadDistance row (rightDistance x) right) :
+    readTrailDistances left right t x = trailingRow row (fun _ => false) t x := by
+  rw [← moving_periodic_trail]
+  let signal := fun z => row (residue p z)
+  let a := x-left+1
+  let b := x+right-1
+  let period : Int := (p+1 : Nat)
+  have pos : 0 < period := by dsimp [period]; omega
+  obtain ⟨i,leftHole,atLeft⟩ := leftNear.attained
+  obtain ⟨j,rightHole,atRight⟩ := rightNear.attained
+  have leftDead : signal (x-left) = false := by
+    simpa only [signal,atLeft,residue_leftDistance] using leftHole
+  have rightDead : signal (x+right) = false := by
+    simpa only [signal,atRight,residue_rightDistance] using rightHole
+  change (if left = 0 ∨ right = 0 then false else readRun a b t x) = (movingReplay signal t).2 x
+  split
+  · rename_i onHole
+    have dead : signal x = false := by
+      rcases onHole with isLeft | isRight
+      · simpa [isLeft] using leftDead
+      · simpa [isRight] using rightDead
+    exact (moving_dead signal x dead t).2.symm
+  · rename_i offHoles
+    have clear (z : Int) (lo : a ≤ z) (hi : z ≤ b) : signal z = true := by
+      cases dead : signal z with
+      | true => rfl
+      | false =>
+        exfalso
+        have zMod := residue_value p z
+        change ((residue p z).val : Int) = z % period at zMod
+        by_cases side : z ≤ x
+        · have near := leftNear.least (residue p z) dead
+          change left ≤ (x-((residue p z).val : Int))%period at near
+          rw [zMod,Int.sub_emod_emod] at near
+          have fit := nonneg_emod_le (x-z) period (by omega) pos
+          dsimp only [a] at lo
+          omega
+        · have near := rightNear.least (residue p z) dead
+          change right ≤ (((residue p z).val : Int)-x)%period at near
+          rw [zMod,Int.emod_sub_emod] at near
+          have fit := nonneg_emod_le (z-x) period (by omega) pos
+          dsimp only [b] at hi
+          omega
+    have l : a-1 = x-left := by dsimp [a]; omega
+    have r : b+1 = x+right := by dsimp [b]; omega
+    have leftNonneg := leftNear.nonneg
+    have rightNonneg := rightNear.nonneg
+    rw [readRun_exact]
+    exact (moving_isolate signal a b clear (l ▸ leftDead) (r ▸ rightDead) t x
+      (by dsimp only [a]; omega) (by dsimp only [b]; omega)).2.symm
+
+theorem trailingRow_full {p : Nat} (row : Row p) (full : ∀ i, row i = true) (t : Nat) (x : Int) :
+    (t % 2 == 1) = trailingRow row (fun _ => false) t x := by
+  rw [← moving_periodic_trail]
+  have lifted : (fun z => row (residue p z)) = fun _ => true := funext fun z => full (residue p z)
+  rw [lifted,moving_full]
 
 end CVLab.PeriodicColumns

@@ -62,6 +62,29 @@ theorem trailingRow_exact (rule : Rule) (supported : rule = life ∨ rule = high
     · intro z
       exact beforeFront rule quiet origin initial blank t (z,origin-t-1) (by change origin-t-1 < origin-t; omega)
 
+theorem trailingRow_seed (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    {p : Nat} (row : Row p) (origin : Int) (t : Nat) (x : Int) :
+    trailingRow row (fun _ => false) t x =
+      evolve rule t (rowSeed origin (fun z => row (residue p z))) (x,origin-t+1) := by
+  let initial := rowSeed origin (fun z => row (residue p z))
+  have blank (site : Point) (outside : site.2 < origin) : initial site = false := by
+    simp [initial,rowSeed,beq_eq_false_iff_ne.mpr (by omega : site.2 ≠ origin)]
+  have adjacent : (fun z => initial (z,origin+1)) = fun _ => false := by
+    funext z
+    simp [initial,rowSeed,beq_eq_false_iff_ne.mpr (by omega : origin+1 ≠ origin)]
+  have boundary (z : Int) : initial (z,origin) = row (residue p z) := by
+    simp [initial,rowSeed]
+  simpa only [adjacent] using trailingRow_exact rule supported row origin initial blank boundary t x
+
+theorem trailingRow_seed_above (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    {p : Nat} (row : Row p) (origin : Int) (t : Nat) (x : Int) :
+    trailingRow row (fun _ => false) t x =
+      evolve rule t (rowSeed origin (fun z => row (residue p z))) (x,origin+t-1) := by
+  rw [rowSeed_evolve_reflect rule origin _ t (x,origin+t-1)]
+  change _ = evolve rule t (rowSeed (-origin) _) (x,-(origin+(t : Int)-1))
+  rw [show -(origin+(t : Int)-1) = -origin-(t : Int)+1 by omega]
+  exact trailingRow_seed rule supported row (-origin) t x
+
 theorem blankFront_trailStep (back : Int → Bool) :
     trailStep (fun _ => false) back = rowErode back := by
   funext x

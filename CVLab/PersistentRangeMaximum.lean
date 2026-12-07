@@ -169,43 +169,69 @@ theorem Root.query_le {d : Nat} (root : Root d) (s e bound : Nat) :
               have same : 2^d+i-2^d = i := by omega
               simpa only [Root.get_children,beyond,if_false,same] using all
 
-structure LastPositive (root : Root d) (cap : Nat) where
-  index : Option Nat
-  sound : ∀ i, index = some i → i < 2^d ∧ i ≤ cap ∧ 0 < root.get i
-  ceiling : ∀ i, i < 2^d → i ≤ cap → 0 < root.get i → ∃ j, index = some j ∧ i ≤ j
+private def Root.directedGet (root : Root d) (reverse : Bool) (i : Nat) : Nat :=
+  root.get (if reverse then 2^d-1-i else i)
 
-/-- Search the upper child first. The maximum stored at a node certifies
-that a zero subtree can be skipped. -/
-def Root.lastPositive : {d : Nat} → (root : Root d) → (cap : Nat) → LastPositive root cap
+private def Root.directedChildren (root : Root (d+1)) (reverse : Bool) : Root d × Root d :=
+  let (left,right) := root.children
+  if reverse then (right,left) else (left,right)
+
+private theorem Root.get_directedChildren (root : Root (d+1)) (reverse : Bool)
+    (i : Nat) (fits : i < 2^(d+1)) :
+    root.directedGet reverse i =
+      if i < 2^d then (root.directedChildren reverse).1.directedGet reverse i
+      else (root.directedChildren reverse).2.directedGet reverse (i-2^d) := by
+  cases reverse
+  · exact root.get_children i
+  · simp only [Root.directedGet,Root.directedChildren,Bool.true_eq,if_true,length_succ]
+    rw [length_succ] at fits
+    rw [Root.get_children]
+    by_cases left : i < 2^d
+    · rw [if_pos left,if_neg (by omega)]
+      congr 1
+      omega
+    · rw [if_neg left,if_pos (by omega)]
+      congr 1
+      omega
+
+private structure DirectedLastPositive (root : Root d) (cap : Nat) (reverse : Bool) where
+  index : Option Nat
+  sound : ∀ i, index = some i → i < 2^d ∧ i ≤ cap ∧ 0 < root.directedGet reverse i
+  ceiling : ∀ i, i < 2^d → i ≤ cap → 0 < root.directedGet reverse i → ∃ j, index = some j ∧ i ≤ j
+
+private def Root.lastPositiveIn (reverse : Bool) :
+    {d : Nat} → (root : Root d) → (cap : Nat) → DirectedLastPositive root cap reverse
   | d, root, cap =>
     if empty : root.1 = 0 then
       ⟨none,fun _ no => by contradiction,fun i fits _ positive => by
-        have nil := (root.2.peak_le 0).mp (by omega) i fits
-        change root.get i ≤ 0 at nil
-        omega⟩
+        unfold Root.directedGet at positive
+        have within : (if reverse then 2^d-1-i else i) < 2^d := by split <;> omega
+        exact False.elim (Nat.not_lt_of_ge ((root.2.peak_le 0).mp (by omega) _ within) positive)⟩
     else match d with
       | 0 =>
         ⟨some 0,fun i eq => by
           have zero : i = 0 := (Option.some.inj eq).symm
           subst i
-          simp [Root.get_leaf]
+          simp [Root.directedGet,Root.get_leaf]
           omega,
           fun i fits _ _ => ⟨0,rfl,by simpa using fits⟩⟩
       | child+1 =>
-        let branches := root.children
+        let branches := root.directedChildren reverse
         let half := 2^child
         if prefixOnly : cap < half then
-          let left := branches.1.lastPositive cap
+          let left := branches.1.lastPositiveIn reverse cap
           ⟨left.index,fun i eq => by
             obtain ⟨fits,limit,positive⟩ := left.sound i eq
-            have leftPos : root.get i = branches.1.get i := by rw [Root.get_children,if_pos fits]
-            exact ⟨by rw [length_succ]; omega,limit,leftPos.symm ▸ positive⟩,
-            fun i _ limit positive => by
+            have within : i < 2^(child+1) := by rw [length_succ]; omega
+            have leftPos : root.directedGet reverse i = branches.1.directedGet reverse i := by
+              rw [Root.get_directedChildren root reverse i within,if_pos fits]
+            exact ⟨within,limit,leftPos.symm ▸ positive⟩,
+            fun i within limit positive => by
               have fits : i < half := by omega
-              rw [Root.get_children,if_pos fits] at positive
+              rw [Root.get_directedChildren root reverse i within,if_pos fits] at positive
               exact left.ceiling i fits limit positive⟩
         else
-          let right := branches.2.lastPositive (cap-half)
+          let right := branches.2.lastPositiveIn reverse (cap-half)
           match seen : right.index with
           | some j =>
             let atRoot := half+j
@@ -220,13 +246,13 @@ def Root.lastPositive : {d : Nat} → (root : Root d) → (cap : Nat) → LastPo
               have inRight : ¬ atRoot < half := by dsimp [atRoot]; omega
               have offset : atRoot-2^child = j := by dsimp [atRoot,half]; omega
               exact ⟨bounds.1,bounds.2,by
-                rw [Root.get_children,if_neg inRight,offset]
+                rw [Root.get_directedChildren root reverse _ bounds.1,if_neg inRight,offset]
                 exact point.2.2⟩,
               fun i within limit positive => by
                 refine ⟨atRoot,rfl,?_⟩
                 by_cases early : i < half
                 · dsimp [atRoot]; omega
-                · rw [Root.get_children,if_neg early] at positive
+                · rw [Root.get_directedChildren root reverse i within,if_neg early] at positive
                   obtain ⟨last,eq,bound⟩ := right.ceiling (i-half) (by
                     rw [length_succ] at within
                     dsimp [half] at *
@@ -235,22 +261,59 @@ def Root.lastPositive : {d : Nat} → (root : Root d) → (cap : Nat) → LastPo
                   dsimp [atRoot]
                   omega⟩
           | none =>
-            let left := branches.1.lastPositive (half-1)
+            let left := branches.1.lastPositiveIn reverse (half-1)
             ⟨left.index,fun i eq => by
               obtain ⟨fits,_,positive⟩ := left.sound i eq
-              have leftPos : root.get i = branches.1.get i := by rw [Root.get_children,if_pos fits]
-              exact ⟨by rw [length_succ]; omega,by omega,leftPos.symm ▸ positive⟩,
+              have within : i < 2^(child+1) := by rw [length_succ]; omega
+              have leftPos : root.directedGet reverse i = branches.1.directedGet reverse i := by
+                rw [Root.get_directedChildren root reverse i within,if_pos fits]
+              exact ⟨within,by omega,leftPos.symm ▸ positive⟩,
               fun i within limit positive => by
                 by_cases early : i < half
-                · rw [Root.get_children,if_pos early] at positive
+                · rw [Root.get_directedChildren root reverse i within,if_pos early] at positive
                   exact left.ceiling i early (by omega) positive
-                · rw [Root.get_children,if_neg early] at positive
+                · rw [Root.get_directedChildren root reverse i within,if_neg early] at positive
                   obtain ⟨j,eq,_⟩ := right.ceiling (i-half) (by
                     rw [length_succ] at within
                     dsimp [half] at *
                     omega) (by omega) positive
                   rw [seen] at eq
                   contradiction⟩
+
+structure LastPositive (root : Root d) (cap : Nat) where
+  index : Option Nat
+  sound : ∀ i, index = some i → i < 2^d ∧ i ≤ cap ∧ 0 < root.get i
+  ceiling : ∀ i, i < 2^d → i ≤ cap → 0 < root.get i → ∃ j, index = some j ∧ i ≤ j
+
+/-- Search the upper child first. The maximum stored at a node certifies
+that a zero subtree can be skipped. -/
+def Root.lastPositive (root : Root d) (cap : Nat) : LastPositive root cap :=
+  let result := root.lastPositiveIn false cap
+  ⟨result.index,result.sound,result.ceiling⟩
+
+structure FirstPositive (root : Root d) (start : Nat) where
+  index : Option Nat
+  sound : ∀ i, index = some i → i < 2^d ∧ start ≤ i ∧ 0 < root.get i
+  floor : ∀ i, i < 2^d → start ≤ i → 0 < root.get i → ∃ j, index = some j ∧ j ≤ i
+
+/-- Search in reverse address order using the same tree. A reversed
+address is converted at the boundary of the search. -/
+def Root.firstPositive (root : Root d) (start : Nat) : FirstPositive root start :=
+  if fits : start < 2^d then
+    let result := root.lastPositiveIn true (2^d-1-start)
+    ⟨result.index.map (fun j => 2^d-1-j),fun i hit => by
+      obtain ⟨j,someJ,rfl⟩ := Option.map_eq_some'.mp hit
+      obtain ⟨within,bound,positive⟩ := result.sound j someJ
+      exact ⟨by omega,by omega,positive⟩,
+    fun i within begins positive => by
+      let j := 2^d-1-i
+      have roundTrip : 2^d-1-j = i := by dsimp [j]; omega
+      have reversed : 0 < root.directedGet true j := by
+        simpa only [Root.directedGet,Bool.true_eq,if_true,roundTrip] using positive
+      obtain ⟨k,hit,near⟩ := result.ceiling j (by dsimp [j]; omega) (by dsimp [j]; omega) reversed
+      exact ⟨2^d-1-k,by rw [hit]; rfl,by dsimp [j] at near; omega⟩⟩
+  else
+    ⟨none,fun _ hit => by contradiction,fun i within begins _ => by omega⟩
 
 def Root.endAtMost (root : Root d) (cap : Nat) : Nat := (root.lastPositive cap).index.getD 0
 

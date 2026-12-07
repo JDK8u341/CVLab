@@ -88,6 +88,38 @@ private def checkLargeTrail : Bool :=
     readPeriodicTrail ([] : List (Fin (period-1+1))) (10^100+1) middle &&
     !(readPeriodicTrail ([] : List (Fin (period-1+1))) (10^100) middle)
 
+private def checkTrailIndex (p mask : Nat) : Bool :=
+  let holes := (List.finRange (p+1)).filter fun i => !mask.testBit i.val
+  let indexed := SparseRow.ofZeros p holes
+  (List.range 13).all fun t => (List.range (2*(p+1)+1)).all fun x =>
+    let col : Int := (x : Int)-(p+1 : Nat)
+    indexed.trail t col == readPeriodicTrail holes t col
+
+private def checkLargeTrailIndex : Bool :=
+  let period := 2^80
+  let hole : Fin (period-1+1) := ⟨0,by decide⟩
+  let middleHole : Fin (period-1+1) := ⟨period/2,by decide⟩
+  let middle : Int := -(period : Int)+middleHole.val
+  let full : FrontProgram (period-1) := ⟨SparseRow.full _,14,0⟩
+  let left := { full with row := full.row.set hole false }
+  let both := { left with row := left.row.set middleHole false }
+  let restored := { both with row := both.row.set middleHole true }
+  let age : Nat := 1+4*10^22
+  let old := (left.advance (age/2)).advance (age-age/2)
+  let newer := both.advance age
+  let fixed := restored.advance age
+  let lower : Point := (middle,15-(age : Int))
+  let upper : Point := (middle,13+(age : Int))
+  let late : Nat := 10^100+1
+  let far : Point := (middle,15-(late : Int))
+  old.read false lower && old.read true upper &&
+    !(newer.read false lower) && !(newer.read true upper) &&
+    fixed.read false lower && fixed.read true upper &&
+    (old.trailingWindow (middle-1) 3).toList == [true,true,true] &&
+    (newer.trailingWindow (middle-1) 3).toList == [false,false,false] &&
+    (fixed.trailingWindow (middle-1) 3).toList == [true,true,true] &&
+    (full.advance late).read true far && !((left.advance late).read true far)
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -99,9 +131,14 @@ def main : IO Unit := do
     throw (IO.userError "the trailing-row snapshot disagrees with the two-row recurrence")
   unless checkLargeTrail do
     throw (IO.userError "sparse trail phases or their terminal states decoded incorrectly")
+  unless (List.range 7).all (fun p => (List.range (2^(p+1))).all (checkTrailIndex p)) do
+    throw (IO.userError "indexed and scanned nearest-hole reads disagree")
+  unless checkLargeTrailIndex do
+    throw (IO.userError "the indexed trail did not preserve a persistent edit or late query")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
   IO.println "3840 sparse trail reads matched both sides of the seed in Life and HighLife."
   IO.println "A 2^80 period and time 10^100 used the sparse front reader. A persistent single-cell edit changed both leading rows while the original snapshot and the restored row still read live."
   IO.println "The sparse trail reader decoded windows in all four phases of one run after 4*10^22 ticks, and its terminal state at time 10^100."
+  IO.println "43290 indexed trail reads agreed with the sparse scan. At a 2^80 period, the same index served both sides of an edited, restored, and original snapshot."
