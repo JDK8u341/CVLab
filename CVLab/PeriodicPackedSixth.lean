@@ -169,11 +169,13 @@ theorem sixth_at_ten_check (high : Bool) (left right : BitVec 8) :
   rw [gapAfterTen_zero] at result
   exact result.symm.trans BitVec.getLsbD_zero
 
-/-- A fixed 30-column window with a dead guard at index nine and
-arbitrary bits on its outside. Mirroring also checks the right guard. -/
-def sixthEdgeSeed (right : Bool) (word : BitVec 9) (i : Fin 30) : Bool :=
-  let d := if right then 29-i.val else i.val
-  if d < 9 then word.getLsbD d else decide (10 ≤ d)
+/-- A seed window for the first or last `clock` columns of a live run.
+The one guard is fixed at zero and the outside word supplies the rest. -/
+def runEdgeSeed (clock : Nat) (right : Bool) (word : BitVec (clock-1)) (i : Fin (clock+2*clock)) : Bool :=
+  let d := if right then 3*clock-1-i.val else i.val
+  if d < clock-1 then word.getLsbD d else decide (clock ≤ d)
+
+def sixthEdgeSeed := runEdgeSeed 10
 
 private def PackedSixth.seed (b : BitVec w) : PackedSixth w := ⟨b,0,0,0,0,0⟩
 
@@ -182,10 +184,12 @@ private theorem PackedSixth.seed_read (i : Nat) (b : BitVec w) :
   have zero : (0 : BitVec w).getLsbD i = false := BitVec.getLsbD_zero
   simp only [PackedSixth.seed,PackedSixth.read,FifthColumn.seed,zero]
 
-private def packedEdge (right : Bool) : Vector (PackedSixth (2^9)) 30 :=
+private def packedEdge (clock : Nat) (right : Bool) :
+    Vector (PackedSixth (2^(clock-1))) (clock+2*clock) :=
   Vector.ofFn fun i =>
-    let d := if right then 29-i.val else i.val
-    PackedSixth.seed (if d < 9 then BitVec.ofNat _ (inputWord 9 d) else if 10 ≤ d then ~~~0 else 0)
+    let d := if right then 3*clock-1-i.val else i.val
+    PackedSixth.seed (if d < clock-1 then BitVec.ofNat _ (inputWord (clock-1) d)
+      else if clock ≤ d then ~~~0 else 0)
 
 private def PackedSixth.broadcast (column : SixthColumn) : PackedSixth w :=
   let asWord (b : Bool) : BitVec w := if b then ~~~0 else 0
@@ -208,7 +212,7 @@ private instance : DecidableEq (PackedSixth w) := fun a b =>
   else isFalse (fun h => all (by cases h; simp))
 
 private def packedEdgeAfterTen (high right : Bool) : Vector (PackedSixth (2^9)) 10 :=
-  runColumnWindow (PackedSixth.next high) 10 10 (packedEdge right)
+  runColumnWindow (PackedSixth.next high) 10 10 (packedEdge 10 right)
 
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1800000 in
@@ -217,27 +221,27 @@ private theorem packedEdge_constant (high right : Bool) :
       (packedEdgeAfterTen high right).map (fun c => PackedSixth.broadcast (c.read 0)) := by
   cases high <;> cases right <;> decide +kernel
 
-private theorem packedEdge_sample (right : Bool) (word : BitVec 9) :
-    (packedEdge right).map (PackedSixth.read word.toNat) =
-      Vector.ofFn (fun i => ⟨FifthColumn.seed (sixthEdgeSeed right word i),false⟩) := by
+private theorem packedEdge_sample (clock : Nat) (right : Bool) (word : BitVec (clock-1)) :
+    (packedEdge clock right).map (PackedSixth.read word.toNat) =
+      Vector.ofFn (fun i => ⟨FifthColumn.seed (runEdgeSeed clock right word i),false⟩) := by
   apply Vector.ext
   intro i fits
-  simp only [Vector.getElem_map,Vector.getElem_ofFn,packedEdge,PackedSixth.seed_read,sixthEdgeSeed,Fin.val_mk]
-  let d := if right then 29-i else i
+  simp only [Vector.getElem_map,Vector.getElem_ofFn,packedEdge,PackedSixth.seed_read,runEdgeSeed,Fin.val_mk]
+  let d := if right then 3*clock-1-i else i
   have inside := word.isLt
-  have zero : (0 : BitVec (2^9)).getLsbD word.toNat = false := BitVec.getLsbD_zero
-  by_cases unknown : d < 9
-  · have eq : (BitVec.ofNat (2^9) (inputWord 9 d)).getLsbD word.toNat = word.getLsbD d := by
+  have zero : (0 : BitVec (2^(clock-1))).getLsbD word.toNat = false := BitVec.getLsbD_zero
+  by_cases unknown : d < clock-1
+  · have eq : (BitVec.ofNat (2^(clock-1)) (inputWord (clock-1) d)).getLsbD word.toNat = word.getLsbD d := by
       simp only [BitVec.getLsbD_ofNat,decide_eq_true inside,Bool.true_and,
         inputWord_bit _ _ _ unknown inside,BitVec.testBit_toNat]
-    change (⟨FifthColumn.seed ((if d < 9 then BitVec.ofNat _ (inputWord 9 d)
-      else if 10 ≤ d then ~~~(0 : BitVec (2^9)) else 0).getLsbD word.toNat),false⟩ : SixthColumn) =
-      ⟨FifthColumn.seed (if d < 9 then word.getLsbD d else decide (10 ≤ d)),false⟩
+    change (⟨FifthColumn.seed ((if d < clock-1 then BitVec.ofNat _ (inputWord (clock-1) d)
+      else if clock ≤ d then ~~~(0 : BitVec (2^(clock-1))) else 0).getLsbD word.toNat),false⟩ : SixthColumn) =
+      ⟨FifthColumn.seed (if d < clock-1 then word.getLsbD d else decide (clock ≤ d)),false⟩
     rw [if_pos unknown,if_pos unknown,eq]
-  · change (⟨FifthColumn.seed ((if d < 9 then BitVec.ofNat _ (inputWord 9 d)
-      else if 10 ≤ d then ~~~(0 : BitVec (2^9)) else 0).getLsbD word.toNat),false⟩ : SixthColumn) =
-      ⟨FifthColumn.seed (if d < 9 then word.getLsbD d else decide (10 ≤ d)),false⟩
-    by_cases live : 10 ≤ d
+  · change (⟨FifthColumn.seed ((if d < clock-1 then BitVec.ofNat _ (inputWord (clock-1) d)
+      else if clock ≤ d then ~~~(0 : BitVec (2^(clock-1))) else 0).getLsbD word.toNat),false⟩ : SixthColumn) =
+      ⟨FifthColumn.seed (if d < clock-1 then word.getLsbD d else decide (clock ≤ d)),false⟩
+    by_cases live : clock ≤ d
     · simp only [if_neg unknown,if_pos live,decide_eq_true live,zero,BitVec.getLsbD_not,
         decide_eq_true inside,Bool.not_false,Bool.true_and]
     · simp only [if_neg unknown,if_neg live,decide_eq_false live,zero]
@@ -250,7 +254,9 @@ private theorem packedEdgeAfterTen_at (high right : Bool) (word : BitVec 9) :
     (packedEdgeAfterTen high right).map (PackedSixth.read word.toNat) =
       sixthEdgeAfterTen high right word := by
   unfold packedEdgeAfterTen sixthEdgeAfterTen
-  rw [runColumnWindow_map _ _ _ (PackedSixth.next_read high _ word.isLt), packedEdge_sample]
+  rw [runColumnWindow_map _ _ _ (PackedSixth.next_read high _ word.isLt)]
+  exact congrArg (runColumnWindow (SixthColumn.next (planarRule high)) 10 10)
+    (packedEdge_sample 10 right word)
 
 theorem sixthEdgeAfterTen_exact (high right : Bool) (word : BitVec 9) :
     runColumnWindow (SixthColumn.next (planarRule high)) 10 10
@@ -454,5 +460,70 @@ theorem seventh_at_nine_life_gap_check (l r : BitVec 7)
       Bool.true_and, vl, vr,Bool.false_or,Bool.not_false,Bool.and_true] using eq.trans BitVec.getLsbD_zero
   have out := congrArg SeventhColumn.seventh (seventhGap_read false 8 7 7 rfl l r)
   exact out.symm.trans blank
+
+private def seventhEdgePacked (right : Bool) : Vector (PackedSeventh (2^10)) 33 :=
+  (packedEdge 11 right).map fun c => ⟨c,0⟩
+
+private theorem seventhEdgePacked_at (right : Bool) (word : BitVec 10) :
+    (seventhEdgePacked right).map (PackedSeventh.read word.toNat) =
+      Vector.ofFn (fun i => ⟨⟨FifthColumn.seed (runEdgeSeed 11 right word i),false⟩,false⟩) := by
+  have outer := packedEdge_sample 11 right word
+  have zero : (0 : BitVec (2^10)).getLsbD word.toNat = false := BitVec.getLsbD_zero
+  apply Vector.ext
+  intro i fits
+  simp only [seventhEdgePacked,Vector.getElem_map,Vector.getElem_ofFn,PackedSeventh.read,zero]
+  have col := congrArg (fun v : Vector SixthColumn 33 => v[i]) outer
+  exact congrArg (fun x => SeventhColumn.mk x false)
+    (by simpa only [Vector.getElem_map,Vector.getElem_ofFn] using col)
+
+private def broadcastSeventh (c : SeventhColumn) : PackedSeventh w :=
+  ⟨PackedSixth.broadcast c.outer,if c.seventh then ~~~0 else 0⟩
+
+private theorem broadcastSeventh_read (c : SeventhColumn) (i : Nat) (fits : i < w) :
+    PackedSeventh.read i (broadcastSeventh (w := w) c) = c := by
+  have zero : (0 : BitVec w).getLsbD i = false := BitVec.getLsbD_zero
+  have last : ((if c.seventh then ~~~0 else 0) : BitVec w).getLsbD i = c.seventh := by
+    cases c.seventh <;> simp only [Bool.false_eq_true,if_false,if_true,BitVec.getLsbD_not,zero,
+      decide_eq_true fits,Bool.not_false,Bool.true_and]
+  change SeventhColumn.mk (PackedSixth.read i (PackedSixth.broadcast c.outer))
+    (((if c.seventh then ~~~0 else 0) : BitVec w).getLsbD i) = c
+  rw [broadcast_read _ _ fits,last]
+
+private instance : DecidableEq (PackedSeventh w) := fun a b =>
+  if all : a.outer = b.outer ∧ a.seventh = b.seventh then
+    isTrue (by cases a; cases b; simp_all)
+  else isFalse (fun h => all (by cases h; simp))
+
+private def seventhPackedAfterEleven (high right : Bool) : Vector (PackedSeventh (2^10)) 11 :=
+  runColumnWindow (PackedSeventh.next high) 11 11 (seventhEdgePacked right)
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1800000 in
+private theorem seventhPacked_constant (high right : Bool) :
+    seventhPackedAfterEleven high right =
+        (seventhPackedAfterEleven high right).map (fun c => broadcastSeventh (c.read 0)) := by
+  cases high <;> cases right <;> decide +kernel
+
+theorem seventhEdgeAfterEleven_exact (high right : Bool) (word : BitVec 10) :
+    runColumnWindow (SeventhColumn.next (planarRule high)) 11 11
+      (Vector.ofFn fun i => ⟨⟨FifthColumn.seed (runEdgeSeed 11 right word i),false⟩,false⟩) =
+    runColumnWindow (SeventhColumn.next (planarRule high)) 11 11
+      (Vector.ofFn fun i => ⟨⟨FifthColumn.seed (runEdgeSeed 11 right 0 i),false⟩,false⟩) := by
+  have atWord (w : BitVec 10) :
+      (seventhPackedAfterEleven high right).map (PackedSeventh.read w.toNat) =
+        runColumnWindow (SeventhColumn.next (planarRule high)) 11 11
+          (Vector.ofFn fun i => ⟨⟨FifthColumn.seed (runEdgeSeed 11 right w i),false⟩,false⟩) := by
+    unfold seventhPackedAfterEleven
+    rw [runColumnWindow_map _ _ _ (PackedSeventh.next_read high _ w.isLt),seventhEdgePacked_at]
+  rw [← atWord,← atWord]
+  apply Vector.ext
+  intro j fits
+  simp only [Vector.getElem_map]
+  let c := (seventhPackedAfterEleven high right)[j]
+  have constant : c = broadcastSeventh (c.read 0) := by
+    have equal := congrArg (fun v : Vector (PackedSeventh (2^10)) 11 => v[j])
+      (seventhPacked_constant high right)
+    simpa only [Vector.getElem_map] using equal
+  exact (congrArg (PackedSeventh.read word.toNat) constant).trans (broadcastSeventh_read _ _ word.isLt)
 
 end CVLab.PeriodicColumns

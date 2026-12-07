@@ -446,6 +446,67 @@ def check_wide_sixth_phases(rule: Rule) -> int:
     return count
 
 
+def check_wide_seventh_phases(rule: Rule) -> tuple[int, int, int]:
+    rng = Random(713)
+    separated = phases = terminals = 0
+    start = -23
+    high = rule is highlife_rule
+
+    def advance(state: set[Site], age: int) -> set[Site]:
+        return {(x, y) for x, y in step(state, rule=rule) if -age <= y <= 6 - age}
+
+    for width in (21, 22, 23, 35, 62, 97):
+        end = start + width - 1
+        seed = {(x, 0) for x in range(start, end + 1)}
+        last_cycle = max(0, width - 19) // 8
+        skipped = 4 * max(0, last_cycle - 3)
+        shortened = {(x, 0) for x in range(start + skipped, end - skipped + 1)}
+        exterior = (*range(start - 11, start - 1), *range(end + 2, end + 12))
+        alternatives = [
+            seed | {(x, 0) for x in exterior if rng.getrandbits(1)}
+            for _ in range(4)
+        ]
+        isolated = seed
+        for t in range(1, width // 2 + 19):
+            isolated = advance(isolated, t)
+            alternatives = [advance(state, t) for state in alternatives]
+            if t > skipped:
+                shortened = advance(shortened, t - skipped)
+            if width >= 22 and t >= 11:
+                expected = {(x, y) for x, y in isolated if start <= x <= end}
+                for alternative in alternatives:
+                    assert {(x, y) for x, y in alternative if start <= x <= end} == expected
+                    separated += 1
+            if skipped and t >= 4 * last_cycle + 1:
+                assert {(x, y + skipped) for x, y in isolated} == shortened
+                terminals += 1
+            cycle, phase = divmod(t - 1, 4)
+            a = start + 1 + 4 * cycle
+            b = end - 1 - 4 * cycle
+            if b - a < 16:
+                continue
+
+            def span(d: int) -> set[int]:
+                return set(range(a + d, b - d + 1))
+
+            def tips(*offsets: int) -> set[int]:
+                return {x for d in offsets for x in (a + d, b - d)}
+
+            if cycle == 0:
+                table = (set(), set(), span(2), tips(0))
+            elif not high:
+                table = (tips(-5, -4), tips(-6, -3), span(2) | tips(-6, -3), tips(-5, -4, 0))
+            elif cycle == 1:
+                table = (span(-1) | tips(-5, -4), tips(-6, -3, -2),
+                         span(2) | tips(-6, -3, -1, 0), tips(-5, -4, -3))
+            else:
+                table = (span(-1) | (tips(-8) if cycle == 2 else set()), tips(-2),
+                         span(2) | tips(-2, -1, 0), set())
+            assert {x for x, y in isolated if y == 6 - t} == table[phase]
+            phases += 1
+    return separated, phases, terminals
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -551,6 +612,9 @@ if __name__ == "__main__":
         print(f"{rule.__name__}: {wide} six-line snapshots matched the isolated run, including terminal stages")
         seventh = check_seventh_separator(rule)
         print(f"{rule.__name__}: {seventh} seven-line cells matched the compiled cut, with a sharp preceding witness")
+        separated, phases, terminals = check_wide_seventh_phases(rule)
+        print(f"{rule.__name__}: {separated} isolated seven-line snapshots, "
+              f"{phases} direct phases and {terminals} terminal reductions matched planar replay")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),
