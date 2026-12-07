@@ -670,6 +670,29 @@ def check_stripe_triplets(rule: Rule) -> int:
     return reads
 
 
+def check_stripe_oscillator() -> int:
+    def cell(x: int, y: int, phase: int, mask: int) -> bool:
+        block, level = divmod(y, 4)
+        label = -2 <= block < 2 and bool(mask & (1 << (block + 2)))
+        full = 1 if phase else 3
+        chosen = 2 if phase else 1
+        opposite = 3 if phase else 2
+        return level == full or (level == chosen and x % 2 == label) or (
+            level == opposite and x % 2 != label
+        )
+
+    reads = 0
+    for mask in range(16):
+        plane = {(x, y) for x, y in product(range(-9, 10), range(-17, 18)) if cell(x, y, 0, mask)}
+        for age in range(6):
+            for x, y in product(range(-4, 5), range(-12, 13)):
+                assert ((x, y) in plane) == cell(x, y, age % 2, mask)
+                reads += 1
+            if age < 5:
+                plane = step(plane, rule=highlife_rule)
+    return reads
+
+
 def check_ninth_run_expiry(rule: Rule) -> int:
     rng = Random(716)
     reads = 0
@@ -798,6 +821,7 @@ def iterated_degree(period: int, time: int, high: bool) -> int:
 
 if __name__ == "__main__":
     check_fifth_disagreement_and_crossing()
+    print(f"HighLife: {check_stripe_oscillator()} cells of oriented blocks matched direct planar replay")
     periods = (1, 2, 3, 5, 8)
     for rule, expected in ((local_rule, (3, 5, 8, 8, 8)), (highlife_rule, (2, 4, 6, 6, 6))):
         print(f"{rule.__name__}: {check_stripe_triplets(rule)} alternating-column triplet reads "

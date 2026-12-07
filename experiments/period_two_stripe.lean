@@ -1,6 +1,8 @@
 import CVLab.PeriodTwoStripeProgram
+import CVLab.PeriodTwoOscillator
 
 open CVLab CVLab.PeriodicColumns
+open CVLab.PeriodicColumns.HighLifeStripeOscillator (Program)
 
 private def left (lane : Fin 2) : StripeTripletInterval := ⟨lane,-3,-2,by decide⟩
 private def middle (lane : Fin 2) : StripeTripletInterval := ⟨lane,-1,1,by decide⟩
@@ -36,6 +38,17 @@ private def checkLifeErosion : Bool :=
         let expected := (List.range (2*t+1)).all fun j => line (y-(t : Int)+j)
         reference[i][0] == false && reference[i][1] == expected
 
+private def checkOscillator : Bool :=
+  (List.range 64).all fun mask =>
+    let labels (j : Int) : Bool := (-3 ≤ j && j < 3) && mask.testBit (j+3).toNat
+    let osc := HighLifeStripeOscillator.plane false labels
+    (List.range 5).all fun t =>
+      let next := HighLifeStripeOscillator.plane (t%2 == 1) labels
+      let reference := runBand (encoding true) 25 t
+        (crop (-13-(t : Int)) (expandedHeight 25 t) (sample (p := 1) osc))
+      (List.finRange 25).all fun y => [-3,0,1].all fun x =>
+        next (x,-13+(y.val : Int)) == reference[y][residue 1 x]
+
 set_option exponentiation.threshold 1024 in
 private def checkLarge : Bool :=
   let n : Nat := 2^400
@@ -46,19 +59,31 @@ private def checkLarge : Bool :=
   let highSeed : StripeTripletProgram := ⟨interval,true,0⟩
   let y : Int := 4*(hi+(n : Int))-((2*n : Nat) : Int)
   let future := (highSeed.advance n).advance (n+1)
+  let original := Program.empty false
+  let (tail,first) := original.toggle lo
+  let (bounded,second) := tail.toggle (hi+1)
+  let (restored,undo) := bounded.toggle lo
+  let late := (bounded.advance n).advance (n+1)
   lifeSeed.decode (-3,4*lo-1) && !(lifeSeed.decode (-4,4*lo-1)) &&
     (lifeSeed.advance 1).decode (-3,4*lo) && !((lifeSeed.advance n).decode (-3,0)) &&
     (highSeed.advance 1).decode (-4,4*lo) &&
     future.decode (-3,y) && future.decode (-4,y) && !(future.decode (-4,y+1)) &&
-    !(future.decode (-4,y+4))
+    !(future.decode (-4,y+4)) &&
+    [first,second,undo] == [1,1,1] &&
+    !original.label lo && tail.label (hi+1) && !bounded.label (hi+1) && !restored.label lo &&
+    late.phase && late.decode (1,4*lo+2) && !late.decode (0,4*lo+2) &&
+    late.decode (0,4*lo+3) && !late.decode (1,4*lo+3)
 
 def main : IO Unit := do
   unless checkTriplets do
     throw (IO.userError "joined triplet windows disagreed with period-two replay")
   unless checkLifeErosion do
     throw (IO.userError "interval conjunction disagreed with Life replay")
+  unless checkOscillator do
+    throw (IO.userError "independent oscillator labels disagreed with period-two replay")
   unless checkLarge do
     throw (IO.userError "large signed endpoints or jump phase disagreed with the formula")
   IO.println "16,200 window cells of nested joins matched period-two replay under Life and HighLife."
   IO.println "7,680 Life stripe cells matched interval conjunctions over 64 vertical signals."
+  IO.println "24,000 HighLife oscillator cells matched period-two replay over 64 independently labeled inputs."
   IO.println "Endpoint readers handled signed endpoints and a physical age above 2^401."
