@@ -31,4 +31,21 @@ theorem ninth_highlife_uniform_cutoff_lower (clock : Nat)
   rw [coordinate,ninth_highlife_hole_at_sixteen.2] at dark
   contradiction
 
+private def ninthLifeWitnessSites : List Int :=
+  [-9,-8,-7,-5,-4,-3,-2,-1,1,2,3,4,6,7,8,9,10,11,12]
+
+def ninthLifeWitnessSeed (x : Int) : Bool := ninthLifeWitnessSites.contains x
+
+theorem ninth_life_hole_at_thirteen :
+    ninthLifeWitnessSeed 0 = false ∧ evolve life 13 (rowSeed 0 ninthLifeWitnessSeed) (0,-5) = true := by
+  let box : PlanarRaster := ⟨(-24,-15),52,31⟩
+  refine ⟨rfl,?_⟩
+  unfold ninthLifeWitnessSeed
+  rw [← finiteRowPattern_exact]
+  have checked : box.checksReading false 13
+      (ninthLifeWitnessSites.map (fun x => (x,0))) (0,-5) true = true := by
+    dsimp only [box]
+    decide +kernel
+  exact @PlanarRaster.checksReading_sound box false 13 _ (0,-5) true checked
+
 end CVLab.PeriodicColumns

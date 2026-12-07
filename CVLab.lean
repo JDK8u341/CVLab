@@ -153,6 +153,8 @@ import CVLab.PeriodicSeventhPiece
 import CVLab.PeriodicEighthWitness
 import CVLab.PeriodicEighthPiece
 import CVLab.PeriodicNinthWitness
+import CVLab.PeriodicNinthPiece
+import CVLab.PeriodicNinthHighCut
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat

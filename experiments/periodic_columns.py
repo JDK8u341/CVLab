@@ -529,6 +529,37 @@ def check_wide_seventh_phases(rule: Rule) -> tuple[int, int, int]:
     return separated, phases, terminals
 
 
+def check_ninth_life_separator() -> int:
+    witness = {(x, 0) for x in (*range(-9, -6), *range(-5, 0), *range(1, 5), *range(6, 13))}
+    for _ in range(13):
+        witness = step(witness, rule=local_rule)
+    assert (0, -5) in witness and (0, 5) in witness
+
+    rng = Random(715)
+    count = 0
+    for trial in range(36):
+        start, width = -9, 1 + trial % 17
+        end = start + width - 1
+        guards = (start - 1, end + 1)
+        initial = {(x, 0) for x in range(start - 20, end + 21)
+                   if x not in guards and rng.randrange(10) <= trial % 10}
+        full = initial
+        for age in range(24):
+            if age == 14:
+                cut = {(x, y) for x, y in full if start <= x <= end and -age <= y <= 8 - age}
+            if age >= 14:
+                observed = {(x, y) for x, y in full if start <= x <= end and -age <= y <= 8 - age}
+                assert observed == cut
+                assert all((x, y) not in full for x in guards
+                           for y in (*range(-age, -age + 9), *range(age - 8, age + 1)))
+                count += 9 * width
+                next_age = age + 1
+                cut = {(x, y) for x, y in step(cut, rule=local_rule)
+                       if start <= x <= end and -next_age <= y <= 8 - next_age}
+            full = step(full, rule=local_rule)
+    return count
+
+
 def check_ninth_highlife_witness() -> None:
     seed = {(x, 0) for x in (*range(-13, -1), *range(1, 5), *range(7, 12))}
     assert (0, 0) not in seed
@@ -687,6 +718,7 @@ if __name__ == "__main__":
     print(f"{check_eroded_input_language()} valid 13-bit inputs matched erosion of their dilations")
     check_eighth_highlife_witness()
     print("HighLife: a seed hole was live on both eighth moving lines at generation fourteen")
+    print(f"Life: {check_ninth_life_separator()} ninth-line cut cell reads matched full replay")
     check_ninth_highlife_witness()
     print("HighLife: a seed hole was live on both ninth moving lines at generation sixteen")
     for period, life, highlife in (

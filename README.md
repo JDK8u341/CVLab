@@ -229,6 +229,13 @@ lake build CVLab.Certificates.EighthHighCenter
 lake build CVLab.Certificates.EighthRunEdges
 lake build CVLab.PeriodicFifthIndexed CVLab.PeriodicTrailProgram
 lake env lean --run experiments/periodic_columns.lean
+lake build CVLab.Certificates.NinthOuterLife
+lake build CVLab.Certificates.NinthInnerLife
+lake build CVLab.Certificates.NinthOuterHighLife
+lake build CVLab.Certificates.NinthInnerHighLife
+lake build CVLab.PeriodicNinthPiece CVLab.PeriodicNinthHighCut
+lake env lean --run experiments/periodic_ninth.lean
+python experiments/periodic_gap_cut.py
 python experiments/stencil_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilEndsLife.lean
 python experiments/stencil_endpoint_certificates.py highlife | cmp - CVLab/Certificates/StencilEndsHighLife.lean
 python experiments/stencil_repeated_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilRepeatedEndsLife.lean
@@ -239,7 +246,7 @@ lake env lean CVLab/Audit.lean
 
 Python 的模拟和实验只依赖标准库，使用精确整数和位运算。采用随机抽样的实验在脚本内固定种子。边界、参数与结果见 [数学笔记](docs/foundations.md) 和 [历史文法](docs/hickerson.md)。
 
-首次 Lean 构建的主要开销是重放有限证书。按上述独立构建目标依次核对二步、三步和宽五证书，可降低峰值内存。第八线的局部证书也可按上面的各目标依次核验。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。
+首次 Lean 构建的主要开销是重放有限证书。按上述独立构建目标依次核对二步、三步和宽五证书，可降低峰值内存。第八、九线的局部证书也可按上面的各目标依次核验。仓库中的生成数据由 Lean 内核重新核对，Python 生成器用于复现数据文件。
 
 HighLife 第 18 代精确次数的独立 Lean 重放首次约需 15 分钟。默认并行三个进程。可用 `--jobs 1` 缩小峰值内存，也可以用下面的命令保留生成的证明和编译结果。重跑会复用未改变的分段。
 
