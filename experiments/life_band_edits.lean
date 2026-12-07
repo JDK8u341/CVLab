@@ -73,11 +73,46 @@ private def checkHuge : Option Bool := do
       mode view.base.clock == system && points.all fun j =>
         view.decode (-4,4*j-view.base.age+2) == direct.read q j))
 
+set_option exponentiation.threshold 1024 in
+private def checkElastic : Bool × List Nat :=
+  let near := (List.range 32768).reverse.map fun (i : Nat) => (i : Int)-16384
+  let far : Int := (2^180 : Nat)
+  let extreme : Int := (2^400 : Nat)
+  let seed : LifeBandSeed := ⟨true,[0,-1,0]++near++near.map (·-far)⟩
+  let initial := ElasticLifeBandProgram.prepare 9 ⟨seed,0⟩
+  let (trunk,firstWork) := initial.toggle 0
+  let (negative,negativeWork) := trunk.toggle (-extreme)
+  let (positive,positiveWork) := trunk.toggle (extreme+1)
+  let (negativeNear,separateSignWork) := negative.toggle 0
+  let (positiveNear,separateResidueWork) := positive.toggle 0
+  let (undone,undoWork) := negative.toggle (-extreme)
+  let work := [firstWork,negativeWork,positiveWork,separateSignWork,separateResidueWork,undoWork]
+  let clocks := [(0,0),(2^260,2),(2^256-1,4),(2^9*(2^300-1)+1,12),(2^148-2,1)]
+  let points : List Int := [-extreme-1,-extreme,-extreme+1,-1,0,1,extreme+1,extreme+2]
+  let branches := [(initial,[]),(trunk,[0]),(negative,[0,-extreme]),(positive,[0,extreme+1]),
+    (negativeNear,[-extreme]),(positiveNear,[extreme+1]),(undone,[0])]
+  let same := clocks.all fun (q,system) =>
+    let views := branches.map fun (program,edits) => (program.advance (2*q+1),edits)
+    points.all fun j =>
+      let base := seed.read q j
+      views.all fun (program,edits) =>
+        let residual := (LifeBandSeed.mk false edits).read q j
+        mode program.base.clock == system && program.decode (-4,4*j-program.base.age+2) == Bool.xor base residual
+  let widths := negative.delta.current.positive.width == 0 && negative.delta.current.negative.width == 400 &&
+    positive.delta.current.positive.width == 401 && (positive.delta.locate 1 0).positive.width == 0 &&
+    (positive.delta.locate 1 1).positive.width == 400
+  (same && widths && work == [20,3975,4386,20,421,3975],work)
+
 def main : IO Unit := do
   unless checkSmall.getD false do
     throw (IO.userError "signed limits, branching, cancellation or direct replay disagreed")
   unless checkHuge.getD false do
     throw (IO.userError "large-clock reads, shared base or edit-work bound disagreed")
+  let (elastic,work) := checkElastic
+  unless elastic do
+    throw (IO.userError s!"elastic growth, locality, or independent branches disagreed with the reference: {work}")
   IO.println "25,280 branched plane reads matched rebuilt seeds, and 2,700 matched direct scalar evolution."
   IO.println "Four snapshots of 65,539 base endpoints matched 160 large-clock reads across all reader modes."
   IO.println "Every accepted depth-9 edit at coordinate width 190 visited 1,920 coordinate and residue nodes."
+  IO.println "Seven elastic versions matched 280 reads with signed endpoints beyond 400 binary digits."
+  IO.println s!"Elastic work for the near edit, far negative and positive forks, near edits on those forks, and a far undo: {work}."

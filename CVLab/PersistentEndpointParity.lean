@@ -171,6 +171,89 @@ theorem Root.fold_toggle (root : Root depth) (i start : Nat) (select : Nat → B
     · simp only [goesLeft,if_false,children_join,ih _ (i-2^depth) (start+2^depth) (by omega)]
       rw [Bool.xor_assoc,show start+2^depth+(i-2^depth) = start+i by omega]
 
+/-- Add empty space above the existing addresses. Each new level shares
+the old root as its left subtree. -/
+def Root.extend (root : Root depth) : (extra : Nat) → Root (depth+extra)
+  | 0 => root
+  | n+1 => (root.extend n).join (.empty (depth+n))
+
+theorem Root.extend_total (root : Root depth) (extra : Nat) : (root.extend extra).1 = root.1 := by
+  induction extra with
+  | zero => rfl
+  | succ n ih => simp [extend,total_join,empty,ih]
+
+private theorem Root.before_join_empty (root : Root depth) (stop : Nat) :
+    (root.join (.empty depth)).before stop = root.before stop := by
+  by_cases full : 2^(depth+1) ≤ stop
+  · rw [before_full _ _ full,total_join,before_full root stop (by rw [span_succ] at full; omega)]
+    simp [empty]
+  · rw [before_split _ _ (by omega),children_join]
+    by_cases left : stop ≤ 2^depth
+    · simp [left]
+    · rw [if_neg left,before_full root _ (by omega)]
+      simp [before,empty]
+
+theorem Root.extend_before (root : Root depth) (extra stop : Nat) :
+    (root.extend extra).before stop = root.before stop := by
+  induction extra with
+  | zero => rfl
+  | succ n ih => rw [extend,before_join_empty,ih]
+
+theorem Root.extend_fold (root : Root depth) (extra start : Nat) (select : Nat → Bool) :
+    (root.extend extra).fold start select = root.fold start select := by
+  induction extra with
+  | zero => rfl
+  | succ n ih => simp [extend,fold_split,children_join,empty,fold,ih]
+
+private def Root.isEmpty : Root depth → Bool
+  | ⟨_,.empty _⟩ => true
+  | _ => false
+
+private theorem Root.isEmpty_exact (root : Root depth) : root.isEmpty = true ↔ root = .empty depth := by
+  obtain ⟨bit,tree⟩ := root
+  cases tree with
+  | empty => simp [isEmpty,empty]
+  | leaf => simp [isEmpty,empty]
+  | fork left right =>
+    constructor
+    · simp [isEmpty]
+    · intro same
+      have mismatch := congrArg (fun x => Root.isEmpty x) same
+      simp [isEmpty,empty] at mismatch
+
+/-- Empty roots can change width directly. For a nonempty root the
+work counter charges one new link per added level. -/
+def Root.grow (root : Root depth) (extra : Nat) : Root (depth+extra) × Nat :=
+  if root.isEmpty then (.empty _,0) else (root.extend extra,extra)
+
+theorem Root.grow_bound (root : Root depth) (extra : Nat) : (root.grow extra).2 ≤ extra := by
+  unfold grow
+  split <;> simp
+
+theorem Root.grow_total (root : Root depth) (extra : Nat) : (root.grow extra).1.1 = root.1 := by
+  unfold grow
+  split
+  · rename_i absent
+    rw [root.isEmpty_exact.mp absent]
+    rfl
+  · exact root.extend_total extra
+
+theorem Root.grow_before (root : Root depth) (extra stop : Nat) :
+    (root.grow extra).1.before stop = root.before stop := by
+  unfold grow
+  split
+  · rename_i absent
+    simp [root.isEmpty_exact.mp absent,empty,before]
+  · exact root.extend_before extra stop
+
+theorem Root.grow_fold (root : Root depth) (extra start : Nat) (select : Nat → Bool) :
+    (root.grow extra).1.fold start select = root.fold start select := by
+  unfold grow
+  split
+  · rename_i absent
+    simp [root.isEmpty_exact.mp absent,empty,fold]
+  · exact root.extend_fold extra start select
+
 /-- Two coordinate trees, one for nonnegative addresses and one for
 negative addresses in reverse order. -/
 structure Signed (width : Nat) where
