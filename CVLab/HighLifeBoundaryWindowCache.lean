@@ -55,6 +55,25 @@ theorem InventoryOffset.right (embed : InventoryOffset original scope anchor)
     rw [saved] at global
     exact read.trans global.symm⟩
 
+/-- The joined reader keeps the global ordinal certificate of both adjacent slices. -/
+@[inline] def AlignedBlock.stitch {leftWidth rightWidth : Nat} {classify : Fin k → Nat}
+    (left : AlignedBlock base original offset leftWidth)
+    (right : AlignedBlock base original (offset+leftWidth) rightWidth) {memo : BridgeMemo base}
+    (connected : left.block.Join right.block classify memo) :
+    AlignedBlock base original offset (leftWidth+rightWidth) :=
+  ⟨connected.block,fun i => by
+    induction i using Fin.addCases with
+    | left j => simpa [connected.portOrder] using left.order j
+    | right j => simpa [connected.portOrder,Nat.add_assoc] using right.order j⟩
+
+/-- A change in the composition of a fixed interval preserves all its reads. -/
+theorem AlignedBlock.sameRead (first second : AlignedBlock base original offset count) :
+    first.block.closure.reaches = second.block.closure.reaches := by
+  funext x y
+  apply first.block.sameReader rfl _ x y
+  intro i
+  exact Option.some.inj ((first.order i).symm.trans (second.order i))
+
 /-- A contained window only removes possible intermediate vertices from a path.
 Consequently, a negative answer on the larger window also holds in the smaller one. -/
 theorem AlignedBlock.reaches_mono {shift : Nat}

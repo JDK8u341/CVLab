@@ -1,6 +1,6 @@
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
-import CVLab.HighLifeBoundaryIntervalForest
+import CVLab.HighLifeBoundarySlidingWindows
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1457,6 +1457,94 @@ private def checkWindowJoinCache : IO Unit := do
   else
     throw (IO.userError "the repeated-endpoint window fixture has the wrong width")
 
+private structure SlidingCost where
+  joins : Nat := 0
+  bridgeBits : Nat := 0
+  reads : Nat := 0
+  visits : Nat := 0
+
+private def SlidingCost.addSelection (total : SlidingCost) (work : ForestWindowWork) : SlidingCost :=
+  ⟨total.joins+work.joins,total.bridgeBits+work.bridgeBits,total.reads+work.baseReads,
+    total.visits+work.rootVisits+work.treeVisits⟩
+
+private def SlidingCost.addOuter (total : SlidingCost) (work : ForestWork) : SlidingCost :=
+  ⟨total.joins+work.joins,total.bridgeBits+work.bridgeBits,total.reads+work.baseReads,total.visits⟩
+
+private def compareSlidingRun {k n : Nat} {base : ClosedView k} (forest : OccurrenceForest base n)
+    {tag : Fin k → Nat} (stays : base.PreservesClasses tag) (memo : BridgeMemo base)
+    (start width moves : Nat) (fits : start+width+moves ≤ n) (common : moves < width) :
+    IO (SlidingCost × SlidingCost) := do
+  let prepared := forest.prepareOverlap start width moves fits common stays memo forest.emptyWindowCache
+  let mut sharedCost := ({} : SlidingCost).addSelection prepared.work
+  let mut directCost : SlidingCost := {}
+  let mut sharedMemo := prepared.next
+  let mut sharedCache := prepared.cache
+  let mut directMemo := memo
+  let mut directCache := forest.emptyWindowCache
+  for shift in List.finRange (moves+1) do
+    let bound : start+shift.val+width ≤ n := by have slot := shift.isLt; omega
+    let independent := forest.compileWindowCached (start+shift.val) width bound stays directMemo directCache
+    let shared := prepared.plan.windowAt shift stays sharedMemo sharedCache
+    let old := independent.window.result.aligned.block
+    let new := shared.aligned.block
+    unless (List.finRange width).all (fun i => new.ports.edge i == old.ports.edge i &&
+        (List.finRange width).all fun j => new.closure.reaches i j == old.closure.reaches i j) do
+      throw (IO.userError s!"shared overlap changed an edge or path at offset {start+shift.val}")
+    sharedCost := ((sharedCost.addSelection shared.leftWork).addSelection shared.rightWork).addOuter shared.outer
+    directCost := directCost.addSelection independent.window.result.work
+    sharedMemo := shared.next
+    sharedCache := shared.cache
+    directMemo := independent.window.result.next
+    directCache := independent.cache
+  pure (directCost,sharedCost)
+
+private def checkSlidingOverlap : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let inventory : List (Edge 8) := [(4,0),(1,2),(0,1),(2,3),(3,4),(7,7),(6,7),(7,3)]
+  let built := runForest base stays inventory
+  if h : built.result.1 = 8 then
+    let forest := cast (congrArg (OccurrenceForest base) h) built.result.2
+    let prep := forest.prepareOverlap 0 6 2 (by decide) (by decide) stays built.memo forest.emptyWindowCache
+    let first := prep.plan.windowAt 0 stays prep.next prep.cache
+    let middle := prep.plan.windowAt 1 stays first.next first.cache
+    let last := prep.plan.windowAt 2 stays middle.next middle.cache
+    let one := forest.prepareOverlap 1 5 0 (by decide) (by decide) stays built.memo forest.emptyWindowCache
+    let unchanged := one.plan.windowAt 0 stays one.next one.cache
+    let _ ← compareSlidingRun forest stays built.memo 0 6 2 (by decide) (by decide)
+    unless first.aligned.block.closure.reaches 4 2 &&
+        !middle.aligned.block.closure.reaches 3 1 &&
+        last.aligned.block.closure.reaches 4 2 &&
+        first.outer.joins == 1 && middle.outer.joins == 2 && last.outer.joins == 1 &&
+        unchanged.outer.joins == 0 && unchanged.leftWork.rootVisits == 0 &&
+        unchanged.rightWork.rootVisits == 0 do
+      throw (IO.userError "trimming a fringe retained a route using a departed occurrence")
+  else
+    throw (IO.userError "the sliding path fixture has the wrong width")
+  let repeatedBase := identityPorts (2^129)
+  let repeatedStays := identity_classes (2^129)
+  let repeated := runForest repeatedBase repeatedStays (List.replicate 63 (0,0))
+  if h : repeated.result.1 = 63 then
+    let forest := cast (congrArg (OccurrenceForest repeatedBase) h) repeated.result.2
+    let (direct,shared) ← compareSlidingRun forest repeatedStays repeated.memo 3 33 9 (by decide) (by decide)
+    unless shared.joins < direct.joins && shared.bridgeBits < direct.bridgeBits &&
+        shared.reads == 0 && direct.reads == 0 do
+      throw (IO.userError s!"the shared-core fixture did not save bridge work: {direct.joins}, {shared.joins}")
+    IO.println s!"A shared 24-occurrence core matched 10890 reads across ten sliding windows. Including preparation, joins fell from {direct.joins} to {shared.joins}, bridge entries from {direct.bridgeBits} to {shared.bridgeBits} and selector visits were {direct.visits} and {shared.visits}."
+  else
+    throw (IO.userError "the repeated sliding history has the wrong width")
+  let variedBase := identityPorts 32
+  let variedStays := identity_classes 32
+  let varied := runForest variedBase variedStays ((List.finRange 31).map fun i => (i.castSucc,i.castSucc))
+  if h : varied.result.1 = 31 then
+    let forest := cast (congrArg (OccurrenceForest variedBase) h) varied.result.2
+    let (direct,shared) ← compareSlidingRun forest variedStays varied.memo 1 17 7 (by decide) (by decide)
+    unless direct.bridgeBits == 0 && shared.bridgeBits == 0 && shared.joins ≥ direct.joins do
+      throw (IO.userError "the sparse control should show that overlap reuse need not save joins")
+    IO.println s!"On eight disjoint-port windows, joins were {direct.joins} independently and {shared.joins} with shared preparation. Both built zero bridge entries."
+  else
+    throw (IO.userError "the sparse sliding history has the wrong width")
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -1619,4 +1707,5 @@ def main : IO Unit := do
   checkIntervalTree
   checkIntervalForest
   checkWindowJoinCache
+  checkSlidingOverlap
   checkPriorPairMemo

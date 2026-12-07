@@ -469,11 +469,7 @@ private def hit (block : OccurrenceBlock base count) (positive : 0 < count) (mem
     ForestWindow base whole original offset (n+m) :=
   let connected := older.aligned.block.join newer.aligned.block stays newer.next
   let work := older.work.combine newer.work connected.scan.reads connected.linkBits
-  ⟨⟨connected.block,fun i => by
-    induction i using Fin.addCases with
-    | left j => simpa [connected.portOrder] using older.aligned.order j
-    | right j => simpa [connected.portOrder,Nat.add_assoc] using newer.aligned.order j⟩,
-    connected.scan.next,newer.saved,work,by
+  ⟨older.aligned.stitch newer.aligned connected,connected.scan.next,newer.saved,work,by
       have oldCount := older.assembly
       have newCount := newer.assembly
       simp only [Nat.ne_of_gt leftPositive,Nat.ne_of_gt rightPositive,if_false] at oldCount newCount
