@@ -234,6 +234,7 @@ lake build CVLab.Certificates.NinthInnerLife
 lake build CVLab.Certificates.NinthOuterHighLife
 lake build CVLab.Certificates.NinthInnerHighLife
 lake build CVLab.PeriodicNinthPiece CVLab.PeriodicNinthHighCut
+lake build CVLab.PeriodicNinthIndexed
 lake env lean --run experiments/periodic_ninth.lean
 python experiments/periodic_gap_cut.py
 python experiments/periodic_ninth_kernel.py --directory /tmp/cvlab-highlife-ninth

@@ -12,6 +12,22 @@ def runColumnWindow (step : α → α → α → α) (width : Nat) :
   | 0, columns => columns
   | t+1, columns => runColumnWindow step width t (shrinkColumnCone step columns)
 
+theorem runColumnWindow_succ_ofFn (step : α → α → α → α) (width time : Nat)
+    (f : Nat → α) :
+    runColumnWindow step width (time+1) (Vector.ofFn fun i => f i.val) =
+      runColumnWindow step width time
+        (Vector.ofFn fun i => step (f i.val) (f (i.val+1)) (f (i.val+2))) := by
+  simp only [runColumnWindow,shrinkColumnCone]
+  apply congrArg (runColumnWindow step width time)
+  apply Vector.ext
+  intro i fits
+  simp only [Vector.getElem_ofFn,Fin.val_mk]
+  have read (j : Nat) (limit : j < width+2*time+2) :
+      (Vector.ofFn (n := width+2*(time+1)) (fun p => f p.val))[j]'(by omega) = f j :=
+    Vector.getElem_ofFn (by omega)
+  exact congr (congr (congrArg step (read i (by omega))) (read (i+1) (by omega)))
+    (read (i+2) (by omega))
+
 theorem runColumnWindow_map (step : α → α → α → α) (other : β → β → β → β) (read : α → β)
     (commutes : ∀ l m r, read (step l m r) = other (read l) (read m) (read r))
     (width time : Nat) (input : Vector α (width+2*time)) :

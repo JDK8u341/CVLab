@@ -49,12 +49,14 @@ def life_like(center: int, neighbors: tuple[int, ...], six_birth: bool) -> int:
     return living
 
 
-def update(left: tuple[int, ...], middle: tuple[int, ...], right: tuple[int, ...]) -> tuple[int, ...]:
+def update(
+    left: tuple[int, ...], middle: tuple[int, ...], right: tuple[int, ...], high: bool = True
+) -> tuple[int, ...]:
     def inner(i: int) -> int:
         return life_like(middle[i - 1], (
             left[i - 2], middle[i - 2], right[i - 2], left[i - 1], right[i - 1],
             left[i], middle[i], right[i],
-        ), True)
+        ), high)
 
     return (
         left[0] & middle[0] & right[0],
@@ -75,9 +77,26 @@ def check_cut_layer(age: int, depth: int, width: int, start: int = 0) -> tuple[i
     return len(legal_words(left)) * len(legal_words(right)), lanes
 
 
+def check_ninth_live_edge(high: bool) -> tuple[int, int]:
+    words = legal_words(14)
+    lanes = (1 << len(words)) - 1
+    prefixes = [sum(((word >> i) & 1) << rank for rank, word in enumerate(words))
+                for i in range(14)]
+    initial = prefixes + [0, 0, 0] + [lanes] * 32
+    band = [(mask, mask, mask, 0, 0, 0, 0, 0, 0) for mask in initial]
+    for _ in range(16):
+        band = [update(l, m, r, high) for l, m, r in zip(band, band[1:], band[2:])]
+    assert len(band) == 17
+    assert all(col[8] in (0, lanes) for col in band)
+    return len(words), 17
+
+
 if __name__ == "__main__":
     for age, depth, width in ((16, 7, 2), (17, 8, 1)):
         pairs, lanes = check_cut_layer(age, depth, width)
         print(f"Generation {age}, line {depth + 1}: {pairs} legal input pairs, {lanes} packed lanes, all blank")
     pairs, lanes = check_cut_layer(16, 7, 1, start=1)
     print(f"Generation 16, neighbor only: {pairs} legal input pairs, {lanes} packed lanes, all blank")
+    for high in (False, True):
+        words, outputs = check_ninth_live_edge(high)
+        print(f"{'HighLife' if high else 'Life'} generation 17: {outputs} edge reads agreed over {words} exterior words")

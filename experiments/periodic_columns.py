@@ -560,6 +560,69 @@ def check_ninth_life_separator() -> int:
     return count
 
 
+def check_ninth_isolated_phases(rule: Rule) -> tuple[int, int]:
+    high = rule is highlife_rule
+    low = -19
+    phase_checks = terminal_checks = 0
+
+    def band_step(state: set[Site], age: int) -> set[Site]:
+        return {(x, y) for x, y in step(state, rule=rule) if -age <= y <= 8 - age}
+
+    for width in (35, 51, 61, 75, 94, 137):
+        upper = low + width - 1
+        cycles = (width - 19) // 8
+        retain = min(cycles, 3 + (cycles + 1) % 2)
+        skipped = 4 * (cycles - retain)
+        state = {(x, 0) for x in range(low, upper + 1)}
+        trimmed = {(x, 0) for x in range(low + skipped, upper - skipped + 1)}
+        for age in range(1, 4 * (cycles + 1) + 25):
+            state = band_step(state, age)
+            if age > skipped:
+                trimmed = band_step(trimmed, age - skipped)
+            if age >= 4 * cycles + 1:
+                assert {(x, y + skipped) for x, y in state} == trimmed
+                terminal_checks += 1
+
+            n, phase = divmod(age - 1, 4)
+            left, right = low + 1 + 4 * n, upper - 1 - 4 * n
+            if n < 3 or right - left < 16:
+                continue
+            if high:
+                middle = phase
+                offsets = ((), (-1,), (-2, -1, 0), (-3,))[phase]
+            else:
+                odd = n % 2 == 1
+                middle = (phase if phase < 3 else None) if odd else (3 if phase == 3 else None)
+                offsets = ((-9, -6, -5), (), (), (-4, -3, -2))[phase]
+            wanted = {p for d in offsets for p in (left + d, right - d)}
+            if middle is not None:
+                wanted.update(range(left + middle, right - middle + 1))
+            assert {x for x, y in state if y == 8 - age} == wanted
+            phase_checks += 1
+    return phase_checks, terminal_checks
+
+
+def check_ninth_exterior(rule: Rule) -> int:
+    rng = Random(713)
+    checked = 0
+    for width in (34, 51, 77):
+        a = -11
+        isolated = {(x, 0) for x in range(a, a + width)}
+        reach = (*range(a - 17, a - 1), *range(a + width + 1, a + width + 17))
+        variants = [isolated | {(x, 0) for x in reach if rng.getrandbits(1)} for _ in range(6)]
+        for age in range(1, 27):
+            isolated = step(isolated, rule=rule)
+            variants = [step(seed, rule=rule) for seed in variants]
+            if age < 17:
+                continue
+            def pick(grid: set[Site]) -> set[Site]:
+                return {(x, y) for x, y in grid if a <= x < a + width and abs(y) == age - 8}
+            expected = pick(isolated)
+            assert all(pick(seed) == expected for seed in variants)
+            checked += len(variants) * 2 * width
+    return checked
+
+
 def check_ninth_run_expiry(rule: Rule) -> int:
     rng = Random(716)
     reads = 0
@@ -740,6 +803,9 @@ if __name__ == "__main__":
     print(f"Life: {check_ninth_life_separator()} ninth-line cut cell reads matched full replay")
     for rule in (local_rule, highlife_rule):
         print(f"{rule.__name__}: {check_ninth_run_expiry(rule)} late ninth-line cells matched the empty readout")
+        wide, terminal = check_ninth_isolated_phases(rule)
+        print(f"{rule.__name__}: {wide} ninth-line wide phases and {terminal} trimmed bands matched planar replay")
+        print(f"{rule.__name__}: {check_ninth_exterior(rule)} ninth-line reads matched across different exteriors")
     check_ninth_highlife_witness()
     print("HighLife: a seed hole was live on both ninth moving lines at generation sixteen")
     for period, life, highlife in (

@@ -57,15 +57,26 @@ theorem ninth_run_expired (high : Bool) (settled : NinthGuardsSettle high)
     exact ⟨settled row origin (a-1) left n mature 8 (by decide),
       settled row origin (a+width) right n mature 8 (by decide)⟩
 
+/-- Query a single position in the exact eroded-input light cone. -/
+def readNinthLocal (high : Bool) (row : Int → Bool) (t : Nat) (x : Int) : Bool :=
+  match t with
+  | 0 => false
+  | n+1 =>
+    (runColumnCone (layerColumnStep high) n
+      (Vector.ofFn fun i => erodedLayers 9 false (rowErode row (x-n+i.val))))[8]
+
+theorem readNinthLocal_exact (high : Bool) (row : Int → Bool) (origin : Int) (t : Nat) (x : Int) :
+    readNinthLocal high row t x = evolve (planarRule high) t (rowSeed origin row) (x,origin-t+8) := by
+  cases t with
+  | zero =>
+    have outside : origin-(0 : Nat)+8 ≠ origin := by omega
+    simp only [readNinthLocal,evolve,rowSeed,beq_eq_false_iff_ne.mpr outside,Bool.false_and]
+  | succ n => exact erodedLayerCone_read high row origin 9 n x ⟨8,by decide⟩
+
 /-- A late query bypasses the cone entirely. Before expiry use the
 eroded input and the exact local column recurrence. -/
 def readNinthRun (high : Bool) (row : Int → Bool) (width t : Nat) (x : Int) : Bool :=
-  if ninthRunExpiry high width ≤ t then false else
-    match t with
-    | 0 => false
-    | n+1 =>
-      (runColumnCone (layerColumnStep high) n
-        (Vector.ofFn fun i => erodedLayers 9 false (rowErode row (x-n+i.val))))[8]
+  if ninthRunExpiry high width ≤ t then false else readNinthLocal high row t x
 
 theorem readNinthRun_exact (high : Bool) (settled : NinthGuardsSettle high)
     (row : Int → Bool) (origin a : Int) (width t : Nat)
@@ -77,11 +88,7 @@ theorem readNinthRun_exact (high : Bool) (settled : NinthGuardsSettle high)
   unfold readNinthRun
   split
   · next late => symm; exact ninth_run_expired high settled row origin a width t live left right late x lo hi
-  · cases t with
-    | zero =>
-      have outside : origin-(0 : Nat)+8 ≠ origin := by omega
-      simp only [evolve,rowSeed,beq_eq_false_iff_ne.mpr outside,Bool.false_and]
-    | succ n => exact erodedLayerCone_read high row origin 9 n x ⟨8,by decide⟩
+  · exact readNinthLocal_exact high row origin t x
 
 theorem readNinthRun_above (high : Bool) (settled : NinthGuardsSettle high)
     (row : Int → Bool) (origin a : Int) (width t : Nat)

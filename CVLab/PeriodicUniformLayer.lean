@@ -266,4 +266,55 @@ theorem readUniformMoving_planar (high : Bool) (d t : Nat) (x : Int) :
   exact uniformReducedAge_exact high d t
 
 
+private theorem uniformNine_repeat (high : Bool) (base period : Nat)
+    (cycleStart : uniformColumns high 9 (base+period) = uniformColumns high 9 base) (offset : Nat) :
+    uniformColumns high 9 (base+period+offset) = uniformColumns high 9 (base+offset) := by
+  induction offset with
+  | zero => exact cycleStart
+  | succ n ih =>
+    unfold uniformColumns at ih ⊢
+    rw [Nat.add_succ,Nat.add_succ,Nat.repeat,Nat.repeat,ih]
+
+/-- The ninth uniform line admits a direct read, with only a residue
+test in Life and a transient threshold in HighLife. -/
+def readUniformNinth (high : Bool) (t : Nat) : Bool :=
+  if high then decide (4 ≤ t) else decide (4 ≤ t%8)
+
+private theorem readUniformNinth_column (high : Bool) (t : Nat) :
+    readUniformNinth high t = (uniformColumns high 9 t)[8] := by
+  cases high with
+  | false =>
+    have cycle : uniformColumns false 9 (0+8) = uniformColumns false 9 0 := by decide +kernel
+    have small : ∀ i : Fin 8, readUniformNinth false i.val = (uniformColumns false 9 i.val)[8] := by decide +kernel
+    induction t using Nat.strongRecOn with
+    | ind t ih =>
+      by_cases early : t < 8
+      · exact small ⟨t,early⟩
+      · have shift := uniformNine_repeat false 0 8 cycle (t-8)
+        have eq : 0+8+(t-8) = t := by omega
+        rw [eq,Nat.zero_add] at shift
+        rw [shift,← ih (t-8) (by omega)]
+        unfold readUniformNinth
+        have same : t%8 = (t-8)%8 := by omega
+        simp only [Bool.false_eq_true,if_false,same]
+  | true =>
+    have cycle : uniformColumns true 9 (4+2) = uniformColumns true 9 4 := by decide +kernel
+    have small : ∀ i : Fin 6, readUniformNinth true i.val = (uniformColumns true 9 i.val)[8] := by decide +kernel
+    induction t using Nat.strongRecOn with
+    | ind t ih =>
+      by_cases early : t < 6
+      · exact small ⟨t,early⟩
+      · have shift := uniformNine_repeat true 4 2 cycle (t-6)
+        rw [show 4+2+(t-6) = t by omega,show 4+(t-6) = t-2 by omega] at shift
+        rw [shift,← ih (t-2) (by omega)]
+        simp only [readUniformNinth,if_true,decide_eq_true (show 4 ≤ t by omega),
+          decide_eq_true (show 4 ≤ t-2 by omega)]
+
+theorem readUniformNinth_planar (high : Bool) (t : Nat) (x : Int) :
+    readUniformNinth high t = evolve (planarRule high) t (rowSeed 0 (fun _ => true)) (x,-(t : Int)+8) := by
+  rw [readUniformNinth_column,uniformColumns_exact,
+    movingLayerColumn_read high _ 0 9 t 0 ⟨8,by decide⟩,uniformRow_planar,uniformRow_planar]
+  simp only [Int.zero_sub,Fin.val_mk,show ((8 : Nat) : Int) = 8 by rfl]
+
+
 end CVLab.PeriodicColumns

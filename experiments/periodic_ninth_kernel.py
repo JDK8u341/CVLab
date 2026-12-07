@@ -49,6 +49,7 @@ EARLIER_CERTIFICATES = tuple(
 RESULTS = (
     "ninthHighLife_column_blank", "ninthHighLife_uniform_cutoff_iff",
     "ninthHighLife_piece_read", "ninthHighLife_run_read",
+    "ninthHighLife_isolated_read", "ninthHighLife_indexed_read",
 )
 
 
@@ -99,7 +100,7 @@ def dispatch(plan: Slab) -> str:
 
 
 def assembly() -> str:
-    imports = ["import CVLab.PeriodicNinthHighCut", "import CVLab.PeriodicNinthExpiry"]
+    imports = ["import CVLab.PeriodicNinthHighCut", "import CVLab.PeriodicNinthIndexed"]
     imports.extend(f"import {MODULE}.{plan.name(a, b)}"
                    for plan in PLANS for a, b in plan.parts())
     return "\n".join(imports) + """
@@ -147,10 +148,29 @@ theorem {RESULTS[3]} (row : Int → Bool) (origin a : Int) (width t : Nat)
     exact {RESULTS[0]}
   exact readNinthRun_exact true settled row origin a width t live left right x lo hi
 
+theorem {RESULTS[4]} (origin lo hi : Int) (t : Nat) (x : Int) (order : lo ≤ hi) :
+    readNinthIsolated true lo hi t x = evolve highLife t (rowSeed origin (liveInterval lo hi)) (x,origin-t+8) := by
+  have settled : NinthGuardsSettle true := by
+    unfold NinthGuardsSettle
+    exact {RESULTS[0]}
+  exact readNinthIsolated_planar true settled origin lo hi t x order
+
+theorem {RESULTS[5]} (program : FrontProgram p) (x : Int) :
+    program.ninth true x =
+      evolve highLife program.time program.initial (x,program.origin-program.time+8) ∧
+    program.ninth true x =
+      evolve highLife program.time program.initial (x,program.origin+program.time-8) := by
+  have settled : NinthGuardsSettle true := by
+    unfold NinthGuardsSettle
+    exact {RESULTS[0]}
+  exact ⟨program.ninth_exact true settled x,program.ninth_above true settled x⟩
+
 #print axioms {RESULTS[0]}
 #print axioms {RESULTS[1]}
 #print axioms {RESULTS[2]}
 #print axioms {RESULTS[3]}
+#print axioms {RESULTS[4]}
+#print axioms {RESULTS[5]}
 
 end CVLab.PeriodicColumns
 """
@@ -161,7 +181,7 @@ def lake_output(*args: str) -> str:
 
 
 def build(directory: Path, jobs: int) -> None:
-    for target in (*EARLIER_CERTIFICATES, "CVLab.PeriodicNinthHighCut", "CVLab.PeriodicNinthExpiry"):
+    for target in (*EARLIER_CERTIFICATES, "CVLab.PeriodicNinthHighCut", "CVLab.PeriodicNinthIndexed"):
         subprocess.run(["lake", "build", target], cwd=ROOT, check=True)
 
     lib = ROOT / ".lake/build/lib/lean/CVLab"

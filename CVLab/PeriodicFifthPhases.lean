@@ -1,5 +1,5 @@
 import CVLab.PeriodicFifthMemory
-import CVLab.PeriodicEighthBand
+import CVLab.PeriodicNinthBand
 
 namespace CVLab.PeriodicColumns
 
@@ -322,20 +322,18 @@ theorem readFifthWide_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (bit
     exact (Option.some.inj success).symm.trans (congrArg (fun b : FifthRows => b.2 x) exactAt).symm
   · contradiction
 
-private theorem phase_replay_trim {α : Type} {cap : Nat} (tick : α → α) (seed : Int → Int → α)
-    (table : Fin (cap+1) → Fin 4 → β) (decode : β → Int → Int → α)
+private theorem phase_replay_trim_at {α : Type} {σ : Type} (tick : α → α) (seed : Int → Int → α)
+    (stage : Nat → σ) (table : σ → Fin 4 → β) (decode : β → Int → Int → α)
     (phases : ∀ a b : Int, ∀ n : Nat, a+16+2*phaseAnchor n ≤ b →
       iterate tick (n+1) (seed (a-1) (b+1)) =
-        decode (table (stageAt n cap) (phaseAt n)) (a+phaseAnchor n) (b-phaseAnchor n))
-    (lo hi : Int) (cycles t : Nat)
+        decode (table (stage (n/4)) (phaseAt n)) (a+phaseAnchor n) (b-phaseAnchor n))
+    (lo hi : Int) (cycles keep t : Nat)
+    (keepLe : keep ≤ cycles) (sameStage : stage cycles = stage keep)
     (wide : lo+18+8*(cycles : Int) ≤ hi) (reached : 4*cycles+1 ≤ t) :
-    let skipped := 4*(cycles-min cap cycles)
+    let skipped := 4*(cycles-keep)
     iterate tick t (seed lo hi) = iterate tick (t-skipped) (seed (lo+skipped) (hi-skipped)) := by
-  let keep := min cap cycles
   let skipped := 4*(cycles-keep)
   let tail := t-(4*cycles+1)
-  have keepLe : keep ≤ cycles := Nat.min_le_right ..
-  have keepCap : min cap keep = keep := by dsimp [keep]; omega
   have distance : (skipped : Int)+4*(keep : Int) = 4*(cycles : Int) := by dsimp [skipped]; omega
   have bigGap : lo+1+16+2*phaseAnchor (4*cycles) ≤ hi-1 := by
     simp [phaseAnchor]
@@ -348,9 +346,8 @@ private theorem phase_replay_trim {α : Type} {cap : Nat} (tick : α → α) (se
   have reset (n : Nat) : phaseAt (4*n) = 0 := by
     apply Fin.ext
     simp [phaseAt]
-  have sameStage : stageAt (4*cycles) cap = stageAt (4*keep) cap := by
-    apply Fin.ext
-    simpa [stageAt] using keepCap.symm
+  have sameAtReset : stage ((4*cycles)/4) = stage ((4*keep)/4) := by
+    simpa only [Nat.mul_comm 4,Nat.mul_div_cancel _ (by decide : 0 < 4)] using sameStage
   have sameLeft : lo+1+phaseAnchor (4*cycles) = lo+skipped+1+phaseAnchor (4*keep) := by
     simp [phaseAnchor]
     omega
@@ -358,7 +355,7 @@ private theorem phase_replay_trim {α : Type} {cap : Nat} (tick : α → α) (se
     simp [phaseAnchor]
     omega
   rw [show lo+1-1 = lo by omega,show hi-1+1 = hi by omega,
-    reset,sameStage,sameLeft,sameRight] at old
+    reset,sameAtReset,sameLeft,sameRight] at old
   rw [show lo+skipped+1-1 = lo+(skipped : Int) by omega,
     show hi-skipped-1+1 = hi-(skipped : Int) by omega,reset] at shorter
   have agree := old.trans shorter.symm
@@ -371,6 +368,22 @@ private theorem phase_replay_trim {α : Type} {cap : Nat} (tick : α → α) (se
     rw [oldClock]
   rw [iterate_split tick (4*cycles+1) tail,iterate_split tick (4*keep+1) tail]
   exact congrArg (iterate tick tail) agree
+
+private theorem phase_replay_trim {α : Type} {cap : Nat} (tick : α → α) (seed : Int → Int → α)
+    (table : Fin (cap+1) → Fin 4 → β) (decode : β → Int → Int → α)
+    (phases : ∀ a b : Int, ∀ n : Nat, a+16+2*phaseAnchor n ≤ b →
+      iterate tick (n+1) (seed (a-1) (b+1)) =
+        decode (table (stageAt n cap) (phaseAt n)) (a+phaseAnchor n) (b-phaseAnchor n))
+    (lo hi : Int) (cycles t : Nat)
+    (wide : lo+18+8*(cycles : Int) ≤ hi) (reached : 4*cycles+1 ≤ t) :
+    let skipped := 4*(cycles-min cap cycles)
+    iterate tick t (seed lo hi) = iterate tick (t-skipped) (seed (lo+skipped) (hi-skipped)) := by
+  let stage (cycle : Nat) : Fin (cap+1) := ⟨min cap cycle,by have := Nat.min_le_left cap cycle; omega⟩
+  apply phase_replay_trim_at tick seed stage table decode phases lo hi cycles (min cap cycles) t
+    (Nat.min_le_right ..) _ wide reached
+  apply Fin.ext
+  change min cap cycles = min cap (min cap cycles)
+  omega
 
 /-- At the same phase-zero anchors, all cycles after the second have
 identical five-row states. Thus a late query can use a shorter isolated
@@ -844,5 +857,270 @@ theorem eighthReplay_trim (high : Bool) (lo hi : Int) (cycles t : Nat)
       eighthReplay (planarRule high) (liveInterval (lo+skipped) (hi-skipped)) (t-skipped) :=
   phase_replay_trim (eighthTick (planarRule high)) (fun a b => eighthSeed (liveInterval a b))
     (eighthPhaseShape high) decodeEighthPhase (eighthPhase_replay high) lo hi cycles t wide reached
+
+
+/-- Three startup cycles followed by two alternating cycles. In HighLife
+the two recurrent cycles read alike, so the same clock serves both rules. -/
+private def ninthStage (cycle : Nat) : Fin 5 :=
+  ⟨if cycle < 3 then cycle else 3+(cycle+1)%2,by split <;> omega⟩
+
+private def advanceNinthStage (stage : Fin 5) : Fin 5 :=
+  ⟨if stage.val < 4 then stage.val+1 else 3,by split <;> omega⟩
+
+private theorem ninthStage_advance (cycle : Nat) :
+    ninthStage (cycle+1) = advanceNinthStage (ninthStage cycle) := by
+  apply Fin.ext
+  simp only [ninthStage,advanceNinthStage]
+  split <;> split <;> split <;> omega
+
+private def ninthPhaseRow (high : Bool) (stage : Fin 5) (phase : Fin 4) : PhaseRow :=
+  match stage.val with
+  | 0 => if phase.val = 3 then span (offset 3) else tips []
+  | 1 =>
+    match phase.val with
+    | 0 => span (offset 0)
+    | 1 => ⟨some (offset 1), [offset (-5),offset (-4)] ++ if high then [offset (-1)] else []⟩
+    | 2 => ⟨some (offset 2), if high then [offset (-6),offset (-3),offset (-1),offset 0]
+        else [offset (-6),offset (-3)]⟩
+    | _ => if high then ⟨some (offset 3),[offset (-7),offset (-3),offset (-2)]⟩
+        else tips [offset (-7),offset (-2)]
+  | 2 =>
+    if high then
+      match phase.val with
+      | 0 => ⟨some (offset 0),[offset (-9),offset (-7),offset (-6)]⟩
+      | 1 => ⟨some (offset 1),[offset (-10),offset (-9),offset (-7),offset (-6),offset (-1)]⟩
+      | 2 => ⟨some (offset 2),[offset (-10),offset (-9),offset (-8),offset (-7),offset (-2),offset (-1),offset 0]⟩
+      | _ => ⟨some (offset 3),[offset (-9),offset (-8),offset (-3)]⟩
+    else
+      match phase.val with
+      | 0 => tips [offset (-10),offset (-7),offset (-5)]
+      | 3 => ⟨some (offset 3),[offset (-4),offset (-3),offset (-2)]⟩
+      | _ => tips []
+  | _ =>
+    if high then
+      match phase.val with
+      | 0 => span (offset 0)
+      | 1 => ⟨some (offset 1),[offset (-1)]⟩
+      | 2 => ⟨some (offset 2),[offset (-2),offset (-1),offset 0]⟩
+      | _ => ⟨some (offset 3),[offset (-3)]⟩
+    else
+      let outer := [offset (-9),offset (-6),offset (-5)]
+      let inner := [offset (-4),offset (-3),offset (-2)]
+      if stage.val = 4 then
+        match phase.val with
+        | 0 => tips outer
+        | 3 => ⟨some (offset 3),inner⟩
+        | _ => tips []
+      else
+        match phase.val with
+        | 0 => ⟨some (offset 0),outer⟩
+        | 1 => span (offset 1)
+        | 2 => span (offset 2)
+        | _ => tips inner
+
+private abbrev NinthPhaseShape := EighthPhaseShape × PhaseRow
+
+private def ninthPhaseShape (high : Bool) (stage : Fin 5) (phase : Fin 4) : NinthPhaseShape :=
+  (eighthPhaseShape high ⟨min 3 stage.val,by omega⟩ phase,ninthPhaseRow high stage phase)
+
+private def nextNinthShape (high : Bool) (stage : Fin 5) (phase : Fin 4) : NinthPhaseShape :=
+  if h : phase.val+1 < 4 then ninthPhaseShape high stage ⟨phase.val+1,h⟩
+  else ninthPhaseShape high (advanceNinthStage stage) 0
+
+private def ninthPhaseColumn (shape : NinthPhaseShape) (l r : Int) : NinthColumn :=
+  ⟨eighthPhaseColumn shape.1 l r,shape.2.read l r⟩
+
+private def decodeNinthPhase (shape : NinthPhaseShape) (a b : Int) : NinthRows :=
+  (decodeEighthPhase shape.1 a b,fun x => shape.2.read (x-a) (b-x))
+
+private theorem ninth_clip_column (shape : NinthPhaseShape) (l r dl dr : Int)
+    (leftLo : -4 ≤ dl) (leftHi : dl ≤ 1) (rightLo : -4 ≤ dr) (rightHi : dr ≤ 1) :
+    ninthPhaseColumn shape (l+dl) (r+dr) =
+      ninthPhaseColumn shape (phaseClip l+dl) (phaseClip r+dr) := by
+  simp only [ninthPhaseColumn,eighth_clip_column _ l r dl dr leftLo leftHi rightLo rightHi,
+    PhaseRow.clip_read _ l r dl dr leftLo leftHi rightLo rightHi]
+
+private def NinthPhaseStep (high : Bool) (stage : Fin 5) (phase : Fin 4) (l r : Int) : Prop :=
+  let old := ninthPhaseColumn (ninthPhaseShape high stage phase)
+  let new := ninthPhaseColumn (nextNinthShape high stage phase)
+  let shift := nextShift phase
+  NinthColumn.next (planarRule high) (old (l-1) (r+1)) (old l r) (old (l+1) (r-1)) =
+    new (l-shift) (r-shift)
+
+private instance ninthPhaseStepDecidable (high : Bool) (stage : Fin 5) (phase : Fin 4)
+    (l r : Int) : Decidable (NinthPhaseStep high stage phase l r) := by
+  unfold NinthPhaseStep
+  infer_instance
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 4000000 in
+private theorem ninthPhase_certificate (high : Bool) (stage : Fin 5) (phase : Fin 4) :
+    ∀ i : Fin 21, NinthPhaseStep high stage phase ((i.val : Int)-12) 8 ∧
+      NinthPhaseStep high stage phase 8 ((i.val : Int)-12) := by
+  revert stage phase
+  cases high <;> decide +kernel
+
+private theorem ninthPhase_tick (high : Bool) (stage : Fin 5) (phase : Fin 4)
+    (a b : Int) (wide : a+16 ≤ b) :
+    ninthTick (planarRule high) (decodeNinthPhase (ninthPhaseShape high stage phase) a b) =
+      decodeNinthPhase (nextNinthShape high stage phase)
+        (a+nextShift phase) (b-nextShift phase) := by
+  have same (x : Int) :
+      (ninthTick (planarRule high) (decodeNinthPhase (ninthPhaseShape high stage phase) a b)).column x =
+        (decodeNinthPhase (nextNinthShape high stage phase)
+          (a+nextShift phase) (b-nextShift phase)).column x := by
+    rw [ninthTick_column]
+    change NinthColumn.next (planarRule high)
+      (ninthPhaseColumn _ (x-1-a) (b-(x-1))) (ninthPhaseColumn _ (x-a) (b-x))
+      (ninthPhaseColumn _ (x+1-a) (b-(x+1))) =
+        ninthPhaseColumn _ (x-(a+nextShift phase)) (b-nextShift phase-x)
+    rw [show x-1-a = x-a-1 by omega,show b-(x-1) = b-x+1 by omega,
+      show x+1-a = x-a+1 by omega,show b-(x+1) = b-x-1 by omega,
+      show x-(a+nextShift phase) = x-a-nextShift phase by omega,
+      show b-nextShift phase-x = b-x-nextShift phase by omega]
+    exact wide_step (NinthColumn.next (planarRule high)) _ _ (x-a) (b-x)
+      (nextShift phase) (by omega) (by unfold nextShift; split <;> omega)
+      (by unfold nextShift; split <;> omega) (ninth_clip_column _) (ninth_clip_column _)
+      (ninthPhase_certificate high stage phase)
+  exact Prod.ext
+    (Prod.ext
+      (Prod.ext
+        (Prod.ext
+          (fifthRows_ext fun x => congrArg (fun c : NinthColumn => c.outer.outer.outer.outer) (same x))
+          (funext fun x => congrArg (fun c : NinthColumn => c.outer.outer.outer.sixth) (same x)))
+        (funext fun x => congrArg (fun c : NinthColumn => c.outer.outer.seventh) (same x)))
+      (funext fun x => congrArg (fun c : NinthColumn => c.outer.eighth) (same x)))
+    (funext fun x => congrArg NinthColumn.ninth (same x))
+
+
+private theorem ninthPhase_clock (high : Bool) (n : Nat) (a b : Int) :
+    decodeNinthPhase (nextNinthShape high (ninthStage (n/4)) (phaseAt n))
+      (a+phaseAnchor n+nextShift (phaseAt n)) (b-phaseAnchor n-nextShift (phaseAt n)) =
+      decodeNinthPhase (ninthPhaseShape high (ninthStage ((n+1)/4)) (phaseAt (n+1)))
+        (a+phaseAnchor (n+1)) (b-phaseAnchor (n+1)) := by
+  by_cases step : (phaseAt n).val+1 < 4
+  · have mod : n%4+1 < 4 := step
+    have cycle : (n+1)/4 = n/4 := by omega
+    have phase : phaseAt (n+1) = ⟨(phaseAt n).val+1,step⟩ := by
+      apply Fin.ext
+      change (n+1)%4 = n%4+1
+      omega
+    simp [nextNinthShape,nextShift,step,phase,phaseAnchor,cycle]
+  · have mod : ¬ n%4+1 < 4 := step
+    have cycle : (n+1)/4 = n/4+1 := by omega
+    have phase : phaseAt (n+1) = 0 := by
+      apply Fin.ext
+      change (n+1)%4 = 0
+      omega
+    have advance : phaseAnchor (n+1) = phaseAnchor n+4 := by
+      simp only [phaseAnchor,cycle,Int.natCast_add,Int.natCast_one]
+      omega
+    simp only [nextNinthShape,nextShift,dif_neg step,if_neg step,cycle,ninthStage_advance,phase,advance]
+    rw [Int.add_assoc,Int.sub_sub]
+
+private theorem ninthPhase_replay (high : Bool) (a b : Int) (n : Nat)
+    (wide : a+16+2*phaseAnchor n ≤ b) :
+    ninthReplay (planarRule high) (liveInterval (a-1) (b+1)) (n+1) =
+      decodeNinthPhase (ninthPhaseShape high (ninthStage (n/4)) (phaseAt n))
+        (a+phaseAnchor n) (b-phaseAnchor n) := by
+  induction n with
+  | zero =>
+    have zero : phaseAnchor 0 = 0 := rfl
+    simp only [zero,Int.add_zero,Int.sub_zero]
+    apply Prod.ext
+    · have first := (ninth_prefix (planarRule high) (liveInterval (a-1) (b+1)) 1).trans
+        (eighthPhase_replay high a b 0 wide)
+      simpa only [zero,Int.add_zero,Int.sub_zero] using first
+    · cases high <;> rfl
+  | succ n ih =>
+    have monotone : phaseAnchor n ≤ phaseAnchor (n+1) := by unfold phaseAnchor; omega
+    have near : a+16+2*phaseAnchor n ≤ b := by omega
+    change ninthTick (planarRule high)
+      (ninthReplay (planarRule high) (liveInterval (a-1) (b+1)) (n+1)) = _
+    rw [ih near,ninthPhase_tick high (ninthStage (n/4)) (phaseAt n) _ _ (by omega),ninthPhase_clock]
+
+/-- In the wide phase, the ninth line needs just the anchors, cycle
+stage and phase. The Life stage alternates on successive cycles. -/
+def readNinthWide (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Option Bool :=
+  let steps := t-1
+  let left := lo+1+phaseAnchor steps
+  let right := hi-1-phaseAnchor steps
+  if 0 < t ∧ left+16 ≤ right then
+    some ((ninthPhaseRow high (ninthStage (steps/4)) (phaseAt steps)).read (x-left) (right-x))
+  else none
+
+theorem readNinthWide_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (value : Bool)
+    (success : readNinthWide high lo hi t x = some value) :
+    value = (ninthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
+  dsimp only [readNinthWide] at success
+  split at success
+  · rename_i ready
+    have replay := ninthPhase_replay high (lo+1) (hi-1) (t-1) (by omega)
+    rw [show lo+1-1 = lo by omega,show hi-1+1 = hi by omega,show t-1+1 = t by omega] at replay
+    exact (Option.some.inj success).symm.trans (congrArg (fun b : NinthRows => b.2 x) replay).symm
+  · contradiction
+
+/-- On phase zero in the wide bulk, the Life read changes on every
+successive cycle. In HighLife the same bulk read stays active. -/
+theorem ninthWide_bulk_on_cycle (high : Bool) (lo hi x : Int) (cycle : Nat)
+    (mature : 3 ≤ cycle) (left : lo+1+4*(cycle : Int)+8 ≤ x)
+    (right : x ≤ hi-1-4*(cycle : Int)-8) :
+    readNinthWide high lo hi (4*cycle+1) x = some (high || (cycle%2 == 1)) := by
+  have minus : (4*cycle+1)-1 = 4*cycle := by omega
+  have div : 4*cycle/4 = cycle := by omega
+  have mod : (4*cycle)%4 = 0 := by omega
+  have phase : phaseAt (4*cycle) = 0 := by apply Fin.ext; exact mod
+  let l := x-(lo+1+4*(cycle : Int))
+  let r := hi-1-4*(cycle : Int)-x
+  have ready : 0 < 4*cycle+1 ∧ lo+1+4*(cycle : Int)+16 ≤ hi-1-4*(cycle : Int) := by omega
+  simp only [readNinthWide,minus,phaseAnchor,div,phase,if_pos ready]
+  change some ((ninthPhaseRow high (ninthStage cycle) 0).read l r) = _
+  have lClip : phaseClip l = 8 := by unfold phaseClip; dsimp [l]; omega
+  have rClip : phaseClip r = 8 := by unfold phaseClip; dsimp [r]; omega
+  have localRead := PhaseRow.clip_read (ninthPhaseRow high (ninthStage cycle) 0) l r 0 0
+    (by decide) (by decide) (by decide) (by decide)
+  simp only [Int.add_zero,lClip,rClip] at localRead
+  rw [localRead]
+  have late : ¬ cycle < 3 := by omega
+  rcases (show cycle%2 = 0 ∨ cycle%2 = 1 by omega) with even | odd
+  · have stage : ninthStage cycle = 4 := by
+      apply Fin.ext
+      change (if cycle < 3 then cycle else 3+(cycle+1)%2) = 4
+      rw [if_neg late]
+      omega
+    cases high <;> rw [stage,even] <;> decide +kernel
+  · have stage : ninthStage cycle = 3 := by
+      apply Fin.ext
+      change (if cycle < 3 then cycle else 3+(cycle+1)%2) = 3
+      rw [if_neg late]
+      omega
+    cases high <;> rw [stage,odd] <;> decide +kernel
+
+/-- Once beyond startup, retain the earliest cycle of the same parity. -/
+def ninthKeptCycles (cycles : Nat) : Nat := (ninthStage cycles).val
+
+theorem ninthKeptCycles_le (cycles : Nat) : ninthKeptCycles cycles ≤ cycles := by
+  simp only [ninthKeptCycles,ninthStage]
+  split <;> omega
+
+theorem ninthKeptCycles_bound (cycles : Nat) : ninthKeptCycles cycles ≤ 4 :=
+  Nat.le_of_lt_succ (ninthStage cycles).isLt
+
+theorem ninthReplay_trim (high : Bool) (lo hi : Int) (cycles t : Nat)
+    (wide : lo+18+8*(cycles : Int) ≤ hi) (reached : 4*cycles+1 ≤ t) :
+    let skipped := 4*(cycles-ninthKeptCycles cycles)
+    ninthReplay (planarRule high) (liveInterval lo hi) t =
+      ninthReplay (planarRule high) (liveInterval (lo+skipped) (hi-skipped)) (t-skipped) := by
+  apply phase_replay_trim_at (ninthTick (planarRule high)) (fun a b => ninthSeed (liveInterval a b))
+    ninthStage (ninthPhaseShape high) decodeNinthPhase (ninthPhase_replay high)
+    lo hi cycles (ninthKeptCycles cycles) t (ninthKeptCycles_le cycles) _ wide reached
+  apply Fin.ext
+  change ninthKeptCycles cycles = ninthKeptCycles (ninthKeptCycles cycles)
+  simp only [ninthKeptCycles,ninthStage]
+  by_cases early : cycles < 3
+  · simp only [if_pos early]
+  · have late : ¬ 3+(cycles+1)%2 < 3 := by omega
+    simp only [if_neg early,if_neg late]
+    omega
 
 end CVLab.PeriodicColumns
