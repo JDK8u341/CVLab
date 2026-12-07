@@ -70,6 +70,15 @@ def OccurrenceForest.prepareSliding (forest : OccurrenceForest base n) (start wi
   else
     ⟨⟨fits,none⟩,estimate,memo,cache,{},by simpa using h⟩
 
+theorem OccurrenceForest.prepareSliding_estimate (forest : OccurrenceForest base n) (start width moves : Nat)
+    (fits : start+width+moves ≤ n) (nonempty : moves < width) (prices : WindowPrices)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base)
+    (cache : WindowJoinCache base forest.edges) :
+    (forest.prepareSliding start width moves fits nonempty prices stays memo cache).estimate =
+      forest.slidingEstimate start width moves := by
+  simp only [prepareSliding]
+  split <;> rfl
+
 theorem OccurrenceForest.prepareSliding_direct (forest : OccurrenceForest base n) (start width moves : Nat)
     (fits : start+width+moves ≤ n) (nonempty : moves < width) (prices : WindowPrices)
     (stays : base.PreservesClasses classify) (memo : BridgeMemo base)
@@ -79,14 +88,16 @@ theorem OccurrenceForest.prepareSliding_direct (forest : OccurrenceForest base n
     scheduled.plan.overlap = none ∧ scheduled.work = {} ∧ scheduled.next = memo ∧ scheduled.cache = cache := by
   simp [prepareSliding,direct]
 
-structure OccurrenceForest.SlidingWindow (forest : OccurrenceForest base n) (start width moves : Nat)
-    (shift : Fin (moves+1)) where
-  aligned : AlignedBlock base forest.edges (start+shift.val) width
+structure OccurrenceForest.ScheduledWindow (forest : OccurrenceForest base n) (offset width : Nat) where
+  aligned : AlignedBlock base forest.edges offset width
   next : BridgeMemo base
   cache : WindowJoinCache base forest.edges
   work : WindowGeometry
   reads : Nat
   bridgeBits : Nat
+
+abbrev OccurrenceForest.SlidingWindow (forest : OccurrenceForest base n) (start width moves : Nat)
+    (shift : Fin (moves+1)) := forest.ScheduledWindow (start+shift.val) width
 
 /-- Both scheduling choices return a certified reader for the same original span. -/
 def OccurrenceForest.SlidingPlan.windowAt (plan : forest.SlidingPlan start width moves)

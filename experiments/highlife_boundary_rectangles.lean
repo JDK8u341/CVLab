@@ -1,6 +1,6 @@
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
-import CVLab.HighLifeBoundarySlidingSchedule
+import CVLab.HighLifeBoundarySlidingGroups
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1578,6 +1578,87 @@ private def checkSlidingOverlap : IO Unit := do
   else
     throw (IO.userError "the sparse sliding history has the wrong width")
 
+private def enumeratePartitionCosts (cap : Nat) (price : Nat → Nat → Nat) : Nat → List Nat
+  | 0 => [0]
+  | remaining+1 => (List.finRange (min cap (remaining+1))).flatMap fun moves =>
+      (enumeratePartitionCosts cap price (remaining-moves.val)).map (price (remaining+1) moves.val + ·)
+termination_by requests => requests
+decreasing_by omega
+
+private def checkPartitionMinimum : IO Unit := do
+  for bound in List.finRange 5 do
+    for requests in List.finRange 9 do
+      for seed in List.finRange 3 do
+        let cap := bound.val+1
+        let price (remaining moves : Nat) := (remaining*13 + moves^2*7 + seed.val*10) % (7+seed.val)
+        let best := SlidingPartition.minimize cap (by omega) price requests.val
+        unless (enumeratePartitionCosts cap price requests.val).min? == some best.value &&
+            best.partition.groups.sum == requests.val do
+          throw (IO.userError s!"dynamic programming disagreed with partition enumeration for {requests.val} requests")
+  IO.println "All 135 small cost tables matched an independent enumeration of bounded consecutive partitions."
+
+private def compareGroupedRun {k n : Nat} {base : ClosedView k} (forest : OccurrenceForest base n)
+    {tag : Fin k → Nat} (stays : base.PreservesClasses tag) (memo : BridgeMemo base)
+    (start width requests : Nat) (positive : 0 < width) (fits : start+width+requests ≤ n+1)
+    (prices : WindowPrices) : IO (List Nat × Nat × SlidingCost × SlidingCost) := do
+  let prepared := forest.prepareSlidingGroups start width requests positive fits prices stays memo forest.emptyWindowCache
+  let plan := prepared.2.plan
+  unless plan.modelCost prices == prepared.1.value && plan.groups == prepared.1.partition.groups do
+    throw (IO.userError "the compiled groups changed the optimum or its group sizes")
+  let mut chosenMemo := prepared.2.next
+  let mut chosenCache := prepared.2.cache
+  let mut chosen : SlidingCost := ⟨prepared.2.work.joins,prepared.2.bridgeBits,prepared.2.reads,
+    prepared.2.work.rootVisits+prepared.2.work.treeVisits⟩
+  let mut independentMemo := memo
+  let mut independentCache := forest.emptyWindowCache
+  let mut independent : SlidingCost := {}
+  for shift in List.finRange requests do
+    let bound : start+shift.val+width ≤ n := by have slot := shift.isLt; omega
+    let direct := forest.compileWindowCached (start+shift.val) width bound stays independentMemo independentCache
+    let grouped := plan.windowAt stays shift chosenMemo chosenCache
+    let reference := (forest.compileWindow (start+shift.val) width bound stays memo).result.aligned.block
+    let actual := grouped.aligned.block
+    unless (List.finRange width).all (fun i => actual.ports.edge i == reference.ports.edge i &&
+        (List.finRange width).all fun j => actual.closure.reaches i j == reference.closure.reaches i j) do
+      throw (IO.userError s!"a compiled group changed an original edge or path at request {shift.val}")
+    chosenMemo := grouped.next
+    chosenCache := grouped.cache
+    chosen := ⟨chosen.joins+grouped.work.joins,chosen.bridgeBits+grouped.bridgeBits,chosen.reads+grouped.reads,
+      chosen.visits+grouped.work.rootVisits+grouped.work.treeVisits⟩
+    independentMemo := direct.window.result.next
+    independentCache := direct.cache
+    independent := independent.addSelection direct.window.result.work
+  pure (plan.groups,prepared.1.value,independent,chosen)
+
+private def checkSlidingGroups : IO Unit := do
+  checkPartitionMinimum
+  let base := identityPorts (2^129)
+  let stays := identity_classes (2^129)
+  let built := runForest base stays (List.replicate 63 (0,0))
+  if h : built.result.1 = 63 then
+    let forest := cast (congrArg (OccurrenceForest base) h) built.result.2
+    let prices : WindowPrices := ⟨1,1,10⟩
+    let (groups,value,direct,shared) ← compareGroupedRun forest stays built.memo 3 17 22 (by decide) (by decide) prices
+    let fixed := forest.slidingGroupPrice 3 17 22 prices 22 16 +
+      forest.slidingGroupPrice 3 17 22 prices 5 4
+    unless groups == List.replicate 6 2 ++ [1,1] ++ List.replicate 4 2 &&
+        value == 857 && fixed == 1058 && shared.joins < direct.joins && shared.bridgeBits < direct.bridgeBits do
+      throw (IO.userError s!"unexpected long-run partition or work: {groups}, {value}, {direct.joins}, {shared.joins}")
+    IO.println s!"Without a common interval across 22 windows, {groups.length} chosen groups reduced model cost from {fixed} for fixed splits to {value}. All 6358 paths matched. Joins were {direct.joins} and {shared.joins}, bridge entries {direct.bridgeBits} and {shared.bridgeBits}, visits {direct.visits} and {shared.visits}, and new base reads {direct.reads} and {shared.reads}."
+  else
+    throw (IO.userError "the long-run fixture has the wrong width")
+  let small := identityPorts 8
+  let smallStays := identity_classes 8
+  let ranged := runForest small smallStays [(4,0),(1,2),(0,1),(2,3),(3,4),(7,7),(6,7),(7,3),(3,6)]
+  if h : ranged.result.1 = 9 then
+    let forest := cast (congrArg (OccurrenceForest small) h) ranged.result.2
+    let _ ← compareGroupedRun forest smallStays ranged.memo 0 4 6 (by decide) (by decide) ⟨1,1,8⟩
+    let (groups,value,_,_) ← compareGroupedRun forest smallStays ranged.memo 0 4 0 (by decide) (by decide) ⟨1,1,8⟩
+    unless groups.isEmpty && value == 0 do
+      throw (IO.userError "an empty request sequence should have zero cost")
+  else
+    throw (IO.userError "the directed group fixture has the wrong width")
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -1741,4 +1822,5 @@ def main : IO Unit := do
   checkIntervalForest
   checkWindowJoinCache
   checkSlidingOverlap
+  checkSlidingGroups
   checkPriorPairMemo

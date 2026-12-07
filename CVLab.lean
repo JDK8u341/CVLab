@@ -51,6 +51,7 @@ import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundaryIntervalForest
 import CVLab.HighLifeBoundarySlidingWindows
 import CVLab.HighLifeBoundarySlidingSchedule
+import CVLab.HighLifeBoundarySlidingGroups
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.BinaryCutPolarity
