@@ -1796,6 +1796,33 @@ private def checkSparsePricePatch : IO Unit := do
     throw (IO.userError "a physical endpoint pair confined to one slot should affect no cut")
   IO.println "The (0,7) update scheduled one of 36 interval cells and evaluated seven root cuts. Every cell in both charts agreed with rebuilding. The (3,3) true read was confined to one slot and scheduled no cells."
 
+private def checkRisingPriceShortcut : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let empty := ClassDirectory.empty base Fin.val
+  let leaf (p : Fin 8) : JoinPlan.Leaf base := ⟨1,(empty.push stays (p,p)).occurrenceBlock⟩
+  let leaves : Vector (JoinPlan.Leaf base) 8 := #v[leaf 0,leaf 1,leaf 2,leaf 3,leaf 4,leaf 5,leaf 6,leaf 1]
+  let first := (((empty.push stays (1,1)).push stays (2,2)).push stays (3,3)).push stays (4,4)
+  let cached := ((first.push stays (5,5)).push stays (6,6)).push stays (1,1)
+  let offer : JoinPlan.CacheOffer leaves 1 7 := ⟨7,cached.occurrenceBlock,rfl⟩
+  let table := JoinPlan.spanProbeTable leaves Fin.val
+  let original := JoinPlan.CacheOffers.empty leaves
+  let cachedOffers := original.withEntry 1 7 (some offer)
+  let cold : BridgeMemo base := SourceMemo.empty _
+  let key : Edge 8 := (1,1)
+  let probe := cold.batch [key]
+  for (offers,early,priced,expected) in [(cachedOffers,1,1,0),(original,0,13,4)] do
+    let old := JoinPlan.BoundCharts.build table offers cold
+    let (next,work) := old.advance key probe rfl
+    let reference := JoinPlan.BoundCharts.buildDirect table offers probe.next
+    unless work.early == early && work.splitPrices == priced && work.visited == 2 &&
+        next.lower.root.value == expected &&
+        (List.finRange 8).all (fun d => (List.finRange (8-d.val)).all fun s =>
+          (next.lower.get d s).value == (reference.lower.get d s).value &&
+          (next.upper.get d s).value == (reference.upper.get d s).value) do
+      throw (IO.userError s!"old cut witness failed to match the rebuilt chart: {repr work}")
+  IO.println "The old root cut certified the minimum after one pricing instead of seven when its right child was cached. With the same leaves and no cached child, the minimum rose, both affected cells took the full comparison, and all entries matched reconstruction."
+
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
   let classify (_ : Fin 3) : Nat := 0
@@ -2282,6 +2309,7 @@ def main : IO Unit := do
   checkJoinPlan
   checkBoundedPricing
   checkSparsePricePatch
+  checkRisingPriceShortcut
   checkKeyEndDirectory
   checkCutCounting
   checkWindowJoinCache

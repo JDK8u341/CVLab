@@ -199,6 +199,34 @@ theorem firstKeyEnd_iff (table : SpanProbeTable leaves classify) (key : Edge k)
     · rintro ⟨s,l,r,_,hi,hit⟩
       exact (different (beq_iff_eq.mpr ((mem_cut table key (by omega)).mp hit).1)).elim
 
+/-- If no admissible cached subspan can contain a separating cut for the
+key, every legal plan must pay a split premium for it. -/
+theorem SpanProbeTable.cost_add_le_of_unhidden_key (table : SpanProbeTable leaves classify) (key : Edge k)
+    (tree : IntervalCover allowed start width) (fits : start+width ≤ slots)
+    (seen : ∃ s l r, start ≤ s ∧ s+l+r ≤ start+width ∧ key ∈ table.keys s l r)
+    (noHidden : ∀ s w, start ≤ s → s+w ≤ start+width →
+      (∃ t l r, s ≤ t ∧ t+l+r ≤ s+w ∧ key ∈ table.keys t l r) → ¬ allowed s w)
+    (old next : Nat → Nat → Nat → Nat) (gain : Nat)
+    (monotone : ∀ s l r, s+l+r ≤ slots → old s l r ≤ next s l r)
+    (premium : ∀ s l r, s+l+r ≤ slots → key ∈ table.keys s l r → old s l r+gain ≤ next s l r) :
+    tree.cost old+gain ≤ tree.cost next := by
+  obtain ⟨s,l,r,lo,hi,visible⟩ := seen
+  obtain ⟨same,a,b,pa,pb,cross⟩ := (mem_cut table key (by omega)).mp visible
+  have pay (x y : Nat) (order : x < y) (begins : start ≤ x) (ends : y < start+width)
+      (onCut : ∀ t p q, t ≤ x → x < t+p → t+p ≤ y → y < t+p+q →
+        t+p+q ≤ slots → key ∈ table.keys t p q) : tree.cost old+gain ≤ tree.cost next := by
+    apply tree.cost_add_le_of_pair order begins ends fits ?_ old next gain monotone
+    · intro cut left right first second third fourth within
+      exact premium cut left right within (onCut cut left right first second third fourth within)
+    · intro t w inside within first last
+      refine noHidden t w inside within ⟨x,y-x,1,first,by omega,?_⟩
+      exact onCut x (y-x) 1 (by omega) (by omega) (by omega) (by omega) (by omega)
+  rcases cross with ⟨la,ha,lb,hb⟩ | ⟨lb,hb,la,ha⟩
+  · exact pay a b (by omega) (by omega) (by omega) fun t p q first second third fourth within =>
+      (mem_cut table key within).mpr ⟨same,a,b,pa,pb,.inl ⟨first,second,third,fourth⟩⟩
+  · exact pay b a (by omega) (by omega) (by omega) fun t p q first second third fourth within =>
+      (mem_cut table key within).mpr ⟨same,a,b,pa,pb,.inr ⟨first,second,third,fourth⟩⟩
+
 /-- Compile the physical key to a sparse chart update. Only intervals
 whose internal cuts can contain the key need to be recomputed. -/
 def SpanProbeTable.pricePatch (table : SpanProbeTable leaves classify) (key : Edge k)

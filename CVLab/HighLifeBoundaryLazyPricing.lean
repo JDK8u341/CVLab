@@ -40,6 +40,22 @@ def BoundCharts.build {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbe
   ⟨(lower.price_eq table) ▸ IntervalCover.Chart.build (lower.price table) available slots,
     (upper.price_eq table) ▸ IntervalCover.Chart.build (upper.price table) available slots,lower,upper⟩
 
+private theorem lowerPrice_le_after {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
+    (memo : BridgeMemo base) (key : Edge k) (probe : memo.Batch [key]) (verified : probe = memo.batch [key])
+    (truth : base.reaches key.1 key.2 = true) (s l r : Nat) :
+    table.price memo.cachedTrue s l r ≤ table.price probe.next.cachedTrue s l r := by
+  have groups : (table.keys s l r).countP memo.cachedTrue ≤ (table.keys s l r).countP probe.next.cachedTrue := by
+    apply List.countP_mono_left
+    intro other _ hit
+    by_cases same : other = key
+    · subst other
+      have known := (probe.membership key).mpr (.inr (by simp))
+      exact (probe.next.cachedTrue_of_present key known).trans truth
+    · have stable := (memo.singleton_other key other same).1
+      have priceSame : memo.cachedTrue other = probe.next.cachedTrue other := by simpa only [verified] using stable
+      exact priceSame.symm.trans hit
+  exact Nat.mul_le_mul groups groups
+
 /-- A new true bit can only change the lower chart, and a new false bit can
 only change the upper chart. The other chart is retained by equality. -/
 def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanProbeTable leaves classify}
@@ -61,7 +77,9 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
     have priceSame := lowerTerms.price_eq table
     let fastPatch : IntervalCover.RightPricePatch (table.price memo.cachedTrue) (lowerTerms.price table) (slots+1) :=
       priceSame.symm ▸ patch
-    let (lower,work) := charts.lower.updateRight fastPatch available
+    let rise : IntervalCover.PriceRise (table.price memo.cachedTrue) (lowerTerms.price table) (slots+1) :=
+      ⟨fun s l r _ => by rw [priceSame]; exact lowerPrice_le_after table memo key probe verified truth s l r⟩
+    let (lower,work) := charts.lower.updateRight fastPatch available (some rise)
     ⟨⟨priceSame ▸ lower,same.symm ▸ charts.upper,lowerTerms,upperTerms⟩,work⟩
   else
     have falsity : base.reaches key.1 key.2 = false := by
@@ -76,6 +94,33 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
       priceSame.symm ▸ patch
     let (upper,work) := charts.upper.updateRight fastPatch available
     ⟨⟨same.symm ▸ charts.lower,priceSame ▸ upper,lowerTerms,upperTerms⟩,work⟩
+
+/-- A cold true key strictly raises the root minimum whenever it occurs at
+an internal cut and no offered cache leaf can hide an occurrence pair. -/
+theorem BoundCharts.lower_increases_of_unhidden_key
+    {leaves : Vector (Leaf base) (slots+1)} {table : SpanProbeTable leaves classify}
+    {offers : CacheOffers leaves} {memo : BridgeMemo base} (charts : BoundCharts table offers memo)
+    (key : Edge k) (cold : memo.contains key = false) (truth : base.reaches key.1 key.2 = true)
+    (seen : ∃ s l r, s+l+r ≤ slots+1 ∧ key ∈ table.keys s l r)
+    (noHidden : ∀ s w, s+w ≤ slots+1 →
+      (∃ t l r, s ≤ t ∧ t+l+r ≤ s+w ∧ key ∈ table.keys t l r) → ¬ offers.available s w) :
+    charts.lower.root.value+1 ≤ (charts.advance key (memo.batch [key]) rfl).1.lower.root.value := by
+  let probe := memo.batch [key]
+  let updated := (charts.advance key probe rfl).1.lower.root
+  have known := (probe.membership key).mpr (.inr (by simp))
+  have newBit := (probe.next.cachedTrue_of_present key known).trans truth
+  obtain ⟨s,l,r,within,hit⟩ := seen
+  have raised := table.cost_add_le_of_unhidden_key key updated.tree (by omega)
+    ⟨s,l,r,Nat.zero_le _,by simpa using within,hit⟩
+    (fun start width _ last hidden => noHidden start width (by simpa using last) hidden)
+    (table.price memo.cachedTrue) (table.price probe.next.cachedTrue) 1
+    (fun s l r _ => lowerPrice_le_after table memo key probe rfl truth s l r)
+    (fun s l r _ present => table.price_increase_at key _ _
+      (fun other differs => (memo.singleton_other key other differs).1)
+      (memo.cachedTrue_of_absent key cold) newBit present)
+  change charts.lower.root.value+1 ≤ updated.value
+  rw [updated.exactCost]
+  exact Nat.le_trans (Nat.add_le_add_right (charts.lower.root.minimal updated.tree) 1) raised
 
 def BoundCharts.bounds {leaves : Vector (Leaf base) (slots+1)} {table : SpanProbeTable leaves classify}
     {offers : CacheOffers leaves} {memo : BridgeMemo base} (charts : BoundCharts table offers memo)

@@ -114,6 +114,20 @@ theorem SpanProbeTable.cutCount_delta (table : SpanProbeTable leaves classify) (
   rw [table.cutMultiplicity_eq key fits]
   exact count_key_delta _ key before after same
 
+theorem SpanProbeTable.price_increase_at (table : SpanProbeTable leaves classify) (key : Edge k)
+    (before after : Edge k → Bool) (same : ∀ other, other ≠ key → before other = after other)
+    (oldBit : before key = false) (newBit : after key = true) {s l r : Nat}
+    (present : key ∈ table.keys s l r) :
+    table.price before s l r+1 ≤ table.price after s l r := by
+  have delta := count_key_delta (table.keys s l r) key before after same
+  simp only [oldBit,newBit,ite_true,Bool.false_eq_true,ite_false,Nat.add_zero] at delta
+  have copies := List.count_pos_iff.mpr present
+  let a := (table.keys s l r).countP before
+  let b := (table.keys s l r).countP after
+  have grows : a < b := by dsimp [a,b]; omega
+  exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_right a (Nat.le_of_lt grows))
+    (Nat.mul_lt_mul_of_pos_left grows (Nat.lt_of_le_of_lt (Nat.zero_le a) grows))
+
 /-- The size of the two directional products, computed from endpoint class sizes. -/
 def cutCapacity (classify : Fin k → Nat) (a b : LeafPorts k) : Nat :=
   productProbeCountFrom classify a.ends b.starts + productProbeCountFrom classify b.ends a.starts
