@@ -165,6 +165,7 @@ import CVLab.PeriodTwoReceiverConflict
 import CVLab.PeriodTwoProjectedPreimage
 import CVLab.PeriodTwoFrontierPreimage
 import CVLab.PeriodicFrontierPreimage
+import CVLab.PeriodicInterfacePreimage
 import CVLab.PeriodicLifeBands
 import CVLab.PeriodicLifeBandIndex
 import CVLab.PeriodicLifeBandResidue

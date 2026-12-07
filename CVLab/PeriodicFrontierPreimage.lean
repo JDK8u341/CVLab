@@ -27,6 +27,20 @@ private def collectPins (requests : List (Reading p)) : Pins :=
 private def pinned (pins : Pins) (p : Point) : Option Bool :=
   (pins.find? fun entry => entry.1 == p).map Prod.snd
 
+private theorem pinned_exists (requests : List (Reading p)) (point : Point) :
+    (pinned (collectPins requests) point).isSome = true ↔
+      ∃ q ∈ requests, q.age = 0 ∧ q.site = point := by
+  simp only [pinned,Option.isSome_map',List.find?_isSome,beq_iff_eq]
+  constructor
+  · rintro ⟨entry,listed,same⟩
+    obtain ⟨q,inWord,made⟩ := List.mem_filterMap.mp listed
+    by_cases now : q.age = 0
+    · have equal : (q.site,q.value) = entry := by simpa [now] using made
+      exact ⟨q,inWord,now,(congrArg Prod.fst equal).trans same⟩
+    · simp [now] at made
+  · rintro ⟨q,listed,now,same⟩
+    exact ⟨(q.site,q.value),List.mem_filterMap.mpr ⟨q,listed,by simp [now]⟩,same⟩
+
 private def readSite (pins : Pins) (seed : Config) (p : Point) : Bool :=
   match pinned pins p with
   | some bit => bit
@@ -35,7 +49,9 @@ private def readSite (pins : Pins) (seed : Config) (p : Point) : Bool :=
 private def rows (p : Nat) (pins : Pins) (seed : Config) : Signal p :=
   fun y lane => readSite pins seed (lane.val,y)
 
-private theorem pinned_sound (fits : Fits rule requests seed) {point : Point} {value : Bool}
+private theorem pinned_agrees {requests : List (Reading p)} {seed : Config}
+    (fits : ∀ q ∈ requests, q.age = 0 → seed q.site = q.value)
+    {point : Point} {value : Bool}
     (found : pinned (collectPins requests) point = some value) : seed point = value := by
   unfold pinned at found
   cases hit : (collectPins requests).find? (fun entry => entry.1 == point) with
@@ -47,12 +63,11 @@ private theorem pinned_sound (fits : Fits rule requests seed) {point : Point} {v
     by_cases now : q.age = 0
     · have eq : (q.site,q.value) = entry := by simpa [now] using made
       subst entry
-      have h := fits q listed
-      rw [now,evolve] at h
-      exact same ▸ val ▸ h
+      exact same ▸ val ▸ fits q listed now
     · simp [now] at made
 
-private theorem place_rows_of_fits (period : Periodic p seed) (fits : Fits rule requests seed) :
+private theorem place_rows_of_pins {requests : List (Reading p)} (period : Periodic p seed)
+    (fits : ∀ q ∈ requests, q.age = 0 → seed q.site = q.value) :
     place (rows p (collectPins requests) seed) = seed := by
   funext point
   have same := congrFun (place_sample seed period) point
@@ -61,8 +76,15 @@ private theorem place_rows_of_fits (period : Periodic p seed) (fits : Fits rule 
   unfold readSite
   split
   · rename_i value hit
-    exact (pinned_sound fits hit).symm.trans same
+    exact (pinned_agrees fits hit).symm.trans same
   · exact same
+
+private theorem place_rows_of_fits {requests : List (Reading p)} (period : Periodic p seed) (fits : Fits rule requests seed) :
+    place (rows p (collectPins requests) seed) = seed := by
+  apply place_rows_of_pins period
+  intro q listed now
+  have h := fits q listed
+  simpa only [now,evolve] using h
 
 private def area (p height : Nat) : Nat := (p+1)*height
 
@@ -198,6 +220,69 @@ theorem coneSites_nodup (q : Reading p) : (coneSites q).Nodup := by
   rw [Int.emod_eq_of_lt alo (by omega),Int.emod_eq_of_lt blo (by omega)] at adjust
   exact distinct (Prod.ext adjust row)
 
+private def freeSites (pins : Pins) (q : Reading p) : List Point :=
+  (coneSites q).filter fun point => (pinned pins point).isNone
+
+/-- The quotient addresses a reading can use beyond the fixed cells. -/
+def freeSupport (requests : List (Reading p)) (q : Reading p) : List Point :=
+  freeSites (collectPins requests) q
+
+/-- The unknown representatives common to both sides of a proposed cut. -/
+def interfaceSites (left right : List (Reading p)) : List Point :=
+  let pins := collectPins (left++right)
+  let a := Std.TreeSet.ofList (left.flatMap (freeSites pins))
+  let b := Std.TreeSet.ofList (right.flatMap (freeSites pins))
+  a.toList.filter b.contains
+
+theorem interfaceSites_exact (left right : List (Reading p)) (point : Point) :
+    point ∈ interfaceSites left right ↔
+      (∃ q ∈ left, point ∈ coneSites q) ∧ (∃ q ∈ right, point ∈ coneSites q) ∧
+      ¬ ∃ q ∈ left++right, q.age = 0 ∧ q.site = point := by
+  have notPinned : (pinned (collectPins (left++right)) point).isNone = true ↔
+      ¬ ∃ q ∈ left++right, q.age = 0 ∧ q.site = point := by
+    rw [← pinned_exists]
+    cases (pinned (collectPins (left++right)) point) <;> simp
+  simp only [interfaceSites,List.mem_filter,Std.TreeSet.mem_toList,Std.TreeSet.mem_iff_contains,
+    Std.TreeSet.contains_ofList,List.contains_iff_mem,List.mem_flatMap,freeSites,notPinned]
+  constructor
+  · rintro ⟨⟨a,ha,sa,free⟩,⟨b,hb,sb,_⟩⟩
+    exact ⟨⟨a,ha,sa⟩,⟨b,hb,sb⟩,free⟩
+  · rintro ⟨⟨a,ha,sa⟩,⟨b,hb,sb⟩,free⟩
+    exact ⟨⟨a,ha,sa,free⟩,⟨b,hb,sb,free⟩⟩
+
+theorem interfaceSites_nodup (left right : List (Reading p)) : (interfaceSites left right).Nodup := by
+  unfold interfaceSites
+  apply List.Pairwise.filter
+  exact Std.TreeSet.distinct_toList.imp fun apart eq => apart (Std.compare_eq_iff_eq.mpr eq)
+
+def fixedReading (p : Nat) (point : Point) (value : Bool) : Reading p :=
+  ⟨point.2,residue p point.1,0,value⟩
+
+theorem fixedReading_site (point : Point) (q : Reading p) (inside : point ∈ coneSites q) (value : Bool) :
+    (fixedReading p point value).site = point := by
+  obtain ⟨physical,_,rfl⟩ := (coneSites_exact q point).mp inside
+  simp only [fixedReading,Reading.site,Prod.fst,Prod.snd,residue_repr]
+
+/-- Once all interface addresses have been fixed, no unknown address
+can connect a left request to a right request. -/
+theorem interface_separates (left right pins : List (Reading p))
+    (covers : ∀ point ∈ interfaceSites left right, ∃ q ∈ pins, q.age = 0 ∧ q.site = point)
+    {a b : Reading p} (ha : a ∈ left) (hb : b ∈ right) (point : Point) :
+    point ∈ freeSupport ((left++right)++pins) a →
+      point ∉ freeSupport ((left++right)++pins) b := by
+  intro first second
+  obtain ⟨atA,none⟩ := List.mem_filter.mp first
+  obtain ⟨atB,_⟩ := List.mem_filter.mp second
+  have absent : ¬ ∃ q ∈ (left++right)++pins, q.age = 0 ∧ q.site = point := by
+    intro existsPin
+    have somePin := (pinned_exists _ _).mpr existsPin
+    rw [Option.isSome_iff_ne_none] at somePin
+    exact somePin (Option.isNone_iff_eq_none.mp none)
+  have iface := (interfaceSites_exact left right point).mpr
+    ⟨⟨a,ha,atA⟩,⟨b,hb,atB⟩,fun ⟨q,listed,data⟩ => absent ⟨q,List.mem_append_left _ listed,data⟩⟩
+  obtain ⟨q,listed,data⟩ := covers point iface
+  exact absent ⟨q,List.mem_append_right _ listed,data⟩
+
 private def localRows (q : Reading p) (source : Signal p) : Signal (localPeriod q) :=
   fun y lane => source y (residue p (leftEdge q+lane.val))
 
@@ -231,7 +316,7 @@ private theorem readBand_exact (rule : LocalPolynomialRule r) (q : Reading p) (s
     simp [shift,sub,delta,center,leftEdge,Reading.site] <;> omega
 
 private def clause (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) : LocalClause Point where
-  sites := (coneSites q).filter fun point => (pinned pins point).isNone
+  sites := freeSites pins q
   accepts seed := readBand rule q (rows p pins seed) == q.value
   localCongr a b agree := by
     change (readBand rule q (rows p pins a) == q.value) = (readBand rule q (rows p pins b) == q.value)
@@ -246,6 +331,78 @@ private def clause (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) 
       | some _ => rfl
       | none => exact agree representative (List.mem_filter.mpr ⟨inCone,by simp [fixed]⟩)
     rw [evolve_local r q.age same]
+
+/-- All fixed observations must be respected by each side of a split. -/
+def pinsOnly (requests : List (Reading p)) : List (Reading p) :=
+  requests.filter fun q => q.age == 0
+
+private theorem can_read_pins (r : Rule) (requests : List (Reading p)) (seed : Config)
+    (period : Periodic p seed) (fits : Fits r (pinsOnly requests) seed) :
+    place (rows p (collectPins requests) seed) = seed := by
+  apply place_rows_of_pins period
+  intro q inWord now
+  have accepted := fits q (List.mem_filter.mpr ⟨inWord,by simp [now]⟩)
+  simpa only [now,evolve] using accepted
+
+/-- Disjoint free supports permit independent witnesses under the same
+fixed readings, including fixed cells originally supplied by the other side. -/
+theorem separated_seed (rule : LocalPolynomialRule r) (left right extra : List (Reading p))
+    (fixed : ∀ q ∈ extra, q.age = 0)
+    (apart : ∀ a ∈ left, ∀ b ∈ right, ∀ point,
+      point ∈ freeSupport ((left++right)++extra) a → point ∉ freeSupport ((left++right)++extra) b)
+    (a b : Config) (periodA : Periodic p a) (periodB : Periodic p b)
+    (fitA : Fits r left a) (fitB : Fits r right b)
+    (pinsA : Fits r (pinsOnly ((left++right)++extra)) a) (pinsB : Fits r (pinsOnly ((left++right)++extra)) b) :
+    ∃ seed : Config, Periodic p seed ∧ Fits r ((left++right)++extra) seed := by
+  let all := (left++right)++extra
+  let pins := collectPins all
+  let leftSites := Std.TreeSet.ofList (left.flatMap (freeSites pins))
+  let combine : Config := fun point => if leftSites.contains point then a point else b point
+  have localA (q : Reading p) (listed : q ∈ left) : ∀ point ∈ (clause rule pins q).sites, combine point = a point := by
+    intro point here
+    have onLeft : leftSites.contains point = true := by
+      rw [Std.TreeSet.contains_ofList,List.contains_iff_mem]
+      exact List.mem_flatMap.mpr ⟨q,listed,here⟩
+    simp [combine,onLeft]
+  have localB (q : Reading p) (listed : q ∈ right) : ∀ point ∈ (clause rule pins q).sites, combine point = b point := by
+    intro point here
+    have notLeft : leftSites.contains point = false := by
+      apply Bool.eq_false_iff.mpr
+      rw [Std.TreeSet.contains_ofList]
+      intro present
+      obtain ⟨other,onLeft,shares⟩ := List.mem_flatMap.mp (List.contains_iff_mem.mp present)
+      exact apart other onLeft q listed point shares here
+    simp [combine,notLeft]
+  have fits (q : Reading p) (seed : Config) : (clause rule pins q).accepts seed = true ↔
+      evolve r q.age (place (rows p pins seed)) q.site = q.value := by simp [clause,readBand_exact]
+  refine ⟨place (rows p pins combine),place_periodic _,?_⟩
+  intro q requested
+  rcases List.mem_append.mp requested with readings | extraPin
+  · rcases List.mem_append.mp readings with inA | inB
+    · apply (fits q combine).mp
+      rw [(clause rule pins q).localCongr _ _ (localA q inA),fits,can_read_pins r all a periodA pinsA]
+      exact fitA q inA
+    · apply (fits q combine).mp
+      rw [(clause rule pins q).localCongr _ _ (localB q inB),fits,can_read_pins r all b periodB pinsB]
+      exact fitB q inB
+  · have now := fixed q extraPin
+    have canonical : residue p (q.lane.val : Int) = q.lane := residue_repr _ _
+    have pinnedAt : (pinned pins q.site).isSome = true :=
+      (pinned_exists _ _).mpr ⟨q,requested,now,rfl⟩
+    rw [now,evolve]
+    change readSite pins combine ((residue p (q.lane.val : Int)).val,q.row) = q.value
+    rw [canonical]
+    change readSite pins combine q.site = _
+    unfold readSite
+    cases found : pinned pins q.site with
+    | none => simp [found] at pinnedAt
+    | some value =>
+      have seen := pinsA q (List.mem_filter.mpr ⟨requested,by simp [now]⟩)
+      have agrees := pinned_agrees (seed := a) (requests := all) (fun prior listed age => by
+        have hit := pinsA prior (List.mem_filter.mpr ⟨listed,by simp [age]⟩)
+        simpa only [age,evolve] using hit) found
+      rw [now,evolve] at seen
+      exact agrees.symm.trans seen
 
 private def ordered (requests : List (Reading p)) : List (Reading p) :=
   ColumnSweep.orderBy Reading.row requests
