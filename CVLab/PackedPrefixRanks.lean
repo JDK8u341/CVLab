@@ -1,4 +1,4 @@
-import CVLab.IntervalMarkCounts
+import CVLab.ParallelWordCount
 
 namespace CVLab.PackedPrefixRanks
 
@@ -83,25 +83,12 @@ def lowCount (word width : Nat) : Nat := countNibbles ((width+3)/4) (word &&& (2
 theorem lowCount_exact (word width : Nat) :
     lowCount word width = count word.testBit 0 width := by
   rw [lowCount,countNibbles_exact,Nat.and_two_pow_sub_one_eq_mod]
-  let endBit := 4*((width+3)/4)
-  change count (word%2^width).testBit 0 endBit = _
-  rw [show endBit = width+(endBit-width) by dsimp [endBit]; omega,count_split]
-  have left : count (word%2^width).testBit 0 width = count word.testBit 0 width := by
-    apply count_congr
-    intro i _ fits
-    have fits' : i < width := by omega
-    simp only [Nat.testBit_mod_two_pow,Nat.zero_add,fits',decide_true,Bool.true_and]
-  have right : count (word%2^width).testBit width (endBit-width) = 0 := by
-    induction (endBit-width) with
-    | zero => rfl
-    | succ n ih => simp [count,ih,Nat.testBit_mod_two_pow,show ¬ width+n < width by omega]
-  rw [left,Nat.zero_add,right,Nat.add_zero]
+  exact ParallelWordCount.count_truncated word width _ (by omega)
 
 theorem lowCount_lookup_bound (width : Nat) (bounded : width ≤ 32) : (width+3)/4 ≤ 8 := by omega
 
-private theorem packed_count (mark : Nat → Bool) (start width : Nat) (bound : width ≤ 32) :
-    lowCount (pack mark start 32) width = count mark start width := by
-  rw [lowCount_exact]
+private theorem packed_bits_count (mark : Nat → Bool) (start width : Nat) (bound : width ≤ 32) :
+    count (pack mark start 32).testBit 0 width = count mark start width := by
   induction width with
   | zero => rfl
   | succ n ih =>
@@ -125,9 +112,19 @@ private theorem before_entry (count bits : Nat) (fits : bits < 2^32) : before (e
 private theorem word_entry (count bits : Nat) (fits : bits < 2^32) : word (entry count bits) = bits := by
   rw [word,Nat.and_two_pow_sub_one_eq_mod,entry,Nat.add_mul_mod_self_left,Nat.mod_eq_of_lt fits]
 
-def rank (table : Table) (i : Nat) : Nat :=
+/-- The four-bit lookup implementation, retained as a reference for
+the same packed representation. -/
+def rankNibble (table : Table) (i : Nat) : Nat :=
   let block := table.getD (i/32) 0
   before block + lowCount (word block) (i%32)
+
+def rank (table : Table) (i : Nat) : Nat :=
+  let block := table.getD (i/32) 0
+  before block + ParallelWordCount.countLow (UInt32.ofNat block) ⟨i%32,Nat.mod_lt _ (by decide)⟩
+
+theorem rank_eq_nibble (table : Table) (i : Nat) : rank table i = rankNibble table i := by
+  simp only [rank,rankNibble,ParallelWordCount.countLow_exact,lowCount_exact,word,UInt32.toNat_ofNat',
+    Nat.and_two_pow_sub_one_eq_mod]
 
 structure Valid (mark : Nat → Bool) (slots : Nat) (table : Table) : Prop where
   size : table.size = slots/32+1
@@ -138,7 +135,8 @@ theorem rank_exact (valid : Valid mark slots table) (i : Nat) (within : i ≤ sl
     rank table i = count mark 0 i := by
   have fits : i/32 < table.size := by rw [valid.size]; omega
   have rest : i%32 < 32 := Nat.mod_lt _ (by decide)
-  rw [rank,valid.totalAt _ fits,valid.wordAt _ fits,packed_count _ _ _ (by omega)]
+  rw [rank_eq_nibble,rankNibble,valid.totalAt _ fits,valid.wordAt _ fits,lowCount_exact,
+    packed_bits_count _ _ _ (by omega)]
   have span : count mark 0 i = count mark 0 (32*(i/32)+i%32) := by rw [Nat.div_add_mod]
   rw [span,count_split,Nat.zero_add]
 
@@ -161,8 +159,8 @@ private def Build.push (state : Build mark done) : Build mark (done+1) :=
     have insideNext : k < state.table.size+1 := by omega
     simp [pushed,Array.getD,inside,insideNext,Array.getElem_push_lt inside]
   have last : pushed.getD done 0 = block := by simp [pushed,Array.getD,← state.size]
-  ⟨pushed,size,state.total+lowCount bits 32, by
-    rw [state.exactTotal,packed_count mark (32*done) 32 (by decide),
+  ⟨pushed,size,state.total+ParallelWordCount.popcount32 (UInt32.ofNat bits), by
+    rw [state.exactTotal,ParallelWordCount.popcount32_cast_exact,packed_bits_count mark (32*done) 32 (by decide),
       show 32*(done+1) = 32*done+32 by omega,count_split,Nat.zero_add],
     fun k fits => by
       by_cases prior : k < done

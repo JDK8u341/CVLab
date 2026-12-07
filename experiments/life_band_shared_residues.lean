@@ -71,7 +71,17 @@ private def checkPacked (n : Nat) : Bool :=
   let mark := testMark n
   let table := PackedPrefixRanks.build mark n
   table.val.size == n/32+1 &&
-    (List.range (n+1)).all fun i => PackedPrefixRanks.rank table.val i == IntervalMarkCounts.count mark 0 i
+    (List.range (n+1)).all fun i =>
+      let expected := IntervalMarkCounts.count mark 0 i
+      PackedPrefixRanks.rank table.val i == expected && PackedPrefixRanks.rankNibble table.val i == expected
+
+private def checkWords : Bool :=
+  let samples : List UInt32 := [0,1,0xffffffff,0x80000000,0x55555555,0xaaaaaaaa] ++
+    ((List.range 128).map fun i => UInt32.ofNat ((i+1)*0x9e3779b1))
+  samples.all fun word =>
+    ParallelWordCount.popcount32 word == IntervalMarkCounts.count word.toNat.testBit 0 32 &&
+      (List.finRange 32).all fun width =>
+        ParallelWordCount.countLow word width == IntervalMarkCounts.count word.toNat.testBit 0 width.val
 
 private def timeRanks (read : Nat → Nat) (n samples : Nat) : IO (Nat × Nat) := do
   let start ← IO.monoNanosNow
@@ -86,12 +96,15 @@ private def compareRankTiming : IO Unit := do
   let packed := (PackedPrefixRanks.build (testMark n) n).val
   let dense := (IntervalMarkCounts.build (testMark n) n).entries.toArray
   let (denseTime,denseSum) ← timeRanks (fun i => dense.getD i 0) n samples
-  let (packedTime,packedSum) ← timeRanks (PackedPrefixRanks.rank packed) n samples
-  unless denseSum == packedSum do
+  let (nibbleTime,nibbleSum) ← timeRanks (PackedPrefixRanks.rankNibble packed) n samples
+  let (parallelTime,parallelSum) ← timeRanks (PackedPrefixRanks.rank packed) n samples
+  unless denseSum == nibbleSum && denseSum == parallelSum do
     throw (IO.userError "rank timing checksums differed")
-  IO.println s!"{samples} prefix lookups in this run: dense {denseTime/1000000} ms, packed {packedTime/1000000} ms."
+  IO.println s!"{samples} prefix lookups in this run: dense {denseTime/1000000} ms, packed lookup {nibbleTime/1000000} ms, packed parallel {parallelTime/1000000} ms."
 
 def main (args : List String) : IO Unit := do
+  unless checkWords do
+    throw (IO.userError "a full or masked word count disagreed with direct bit counts")
   unless [0,1,31,32,33,63,64,65,97,1025].all checkPacked do
     throw (IO.userError "packed ranks disagreed at a word or endpoint boundary")
   unless seeds.all checkRanges do
