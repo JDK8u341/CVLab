@@ -1,6 +1,7 @@
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundarySlidingGroups
+import CVLab.HighLifeBoundaryBridgeCost
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1089,7 +1090,14 @@ private def checkProductResegmentation : IO Unit := do
   let (c,_) := runDirectory initial wideStays (loops 256)
   let cross := a.2.scanProducts b.2 wideStays (SourceMemo.empty _)
   let separate := a.2.scanProducts c.2 wideStays cross.next
+  let oneClass (_ : Fin (2^129)) := 0
+  let splitClass (port : Fin (2^129)) := port.val/256
+  let countAll := a.2.occurrencePorts.productProbeCount oneClass c.2.occurrencePorts +
+    c.2.occurrencePorts.productProbeCount oneClass a.2.occurrencePorts
+  let countSeparate := a.2.occurrencePorts.productProbeCount splitClass c.2.occurrencePorts +
+    c.2.occurrencePorts.productProbeCount splitClass a.2.occurrencePorts
   unless a.2.endPorts.length == 256 && b.2.startPorts.length == 256 &&
+      countAll == 131072 && countSeparate == 0 &&
       a.2.productProbeKeys b.2 == [(255,255)] && b.2.productProbeKeys a.2 == [(255,255)] &&
       cross.reads == 1 && cross.bridges.forward.length == 1 && cross.bridges.backward.length == 1 &&
       (a.2.productProbeKeys c.2).isEmpty && (c.2.productProbeKeys a.2).isEmpty &&
@@ -1097,6 +1105,49 @@ private def checkProductResegmentation : IO Unit := do
     throw (IO.userError "class buckets failed to skip unrelated physical keys")
   IO.println "Moving the cut from 2 to 5 kept 162 original path reads exact. The new cut rebuilt its supports with zero new physical reads."
   IO.println "Across two 256-port histories, the class buckets looked up 512 source classes and proposed two of 131072 potential directed keys. Disjoint classes proposed no keys or ordinal buckets."
+  IO.println "Class cardinalities counted all 131072 directed candidates for one class and zero for separated classes without listing either candidate set."
+
+private def checkBridgeForecast : IO Unit := do
+  let base := identityPorts 4
+  let stays := identity_classes 4
+  let empty := ClassDirectory.empty base Fin.val
+  let zero := empty.push stays (0,0)
+  let one := empty.push stays (1,1)
+  let left := ((zero.push stays (0,0)).push stays (1,1)).occurrenceBlock
+  let right := ((one.push stays (2,2)).push stays (2,2)).occurrenceBlock
+  let tag (_ : Fin 4) := 0
+  have preserves : base.PreservesClasses tag := fun _ _ _ => rfl
+  let memo : BridgeMemo base := SourceMemo.empty _
+  let cold := left.join right preserves memo
+  let plain : Index 4 6 := compile base [(0,0),(0,0),(1,1),(1,1),(2,2),(2,2)]
+  let prewarmed := (memo.batch [(1,1),(0,1)]).next
+  for (cache,reads,lower,upper) in [(memo,7,0,64),(prewarmed,5,4,49),(cold.scan.next,0,4,4)] do
+    let forecast := left.ports.forecastBridge right.ports tag cache
+    let actual := left.join right preserves cache
+    unless forecast.candidates == 8 && forecast.baseReads == reads &&
+        forecast.minBits == lower && forecast.maxBits == upper &&
+        actual.scan.reads == forecast.baseReads && actual.scan.bridges.groups.length == 2 &&
+        actual.linkBits == 4 &&
+        (List.finRange 6).all (fun i => (List.finRange 6).all fun j =>
+          actual.block.closure.reaches i j == plain.link i j) do
+      throw (IO.userError "the bridge forecast or measured closure changed with cached true and false keys")
+  let forward := left.ports.productProbeKeys tag right.ports
+  let backward := right.ports.productProbeKeys tag left.ports
+  let afterForward := (memo.batch forward).next
+  unless memo.forecastReads forward == 4 && memo.forecastReads backward == 4 &&
+      memo.forecastReads (forward ++ backward) == 7 && memo.forecastReads (backward ++ forward) == 7 &&
+      afterForward.forecastReads backward == 3 &&
+      prewarmed.forecastReads (forward ++ backward) ==
+        prewarmed.forecastReads forward+prewarmed.forecastReads backward do
+    throw (IO.userError "cold forecasts lost a shared physical key or treated two scans as independent")
+  let warmZero := (memo.batch [(0,0)]).next
+  let warmOne := (memo.batch [(1,1)]).next
+  let zeroCost (cache : BridgeMemo base) := (zero.occurrencePorts.forecastBridge zero.occurrencePorts tag cache).baseReads
+  let oneCost (cache : BridgeMemo base) := (one.occurrencePorts.forecastBridge one.occurrencePorts tag cache).baseReads
+  unless zeroCost warmZero == 0 && oneCost warmZero == 1 && zeroCost warmOne == 1 && oneCost warmOne == 0 do
+    throw (IO.userError "warming one key did not reverse the preferred single-key join")
+  IO.println "Eight directional candidates needed seven physical reads when cold, five after warming a true and a false key, and zero when fully warm. The matrix-size bounds were [0,64], [4,49], and [4,4], with every execution building four entries and matching all 36 reference paths."
+  IO.println "Two directions each predicted four cold reads. Shared memo propagation charged only seven total, in either order. Warming either of two singleton keys flipped which join needed a new read."
 
 private def runAppendHistory {base : ClosedView k} {classify : Fin k → Nat} {w : Nat}
     (p : ClassDirectory.History base classify w) (stays : base.PreservesClasses classify) (edges : List (Edge k)) :
@@ -1825,6 +1876,7 @@ def main : IO Unit := do
   checkBridgeDiscovery
   checkBridgeProducts
   checkProductResegmentation
+  checkBridgeForecast
   checkIndexedHistory
   checkIntervalReassociation
   checkIntervalTree

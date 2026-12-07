@@ -667,6 +667,22 @@ private theorem classifyPorts_exact (classify : Fin k → Nat) (ports : List (Fi
     rw [entriesOf_insert]
     by_cases same : classify port = key <;> simp [same,ih]
 
+private def classSizes (classify : Fin k → Nat) (ports : List (Fin k)) : Std.TreeMap Nat Nat :=
+  ports.foldr (fun port sizes =>
+    let key := classify port
+    sizes.insert key (sizes[key]?.getD 0+1)) ∅
+
+private theorem classSizes_exact (classify : Fin k → Nat) (ports : List (Fin k)) (key : Nat) :
+    (classSizes classify ports)[key]?.getD 0 = (entriesOf (classifyPorts classify ports) key).length := by
+  induction ports with
+  | nil => simp [classSizes,classifyPorts,entriesOf]
+  | cons port rest ih =>
+    simp only [classSizes,classifyPorts,List.foldr_cons] at ih ⊢
+    rw [entriesOf_insert]
+    by_cases same : classify port = key
+    · simp [same,ih]
+    · simp [Std.TreeMap.getElem?_insert,Std.compare_eq_iff_eq,same,ih]
+
 /-- The physical endpoint inventory can be backed by a directory or by shared smaller inventories. -/
 structure OccurrencePorts (k n : Nat) where
   edge : Fin n → Edge k
@@ -690,6 +706,17 @@ def OccurrencePorts.productProbeKeys (left : OccurrencePorts k n) (classify : Fi
   let starts := classifyPorts classify right.startPorts
   left.endPorts.flatMap fun x =>
     (entriesOf starts (classify x)).map fun y => (x,y)
+
+/-- Count directed candidates by target class sizes without listing the candidate pairs. -/
+def OccurrencePorts.productProbeCount (left : OccurrencePorts k n) (classify : Fin k → Nat)
+    (right : OccurrencePorts k m) : Nat :=
+  let sizes := classSizes classify right.startPorts
+  (left.endPorts.map fun x => sizes[classify x]?.getD 0).sum
+
+theorem OccurrencePorts.productProbeCount_eq (left : OccurrencePorts k n) (classify : Fin k → Nat)
+    (right : OccurrencePorts k m) :
+    left.productProbeCount classify right = (left.productProbeKeys classify right).length := by
+  simp only [productProbeCount,productProbeKeys,List.length_flatMap,List.length_map,classSizes_exact]
 
 theorem OccurrencePorts.mem_productProbeKeys (left : OccurrencePorts k n)
     (classify : Fin k → Nat) (right : OccurrencePorts k m) (x y : Fin k) :
@@ -769,6 +796,14 @@ def OccurrencePorts.scanProducts (left : OccurrencePorts k n) (right : Occurrenc
       exact count ▸ memo.batch_freshReads _,
     by rw [backward.growth,forward.growth,Nat.add_assoc],
     fun key => by rw [backward.membership,forward.membership,List.mem_append,or_assoc]⟩
+
+theorem OccurrencePorts.scanProducts_groups_length (left : OccurrencePorts k n) (right : OccurrencePorts k m)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base) :
+    (left.scanProducts right stays memo).bridges.groups.length =
+      (left.productProbeKeys classify right ++ right.productProbeKeys classify left).countP
+        (fun pair => base.reaches pair.1 pair.2) := by
+  simp only [scanProducts,BridgeProducts.groups_length,selectProducts,SourceMemo.Batch.exact,selectedHits_map,
+    List.length_map,List.countP_eq_length_filter,List.filter_append,List.length_append]
 
 def ClassDirectory.productProbeKeys (left : ClassDirectory base classify n) (right : ClassDirectory base classify m) :
     List (Edge k) :=
