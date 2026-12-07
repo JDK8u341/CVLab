@@ -55,6 +55,7 @@ import CVLab.HighLifeBoundaryJoinPlan
 import CVLab.HighLifeBoundaryJoinOptimal
 import CVLab.HighLifeBoundaryJoinReuse
 import CVLab.HighLifeBoundaryMixedJoin
+import CVLab.HighLifeBoundaryLazyPricing
 import CVLab.HighLifeBoundarySlidingWindows
 import CVLab.HighLifeBoundarySlidingSchedule
 import CVLab.HighLifeBoundarySlidingGroups

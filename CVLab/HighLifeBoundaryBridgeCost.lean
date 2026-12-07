@@ -170,10 +170,33 @@ theorem forecastReads_choice_reverses (memo : SourceMemo read) (a b : α) (diffe
     if_neg (by simp [(memo.batch [b]).membership a,coldA,different])]
   decide
 
-@[nospecialize] private def cachedTrue (memo : SourceMemo read) (key : α) : Bool :=
+/-- Read a known bit and treat an unknown bit as false. -/
+@[nospecialize] def cachedTrue (memo : SourceMemo read) (key : α) : Bool :=
   match memo.lookup key with
   | some bit => bit.val
   | none => false
+
+/-- Read a known bit and treat an unknown bit as true. -/
+@[nospecialize] def cachedPossible (memo : SourceMemo read) (key : α) : Bool :=
+  match memo.lookup key with
+  | some bit => bit.val
+  | none => true
+
+omit [Std.TransOrd α] [Std.LawfulEqOrd α] in
+theorem cachedTrue_sound (memo : SourceMemo read) (key : α) (hit : memo.cachedTrue key = true) :
+    read key = true := by
+  unfold cachedTrue at hit
+  split at hit
+  · next bit _ => exact bit.property.symm.trans hit
+  · contradiction
+
+omit [Std.TransOrd α] [Std.LawfulEqOrd α] in
+theorem cachedPossible_complete (memo : SourceMemo read) (key : α) (hit : read key = true) :
+    memo.cachedPossible key = true := by
+  unfold cachedPossible
+  split
+  · next bit _ => exact bit.property.trans hit
+  · rfl
 
 omit [Std.LawfulEqOrd α] in
 private theorem count_true_bounds (memo : SourceMemo read) (keys : List α) :

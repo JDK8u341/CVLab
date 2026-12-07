@@ -126,32 +126,54 @@ structure MatrixPrices (leaves : Vector (Leaf base) slots) (classify : Fin k →
     let groups := (spanKeys leaves classify start left right).countP (fun key => base.reaches key.1 key.2)
     price start left right = groups*groups
 
-private def matrixPricesUsing (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat)
-    (read : Edge k → Bool) (sound : ∀ start left right, start+left+right ≤ slots →
-      ∀ key ∈ spanKeys leaves classify start left right, read key = base.reaches key.1 key.2) :
-    MatrixPrices leaves classify :=
+/-- The endpoint directory for each span is computed once. Each split can then
+generate its physical candidate keys against these two directories. -/
+structure SpanProbeTable (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat) where
+  keys : Nat → Nat → Nat → List (Edge k)
+  exactKeys : ∀ start left right, start+left+right ≤ slots →
+    keys start left right = spanKeys leaves classify start left right
+
+def spanProbeTable (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat) : SpanProbeTable leaves classify :=
   let summaries := summaryTable leaves
   let get (start width : Nat) : LeafPorts k :=
     if hs : start < slots+1 then
       if hw : width < slots+1 then summaries[start][width] else ⟨[],[]⟩
     else ⟨[],[]⟩
-  let price (start left right : Nat) :=
+  let keys (start left right : Nat) :=
     let a := get start left
     let b := get (start+left) right
-    let keys := productProbeKeysFrom classify a.ends b.starts ++ productProbeKeysFrom classify b.ends a.starts
-    let groups := keys.countP read
-    groups*groups
-  ⟨price,fun start left right fits => by
+    productProbeKeysFrom classify a.ends b.starts ++ productProbeKeysFrom classify b.ends a.starts
+  ⟨keys,fun start left right fits => by
     have same (s w : Nat) (hs : s < slots+1) (hw : w < slots+1) :
         get s w = summarize (slice leaves.toList s w) := by
       simp only [get,hs,hw,dif_pos,summaries,summaryTable,Vector.getElem_ofFn]
       rfl
-    dsimp only [price]
+    dsimp only [keys]
     rw [same start left (by omega) (by omega),same (start+left) right (by omega) (by omega)]
-    have exactCount : (spanKeys leaves classify start left right).countP read =
+    rfl⟩
+
+def SpanProbeTable.price {leaves : Vector (Leaf base) slots} {classify : Fin k → Nat}
+    (table : SpanProbeTable leaves classify) (read : Edge k → Bool) (s l r : Nat) : Nat :=
+  let count := (table.keys s l r).countP read
+  count*count
+
+def SpanProbeTable.exactPrices {leaves : Vector (Leaf base) slots} {classify : Fin k → Nat}
+    (table : SpanProbeTable leaves classify) (read : Edge k → Bool)
+    (sound : ∀ start left right, start+left+right ≤ slots →
+      ∀ key ∈ spanKeys leaves classify start left right, read key = base.reaches key.1 key.2) :
+    MatrixPrices leaves classify :=
+  ⟨table.price read,fun start left right fits => by
+    simp only [SpanProbeTable.price,table.exactKeys start left right fits]
+    have count : (spanKeys leaves classify start left right).countP read =
         (spanKeys leaves classify start left right).countP (fun key => base.reaches key.1 key.2) :=
       List.countP_congr fun key used => Bool.eq_iff_iff.mp (sound start left right fits key used)
-    exact congrArg (fun count => count*count) exactCount⟩
+    exact congrArg (fun count => count*count) count⟩
+
+private def matrixPricesUsing (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat)
+    (read : Edge k → Bool) (sound : ∀ start left right, start+left+right ≤ slots →
+      ∀ key ∈ spanKeys leaves classify start left right, read key = base.reaches key.1 key.2) :
+    MatrixPrices leaves classify :=
+  (spanProbeTable leaves classify).exactPrices read sound
 
 /-- Price from the exact reader when no certified warm cache is supplied. -/
 def matrixPrices (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat) : MatrixPrices leaves classify :=

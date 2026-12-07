@@ -2,7 +2,7 @@ import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundarySlidingGroups
 import CVLab.HighLifeBoundaryWindowForecast
-import CVLab.HighLifeBoundaryMixedJoin
+import CVLab.HighLifeBoundaryLazyPricing
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1702,6 +1702,58 @@ private def checkJoinPlan : IO Unit := do
   else
     throw (IO.userError "the join plan fixture has the wrong width")
 
+private def checkBoundedPricing : IO Unit := do
+  let base := identityPorts (2^129)
+  let stays := identity_classes (2^129)
+  let fixture := [(1,1),(2,2),(0,0),(2,2),(0,0),(1,1),(2,2),(2,2)]
+  let built := runForest base stays fixture
+  if h : built.result.1 = 8 then
+    let forest := cast (congrArg (OccurrenceForest base) h) built.result.2
+    match forest.findAligned 0 2 (by decide),forest.findAligned 2 2 (by decide),forest.findAligned 4 4 (by decide) with
+    | some a,some b,some c =>
+      let first := JoinPlan.Aligned.ofBlock (whole := fun _ => forest.edges) a
+      let second := JoinPlan.Aligned.ofBlock (whole := fun _ => forest.edges) b
+      let third := JoinPlan.Aligned.ofBlock (whole := fun _ => forest.edges) c
+      let baseline := ((first.stitch second).stitch third).plan
+      let leaves : Vector (JoinPlan.Leaf base) 3 := #v[⟨2,a.block⟩,⟨2,b.block⟩,⟨4,c.block⟩]
+      let same : baseline.inventory = leaves.toList := rfl
+      let cached := (forest.compileWindow 2 6 (by decide) stays built.memo).result.aligned
+      let entry : Option (JoinPlan.CacheOffer leaves 1 2) :=
+        JoinPlan.CacheOffer.fromCache (second.stitch third) (by rfl) (forest.emptyWindowCache.record cached)
+      let offers := (JoinPlan.CacheOffers.empty leaves).withEntry 1 2 entry
+      let cold : BridgeMemo base := SourceMemo.empty _
+      let warm := (cold.batch [(1,1),(2,2)]).next
+      let ref := (forest.compileWindow 0 8 (by decide) stays built.memo).result.aligned.block
+      let table := JoinPlan.spanProbeTable leaves Fin.val
+      let prices := JoinPlan.matrixPrices leaves Fin.val
+      let coldBounds := JoinPlan.mixedBounds table prices offers cold
+      let warmBounds := JoinPlan.mixedBounds table prices offers warm
+      unless entry.isSome && coldBounds.lower == 0 && coldBounds.upper == 16 &&
+          warmBounds.lower == 16 && warmBounds.upper == 16 do
+        throw (IO.userError "pricing bounds did not close after the two relevant keys were known")
+      let full := JoinPlan.prepareMixed leaves Fin.val offers baseline same cold
+      unless full.reads == 3 && full.minimum.value == 16 do
+        throw (IO.userError "the full prewarm fixture had the wrong budget or optimal matrix")
+      for (memo,fuel,pricing,steps,fallback) in
+          [(cold,0,3,0,true),(cold,1,3,1,true),(cold,2,2,2,false),(warm,0,0,0,false)] do
+        let prepared := JoinPlan.prepareBoundedMixed leaves Fin.val offers baseline same fuel memo
+        let result := prepared.minimum.result
+        let actual := result.plan.compile stays prepared.next
+        unless prepared.pricedReads == pricing && prepared.refinements == steps && prepared.fallback == fallback &&
+            prepared.remainingReads == 0 && actual.work.baseReads == 0 && actual.work.bridgeBits == full.minimum.value do
+          throw (IO.userError s!"bounded pricing reported an unexpected result at limit {fuel} and cache size {memo.size}")
+        if width : result.width = 8 then
+          let block := cast (congrArg (OccurrenceBlock base) width) actual.block
+          unless (List.finRange 8).all (fun i => block.ports.edge i == ref.ports.edge i &&
+              (List.finRange 8).all fun j => block.closure.reaches i j == ref.closure.reaches i j) do
+            throw (IO.userError "bounded pricing changed an occurrence or path")
+        else
+          throw (IO.userError "bounded pricing changed the width")
+      IO.println "Adaptive pricing closed [0,16] after two physical reads and avoided the remaining baseline key. A warm input closed [16,16] with zero reads. Two forced fallbacks kept the baseline total of three reads. All 256 paths matched."
+    | _,_,_ => throw (IO.userError "bounded pricing could not locate its aligned leaf slots")
+  else
+    throw (IO.userError "the bounded pricing fixture has the wrong width")
+
 private def checkWindowJoinCache : IO Unit := do
   let base := identityPorts 2
   let stays := identity_classes 2
@@ -2105,6 +2157,7 @@ def main : IO Unit := do
   checkIntervalForest
   checkDirectoryCut
   checkJoinPlan
+  checkBoundedPricing
   checkWindowJoinCache
   checkSlidingOverlap
   checkSlidingGroups

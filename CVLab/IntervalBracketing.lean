@@ -65,6 +65,15 @@ def cost (price : Nat → Nat → Nat → Nat) : {start length : Nat} → Interv
   | _, _, .cached _ _ => 0
   | start, _, .join (left := l) (right := r) a b => a.cost price+b.cost price+price start l r
 
+theorem cost_mono (tree : IntervalCover allowed start length) (a b : Nat → Nat → Nat → Nat)
+    (fits : start+length ≤ total) (pointwise : ∀ s l r, s+l+r ≤ total → a s l r ≤ b s l r) :
+    tree.cost a ≤ tree.cost b := by
+  induction tree with
+  | leaf => exact Nat.le_refl _
+  | cached => exact Nat.le_refl _
+  | @join start l r left right ihLeft ihRight =>
+    exact Nat.add_le_add (Nat.add_le_add (ihLeft (by omega)) (ihRight (by omega))) (pointwise start l r (by omega))
+
 variable {allowed : Nat → Nat → Prop} {start length total : Nat}
 
 private def retag {a b c d : Nat} (tree : IntervalCover allowed a b) (ha : a = c) (hb : b = d) :
