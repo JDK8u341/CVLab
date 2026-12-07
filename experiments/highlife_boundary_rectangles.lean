@@ -2,7 +2,7 @@ import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundarySlidingGroups
 import CVLab.HighLifeBoundaryWindowForecast
-import CVLab.HighLifeBoundaryLazyPricing
+import CVLab.HighLifeBoundaryOfferErasure
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -2079,6 +2079,76 @@ private def checkWindowScopedPremium : IO Unit := do
       throw (IO.userError s!"erasing the cache offer gave an incorrect chart or bound: {repr work}")
   IO.println "Replacement kept two exact registrations. Deletion dropped the capacity from eight to three, and the old reach index still reached eight. The edited chart evaluated six cut prices versus 33 with the same surviving lookup and capacity but without the exact positions."
 
+  let prepared := JoinPlan.BoundCharts.build table replaced probe.next
+  let unused := prepared.rootValuesAfterErase 0 3
+  let selected := prepared.rootValuesAfterErase 0 8
+  let reference := JoinPlan.BoundCharts.buildDirect table removed probe.next
+  let opaquePrepared := JoinPlan.BoundCharts.build table replaced.forgetPositions probe.next
+  let opaqueSelected := opaquePrepared.rootValuesAfterErase 0 8
+  unless unused.lowerReused && unused.upperReused && unused.lower.value == 0 && unused.upper.value == 0 &&
+      !selected.lowerReused && !selected.upperReused && selected.lower.value == 4 &&
+      selected.lower.value == reference.lower.root.value && selected.upper.value == reference.upper.root.value &&
+      opaqueSelected.lower.value == selected.lower.value && opaqueSelected.upper.value == selected.upper.value &&
+      prepared.lower.root.value == 0 && (replaced.lookup 0 8).isSome do
+    throw (IO.userError "querying an erased offer changed the original snapshot or certified a wrong bound")
+  IO.println "The typed root query reused both bounds when erasing an unused offer. Erasing the selected root offer rebuilt both bounds, matched reconstruction for exact and opaque snapshots, and left the source available."
+
+private def coverPrices (available : Nat → Nat → Bool) (price : Nat → Nat → Nat → Nat)
+    (s : Nat) : (w : Nat) → List Nat
+  | 0 => []
+  | 1 => [0]
+  | n+2 =>
+    let cached := if available s (n+2) then [0] else []
+    cached ++ (List.finRange (n+1)).flatMap fun cut =>
+      let l := cut.val+1
+      let r := n+1-cut.val
+      (coverPrices available price s l).flatMap fun a =>
+        (coverPrices available price (s+l) r).map fun b => a+b+price s l r
+termination_by w => w
+decreasing_by all_goals have cutBound := cut.isLt; omega
+
+private def checkCoverErasure : IO Unit := do
+  let keys : List (Nat × Nat) := [(0,2),(1,2),(2,2),(0,3),(1,3),(0,4)]
+  let indexed := keys.zipIdx
+  let prices : List (Nat → Nat → Nat → Nat) :=
+    [fun _ _ _ => 0,fun s l r => s+l*r,fun s l r => ((s+1)*(l+2)*(r+3))%7]
+  for mask in List.range 64 do
+    let hasOffer (s w : Nat) := indexed.any fun (key,i) => mask.testBit i && key == (s,w)
+    for price in prices do
+      let before := IntervalCover.minimize price (fun s w => inferInstanceAs (Decidable (hasOffer s w = true))) 3
+      for (s,w) in keys do
+        let rule (i j : Nat) : (hasOffer i j = true ∧ (i,j) ≠ (s,w)) ↔
+            hasOffer i j = true ∧ (i,j) ≠ (s,w) := Iff.rfl
+        let rebuild := fun _ : Unit => IntervalCover.minimize price
+          (fun i j => inferInstanceAs (Decidable (hasOffer i j = true ∧ (i,j) ≠ (s,w)))) 3
+        let (minimum,reused) := before.valueAfterErase s w rule rebuild
+        let enumerated := coverPrices (fun i j => hasOffer i j && (i,j) != (s,w)) price 0 4
+        unless minimum.value == (rebuild ()).value && before.value ≤ minimum.value &&
+            enumerated.contains minimum.value && enumerated.all (fun value => minimum.value ≤ value) &&
+            reused == !(before.tree.cacheLeaves.contains (s,w)) do
+          throw (IO.userError s!"erasure certificate disagreed with direct minimization at ({s},{w}) in mask {mask}")
+  IO.println "1152 candidate erasures agreed with direct minimization, explicit cover enumeration and a scan of the selected cache leaves."
+
+  let base := identityPorts 2
+  let stays := identity_classes 2
+  let empty := ClassDirectory.empty base Fin.val
+  let zero := empty.push stays (0,0)
+  let one := empty.push stays (1,1)
+  let both := zero.push stays (1,1)
+  let leaves : Vector (JoinPlan.Leaf base) 3 :=
+    #v[⟨2,both.occurrenceBlock⟩,⟨1,zero.occurrenceBlock⟩,⟨1,one.occurrenceBlock⟩]
+  let offer : JoinPlan.CacheOffer leaves 1 2 := ⟨2,both.occurrenceBlock,rfl⟩
+  let offers := (JoinPlan.CacheOffers.empty leaves).withEntry 1 2 (some offer)
+  let table := JoinPlan.spanProbeTable leaves Fin.val
+  let cold : BridgeMemo base := SourceMemo.empty _
+  let charts := JoinPlan.BoundCharts.build table offers cold
+  let result := charts.rootValuesAfterErase 1 2
+  unless !result.lowerReused && result.upperReused &&
+      charts.lower.root.value == 0 && result.lower.value == 0 &&
+      charts.upper.root.value == 8 && result.upper.value == 8 do
+    throw (IO.userError "a cache erasure should repair the lower optimum but reuse the upper optimum")
+  IO.println "A three-slot cold HighLife cover rebuilt only the lower bound after erasure. The optimum stayed zero, while the upper bound of eight reused its original bracketing."
+
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
   let classify (_ : Fin 3) : Nat := 0
@@ -2572,6 +2642,7 @@ def main : IO Unit := do
   checkEditableWindowReach
   checkOverlappingCacheGroupLimit
   checkWindowScopedPremium
+  checkCoverErasure
   checkKeyEndDirectory
   checkCutCounting
   checkWindowJoinCache
