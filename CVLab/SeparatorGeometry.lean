@@ -229,12 +229,11 @@ def ScopePlan.ports (left : ScopePlan a) (right : ScopePlan b) (boundary : List 
       rw [AddressIndex.outside_exact]
       simp only [sharedLeft,restrict_exact,geometry_exact]⟩
 
-private theorem appendChild_eq (boundary child sibling : List Point)
-    (index : AddressIndex boundary) :
-    SeparatorTree.restrict boundary child ++ index.outside (SeparatorTree.restrict child sibling) =
+private theorem appendChild_eq (boundary child sibling : List Point) :
+    SeparatorTree.restrict boundary child ++
+      (SeparatorTree.restrict child sibling).filter (fun point => !boundary.contains point) =
       childBoundary boundary child sibling := by
   unfold childBoundary
-  rw [index.outside_exact]
   congr 1
   apply List.filter_congr
   intro point common
@@ -244,6 +243,94 @@ private theorem appendChild_eq (boundary child sibling : List Point)
     apply Bool.eq_iff_iff.mpr
     simp only [List.contains_iff_mem,mem_restrict,inChild,and_true]
   exact congrArg Bool.not eq
+
+private theorem hiddenLeft_of_empty (boundary left right : List Point)
+    (empty : ((SeparatorTree.restrict right left).filter (fun point => !boundary.contains point)).isEmpty = true) :
+    (SeparatorTree.restrict left right).filter (fun point => !boundary.contains point) = [] := by
+  apply List.eq_nil_iff_forall_not_mem.mpr
+  intro point listed
+  obtain ⟨shared,notFixed⟩ := List.mem_filter.mp listed
+  obtain ⟨onLeft,onRight⟩ := (mem_restrict ..).mp shared
+  have other : point ∈ (SeparatorTree.restrict right left).filter (fun point => !boundary.contains point) :=
+    List.mem_filter.mpr ⟨(mem_restrict ..).mpr ⟨onRight,onLeft⟩,notFixed⟩
+  rw [List.isEmpty_iff.mp empty] at other
+  exact List.not_mem_nil other
+
+private def ScopePlan.leftPortOrderFrom (left : ScopePlan a) (right : ScopePlan b)
+    (keys : Unit → List Point) (order : BoundaryOrder (keys ()))
+    (within : ∀ point ∈ keys (), point ∈ (SeparatorTree.join a b).scope) :
+    BoundaryOrder (childBoundary (keys ()) a.scope b.scope) :=
+  let boundary := keys ()
+  let removed := (left.data.addresses.outside right.geometry.sites).filter order.contains
+  have removal (point : Point) :
+      point ∈ removed ↔ (point ∈ b.scope ∧ point ∉ a.scope) ∧ point ∈ boundary := by
+    simp only [removed,AddressIndex.outside,List.mem_filter,Bool.not_eq_true',← Bool.not_eq_true,
+      left.data.addresses.exact,← show left.data.route.sites = a.scope from left.geometry_exact,
+      right.geometry_exact,order.contains_eq,boundary]
+  have restrictEq : boundary.filter (fun point => !removed.contains point) = SeparatorTree.restrict boundary a.scope := by
+    apply List.filter_congr
+    intro point listed
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.not_eq_true',← Bool.not_eq_true,List.contains_iff_mem,removal]
+    constructor
+    · intro kept
+      rcases (mem_join_scope a b point).mp (within point listed) with onLeft | onRight
+      · exact onLeft
+      · exact Decidable.byContradiction fun absent => kept ⟨⟨onRight,absent⟩,listed⟩
+    · exact fun onLeft dropped => dropped.1.2 onLeft
+  let unpinned (sites : List Point) := sites.filter (fun point => !order.contains point)
+  have unpinnedEq (sites : List Point) : unpinned sites = sites.filter (fun point => !boundary.contains point) := by
+    apply List.filter_congr
+    intro point _
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.not_eq_true',← Bool.not_eq_true,order.contains_eq,List.contains_iff_mem,boundary]
+  let newRight := unpinned (left.restrict right.geometry.sites)
+  let added := if newRight.isEmpty then [] else unpinned (right.restrict left.geometry.sites)
+  have addedEq : added = (SeparatorTree.restrict a.scope b.scope).filter (fun point => !boundary.contains point) := by
+    unfold added
+    split
+    · rename_i empty
+      have newRightEq : newRight = (SeparatorTree.restrict b.scope a.scope).filter (fun point => !boundary.contains point) := by
+        simp only [newRight,unpinnedEq,left.restrict_exact,right.geometry_exact]
+      rw [newRightEq] at empty
+      exact (hiddenLeft_of_empty boundary a.scope b.scope empty).symm
+    · simp only [unpinnedEq,right.restrict_exact,left.geometry_exact]
+  have layouts : boundary.filter (fun point => !removed.contains point) ++ added =
+      childBoundary boundary a.scope b.scope := by
+    rw [restrictEq,addedEq]
+    exact appendChild_eq boundary a.scope b.scope
+  layouts ▸ (order.remove removed).append added
+
+/-- Project the left port using only the live positions and the scope plan.
+The resulting ordered boundary needs no copied list of its surviving slots. -/
+@[macro_inline] def ScopePlan.leftPortOrder (left : ScopePlan a) (right : ScopePlan b) (order : BoundaryOrder boundary)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a b).scope) :
+    BoundaryOrder (childBoundary boundary a.scope b.scope) :=
+  left.leftPortOrderFrom right (fun _ => boundary) order within
+
+/-- Reference boundary reached by repeatedly selecting the left child.
+If the depth exceeds the height of this branch, keep the last boundary. -/
+def leftBoundaryAt : (tree : SeparatorTree Point) → List Point → Nat → List Point
+  | .leaf _, boundary, _ => boundary
+  | .join _ _, boundary, 0 => boundary
+  | .join left right, boundary, depth+1 =>
+    leftBoundaryAt left (childBoundary boundary left.scope right.scope) depth
+
+@[nospecialize] private def ScopePlan.leftOrderAtFrom : (plan : ScopePlan tree) →
+    (keys : Unit → List Point) → BoundaryOrder (keys ()) →
+    (∀ point ∈ keys (), point ∈ tree.scope) → (depth : Nat) → BoundaryOrder (tree.leftBoundaryAt (keys ()) depth)
+  | .leaf _ _, _, order, _, _ => order
+  | .join _ _ _, _, order, _, 0 => order
+  | .join (left := left) (right := right) lo hi _, keys, order, within, depth+1 =>
+    lo.leftOrderAtFrom (fun _ => childBoundary (keys ()) left.scope right.scope)
+      (lo.leftPortOrderFrom hi keys order within) (childBoundary_subset (keys ()) left.scope right.scope) depth
+
+/-- Walk a prepared left branch using persistent edits at each interface.
+The list-valued reference stays suspended during the walk. -/
+@[macro_inline] def ScopePlan.leftOrderAt (plan : ScopePlan tree) (order : BoundaryOrder boundary)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) (depth : Nat) :
+    BoundaryOrder (tree.leftBoundaryAt boundary depth) :=
+  plan.leftOrderAtFrom (fun _ => boundary) order within depth
 
 /-- Ordered child interfaces and persistent membership indices for the
 next two preparation steps. -/
@@ -289,23 +376,15 @@ def ScopePlan.indexedPortsFromOrder (left : ScopePlan a) (right : ScopePlan b) (
     unfold newLeft
     split
     · rename_i empty
-      symm
-      apply List.eq_nil_iff_forall_not_mem.mpr
-      intro point listed
-      obtain ⟨shared,notFixed⟩ := List.mem_filter.mp listed
-      obtain ⟨onLeft,onRight⟩ := (mem_restrict ..).mp shared
-      have inRight : point ∈ newRight := by
-        rw [newRightEq]
-        exact List.mem_filter.mpr ⟨(mem_restrict ..).mpr ⟨onRight,onLeft⟩,notFixed⟩
-      rw [List.isEmpty_iff.mp empty] at inRight
-      exact List.not_mem_nil inRight
+      rw [newRightEq] at empty
+      exact (hiddenLeft_of_empty boundary a.scope b.scope empty).symm
     · simp only [incoming.outside_exact,right.restrict_exact,left.geometry_exact]
   let ordered : ScopePlan.Ports a b boundary :=
     ⟨appendPorts externalLeft.keys newLeft,appendPorts externalRight newRight,newLeft,by
-      rw [appendPorts_eq,externalLeft.exact,newLeftEq,← incoming.outside_exact]
-      exact appendChild_eq boundary a.scope b.scope incoming,by
-      rw [appendPorts_eq,externalRightEq,newRightEq,← incoming.outside_exact]
-      exact appendChild_eq boundary b.scope a.scope incoming,newLeftEq⟩
+      rw [appendPorts_eq,externalLeft.exact,newLeftEq]
+      exact appendChild_eq boundary a.scope b.scope,by
+      rw [appendPorts_eq,externalRightEq,newRightEq]
+      exact appendChild_eq boundary b.scope a.scope,newLeftEq⟩
   let loIndex : AddressIndex ordered.lo := Eq.mp (congrArg AddressIndex (appendPorts_eq externalLeft.keys newLeft).symm)
     (externalLeft.index.append newLeft)
   let loOrder : BoundaryOrder ordered.lo := Eq.mp (congrArg BoundaryOrder (appendPorts_eq externalLeft.keys newLeft).symm)

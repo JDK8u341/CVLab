@@ -776,6 +776,21 @@ theorem Demand.queryView_eq (cache : Demand tree boundary) (view : SiteKeyView)
     cache.queryView view same pin = cache.query pin := by
   simp only [queryView, viewCode, view.encode_cast pin (same.trans cache.keys_eq.symm), query, queryWitness]
 
+/-- Query the original cache directly from the persistent ordered interface. -/
+def Demand.queryOrder (cache : Demand tree boundary) (order : BoundaryOrder boundary) (pin : Config) :
+    Option Config × Demand tree boundary × CacheWork :=
+  let code : SiteBits cache.keys := cache.keys_eq.symm ▸ order.encode pin
+  let result := cache.queryEncodedWitness code
+  (result.1.map Witness.read,result.2)
+
+theorem Demand.queryOrder_eq (cache : Demand tree boundary) (order : BoundaryOrder boundary)
+    (pin : Config) : cache.queryOrder order pin = cache.query pin := by
+  have transport {source target : List Point} (same : source = target) :
+      (show SiteBits target from same ▸ encodeSites source pin) = encodeSites target pin := by
+    cases same
+    rfl
+  simp only [queryOrder,order.encode_eq,transport,query,queryWitness]
+
 def Demand.cachedWitness (cache : Demand tree boundary) (pin : Config) : Option (Option Witness) :=
   cache.entries.rows[(encodeSites cache.keys pin).val]?
 

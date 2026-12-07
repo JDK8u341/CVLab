@@ -47,15 +47,18 @@ private def paddedView (keys : List Point) : {view : SiteKeyView // view.sites =
 
 private def checkKeys (plan : ReadingTree 11) (rule : LocalPolynomialRule r) (expose : List Point)
     (prepared : plan.Prepared rule expose) (mask : Nat)
-    (view : {view : SiteKeyView // view.sites = plan.boundary rule expose}) :
+    (view : {view : SiteKeyView // view.sites = plan.boundary rule expose})
+    (order : SeparatorTree.BoundaryOrder (plan.boundary rule expose)) :
     List Nat → plan.Sparse rule expose → Nat → Except String (Nat × Nat)
   | [], sparse, misses => .ok (sparse.rootEntries,misses)
   | bits::rest, sparse, misses => do
     let exact := agrees r (target mask) (source (pin bits))
     let found := plan.decode rule expose prepared (pin bits)
     let (demand,next,work) :=
-      if bits.testBit 0 == bits.testBit 2 then sparse.queryView view.val view.property (pin bits)
-      else sparse.query (pin bits)
+      match bits % 3 with
+      | 0 => sparse.query (pin bits)
+      | 1 => sparse.queryView view.val view.property (pin bits)
+      | _ => sparse.queryOrder order (pin bits)
     unless found.isSome == exact && demand.isSome == exact do
       throw s!"boundary key {bits} gave the wrong admission decision for target {mask}"
     if let some grid := found then
@@ -68,7 +71,7 @@ private def checkKeys (plan : ReadingTree 11) (rule : LocalPolynomialRule r) (ex
     if bits ≥ 4 then
       unless work.hits == 1 && work.misses == 0 && work.attempts == 0 do
         throw "changing an unused address caused a cold lookup"
-    checkKeys plan rule expose prepared mask view rest next (misses+work.misses)
+    checkKeys plan rule expose prepared mask view order rest next (misses+work.misses)
 
 private def verify (rule : LocalPolynomialRule r) : IO Unit := do
   let expose : List Point := [(3,0),(1,0),(9,40),(1,0)]
@@ -81,8 +84,10 @@ private def verify (rule : LocalPolynomialRule r) : IO Unit := do
     let limit := (plan.clauses rule).witnessTableBudget (plan.boundary rule expose)
     unless prepared.work.rows == limit.rows && prepared.work.attempts ≤ limit.attempts do
       throw (IO.userError "preparation counters disagreed with the structural bounds")
-    let view := paddedView (plan.boundary rule expose)
-    let (entries,misses) ← match checkKeys plan rule expose prepared mask view (List.range 8)
+    let keys := plan.boundary rule expose
+    let view := paddedView keys
+    let order := SeparatorTree.BoundaryOrder.ofList keys
+    let (entries,misses) ← match checkKeys plan rule expose prepared mask view order (List.range 8)
         (plan.prepareSparse rule expose) 0 with
       | .ok counts => pure counts
       | .error msg => throw (IO.userError msg)
@@ -115,7 +120,10 @@ private def sharedKeyViews : IO Unit := do
   let (pass,warm,_) := cache.queryView left leftKeys onlyA
   let (fail,full,_) := warm.query onlyB
   let (passAgain,_,positiveHit) := full.query onlyA
-  let (failAgain,_,negativeHit) := full.queryView left leftKeys onlyB
+  have orderKeys : ([a,c,b].filter fun point => ![c].contains point) ++ [a] = [a,b,a] := by decide
+  let order : SeparatorTree.BoundaryOrder [a,b,a] :=
+    orderKeys ▸ ((SeparatorTree.BoundaryOrder.ofList [a,c,b]).remove [c]).append [a]
+  let (failAgain,_,negativeHit) := full.queryOrder order onlyB
   unless (pass.map (fun grid => grid a && !grid b)).getD false &&
       passAgain.isSome && fail.isNone && failAgain.isNone &&
       positiveHit.hits == 1 && negativeHit.hits == 1 && full.localEntries == 2 do
@@ -370,14 +378,21 @@ private def orderedGeometry : IO Unit := do
       subst point
       exact (SeparatorTree.mem_join_scope _ _ _).mpr (Or.inl (by simp [left,SeparatorTree.scope])))
   let original := SeparatorTree.BoundaryOrder.ofList [a,c,b,a,c,b]
-  let edited := (original.remove [c]).append [a,c,b]
+  let edited := (original.remove [c,c,(99,99)]).append [a,c,b]
+  let leftOrder := lo.leftPortOrder hi (SeparatorTree.BoundaryOrder.ofList [a,c,a]) (by
+    simp [left,right,SeparatorTree.scope,a,b,c] <;> grind)
+  let wholePlan := SeparatorTree.ScopePlan.prepare (left.join right)
+  let projected := wholePlan.leftOrderAt (SeparatorTree.BoundaryOrder.ofList [a,c,a]) (by
+    simp [left,right,SeparatorTree.scope,a,b,c] <;> grind) 40
   unless scope == [b,a,b,c,c] && ports.lo == [a,a,b,b] && ports.hi == [a,c,a,b] && ports.free == [b,b] &&
       allFixed.ordered.free.isEmpty && !allFixed.scannedLeftScope && allFixed.leftErases == 2 &&
       partlyFixed.ordered.lo == ports.lo && partlyFixed.ordered.hi == ports.hi && partlyFixed.ordered.free == ports.free &&
       partlyFixed.scannedLeftScope && !partlyFixed.reusedLeftBoundary &&
       retained.reusedLeftBoundary && retained.ordered.lo == [a,b,b,a] && !retained.scannedLeftScope &&
       retained.leftErases == 0 && partlyFixed.usedRightOrder && !wide.usedRightOrder && wide.ordered.hi.isEmpty &&
-      edited.select [b,a,b] == [a,b,a,b,a,b] && edited.select [c] == [c] &&
+      edited.toList == [a,b,a,b,a,c,b] && edited.select [b,a,b] == [a,b,a,b,a,b] && edited.select [c] == [c] &&
+      (edited.encode (fun p => p == a)).val == 21 && leftOrder.toList == ports.lo &&
+      projected.toList == ports.lo && (projected.encode (fun p => p == b)).val == 12 &&
       original.select [c,c,a] == [a,c,a,c] && (edited.select [(900,0)]).isEmpty do
     throw (IO.userError "geometry changed the address order or discarded the repetitions of the reference lists")
   IO.println "Repeated slots survive projection. A covered seam skips the left scope scan and an unchanged left boundary is reused."
@@ -410,6 +425,17 @@ private def projectionWork {shape : SeparatorTree Point} :
   unless built.localEntries == 0 && (good.map (fun grid => boundary.all grid)).getD false && bad.isNone do
     throw (IO.userError "a prepared geometry failed the admission checks")
   return ((finish-start)/1000,accepted,rejected)
+
+-- This fixture exposes every shared site, so left projection is just stable restriction.
+private def coveredListAt {shape : SeparatorTree Point} : SeparatorTree.ScopePlan shape → List Point → Nat → List Point
+  | .join lo _ _, keys, depth+1 => coveredListAt lo (lo.restrict keys) depth
+  | _, keys, _ => keys
+
+@[noinline] private def timeProjection (build : Unit → α) : IO (Nat × α) := do
+  let start ← IO.monoNanosNow
+  let result := build ()
+  let finish ← IO.monoNanosNow
+  return ((finish-start)/1000,result)
 
 set_option exponentiation.threshold 1024 in
 private def geometryBenchmark (n : Nat) (indexFirst : Bool) : IO Unit := do
@@ -452,6 +478,21 @@ private def geometryBenchmark (n : Nat) (indexFirst : Bool) : IO Unit := do
     throw (IO.userError "the preparation scan counters did not match the covered chain")
   IO.println s!"Left shared-scope visits {priorScan} to {currentScan}, left membership deletions {erases}."
   IO.println s!"Right projection previously read {rightScan} parent slots. It now probes {rightProbes} address buckets."
+  let plan := SeparatorTree.ScopePlan.prepare tree
+  let order := SeparatorTree.BoundaryOrder.ofList boundary
+  let ((listTime,listKeys),(orderTime,last)) ←
+    if indexFirst then do
+      let shared ← timeProjection (fun _ => plan.leftOrderAt order within (n-1))
+      let materialized ← timeProjection (fun _ => coveredListAt plan boundary (n-1))
+      pure (materialized,shared)
+    else do
+      let materialized ← timeProjection (fun _ => coveredListAt plan boundary (n-1))
+      let shared ← timeProjection (fun _ => plan.leftOrderAt order within (n-1))
+      pure (materialized,shared)
+  unless listKeys == [site 0,site 1] && last.toList == listKeys && order.toList == boundary &&
+      (last.encode (fun point => point == site 1)).val == 2 do
+    throw (IO.userError "the left walk changed the order of the retained boundary")
+  IO.println s!"The {n-1}-edge left walk took {listTime} μs with lists and {orderTime} μs with shared positions."
 
 set_option exponentiation.threshold 1024 in
 private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
