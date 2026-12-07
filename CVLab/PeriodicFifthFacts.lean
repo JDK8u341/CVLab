@@ -11,7 +11,7 @@ private theorem sampleWord_bit (row : Int → Bool) (start : Int) (i : Fin width
   simp only [sampleWord,BitVec.getLsbD_cast,BitVec.getLsb_ofBoolListLE,List.getD_eq_getElem?_getD,
     List.getElem?_ofFn,dif_pos i.isLt,Option.getD_some]
 
-private theorem erode_fill (row : Int → Bool) (z : Int)
+theorem erode_fill (row : Int → Bool) (z : Int)
     (left : rowErode row (z-1) = true) (right : rowErode row (z+1) = true) :
     rowErode row z = true := by
   simp only [rowErode,Bool.and_eq_true] at left right ⊢

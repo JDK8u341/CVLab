@@ -60,7 +60,7 @@ def FifthRows.column (band : FifthRows) (x : Int) : FifthColumn :=
 
 def FifthColumn.seed (live : Bool) : FifthColumn := ⟨live,false,false,false,false⟩
 
-private def FifthColumn.next (rule : Rule) (l m r : FifthColumn) : FifthColumn :=
+def FifthColumn.next (rule : Rule) (l m r : FifthColumn) : FifthColumn :=
   let inner (front center back : FifthColumn → Bool) :=
     rule (center m) (bit (front l)+bit (front m)+bit (front r)+
       bit (center l)+bit (center r)+bit (back l)+bit (back m)+bit (back r))
@@ -70,7 +70,7 @@ private def FifthColumn.next (rule : Rule) (l m r : FifthColumn) : FifthColumn :
     inner (·.second) (·.third) (·.fourth),
     inner (·.third) (·.fourth) (·.fifth)⟩
 
-private theorem fifthTick_column (rule : Rule) (band : FifthRows) (x : Int) :
+theorem fifthTick_column (rule : Rule) (band : FifthRows) (x : Int) :
     FifthRows.column (fifthTick rule band) x =
       FifthColumn.next rule (FifthRows.column band (x-1)) (FifthRows.column band x)
         (FifthRows.column band (x+1)) := rfl
@@ -84,7 +84,7 @@ def runFifthCone (rule : Rule) : (time : Nat) → Vector FifthColumn (2*time+1) 
   | 0, columns => columns[0]
   | t+1, columns => runFifthCone rule t (shrinkCone rule columns)
 
-private def cropFifth (band : FifthRows) (start : Int) (width : Nat) : Vector FifthColumn width :=
+def cropFifth (band : FifthRows) (start : Int) (width : Nat) : Vector FifthColumn width :=
   Vector.ofFn fun i => FifthRows.column band (start+i.val)
 
 private theorem shrink_crops (rule : Rule) (band : FifthRows) (start : Int) (n : Nat) :
@@ -297,14 +297,38 @@ private def blankColumn : FifthColumn := FifthColumn.seed false
 private def getColumn (columns : Vector FifthColumn width) (i : Int) : FifthColumn :=
   if fits : 0 ≤ i ∧ i < width then columns[i.toNat]'((Int.toNat_lt fits.1).mpr fits.2) else blankColumn
 
-private def stepPiece (rule : Rule) (columns : Vector FifthColumn width) : Vector FifthColumn width :=
+def stepFifthPiece (rule : Rule) (columns : Vector FifthColumn width) : Vector FifthColumn width :=
   Vector.ofFn fun i => FifthColumn.next rule (getColumn columns ((i.val : Int)-1))
     columns[i.val] (getColumn columns ((i.val : Int)+1))
+
+theorem stepFifthPiece_exact (rule : Rule) (band : FifthRows) (a : Int) (width : Nat)
+    (left : band.column (a-1) = FifthColumn.seed false)
+    (right : band.column (a+width) = FifthColumn.seed false) :
+    stepFifthPiece rule (cropFifth band a width) = cropFifth (fifthTick rule band) a width := by
+  have read (j : Int) (lo : -1 ≤ j) (hi : j ≤ width) :
+      getColumn (cropFifth band a width) j = band.column (a+j) := by
+    unfold getColumn
+    split
+    · rename_i fits
+      simp only [cropFifth,Vector.getElem_ofFn,Int.toNat_of_nonneg fits.1]
+    · rename_i outside
+      rcases (show j = -1 ∨ j = width by omega) with before | after
+      · rw [before,show a+(-1) = a-1 by omega,left]
+        rfl
+      · rw [after,right]
+        rfl
+  apply Vector.ext
+  intro i inBounds
+  simp only [stepFifthPiece,cropFifth,Vector.getElem_ofFn,fifthTick_column]
+  change FifthColumn.next rule (getColumn (cropFifth band a width) ((i : Int)-1)) (band.column (a+i))
+    (getColumn (cropFifth band a width) ((i : Int)+1)) = _
+  rw [read _ (by omega) (by omega),read _ (by omega) (by omega),
+    show a+((i : Int)-1) = a+i-1 by omega,show a+((i : Int)+1) = a+i+1 by omega]
 
 /-- A finite piece with two empty guard columns on each side. The guards
 are implicit. Stepping the piece shares the old columns across reads. -/
 def runFifthPiece (rule : Rule) (cells : Vector Bool width) (time : Nat) : Vector FifthColumn width :=
-  iterate (stepPiece rule) time (cells.map FifthColumn.seed)
+  iterate (stepFifthPiece rule) time (cells.map FifthColumn.seed)
 
 theorem clipped_outside (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (row : Int → Bool) (a b : Int) (t : Nat) (z : Int) (outside : z < a ∨ b < z) :
@@ -336,34 +360,22 @@ theorem runFifthPiece_exact (rule : Rule) (supported : rule = life ∨ rule = hi
   let cells := Vector.ofFn fun j : Fin width => row (a+j.val)
   let b := a+(width : Int)-1
   let clip := clipSeed row a b
-  have center (j : Fin width) : a ≤ a+(j.val : Int) ∧ a+(j.val : Int) ≤ b := by
-    have := j.isLt
-    dsimp only [b]
-    omega
-  induction t generalizing i with
-  | zero =>
-    change (cells.map FifthColumn.seed)[i.val] = FifthColumn.seed (clip (a+i.val))
-    obtain ⟨lo,hi⟩ := center i
-    simp [cells,clip,clipSeed,lo,hi]
-  | succ t ih =>
-    let old := runFifthPiece rule cells t
-    let band := fifthReplay rule clip t
-    have read (j : Int) : getColumn old j = FifthRows.column band (a+j) := by
-      unfold getColumn
-      split
-      · rename_i fits
-        let key : Fin width := ⟨j.toNat,(Int.toNat_lt fits.1).mpr fits.2⟩
-        have atKey : (key.val : Int) = j := Int.toNat_of_nonneg fits.1
-        have exactAt := ih key
-        change old[key.val] = FifthRows.column band (a+(key.val : Int)) at exactAt
-        rwa [atKey] at exactAt
-      · rename_i outside
-        have out : a+j < a ∨ b < a+j := by dsimp [b]; omega
-        exact (clipped_outside rule supported row a b t (a+j) out).symm
-    change (stepPiece rule old)[i.val] = FifthRows.column (fifthTick rule band) (a+i.val)
-    rw [stepPiece,Vector.getElem_ofFn,fifthTick_column,read,read,ih]
-    rw [show a+((i.val : Int)-1) = a+(i.val : Int)-1 by omega,
-      show a+((i.val : Int)+1) = a+(i.val : Int)+1 by omega]
+  have restrict (n : Nat) : runFifthPiece rule cells n = cropFifth (fifthReplay rule clip n) a width := by
+    induction n with
+    | zero =>
+      apply Vector.ext
+      intro j bound
+      have lo : a ≤ a+(j : Int) := by omega
+      have hi : a+(j : Int) ≤ b := by dsimp [b]; omega
+      simp [runFifthPiece,iterate,cells,cropFifth,fifthReplay,fifthSeed,movingSeed,FifthRows.column,
+        FifthColumn.seed,clip,clipSeed,lo,hi]
+    | succ n ih =>
+      change stepFifthPiece rule (runFifthPiece rule cells n) = cropFifth (fifthTick rule (fifthReplay rule clip n)) a width
+      rw [ih,stepFifthPiece_exact]
+      · exact clipped_outside rule supported row a b n (a-1) (.inl (by omega))
+      · exact clipped_outside rule supported row a b n (a+width) (.inr (by dsimp [b]; omega))
+  change (runFifthPiece rule cells t)[i.val] = _
+  rw [restrict,cropFifth,Vector.getElem_ofFn]
 
 theorem runFifthPiece_planar (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (row : Int → Bool) (a origin : Int) (width t : Nat) (i : Fin width)

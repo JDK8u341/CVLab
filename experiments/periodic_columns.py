@@ -1,5 +1,6 @@
 """Compare cyclic-column updates against planar replay and local truth tables."""
 
+from itertools import product
 from random import Random
 
 from cvlab.life import MOORE_OFFSETS, Rule, highlife_rule, local_rule, step
@@ -236,6 +237,61 @@ def check_fifth_separators(rule: Rule) -> int:
     return reads
 
 
+def check_fifth_run_exchange(rule: Rule) -> tuple[int, int]:
+    def read_pulse(seed: set[int], gap: int) -> bool:
+        short = [all(gap + sign * d in seed for d in range(1, 4)) for sign in (-1, 1)]
+        long = [all(gap + sign * d in seed for d in range(1, 6)) for sign in (-1, 1)]
+        return all(short) and long[0] != long[1]
+
+    hole_reads = 0
+    run_reads = 0
+    for left in (0, 3, 4, 5, 7, 11):
+        for width in (1, 3, 4, 5, 6, 7, 8, 11, 18):
+            for right in (0, 3, 4, 5, 7, 11):
+                holes = (0, width + 1)
+                run = set(range(1, width + 1))
+                seed = run | set(range(-left, 0)) | set(range(width + 2, width + 2 + right))
+                pulses = tuple(read_pulse(seed, x) for x in holes)
+                plane = {(x, 0) for x in seed}
+                local = {(x, 0) for x in run}
+                for age in range(25):
+                    height = 4-age
+                    for hole, pulse in zip(holes, pulses):
+                        assert ((hole, height) in plane) == (age == 5 and pulse)
+                        hole_reads += 1
+                    assert all(((x, height) in plane) == ((x, height) in local) for x in run)
+                    run_reads += width
+                    if age == 5:
+                        local |= {(x, height) for x, pulse in zip(holes, pulses) if pulse}
+                    plane = step(plane, rule=rule)
+                    # Keep only the five moving lines and clamp the two guards after the exchange.
+                    local = {
+                        (x, y) for x, y in step(local, rule=rule)
+                        if 1 <= x <= width and -age-1 <= y <= height-1
+                    }
+    return hole_reads, run_reads
+
+
+def fifth_exchange_tail(rule: Rule) -> dict[int, int]:
+    lasts = {}
+    for width in range(1, 81):
+        def evolve_run(state: set[Site], time: int) -> set[Site]:
+            return {(x, y) for x, y in step(state, rule=rule) if 1 <= x <= width and -time <= y <= 4-time}
+
+        state = {(x, 0) for x in range(1, width + 1)}
+        for time in range(1, 6):
+            state = evolve_run(state, time)
+        variants = []
+        for touches in product((False, True), repeat=2):
+            ports = {(x, -1) for x, active in zip((0, width + 1), touches) if active}
+            variants.append(evolve_run(state | ports, 6))
+        for time in range(7, 20):
+            variants = [evolve_run(v, time) for v in variants]
+            if any(v != variants[0] for v in variants[1:]):
+                lasts[width] = time
+    return lasts
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -323,6 +379,12 @@ if __name__ == "__main__":
               "matched direct cyclic updates")
         print(f"{rule.__name__}: {check_fifth_separators(rule)} fifth-line piece and guard reads "
               "matched uncropped plane evolution")
+        holes, runs = check_fifth_run_exchange(rule)
+        print(f"{rule.__name__}: {holes} one-time hole reads and {runs} run reads "
+              "matched uncropped plane evolution")
+        tail = fifth_exchange_tail(rule)
+        assert tail == {5: 9, 7: 11}
+        print(f"{rule.__name__}: last post-exchange differences by width in the bounded experiment: {tail}")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

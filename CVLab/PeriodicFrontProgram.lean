@@ -325,7 +325,9 @@ private def SparseRow.nearestRight (row : SparseRow p) (r : Fin (p+1)) :
           simp only [ringGap,if_neg (off k deadK)]
           omega⟩
 
-private def SparseRow.readSeparated (row : SparseRow p) (x : Int)
+/-- Choose between a uniform seed and the run with the two nearest holes.
+The distances include zero when the query itself is a hole. -/
+def SparseRow.readSeparated (row : SparseRow p) (x : Int)
     (readFull : Bool) (readRun : Int → Int → Bool) : Bool :=
   let r := residue p x
   match row.nearestLeft r with
@@ -335,7 +337,7 @@ private def SparseRow.readSeparated (row : SparseRow p) (x : Int)
     | .full _ => readFull
     | .found right _ => readRun left right
 
-private theorem SparseRow.readSeparated_exact (row : SparseRow p) (x : Int)
+theorem SparseRow.readSeparated_exact (row : SparseRow p) (x : Int)
     (readFull : Bool) (readRun : Int → Int → Bool) (target : Bool)
     (fullExact : (∀ i, row.alive i = true) → readFull = target)
     (runExact : ∀ left right, DeadDistance row.alive (leftDistance x) left →

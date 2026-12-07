@@ -1,6 +1,6 @@
 import CVLab.PeriodicTrailProgram
 import CVLab.PeriodicFifthFacts
-import CVLab.PeriodicFifthExpiry
+import CVLab.PeriodicFifthIndexed
 
 open CVLab CVLab.PeriodicColumns
 
@@ -181,6 +181,30 @@ private def checkFifthExpiry : Bool :=
     (List.finRange 9).all fun i =>
       !atBound[i.val].fifth && !readFifthPiece rule cells (10^100) i
 
+private def checkFifthIndex (p mask : Nat) : Bool :=
+  let bits (i : Fin (p+1)) := mask.testBit i.val
+  let row := SparseRow.encode p bits
+  let seed (x : Int) := bits (residue p x)
+  [false,true].all fun high =>
+    (List.range 12).all fun t =>
+      (List.range (2*(p+1)+1)).all fun k =>
+        let col : Int := (k : Int)-(p+1 : Nat)
+        row.fifth high t col == (fifthCone (planarRule high) seed t col).fifth
+
+private def checkHugeFifthIndex : Bool :=
+  let period : Nat := 2^80
+  let full := SparseRow.full (period-1)
+  let single := full.set ⟨0,by decide⟩ false
+  let split := single.set ⟨4,by decide⟩ false
+  let zero : Int := -(period : Int)
+  let far : Nat := 10^100
+  [false,true].all (fun high =>
+    split.fifth high 5 zero && !(single.fifth high 5 zero) &&
+      !(split.fifth high 6 zero) &&
+      !(split.fifth high 6 (zero-1)) && single.fifth high 6 (zero-1) &&
+      !(split.fifth high far (zero-1))) &&
+    !(full.fifth false far zero) && full.fifth false (far+2) zero && full.fifth true far zero
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -204,6 +228,10 @@ def main : IO Unit := do
     throw (IO.userError "the fenced piece disagrees with the full fifth-line light cone")
   unless checkFifthExpiry do
     throw (IO.userError "the certified expiry disagrees with replay or the late-time query")
+  unless (List.range 6).all (fun p => (List.range (2^(p+1))).all (checkFifthIndex p)) do
+    throw (IO.userError "indexed fifth line disagrees with the uncropped light cone")
+  unless checkHugeFifthIndex do
+    throw (IO.userError "huge fifth-line indexed or uniform seed query disagrees")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -215,3 +243,4 @@ def main : IO Unit := do
   IO.println "3840 fourth-line reads matched full plane evolution. Both sides also matched the predicted endpoint phases after 4*10^22 ticks and the empty line at time 10^100+1."
   IO.println "2808 fenced-piece columns matched the five-row light cone, with both rules and infinite live seed segments beyond the two-hole guards."
   IO.println "A nine-cell piece was empty at the certified bound and decoded directly at time 10^100."
+  IO.println "33840 indexed fifth-line queries matched the direct light cone. The same code decoded a fifth-generation pulse and a long-run expiry with period 2^80."

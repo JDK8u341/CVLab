@@ -83,6 +83,25 @@ private theorem clipped_depth_empty (rule : Rule) (supported : rule = life ∨ r
       rw [emptyAt _ (.inr right)] at hit
       contradiction
 
+theorem liveInterval_inner_empty (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (a : Int) (width t : Nat) (late : 4*((width+1)/2) ≤ t) :
+    let seed := liveInterval a (a+(width : Int)-1)
+    (innerReplay rule seed t).2 = (fun _ => false) ∧
+      (fourthReplay rule seed t).2 = (fun _ => false) := by
+  have equal : clipSeed (fun _ => true) a (a+(width : Int)-1) = liveInterval a (a+(width : Int)-1) := by
+    funext x
+    by_cases within : a ≤ x ∧ x ≤ a+(width : Int)-1
+    · simp [clipSeed,liveInterval,within]
+    · simp [clipSeed,liveInterval,within]
+  have enough : (2+1)*((width+1)/2) ≤ t := by omega
+  have third := clipped_depth_empty rule supported (fun _ => true) a width 2 (by omega) t enough
+  have fourth := clipped_depth_empty rule supported (fun _ => true) a width 3 (by omega) t late
+  rw [equal] at third fourth
+  dsimp only [atDepth] at third fourth
+  rw [fifth_prefix,fourth_prefix] at third
+  rw [fifth_prefix] at fourth
+  exact ⟨third,fourth⟩
+
 /-- A finite piece expires within five successive erosions of its
 width. A late single-cell query needs neither replay nor a blank vector. -/
 def readFifthPiece (rule : Rule) (cells : Vector Bool width) (t : Nat) (i : Fin width) : Bool :=
