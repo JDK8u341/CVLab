@@ -164,6 +164,7 @@ import CVLab.PeriodTwoSignalOverlap
 import CVLab.PeriodTwoReceiverConflict
 import CVLab.PeriodTwoProjectedPreimage
 import CVLab.PeriodTwoFrontierPreimage
+import CVLab.PeriodicFrontierPreimage
 import CVLab.PeriodicLifeBands
 import CVLab.PeriodicLifeBandIndex
 import CVLab.PeriodicLifeBandResidue
