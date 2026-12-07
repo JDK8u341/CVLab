@@ -239,6 +239,21 @@ private def checkHugeWideFifth : Bool :=
     !(row.fifth false (age+2) (start-1)) && row.fifth true (age+2) (start-1) &&
     row.fifth false (age+3) (start-1) && row.fifth true (age+3) (start+2)
 
+private def checkHugeFifthTerminal : Bool :=
+  let period : Nat := 2^200
+  let row := (SparseRow.full (period-1)).set ⟨0,by decide⟩ false
+  let cycles := (period-20)/8
+  let skipped := 4*(cycles-2)
+  let start := -(period : Int)+1+(skipped : Int)
+  let small := liveInterval start (start+38)
+  [false,true].all fun high =>
+    !(row.fifth high (10^100) start) &&
+    (List.range 20).all fun k =>
+      let localClock := k+9
+      (List.range 45).all fun j =>
+        let x := start+(j : Int)-3
+        row.fifth high (skipped+localClock) x == (fifthCone (planarRule high) small localClock x).fifth
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -272,6 +287,8 @@ def main : IO Unit := do
     throw (IO.userError "wide-run phases disagree with the fifth-line light cone")
   unless checkHugeWideFifth do
     throw (IO.userError "the fifth-line wide-run reader missed a long-time phase")
+  unless checkHugeFifthTerminal do
+    throw (IO.userError "the fifth-line terminal reader disagrees with a direct short-run replay")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -286,3 +303,4 @@ def main : IO Unit := do
   IO.println "33840 indexed fifth-line queries matched the direct light cone. The same code decoded a fifth-generation pulse and a long-run expiry with period 2^80."
   IO.println "328 synchronization checks matched shifted runs for all four pulse assignments, two rules, and widths zero through forty."
   IO.println "7260 fifth-line indexed reads matched clipped cones with external pulses. The same index read four wide-run phases after 4*10^22 ticks at period 2^200."
+  IO.println "1800 reads around the terminal collision at period 2^200 matched direct clipped cones. Both rules returned empty at age 10^100."

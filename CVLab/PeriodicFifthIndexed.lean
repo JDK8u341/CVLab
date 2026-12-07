@@ -1,4 +1,4 @@
-import CVLab.PeriodicFifthPhases
+import CVLab.PeriodicFifthTerminal
 
 namespace CVLab.PeriodicColumns
 
@@ -48,14 +48,12 @@ private def readFifthDistances (seed : Int → Bool) (high : Bool) (t : Nat) (x 
     let width := (left+right-1).toNat
     let i := (left-1).toNat
     let a := x-left+1
-    match (if fifthPortsSettled width ≤ t then readFifthWide high a (a+width-1) t x else none) with
-    | some value => value
-    | none =>
-      if 6 ≤ t ∧ t < fifthRunExpiry width ∧ 2*t+1 ≤ width then
-        (fifthCone (planarRule high) seed t x).fifth
-      else if fits : i < width then
-        (FifthRunProgram.compileForTime seed a width t).read high t ⟨i,fits⟩
-      else false
+    if fifthPortsSettled width ≤ t then readFifthIsolated high a (a+width-1) t x
+    else if 6 ≤ t ∧ t < fifthRunExpiry width ∧ 2*t+1 ≤ width then
+      (fifthCone (planarRule high) seed t x).fifth
+    else if fits : i < width then
+      (FifthRunProgram.compileForTime seed a width t).read high t ⟨i,fits⟩
+    else false
 
 private theorem readFifthDistances_exact {p : Nat} (row : Row p) (high : Bool) (t : Nat) (x left right : Int)
     (leftNear : DeadDistance row (leftDistance x) left)
@@ -96,18 +94,14 @@ private theorem readFifthDistances_exact {p : Nat} (row : Row p) (high : Bool) (
            live (first ▸ leftDead) (last ▸ rightDead)
         exact (FifthRunProgram.compileForTime_read seed high a width t ⟨i,fits⟩).trans
           (result.trans (congrArg ((fifthReplay (planarRule high) seed t).2) coord))
-    change (match (if fifthPortsSettled width ≤ t then readFifthWide high a (a+width-1) t x else none) with
-      | some value => value
-      | none => fallback) = (fifthReplay (planarRule high) seed t).2 x
+    change (if fifthPortsSettled width ≤ t then readFifthIsolated high a (a+width-1) t x else fallback) =
+      (fifthReplay (planarRule high) seed t).2 x
     by_cases late : fifthPortsSettled width ≤ t
     · rw [if_pos late]
-      cases choice : readFifthWide high a (a+width-1) t x with
-      | none => exact fallback_exact
-      | some value =>
-        have equal := fifthRun_late_isolate seed high a width t ⟨i,fits⟩
-          live (first ▸ leftDead) (last ▸ rightDead) late
-        rw [coord] at equal
-        exact (readFifthWide_exact high a (a+width-1) t x value choice).trans equal.symm
+      have equal := fifthRun_late_isolate seed high a width t ⟨i,fits⟩
+        live (first ▸ leftDead) (last ▸ rightDead) late
+      rw [coord] at equal
+      exact (readFifthIsolated_exact high a (a+width-1) t x (by omega)).trans equal.symm
     · rw [if_neg late]
       exact fallback_exact
 

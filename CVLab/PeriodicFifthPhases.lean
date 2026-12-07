@@ -296,6 +296,58 @@ theorem readFifthWide_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (bit
     exact (Option.some.inj success).symm.trans (congrArg (fun b : FifthRows => b.2 x) exactAt).symm
   · contradiction
 
+/-- At the same phase-zero anchors, all cycles after the second have
+identical five-row states. Thus a late query can use a shorter isolated
+seed, with its clock reduced by exactly the skipped distance. -/
+theorem fifthReplay_trim (high : Bool) (lo hi : Int) (cycles t : Nat)
+    (wide : lo+18+8*(cycles : Int) ≤ hi) (reached : 4*cycles+1 ≤ t) :
+    let skipped := 4*(cycles-min 2 cycles)
+    fifthReplay (planarRule high) (liveInterval lo hi) t =
+      fifthReplay (planarRule high) (liveInterval (lo+skipped) (hi-skipped)) (t-skipped) := by
+  let keep := min 2 cycles
+  let skipped := 4*(cycles-keep)
+  let tail := t-(4*cycles+1)
+  let rule := planarRule high
+  have keepLe : keep ≤ cycles := Nat.min_le_right ..
+  have cap : min 2 keep = keep := by dsimp [keep]; omega
+  have distance : (skipped : Int)+4*(keep : Int) = 4*(cycles : Int) := by dsimp [skipped]; omega
+  have bigGap : lo+1+16+2*phaseAnchor (4*cycles) ≤ hi-1 := by
+    simp [phaseAnchor]
+    omega
+  have smallGap : lo+(skipped : Int)+1+16+2*phaseAnchor (4*keep) ≤ hi-skipped-1 := by
+    simp [phaseAnchor]
+    omega
+  have old := phase_replay high (lo+1) (hi-1) (4*cycles) bigGap
+  have shorter := phase_replay high (lo+(skipped : Int)+1) (hi-skipped-1) (4*keep) smallGap
+  have reset (n : Nat) : phaseAt (4*n) = 0 := by
+    apply Fin.ext
+    simp [phaseAt]
+  have sameStage : stageAt (4*cycles) = stageAt (4*keep) := by
+    apply Fin.ext
+    simpa [stageAt] using cap.symm
+  have sameLeft : lo+1+phaseAnchor (4*cycles) = lo+skipped+1+phaseAnchor (4*keep) := by
+    simp [phaseAnchor]
+    omega
+  have sameRight : hi-1-phaseAnchor (4*cycles) = hi-skipped-1-phaseAnchor (4*keep) := by
+    simp [phaseAnchor]
+    omega
+  rw [show lo+1-1 = lo by omega,show hi-1+1 = hi by omega,
+    reset,sameStage,sameLeft,sameRight] at old
+  rw [show lo+skipped+1-1 = lo+(skipped : Int) by omega,
+    show hi-skipped-1+1 = hi-(skipped : Int) by omega,reset] at shorter
+  have agree := old.trans shorter.symm
+  have oldClock : t = (4*cycles+1)+tail := by dsimp [tail]; omega
+  have newClock : t-skipped = (4*keep+1)+tail := by dsimp [tail,skipped]; omega
+  change fifthReplay rule (liveInterval lo hi) t =
+    fifthReplay rule (liveInterval (lo+skipped) (hi-skipped)) (t-skipped)
+  simp only [fifthReplay] at agree ⊢
+  rw [newClock]
+  conv =>
+    lhs
+    rw [oldClock]
+  rw [iterate_split (fifthTick rule) (4*cycles+1) tail,iterate_split (fifthTick rule) (4*keep+1) tail]
+  exact congrArg (iterate (fifthTick rule) tail) agree
+
 /-- Compare a live interval with an isolated copy after its port values
 have ceased to affect its readout. -/
 theorem fifthRun_late_isolate (row : Int → Bool) (high : Bool) (a : Int) (width t : Nat)
