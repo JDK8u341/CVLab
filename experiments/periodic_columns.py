@@ -188,6 +188,54 @@ def compare_trail(period: int, holes: tuple[int, ...], rule: Rule, horizon: int)
     return 2 * (horizon + 1) * (2 * period + 1)
 
 
+def check_fifth_disagreement_and_crossing() -> None:
+    for mask in range(1 << 9):
+        row = {x for i, x in enumerate(range(-4, 5)) if mask >> i & 1}
+        life = highlife = {(x, 0) for x in row}
+        for t in range(1, 5):
+            life = step(life, rule=local_rule)
+            highlife = step(highlife, rule=highlife_rule)
+            changed = {
+                (x, 0) for x in row if all(z in row for z in range(x-3, x+4))
+            } if t == 4 else set()
+            assert life ^ highlife == changed
+            assert not life - highlife
+    offsets = (*range(-5, 0), *range(1, 6))
+    for mask in range(1 << len(offsets)):
+        row = {x for i, x in enumerate(offsets) if mask >> i & 1}
+        def run(side: int, length: int) -> bool:
+            return all(side * d in row for d in range(1, length + 1))
+
+        expected = run(-1, 3) and run(1, 3) and (run(-1, 5) != run(1, 5))
+        for rule in (local_rule, highlife_rule):
+            grid = {(x, 0) for x in row}
+            for t in range(1, 6):
+                grid = step(grid, rule=rule)
+                assert ((0, 4 - t) in grid) == (t == 5 and expected)
+    print("The generation-four disagreement and generation-five hole formula matched 512 and 1024 planar seed windows.")
+
+
+def check_fifth_separators(rule: Rule) -> int:
+    reads = 0
+    for width in (3, 5, 9, 17):
+        patterns = (0, (1 << width) - 1, 0b10101010101010101, (1 << width) - 1 - (1 << (width // 2)))
+        for mask in patterns:
+            piece = {(i, 0) for i in range(width) if mask >> i & 1}
+            extended = piece | {(i, 0) for i in (*range(-31, -2), *range(width+2, width+31))}
+            for time in range(21):
+                for sign in (-1, 1):
+                    y = sign * (4 - time)
+                    for x in range(-2, width + 2):
+                        assert ((x, y) in piece) == ((x, y) in extended)
+                        if x < 0 or width <= x:
+                            assert (x, y) not in extended
+                        reads += 1
+                if time < 20:
+                    piece = step(piece, rule=rule)
+                    extended = step(extended, rule=rule)
+    return reads
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -252,6 +300,7 @@ def iterated_degree(period: int, time: int, high: bool) -> int:
 
 
 if __name__ == "__main__":
+    check_fifth_disagreement_and_crossing()
     periods = (1, 2, 3, 5, 8)
     for rule, expected in ((local_rule, (3, 5, 8, 8, 8)), (highlife_rule, (2, 4, 6, 6, 6))):
         degrees = []
@@ -272,6 +321,8 @@ if __name__ == "__main__":
         trail_reads += compare_trail(65, (3, 3, 7, 18, 54), rule, 40)
         print(f"{rule.__name__}: {trail_reads} reads for each of the second through fourth lines "
               "matched direct cyclic updates")
+        print(f"{rule.__name__}: {check_fifth_separators(rule)} fifth-line piece and guard reads "
+              "matched uncropped plane evolution")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

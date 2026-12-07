@@ -225,7 +225,7 @@ theorem inner_drop_one (rule : Rule) (supported : rule = life ∨ rule = highLif
     change 0 + 0 + 0 + 0 + 0 + bit (c (x-1)) + 0 + bit (c (x+1)) ≤ 2
     omega
 
-private theorem fourth_two_near (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem fourth_two_near (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (row : Int → Bool) (z : Int) (hole : row z = false) (x : Int) (lo : z-1 ≤ x) (hi : x ≤ z+1) :
     (fourthReplay rule row 2).2 x = false := by
   let f := rowErode row
