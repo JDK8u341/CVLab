@@ -64,6 +64,14 @@ private def checkContradiction : Bool :=
   let word : List (List (Reading 0)) := [[⟨0,0,0,true⟩,⟨0,0,0,false⟩]]
   supportSizes 0 0 word == [0,0,0] && (compileProjected 0 0 word).isNone
 
+private def checkUnequal : Bool :=
+  let word : List (List (Reading 7)) := [[],[⟨3,0,2,true⟩],[⟨0,1,0,true⟩],[]]
+  supportSizes 7 0 word == [0,0,10,0,0,0] &&
+    pairPoolSizes 7 0 word == [1,1024,1024,1,1] &&
+    ((compileProjected 7 0 word).map fun program =>
+      program.codes.size == 6 && program.decode (1,16) &&
+        evolve highLife 2 program.decode (0,11)).getD false
+
 def main : IO Unit := do
   unless checkProfiles do
     throw (IO.userError "projected masks disagreed with the dense window solver")
@@ -71,6 +79,9 @@ def main : IO Unit := do
     throw (IO.userError "declared block height leaked into projected coordinates or alphabet")
   unless checkAgeEight && checkContradiction do
     throw (IO.userError "fixed inputs lost an independent bit or accepted a conflicting pin")
+  unless checkUnequal do
+    throw (IO.userError "unequal block supports gave the wrong pool sizes or witness")
   IO.println "64 local receiver profiles matched the dense solver and direct replay."
   IO.println "Blocks of height 2^400 used at most four unknown bits per block."
   IO.println "At age eight, 34 fixed sites left two shared unknowns in separate blocks. Three of four output pairs were possible."
+  IO.println "One locally wide block used pair pools of [1, 1024, 1024, 1, 1] bits and retained the age-two witness."

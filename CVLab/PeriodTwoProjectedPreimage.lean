@@ -1,5 +1,6 @@
 import CVLab.PeriodTwoReceiverPreimage
 import CVLab.PatchFeedback
+import CVLab.RectangularPackedWindow
 import Std.Data.TreeSet.Lemmas
 
 namespace CVLab.PeriodicColumns.ReceiverPreimage
@@ -123,38 +124,11 @@ private theorem support_contains (k : Nat) (base : Int) (word : List (List (Read
     unpinned,Option.isNone_none,beq_self_eq_true,Bool.and_self,and_true]
   exact mem_initialSites base word i requested near
 
-private theorem largest_bound (supports : List (List Point)) (slots : List Point) (member : slots ∈ supports) :
-    slots.length ≤ supports.foldr (fun s n => max s.length n) 0 := by
-  induction supports with
-  | nil => simp at member
-  | cons current rest ih =>
-    rcases List.mem_cons.mp member with rfl|inside
-    · exact Nat.le_max_left _ _
-    · exact Nat.le_trans (ih inside) (Nat.le_max_right _ _)
-
-private def maximum (table : Array (List Point)) : Nat := table.toList.foldr (fun s n => max s.length n) 0
-
-private theorem support_length_le (base : Int) (table : Array (List Point)) (block : Int) :
-    (supportAt base table block).length ≤ maximum table := by
-  unfold supportAt
-  dsimp only
-  split
-  · cases found : table[(block-base+1).toNat]? with
-    | none => simp [found]
-    | some slots =>
-      have has := Array.getElem?_eq_some_iff.mp found
-      obtain ⟨bound,atIndex⟩ := has
-      have member : slots ∈ table.toList := by
-        rw [← atIndex]
-        exact List.getElem_mem (by simpa using bound)
-      exact largest_bound table.toList slots member
-  · exact Nat.zero_le _
-
 def supportSizes (k : Nat) (base : Int) (word : List (List (Reading k))) : List Nat :=
   (supportTable k base word (fixedSites base word)).toList.map List.length
 
-/-- A bit mask is indexed by rank in the local support. Bits in a
-larger common alphabet never supply an unlisted site. -/
+/-- A bit mask is indexed by rank in the local support. Unlisted
+sites are blank. -/
 private def readCode (slots : List Point) (bits : Nat) (p : Point) : Bool :=
   let index := slots.idxOf p
   if index < slots.length then bits.testBit index else false
@@ -192,21 +166,20 @@ theorem ProjectedProgram.periodic (program : ProjectedProgram k) : Periodic 1 pr
 private def selectCode (center : Int) (below here above : Nat) (block : Int) : Nat :=
   if block < center then below else if block = center then here else above
 
-private def projectedEdge (k : Nat) (base : Int) (pins : List (Point × Bool)) (table : Array (List Point)) {width : Nat} :
-    TypedColumnWindowConstraint (2^width) (Int × List (Reading k)) :=
+private def projectedEdge (k : Nat) (base : Int) (pins : List (Point × Bool)) (table : Array (List Point)) :
+    RectangularPackedWindow.Edge (Int × List (Reading k)) :=
   fun below here above (center,requests) =>
-    let rows := projectedRows k base pins table (selectCode center below.val here.val above.val)
+    let rows := projectedRows k base pins table (selectCode center below here above)
     requests.all fun q => readCell rows (q.site center).2 q.age.val q.lane == q.value
 
 private theorem projected_edge_exact (k : Nat) (base : Int) (pins : List (Point × Bool))
-    (table : Array (List Point)) {width : Nat}
-    (codes : Int → Fin (2^width)) (center : Int) (requests : List (Reading k)) :
+    (table : Array (List Point)) (codes : Int → Nat) (center : Int) (requests : List (Reading k)) :
     projectedEdge k base pins table (codes (center-1)) (codes center) (codes (center+1)) (center,requests) = true ↔
-      ∀ q ∈ requests, q.Holds center (place (projectedRows k base pins table (fun j => (codes j).val))) := by
+      ∀ q ∈ requests, q.Holds center (place (projectedRows k base pins table codes)) := by
   have same (q : Reading k) :
-      readCell (projectedRows k base pins table (selectCode center (codes (center-1)).val (codes center).val
-        (codes (center+1)).val)) (q.site center).2 q.age.val q.lane =
-      evolve highLife q.age.val (place (projectedRows k base pins table (fun j => (codes j).val))) (q.site center) := by
+      readCell (projectedRows k base pins table (selectCode center (codes (center-1)) (codes center)
+        (codes (center+1)))) (q.site center).2 q.age.val q.lane =
+      evolve highLife q.age.val (place (projectedRows k base pins table codes)) (q.site center) := by
     rw [readCell_exact]
     change evolve highLife q.age.val _ (q.site center) = _
     apply evolve_local
@@ -220,80 +193,101 @@ private theorem projected_edge_exact (k : Nat) (base : Int) (pins : List (Point 
     · simp [place,projectedRows,h,selectCode,show ¬ center+1 < center by omega,show center+1 ≠ center by omega]
   simp only [projectedEdge,List.all_eq_true,beq_iff_eq,same,Reading.Holds]
 
-private def positioned (base : Int) (word : List (List (Reading k))) : List (Int × List (Reading k)) :=
-  List.ofFn fun i : Fin word.length => (base+i.val,word[i.val])
+private def alphabet (base : Int) (table : Array (List Point)) (block : Int) : Nat :=
+  2^(supportAt base table block).length
 
-@[simp] private theorem positioned_length (base : Int) (word : List (List (Reading k))) :
-    (positioned base word).length = word.length := by simp [positioned]
+private def layers (base : Int) (table : Array (List Point)) (word : List (List (Reading k))) :
+    List (Nat × (Int × List (Reading k))) :=
+  List.ofFn fun i : Fin word.length =>
+    let center := base+i.val
+    (alphabet base table (center+1),(center,word[i.val]))
 
-private theorem positioned_at (base : Int) (word : List (List (Reading k))) (i : Fin word.length) :
-    (positioned base word)[i.val]'(by simpa only [positioned_length] using i.isLt) = (base+i.val,word[i.val]) := by
-  simp [positioned]
+@[simp] private theorem layers_length (base : Int) (table : Array (List Point)) (word : List (List (Reading k))) :
+    (layers base table word).length = word.length := by simp [layers]
+
+private theorem layers_at (base : Int) (table : Array (List Point)) (word : List (List (Reading k)))
+    (i : Fin word.length) :
+    (layers base table word)[i.val]'(by simpa only [layers_length] using i.isLt) =
+      (alphabet base table (base+i.val+1),(base+i.val,word[i.val])) := by
+  simp [layers]
+
+/-- The logical bit capacity of each reachable-pair pool, from the
+first two blocks through the final two blocks. -/
+def pairPoolSizes (k : Nat) (base : Int) (word : List (List (Reading k))) : List Nat :=
+  let table := supportTable k base word (fixedSites base word)
+  RectangularPackedWindow.poolSizes (alphabet base table (base-1)) (alphabet base table base)
+    ((layers base table word).map Prod.fst)
+
+private def solvePath (k : Nat) (base : Int) (pins : List (Point × Bool)) (table : Array (List Point))
+    (word : List (List (Reading k))) :
+    Option (RectangularPackedWindow.Pair (alphabet base table (base-1)) (alphabet base table base) × List Nat) :=
+  RectangularPackedWindow.solve (projectedEdge k base pins table)
+    (RectangularPackedWindow.full (alphabet base table (base-1)) (alphabet base table base)) (layers base table word)
+
+private theorem solvePath_correct (k : Nat) (base : Int) (pins : List (Point × Bool)) (table : Array (List Point))
+    (word : List (List (Reading k))) :
+    match solvePath k base pins table word with
+    | none =>
+      ¬ ∃ start : RectangularPackedWindow.Pair (alphabet base table (base-1)) (alphabet base table base),
+        ∃ tail, RectangularPackedWindow.Path (projectedEdge k base pins table) start (layers base table word) tail
+    | some (start,tail) => RectangularPackedWindow.Path (projectedEdge k base pins table) start (layers base table word) tail := by
+  have correct := RectangularPackedWindow.solve_correct (projectedEdge k base pins table)
+    (left := alphabet base table (base-1)) (middle := alphabet base table base)
+    (RectangularPackedWindow.full (alphabet base table (base-1)) (alphabet base table base)) (layers base table word)
+  unfold solvePath
+  split
+  · rename_i failed
+    rw [failed] at correct
+    simpa only [RectangularPackedWindow.full_bit,true_and] using correct
+  · rename_i start tail found
+    rw [found] at correct
+    exact correct.2
 
 private def solve (k : Nat) (base : Int) (word : List (List (Reading k))) : Option (ProjectedProgram k) := do
   let pins := fixedSites base word
   let table := supportTable k base word pins
-  let width := maximum table
-  let (start,tail) ← windowPackedSolve (projectedEdge k base pins table (width := width))
-    (windowPoolFull (2^width)) (positioned base word)
-  pure ⟨base,pins,table,((start.1::start.2::tail).map Fin.val).toArray⟩
+  let (start,tail) ← solvePath k base pins table word
+  pure ⟨base,pins,table,(start.1.val::start.2.val::tail).toArray⟩
 
 private theorem program_from_path (k : Nat) (base : Int) (word : List (List (Reading k)))
-    (pins : List (Point × Bool)) (table : Array (List Point)) {width : Nat} {start finish : WindowPair (2^width)}
-    {tail : List (Fin (2^width))}
-    (path : WindowPath (projectedEdge k base pins table) start (positioned base word) tail finish) :
-    Fits base word ((⟨base,pins,table,((start.1::start.2::tail).map Fin.val).toArray⟩ : ProjectedProgram k).decode) := by
+    (pins : List (Point × Bool)) (table : Array (List Point)) {left middle : Nat}
+    {start : RectangularPackedWindow.Pair left middle} {tail : List Nat}
+    (path : RectangularPackedWindow.Path (projectedEdge k base pins table) start (layers base table word) tail) :
+    Fits base word ((⟨base,pins,table,(start.1.val::start.2.val::tail).toArray⟩ : ProjectedProgram k).decode) := by
   intro i
-  let data := start.1::start.2::tail
-  let program : ProjectedProgram k := ⟨base,pins,table,(data.map Fin.val).toArray⟩
-  let codes (j : Int) : Fin (2^width) :=
-    if 0 ≤ j-base+1 then data[(j-base+1).toNat]?.getD 0 else 0
-  have reads (j : Int) : program.codeAt j = (codes j).val := by
-    unfold ProjectedProgram.codeAt codes
-    dsimp only [program]
-    split
-    · rw [List.getElem?_toArray,List.getElem?_map]
-      cases data[(j-base+1).toNat]? <;> rfl
-    · rfl
-  have pick (j : Nat) : codes (base+(j : Int)-1) = data[j]?.getD 0 := by
+  let data := start.1.val::start.2.val::tail
+  let program : ProjectedProgram k := ⟨base,pins,table,data.toArray⟩
+  have pick (j : Nat) : program.codeAt (base+(j : Int)-1) = data[j]?.getD 0 := by
     have index : base+(j : Int)-1-base+1 = j := by omega
-    simp [codes,index]
-  have position : i.val < (positioned base word).length := by simpa only [positioned_length] using i.isLt
-  have checked := path.edge_at 0 (0,[]) position
+    simp [ProjectedProgram.codeAt,program,index,List.getElem?_toArray]
+  have position : i.val < (layers base table word).length := by simpa only [layers_length] using i.isLt
+  have checked := path.edge_at (0,[]) position
   dsimp only at checked
-  rw [List.getElem?_eq_getElem position,Option.getD_some,positioned_at base word i] at checked
-  have ready : projectedEdge k base pins table (codes (base+i.val-1)) (codes (base+i.val))
-      (codes (base+i.val+1)) (base+i.val,word[i.val]) = true := by
-    have current : codes (base+i.val) = data[i.val+1]?.getD 0 := by
+  rw [List.getElem?_eq_getElem position,Option.getD_some,layers_at base table word i] at checked
+  have ready : projectedEdge k base pins table (program.codeAt (base+i.val-1)) (program.codeAt (base+i.val))
+      (program.codeAt (base+i.val+1)) (base+i.val,word[i.val]) = true := by
+    have current : program.codeAt (base+i.val) = data[i.val+1]?.getD 0 := by
       rw [← pick (i.val+1),show base+((i.val+1 : Nat) : Int)-1 = base+i.val by omega]
-    have next : codes (base+i.val+1) = data[i.val+2]?.getD 0 := by
+    have next : program.codeAt (base+i.val+1) = data[i.val+2]?.getD 0 := by
       rw [← pick (i.val+2),show base+((i.val+2 : Nat) : Int)-1 = base+i.val+1 by omega]
     rw [pick i.val,current,next]
     exact checked
-  have same : program.decode = place (projectedRows k base pins table (fun j => (codes j).val)) :=
-    congrArg (fun data => place (projectedRows k base pins table data)) (funext reads)
-  change ∀ q ∈ word[i.val], q.Holds (base+i.val) program.decode
-  rw [same]
-  exact (projected_edge_exact k base pins table codes (base+i.val) word[i.val]).mp ready
+  exact (projected_edge_exact k base pins table program.codeAt (base+i.val) word[i.val]).mp ready
 
-private theorem complete_pool (k : Nat) (base : Int) (word : List (List (Reading k)))
+private theorem has_path (k : Nat) (base : Int) (word : List (List (Reading k)))
     (seed : Config) (periodic : Periodic 1 seed) (fits : Fits base word seed) :
     let pins := fixedSites base word
     let table := supportTable k base word pins
-    let width := maximum table
-    ∃ finish : WindowPair (2^width),
-      finish ∈ windowRun (projectedEdge k base pins table) (windowPairs (2^width)) (positioned base word) := by
+    ∃ (start : RectangularPackedWindow.Pair (alphabet base table (base-1)) (alphabet base table base)) (tail : List Nat),
+      RectangularPackedWindow.Path (projectedEdge k base pins table) start (layers base table word) tail := by
   let pins := fixedSites base word
   let table := supportTable k base word pins
-  let width := maximum table
-  let codes (block : Int) : Fin (2^width) :=
-    ⟨(encodeSites (supportAt base table block) seed).val,
-      Nat.lt_of_lt_of_le (encodeSites _ _).isLt (Nat.pow_le_pow_right (by decide) (support_length_le base table block))⟩
-  have fitsProjected : Fits base word (place (projectedRows k base pins table (fun j => (codes j).val))) := by
+  let codes (block : Int) : Nat := (encodeSites (supportAt base table block) seed).val
+  have fitsProjected : Fits base word (place (projectedRows k base pins table codes)) := by
     intro i q requested
     unfold Reading.Holds
     have same : agreeWithin q.age.val (q.site (base+i.val))
-        (place (projectedRows k base pins table (fun j => (codes j).val))) seed := by
+        (place (projectedRows k base pins table codes)) seed := by
       intro ⟨x,y⟩ inside
       let p : Point := ((residue 1 x).val,y)
       change (match pinnedAt pins p with
@@ -309,41 +303,68 @@ private theorem complete_pool (k : Nat) (base : Int) (word : List (List (Reading
         exact (pinnedAt_sound base word seed fits p fixed).symm.trans quotient
     rw [evolve_local highLife q.age.val same]
     exact fits i q requested
-  have law (i : Fin (positioned base word).length) :
-      projectedEdge k base pins table (codes (base+i.val-1)) (codes (base+i.val)) (codes (base+i.val+1))
-        (positioned base word)[i.val] = true := by
-    let j : Fin word.length := ⟨i.val,by simpa only [positioned_length] using i.isLt⟩
-    rw [positioned_at base word j,projected_edge_exact]
-    exact fitsProjected j
-  obtain ⟨tail,finish,path⟩ := windowPath_of_columns (projectedEdge k base pins table) codes base (positioned base word) law
-  exact ⟨finish,path.end_mem _ (windowPairs_complete _)⟩
+  let sequential (i : Nat) : Nat := codes (base+(i : Int)-1)
+  have seq₁ (i : Nat) : sequential (i+1) = codes (base+i) := by
+    dsimp only [sequential]
+    rw [show base+((i+1 : Nat) : Int)-1 = base+i by omega]
+  have seq₂ (i : Nat) : sequential (i+2) = codes (base+i+1) := by
+    dsimp only [sequential]
+    rw [show base+((i+2 : Nat) : Int)-1 = base+i+1 by omega]
+  have bounded (j : Int) : codes j < alphabet base table j := (encodeSites _ _).isLt
+  have beginnings : sequential 0 < alphabet base table (base-1) ∧ sequential 1 < alphabet base table base := by
+    constructor
+    · simpa only [sequential,Int.ofNat_zero,Int.add_zero] using bounded (base-1)
+    · simpa only [seq₁ 0,Int.ofNat_zero,Int.add_zero] using bounded base
+  have next (i : Fin (layers base table word).length) :
+      sequential (i.val+2) < (layers base table word)[i.val].1 := by
+    let j : Fin word.length := ⟨i.val,by simpa only [layers_length] using i.isLt⟩
+    rw [layers_at base table word j,seq₂]
+    exact bounded (base+j.val+1)
+  have law (i : Fin (layers base table word).length) :
+      projectedEdge k base pins table (sequential i.val) (sequential (i.val+1)) (sequential (i.val+2))
+        (layers base table word)[i.val].2 = true := by
+    let j : Fin word.length := ⟨i.val,by simpa only [layers_length] using i.isLt⟩
+    rw [layers_at base table word j,seq₁,seq₂]
+    exact (projected_edge_exact k base pins table codes (base+j.val) word[j.val]).mpr (fitsProjected j)
+  obtain ⟨tail,path⟩ := RectangularPackedWindow.path_of_codes (projectedEdge k base pins table)
+    (layers base table word) sequential beginnings.1 beginnings.2 next law
+  exact ⟨_,tail,path⟩
 
 /-- Accept exactly the compatible receiver requests, with the search
 alphabet determined by their used initial sites instead of block height. -/
 def compileProjected (k : Nat) (base : Int) (word : List (List (Reading k))) : Option (ProjectedProgram k) :=
   solve k base word
 
-theorem compileProjected_sound (k : Nat) (base : Int) (word : List (List (Reading k)))
+private theorem compileProjected_certificate (k : Nat) (base : Int) (word : List (List (Reading k)))
     (program : ProjectedProgram k) (found : compileProjected k base word = some program) :
-    Fits base word program.decode := by
+    program.codes.size = word.length+2 ∧ Fits base word program.decode := by
   let pins := fixedSites base word
   let table := supportTable k base word pins
-  let width := maximum table
-  let edge := @projectedEdge k base pins table width
-  have correct := windowPackedSolve_correct edge (windowPoolFull (2^width)) (positioned base word)
+  have correct := solvePath_correct k base pins table word
   change (do
-    let (start,tail) ← windowPackedSolve edge (windowPoolFull (2^width)) (positioned base word)
-    pure ⟨base,pins,table,((start.1::start.2::tail).map Fin.val).toArray⟩) = some program at found
-  cases result : windowPackedSolve edge (windowPoolFull (2^width)) (positioned base word) with
+    let (start,tail) ← solvePath k base pins table word
+    pure ⟨base,pins,table,(start.1.val::start.2.val::tail).toArray⟩) = some program at found
+  cases result : solvePath k base pins table word with
   | none => simp [result] at found
   | some pathData =>
     obtain ⟨start,tail⟩ := pathData
     rw [result] at correct
-    obtain ⟨_,finish,path⟩ := correct
-    have equal : (⟨base,pins,table,((start.1::start.2::tail).map Fin.val).toArray⟩ : ProjectedProgram k) = program :=
+    have equal : (⟨base,pins,table,(start.1.val::start.2.val::tail).toArray⟩ : ProjectedProgram k) = program :=
       by simpa [result,bind,pure] using found
     rw [← equal]
-    exact program_from_path k base word pins table path
+    refine ⟨?_,program_from_path k base word pins table correct⟩
+    change (start.1.val::start.2.val::tail).toArray.size = word.length+2
+    simp [correct.tail_length]
+
+theorem compileProjected_sound (k : Nat) (base : Int) (word : List (List (Reading k)))
+    (program : ProjectedProgram k) (found : compileProjected k base word = some program) :
+    Fits base word program.decode :=
+  (compileProjected_certificate k base word program found).2
+
+theorem compileProjected_storage (k : Nat) (base : Int) (word : List (List (Reading k)))
+    (program : ProjectedProgram k) (found : compileProjected k base word = some program) :
+    program.codes.size = word.length+2 :=
+  (compileProjected_certificate k base word program found).1
 
 theorem compileProjected_exact (k : Nat) (base : Int) (word : List (List (Reading k))) :
     (compileProjected k base word).isSome = true ↔ ∃ seed, Periodic 1 seed ∧ Fits base word seed := by
@@ -355,20 +376,16 @@ theorem compileProjected_exact (k : Nat) (base : Int) (word : List (List (Readin
   · rintro ⟨seed,periodic,fits⟩
     let pins := fixedSites base word
     let table := supportTable k base word pins
-    let width := maximum table
-    let edge := @projectedEdge k base pins table width
-    have available := complete_pool k base word seed periodic fits
-    change ∃ finish, finish ∈ windowRun edge (windowPairs (2^width)) (positioned base word) at available
-    obtain ⟨finish,present⟩ := available
-    have correct := windowPackedSolve_correct edge (windowPoolFull (2^width)) (positioned base word)
-    cases found : windowPackedSolve edge (windowPoolFull (2^width)) (positioned base word) with
+    obtain ⟨start,tail,path⟩ := has_path k base word seed periodic fits
+    have correct := solvePath_correct k base pins table word
+    cases found : solvePath k base pins table word with
     | none =>
       rw [found] at correct
-      exact False.elim (correct finish ((windowPackedRun_full _ _ _).mp present))
-    | some result =>
+      exact False.elim (correct ⟨start,tail,path⟩)
+    | some data =>
       change (do
-        let (start,tail) ← windowPackedSolve edge (windowPoolFull (2^width)) (positioned base word)
-        pure (⟨base,pins,table,((start.1::start.2::tail).map Fin.val).toArray⟩ : ProjectedProgram k)).isSome = true
+        let (start,tail) ← solvePath k base pins table word
+        pure (⟨base,pins,table,(start.1.val::start.2.val::tail).toArray⟩ : ProjectedProgram k)).isSome = true
       rw [found]
       rfl
 
