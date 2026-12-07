@@ -5,12 +5,18 @@ import CVLab.Certificates.NinthInnerLife
 
 namespace CVLab.PeriodicColumns
 
-/-- A concrete check of the nonnegative half of each patch is enough.
-The reflected seed supplies the same certificate on the other half. -/
 def NinthSeedChecks (high : Bool) (last : Nat) : Prop :=
   ∀ d, 1 ≤ d → d ≤ last → ∃ l r a b, ninthCutCheck high d l r a b
 
-theorem ninthCut_of_checks (high : Bool) (checks : NinthSeedChecks high 8)
+/-- A check of the nonnegative half of each patch is enough.
+The reflected seed supplies the same certificate on the other half. -/
+def NinthSeedReadouts (high : Bool) : Prop :=
+  ∀ d, 1 ≤ d → d ≤ 8 → ∀ (row : Int → Bool) (origin z x : Int),
+    row z = false → z ≤ x → x ≤ z+(8-d : Nat) →
+    evolve (planarRule high) (ninthCutClock high d) (rowSeed origin row)
+      (x,origin-ninthCutClock high d+d) = false
+
+theorem ninthCut_of_readouts (high : Bool) (checks : NinthSeedReadouts high)
     (row : Int → Bool) (origin z : Int) (hole : row z = false) :
     FrontCutBase high row origin z 8 (ninthCutClock high) := by
   intro d fit x lo hi
@@ -21,14 +27,22 @@ theorem ninthCut_of_checks (high : Bool) (checks : NinthSeedChecks high 8)
       show ¬ 8 ≤ (0 : Nat) by decide,and_false,if_false,Nat.add_zero,Int.ofNat_zero,Int.add_zero]
     rw [← moving_front_seed _ (ruleChoice high)]
     exact moving_front_dead row 8 x z hole (by omega) (by omega)
-  · obtain ⟨l,r,a,b,cert⟩ := checks d (by omega) fit
+  · have cert := checks d (by omega) fit
     by_cases right : z ≤ x
-    · exact ninthCutCheck_read high d l r a b cert row origin z x hole right hi
+    · exact cert row origin z x hole right hi
     · rw [row_flip]
       change evolve (planarRule high) (ninthCutClock high d) (rowSeed origin (fun i => row (-i)))
         (-x,origin-ninthCutClock high d+d) = false
-      exact ninthCutCheck_read high d l r a b cert (fun i => row (-i)) origin (-z) (-x)
+      exact cert (fun i => row (-i)) origin (-z) (-x)
         (by simpa only [Int.neg_neg] using hole) (by omega) (by omega)
+
+theorem ninthCut_of_checks (high : Bool) (checks : NinthSeedChecks high 8)
+    (row : Int → Bool) (origin z : Int) (hole : row z = false) :
+    FrontCutBase high row origin z 8 (ninthCutClock high) := by
+  apply ninthCut_of_readouts high _ row origin z hole
+  intro d positive fit seed y center x dead lo hi
+  obtain ⟨l,r,a,b,cert⟩ := checks d positive fit
+  exact ninthCutCheck_read high d l r a b cert seed y center x dead lo hi
 
 theorem ninthCut_blank_of_checks (high : Bool) (checks : NinthSeedChecks high 8)
     (row : Int → Bool) (origin z : Int) (hole : row z = false) (t : Nat)
