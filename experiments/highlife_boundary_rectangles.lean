@@ -1045,6 +1045,58 @@ private def checkBridgeProducts : IO Unit := do
   IO.println "Two products with 48 ordinal memberships replaced 288 explicit cross edges. Four auxiliary entries matched 82944 in the expanded matrix, with agreement on all 576 original path reads."
   IO.println "A nested product extension matched all 36 reads of its flat counterpart."
 
+private def checkProductResegmentation : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let empty := ClassDirectory.empty base Fin.val
+  let pair := (empty.push stays (0,1)).push stays (1,0)
+  let first := pair
+  let longer := ((pair.push stays (0,1)).push stays (2,2)).push stays (1,0)
+  let suffix := (pair.push stays (0,1)).push stays (1,0)
+  let smallTail := ((empty.push stays (0,1)).push stays (2,2)).push stays (1,0)
+  let longTail := ((((smallTail.push stays (0,1)).push stays (1,0)).push stays (0,1)).push stays (1,0))
+  let cold : Index 8 9 := compile base [(0,1),(1,0),(0,1),(2,2),(1,0),(0,1),(1,0),(0,1),(1,0)]
+  let emptyMemo : BridgeMemo base := SourceMemo.empty _
+  let before := first.scanProducts longTail stays emptyMemo
+  let after := longer.scanProducts suffix stays before.next
+  let r1 := before.bridges.compile first.index.linkBoundary longTail.index.linkBoundary
+  let r2 := after.bridges.compile longer.index.linkBoundary suffix.index.linkBoundary
+  let matchesReference (read : Fin 9 → Fin 9 → Bool) : Bool :=
+    (List.finRange 9).all fun i => (List.finRange 9).all fun j => read i j == cold.link i j
+  unless before.reads == 2 && before.next.size == 2 && after.reads == 0 && after.next.size == 2 &&
+      (first.startsAt 0).map Fin.val == [0] && (longer.startsAt 0).map Fin.val == [2,0] &&
+      (suffix.startsAt 0).map Fin.val == [2,0] &&
+      (longTail.endsAt 0).map Fin.val == [6,4,2] && (suffix.endsAt 0).map Fin.val == [3,1] &&
+      (longer.startsAt 2).map Fin.val == [3] && (suffix.startsAt 2).isEmpty &&
+      matchesReference r1.reaches && matchesReference r2.reaches do
+    throw (IO.userError "moving a cut changed an ordinal, invalidated a warm key, or altered a path")
+  let zeroPair := (empty.push stays (0,0)).push stays (0,0)
+  let one := empty.push stays (1,1)
+  let earlier := zeroPair.scanProducts (one.push stays (1,1)) stays emptyMemo
+  let later := (zeroPair.push stays (1,1)).scanProducts one stays earlier.next
+  unless earlier.reads == 0 && later.reads == 1 &&
+      later.bridges.forward.length == 1 && later.bridges.backward.length == 1 do
+    throw (IO.userError "moving a cut failed to query an ordered key that was not previously crossed")
+  let wide := identityPorts (2^129)
+  let wideStays := identity_classes (2^129)
+  let initial := ClassDirectory.empty wide Fin.val
+  let loops (offset : Fin 257) : List (Edge (2^129)) := (List.finRange 256).map fun i =>
+    let port : Fin (2^129) := ⟨offset.val+i.val,by have ho := offset.isLt; have hi := i.isLt; omega⟩
+    (port,port)
+  let (a,_) := runDirectory initial wideStays (loops 0)
+  let (b,_) := runDirectory initial wideStays (loops 255)
+  let (c,_) := runDirectory initial wideStays (loops 256)
+  let cross := a.2.scanProducts b.2 wideStays (SourceMemo.empty _)
+  let separate := a.2.scanProducts c.2 wideStays cross.next
+  unless a.2.endPorts.length == 256 && b.2.startPorts.length == 256 &&
+      a.2.productProbeKeys b.2 == [(255,255)] && b.2.productProbeKeys a.2 == [(255,255)] &&
+      cross.reads == 1 && cross.bridges.forward.length == 1 && cross.bridges.backward.length == 1 &&
+      (a.2.productProbeKeys c.2).isEmpty && (c.2.productProbeKeys a.2).isEmpty &&
+      separate.reads == 0 && separate.bridges.forward.isEmpty && separate.bridges.backward.isEmpty do
+    throw (IO.userError "class buckets failed to skip unrelated physical keys")
+  IO.println "Moving the cut from 2 to 5 kept 162 original path reads exact. The new cut rebuilt its supports with zero new physical reads."
+  IO.println "Across two 256-port histories, the class buckets looked up 512 source classes and proposed two of 131072 potential directed keys. Disjoint classes proposed no keys or ordinal buckets."
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -1201,4 +1253,5 @@ def main : IO Unit := do
   checkMixedBridges
   checkBridgeDiscovery
   checkBridgeProducts
+  checkProductResegmentation
   checkPriorPairMemo
