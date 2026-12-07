@@ -18,6 +18,17 @@ def MinimumValue.ofIsMinimum (value : Nat) (known : IsMinimumValue allowed price
   ⟨value,by obtain ⟨minimum,rfl⟩ := known; exact ⟨minimum.tree,minimum.exactCost.symm⟩,
     by obtain ⟨minimum,rfl⟩ := known; exact minimum.minimal⟩
 
+theorem MinimumValue.value_eq_of_allowed_iff {after : Nat → Nat → Prop}
+    (a : MinimumValue allowed price start length) (b : MinimumValue after price start length)
+    (same : ∀ s w, allowed s w ↔ after s w) : a.value = b.value := by
+  obtain ⟨left,leftCost⟩ := a.attained
+  obtain ⟨right,rightCost⟩ := b.attained
+  apply Nat.le_antisymm
+  · simpa only [mapCaches_cost,rightCost] using
+      a.lowerBound (right.mapCaches (fun s w hit => (same s w).mpr (right.cacheLeaves_allowed hit)))
+  · simpa only [mapCaches_cost,leftCost] using
+      b.lowerBound (left.mapCaches (fun s w hit => (same s w).mp (left.cacheLeaves_allowed hit)))
+
 private theorem cost_cast (tree : IntervalCover allowed s w) (sameStart : s = t) (sameWidth : w = v) :
     (sameWidth ▸ sameStart ▸ tree : IntervalCover allowed t v).cost price = tree.cost price := by
   cases sameStart

@@ -2244,6 +2244,99 @@ private def checkCoverErasure : IO Unit := do
     throw (IO.userError "two individually avoidable HighLife caches incorrectly shared a minimum")
   IO.println "The three-slot HighLife overlap held the minimum at four under either single erasure. The joint erasure repaired three cells using four split prices per bound and correctly required cost eight."
 
+  let source := charts.valueSnapshot
+  let left := (source.eraseBatch [(0,2)]).snapshot
+  let right := (source.eraseBatch [(1,2)]).snapshot
+  let both := (left.eraseBatch [(1,2)]).snapshot
+  let reversed := (right.eraseBatch [(0,2)]).snapshot
+  let repeated := both.eraseBatch [(0,2),(1,2),(0,2)]
+  let asOne := (source.eraseBatch [(0,2),(1,2)]).snapshot
+  let witnesses := (source.lower.get 0 3 (by decide) (by decide)).value == 4 &&
+    (left.lower.get 0 2 (by decide) (by decide)).value == 4 &&
+    (left.lower.get 1 2 (by decide) (by decide)).value == 0 &&
+    (right.lower.get 0 2 (by decide) (by decide)).value == 0 &&
+    (right.lower.get 1 2 (by decide) (by decide)).value == 4
+  unless witnesses && source.lower.overrideCount == 0 && left.lower.overrideCount == 1 &&
+      right.lower.overrideCount == 1 && both.lower.overrideCount == 3 &&
+      repeated.snapshot.lower.overrideCount == 3 && repeated.lowerWork.repairedCells == 0 &&
+      repeated.upperWork.repairedCells == 0 && repeated.lowerWork.splitPrices == 0 &&
+      (both.lower.get 0 3 (by decide) (by decide)).value == 8 do
+    throw (IO.userError "a chained HighLife erasure corrupted a retained branch or wrote unchanged values")
+  for result in [both,reversed,asOne,repeated.snapshot] do
+    for d in List.finRange 3 do
+      for s in List.finRange (3-d.val) do
+        have fits : s.val+(d.val+1) ≤ 3 := by have := s.isLt; omega
+        unless (result.lower.get s.val (d.val+1) (by omega) fits).value == (rebuilt.lower.get d s).value &&
+            (result.upper.get s.val (d.val+1) (by omega) fits).value == (rebuilt.upper.get d s).value do
+          throw (IO.userError "persistent HighLife prices disagreed with direct reconstruction")
+  IO.println "Two physical cache-erasure branches kept different one-cell revisions. Both orders and the combined deletion produced the same six certified intervals, with three overrides and no writes under repeated deletion."
+
+private def checkPersistentErasure : IO Unit := do
+  let indexed : List ((Nat × Nat) × Nat) := [(0,2),(1,2),(2,2),(1,3)].zipIdx
+  let price (s l r : Nat) := 1+s+l*r
+  for knownMask in List.range 16 do
+    let hasOffer (s w : Nat) := indexed.any fun (key,i) => knownMask.testBit i && key == (s,w)
+    let baseAvailable (s w : Nat) := inferInstanceAs (Decidable (hasOffer s w = true))
+    let base := (IntervalCover.Chart.build price baseAvailable 3).valueSnapshot
+    for firstMask in List.range 16 do
+      let first := indexed.filterMap fun (key,i) => if firstMask.testBit i then some key else none
+      let firstBatch := IntervalCover.ErasureBatch.build first 4
+      let allowedFirst (s w : Nat) := hasOffer s w = true ∧ firstBatch.reject s w = false
+      let firstAvailable (s w : Nat) := inferInstanceAs (Decidable (allowedFirst s w))
+      let left := (base.eraseBatch baseAvailable firstBatch
+        (fun s w => (Iff.rfl : allowedFirst s w ↔ _))).1
+      for secondMask in List.range 16 do
+        let second := indexed.filterMap fun (key,i) => if secondMask.testBit i then some key else none
+        let secondBatch := IntervalCover.ErasureBatch.build second 4
+        let allowedSecond (s w : Nat) := allowedFirst s w ∧ secondBatch.reject s w = false
+        let (later,work) := left.eraseBatch firstAvailable secondBatch
+          (fun s w => (Iff.rfl : allowedSecond s w ↔ _))
+        let removed (s w : Nat) := hasOffer s w && !(first.contains (s,w)) && !(second.contains (s,w))
+        let firstOnly (s w : Nat) := hasOffer s w && !(first.contains (s,w))
+        let mut changed := 0
+        let mut repriced := 0
+        let mut cuts := 0
+        for d in List.finRange 4 do
+          for s in List.finRange (4-d.val) do
+            let w := d.val+1
+            have fits : s.val+w ≤ 4 := by dsimp [w]; have := s.isLt; omega
+            let initialValue := (coverPrices hasOffer price s.val w).min?.getD 0
+            let priorValue := (coverPrices firstOnly price s.val w).min?.getD 0
+            let newValue := (coverPrices removed price s.val w).min?.getD 0
+            unless (base.get s.val w (by dsimp [w]; omega) fits).value == initialValue &&
+                (left.get s.val w (by dsimp [w]; omega) fits).value == priorValue &&
+                (later.get s.val w (by dsimp [w]; omega) fits).value == newValue do
+              throw (IO.userError "a persistent price lookup disagreed with independent enumeration")
+            if initialValue < newValue then changed := changed+1
+            if priorValue < newValue then
+              repriced := repriced+1
+              cuts := cuts+d.val
+        unless later.overrideCount == changed && work.repairedCells == repriced && work.splitPrices == cuts do
+          throw (IO.userError "the persistent table saved or computed an unnecessary revision")
+  IO.println "4096 two-stage edits checked 122880 historical and current prices against cover enumeration. Override counts matched accumulated strict changes, with no duplicate entries for a repriced coordinate."
+
+  let baseAllowed (s w : Nat) := s = 0 ∧ w = 4
+  let baseAvailable (s w : Nat) := inferInstanceAs (Decidable (baseAllowed s w))
+  let base := (IntervalCover.Chart.build (fun _ _ _ => 1) baseAvailable 3).valueSnapshot
+  let batch := IntervalCover.ErasureBatch.build [(0,4)] 4
+  let survivor (s w : Nat) := baseAllowed s w ∧ batch.reject s w = false
+  let erased := (base.eraseBatch baseAvailable batch (fun s w => (Iff.rfl : survivor s w ↔ _))).1
+  let available (s w : Nat) := inferInstanceAs (Decidable (survivor s w))
+  let rule (s w : Nat) : survivor s w ↔ survivor s w ∧ batch.reject s w = false :=
+    ⟨fun keep => ⟨keep,keep.2⟩,And.left⟩
+  let mut latest := erased
+  for _ in List.range 1024 do
+    let (next,work) := latest.eraseBatch available batch rule
+    unless work.repairedCells == 0 && work.splitPrices == 0 && next.overrideCount == 1 do
+      throw (IO.userError "an idempotent erasure added storage or repriced a value")
+    latest := next
+  unless (base.get 0 4 (by decide) (by decide)).value == 0 &&
+      (erased.get 0 4 (by decide) (by decide)).value == 3 &&
+      (latest.get 0 4 (by decide) (by decide)).value == 3 &&
+      (latest.get 1 2 (by decide) (by decide)).value == 1 do
+    throw (IO.userError "the long edit history lost either the original reader or the updated root")
+  IO.println "1024 repeated deletions kept one override and zero repricing. Reads of both the original base and the retained root agreed after the long history."
+
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
   let classify (_ : Fin 3) : Nat := 0
@@ -2738,6 +2831,7 @@ def main : IO Unit := do
   checkOverlappingCacheGroupLimit
   checkWindowScopedPremium
   checkCoverErasure
+  checkPersistentErasure
   checkKeyEndDirectory
   checkCutCounting
   checkWindowJoinCache

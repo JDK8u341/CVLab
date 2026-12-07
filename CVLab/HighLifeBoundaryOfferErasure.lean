@@ -112,4 +112,87 @@ theorem BoundCharts.rootValuesAfterEraseMany_eq {leaves : Vector (Leaf base) (sl
     result.lower.value = rebuilt.lower.root.value ∧ result.upper.value = rebuilt.upper.root.value :=
   ⟨IntervalCover.MinimumValue.eq_minimum _ _,IntervalCover.MinimumValue.eq_minimum _ _⟩
 
+@[simp] theorem CacheOffers.withoutEntries_append {leaves : Vector (Leaf base) slots}
+    (offers : CacheOffers leaves) (first second : List (Nat × Nat)) :
+    (offers.withoutEntries first).withoutEntries second = offers.withoutEntries (first++second) := by
+  simp [withoutEntries,List.foldl_append]
+
+/-- Persistent prices at fixed physical observations. Each branch owns its
+offer set and shares unchanged numeric overrides and the initial charts. -/
+structure BoundValueSnapshot {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
+    (memo : BridgeMemo base) where
+  offers : CacheOffers leaves
+  lower : IntervalCover.ValueSnapshot offers.available (table.price memo.cachedTrue) slots
+  upper : IntervalCover.ValueSnapshot offers.available (table.price memo.cachedPossible) slots
+  lowerTerms : CutCounting memo false
+  upperTerms : CutCounting memo true
+
+def BoundCharts.valueSnapshot {leaves : Vector (Leaf base) slots}
+    {table : SpanProbeTable leaves classify} {offers : CacheOffers leaves} {memo : BridgeMemo base}
+    (charts : BoundCharts table offers memo) : BoundValueSnapshot table memo :=
+  ⟨offers,charts.lower.valueSnapshot,charts.upper.valueSnapshot,charts.lowerTerms,charts.upperTerms⟩
+
+structure BoundValueRevision {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
+    (memo : BridgeMemo base) where
+  snapshot : BoundValueSnapshot table memo
+  lowerWork : IntervalCover.ErasureWork
+  upperWork : IntervalCover.ErasureWork
+
+def BoundValueSnapshot.eraseBatch {leaves : Vector (Leaf base) slots}
+    {table : SpanProbeTable leaves classify} {memo : BridgeMemo base}
+    (source : BoundValueSnapshot table memo) (keys : List (Nat × Nat)) : BoundValueRevision table memo :=
+  let batch := IntervalCover.ErasureBatch.build keys slots
+  let next := source.offers.withoutEntries keys
+  have erases (s w : Nat) :
+      next.available s w ↔ source.offers.available s w ∧ batch.reject s w = false := by
+    rw [source.offers.available_withoutEntries,batch.reject_false_iff]
+  let original (s w : Nat) := inferInstanceAs (Decidable ((source.offers.lookup s w).isSome = true))
+  let lp := source.lowerTerms.price_eq table
+  let up := source.upperTerms.price_eq table
+  let lower := (lp.symm ▸ source.lower :
+    IntervalCover.ValueSnapshot source.offers.available (source.lowerTerms.price table) slots)
+      |>.eraseBatch original batch erases
+  let upper := (up.symm ▸ source.upper :
+    IntervalCover.ValueSnapshot source.offers.available (source.upperTerms.price table) slots)
+      |>.eraseBatch original batch erases
+  ⟨⟨next,lp ▸ lower.1,up ▸ upper.1,source.lowerTerms,source.upperTerms⟩,lower.2,upper.2⟩
+
+@[simp] theorem BoundValueSnapshot.eraseBatch_offers {leaves : Vector (Leaf base) slots}
+    {table : SpanProbeTable leaves classify} {memo : BridgeMemo base}
+    (source : BoundValueSnapshot table memo) (keys : List (Nat × Nat)) :
+    (source.eraseBatch keys).snapshot.offers = source.offers.withoutEntries keys := rfl
+
+theorem BoundValueSnapshot.eraseBatch_append_values {leaves : Vector (Leaf base) slots}
+    {table : SpanProbeTable leaves classify} {memo : BridgeMemo base} (source : BoundValueSnapshot table memo)
+    (first second : List (Nat × Nat)) (s w : Nat) (p : 0 < w) (f : s+w ≤ slots) :
+    let sequential := ((source.eraseBatch first).snapshot.eraseBatch second).snapshot
+    let combined := (source.eraseBatch (first++second)).snapshot
+    (sequential.lower.get s w p f).value = (combined.lower.get s w p f).value ∧
+      (sequential.upper.get s w p f).value = (combined.upper.get s w p f).value :=
+  ⟨IntervalCover.MinimumValue.value_eq_of_allowed_iff _ _ (by simp),
+    IntervalCover.MinimumValue.value_eq_of_allowed_iff _ _ (by simp)⟩
+
+theorem BoundValueSnapshot.eraseBatch_sameKeys_values {leaves : Vector (Leaf base) slots}
+    {table : SpanProbeTable leaves classify} {memo : BridgeMemo base} (source : BoundValueSnapshot table memo)
+    (first second : List (Nat × Nat)) (sameKeys : ∀ key, key ∈ first ↔ key ∈ second)
+    (s w : Nat) (p : 0 < w) (f : s+w ≤ slots) :
+    let left := (source.eraseBatch first).snapshot
+    let right := (source.eraseBatch second).snapshot
+    (left.lower.get s w p f).value = (right.lower.get s w p f).value ∧
+      (left.upper.get s w p f).value = (right.upper.get s w p f).value := by
+  have sameOffers (i j : Nat) :
+      (source.eraseBatch first).snapshot.offers.available i j ↔
+        (source.eraseBatch second).snapshot.offers.available i j := by
+    simp only [eraseBatch_offers,CacheOffers.available_withoutEntries,sameKeys (i,j)]
+  exact ⟨IntervalCover.MinimumValue.value_eq_of_allowed_iff _ _ sameOffers,
+    IntervalCover.MinimumValue.value_eq_of_allowed_iff _ _ sameOffers⟩
+
+theorem BoundValueSnapshot.values_eq_rebuild {leaves : Vector (Leaf base) (slots+1)}
+    {table : SpanProbeTable leaves classify} {memo : BridgeMemo base} (snapshot : BoundValueSnapshot table memo)
+    (s w : Nat) (p : 0 < w) (f : s+w ≤ slots+1) :
+    let rebuilt := BoundCharts.buildDirect table snapshot.offers memo
+    (snapshot.lower.get s w p f).value = (rebuilt.lower.spanMinimum s w p f).value ∧
+      (snapshot.upper.get s w p f).value = (rebuilt.upper.spanMinimum s w p f).value :=
+  ⟨IntervalCover.MinimumValue.eq_minimum _ _,IntervalCover.MinimumValue.eq_minimum _ _⟩
+
 end CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles.JoinPlan

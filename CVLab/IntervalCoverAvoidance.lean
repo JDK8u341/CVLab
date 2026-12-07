@@ -65,41 +65,60 @@ private theorem avoids_outside (minimum : Minimum allowed price start length)
   have ⟨begins,_,ends⟩ := minimum.tree.cacheLeaves_within ((minimum.tree.usesCache_iff _ _).mp hit)
   exact outside ⟨begins,ends⟩
 
-private def knownPrice (chart : Chart allowed price slots) (s w : Nat) (positive : 0 < w)
+/-- Read a certified optimum without storing a selected plan at runtime. -/
+structure ValueReader (allowed : Nat → Nat → Prop) (price : Nat → Nat → Nat → Nat) (slots : Nat) where
+  get : ∀ s w, 0 < w → s+w ≤ slots → MinimumValue allowed price s w
+
+def Chart.valueReader (chart : Chart allowed price slots) : ValueReader allowed price slots :=
+  ⟨fun s w p f => (chart.spanMinimum s w p f).valueCertificate⟩
+
+def MinimumValue.AvoidsWhere (minimum : MinimumValue allowed price start length) (reject : Nat → Nat → Bool) : Prop :=
+  ∃ tree : IntervalCover allowed start length, tree.cost price = minimum.value ∧ tree.Admits reject
+
+private theorem ValueReader.get_congr (reader : ValueReader allowed price slots)
+    (field : ∀ {s w}, MinimumValue allowed price s w → α)
+    {s w t v : Nat} (ps : 0 < w) (fs : s+w ≤ slots) (pt : 0 < v) (ft : t+v ≤ slots)
+    (sameStart : s = t) (sameWidth : w = v) :
+    field (reader.get s w ps fs) = field (reader.get t v pt ft) := by
+  subst t
+  subst v
+  rfl
+
+private def knownPrice (reader : ValueReader allowed price slots) (s w : Nat) (positive : 0 < w)
     (fits : s+w ≤ slots) (cut : Fin (w-1)) : Nat :=
   let l := cut.val+1
   let r := w-l
   have bound := cut.isLt
-  (chart.spanMinimum s l (by omega) (by omega)).value +
-    (chart.spanMinimum (s+l) r (by omega) (by omega)).value + price s l r
+  (reader.get s l (by omega) (by omega)).value +
+    (reader.get (s+l) r (by omega) (by omega)).value + price s l r
 
-def Chart.tiedAlternatives (chart : Chart allowed price slots) (available : (s w : Nat) → Decidable (allowed s w))
+def ValueReader.tiedAlternatives (reader : ValueReader allowed price slots) (available : (s w : Nat) → Decidable (allowed s w))
     (reject : Nat → Nat → Bool) (s w : Nat) (positive : 0 < w) (fits : s+w ≤ slots)
     (earlier : ∀ s' w', 0 < w' → w' < w → s ≤ s' → s'+w' ≤ slots → Bool) : Bool :=
-  let old := (chart.spanMinimum s w positive fits).value
+  let old := (reader.get s w positive fits).value
   w == 1 ||
     (old == 0 && !reject s w && @decide (allowed s w) (available s w)) ||
     (List.finRange (w-1)).any (fun cut =>
       let l := cut.val+1
       let r := w-l
       have bound := cut.isLt
-      knownPrice chart s w positive fits cut == old &&
+      knownPrice reader s w positive fits cut == old &&
         earlier s l (by omega) (by omega) (by omega) (by omega) &&
           earlier (s+l) r (by omega) (by omega) (by omega) (by omega))
 
-theorem Chart.tiedAlternatives_iff (chart : Chart allowed price slots)
+theorem ValueReader.tiedAlternatives_iff (reader : ValueReader allowed price slots)
     (available : (s w : Nat) → Decidable (allowed s w)) (reject : Nat → Nat → Bool) (s w : Nat)
     (positive : 0 < w) (fits : s+w ≤ slots)
     (earlier : ∀ s' w', 0 < w' → w' < w → s ≤ s' → s'+w' ≤ slots → Bool)
-    (exact : ∀ s' w' p h lo f, earlier s' w' p h lo f = true ↔ (chart.spanMinimum s' w' p f).AvoidsWhere reject) :
-    chart.tiedAlternatives available reject s w positive fits earlier = true ↔
-      (chart.spanMinimum s w positive fits).AvoidsWhere reject := by
+    (exact : ∀ s' w' p h lo f, earlier s' w' p h lo f = true ↔ (reader.get s' w' p f).AvoidsWhere reject) :
+    reader.tiedAlternatives available reject s w positive fits earlier = true ↔
+      (reader.get s w positive fits).AvoidsWhere reject := by
   simp only [tiedAlternatives,Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,Bool.not_eq_true',
     decide_eq_true_eq,List.any_eq_true,List.finRange,List.mem_ofFn,exists_eq,true_and,exact]
   constructor
   · rintro ((one | ⟨⟨zero,other⟩,hit⟩) | ⟨cut,⟨⟨tied,left⟩,right⟩⟩)
     · subst w
-      have zero := (chart.spanMinimum s 1 positive fits).minimal (.leaf s)
+      have zero := (reader.get s 1 positive fits).lowerBound (.leaf s)
       exact ⟨.leaf s,by simp only [cost] at zero ⊢; omega,by simp [Admits,cacheLeaves]⟩
     · exact ⟨.cached positive hit,zero.symm,(admits_cached positive hit reject).mpr other⟩
     · let l := cut.val+1
@@ -109,7 +128,7 @@ theorem Chart.tiedAlternatives_iff (chart : Chart allowed price slots)
       obtain ⟨a,pa,ha⟩ := left
       obtain ⟨b,pb,hb⟩ := right
       let plan := IntervalCover.join a b
-      have planPrice : plan.cost price = (chart.spanMinimum s w positive fits).value := by
+      have planPrice : plan.cost price = (reader.get s w positive fits).value := by
         change a.cost price+b.cost price+price s l r = _
         rw [pa,pb]
         exact tied
@@ -118,13 +137,13 @@ theorem Chart.tiedAlternatives_iff (chart : Chart allowed price slots)
         (admits_castWidth plan sizes reject).mpr absent⟩
   · rintro ⟨plan,tied,absent⟩
     have complete {n : Nat} (plan : IntervalCover allowed s n) (width : n = w)
-        (tied : plan.cost price = (chart.spanMinimum s w positive fits).value)
+        (tied : plan.cost price = (reader.get s w positive fits).value)
         (absent : plan.Admits reject) :
-        (w = 1 ∨ ((chart.spanMinimum s w positive fits).value = 0 ∧ reject s w = false) ∧ allowed s w) ∨
+        (w = 1 ∨ ((reader.get s w positive fits).value = 0 ∧ reject s w = false) ∧ allowed s w) ∨
           ∃ cut : Fin (w-1),
-            (knownPrice chart s w positive fits cut = (chart.spanMinimum s w positive fits).value ∧
-              (chart.spanMinimum s (cut.val+1) (by omega) (by have bound := cut.isLt; omega)).AvoidsWhere reject) ∧
-                (chart.spanMinimum (s+(cut.val+1)) (w-(cut.val+1))
+            (knownPrice reader s w positive fits cut = (reader.get s w positive fits).value ∧
+              (reader.get s (cut.val+1) (by omega) (by have bound := cut.isLt; omega)).AvoidsWhere reject) ∧
+                (reader.get (s+(cut.val+1)) (w-(cut.val+1))
                   (by have bound := cut.isLt; omega) (by have bound := cut.isLt; omega)).AvoidsWhere reject := by
       cases plan with
       | leaf => exact .inl (.inl width.symm)
@@ -144,35 +163,50 @@ theorem Chart.tiedAlternatives_iff (chart : Chart allowed price slots)
         have good := (admits_join a b reject).mp absent
         have sum := tied
         change a.cost price+b.cost price+price s l r = _ at sum
-        let ml := chart.spanMinimum s l lp (by omega)
-        let mr := chart.spanMinimum (s+l) r rp (by omega)
-        have low := (chart.spanMinimum s w positive fits).minimal
-          (width ▸ IntervalCover.join ml.tree mr.tree)
-        have leL := ml.minimal a
-        have leR := mr.minimal b
-        have low' : (chart.spanMinimum s w positive fits).value ≤ ml.value+mr.value+price s l r := by
-          rw [ml.exactCost,mr.exactCost]
-          rwa [cost_castWidth] at low
+        let ml := reader.get s l lp (by omega)
+        let mr := reader.get (s+l) r rp (by omega)
+        obtain ⟨mlTree,mlCost⟩ := ml.attained
+        obtain ⟨mrTree,mrCost⟩ := mr.attained
+        have low := (reader.get s w positive fits).lowerBound (width ▸ IntervalCover.join mlTree mrTree)
+        have leL := ml.lowerBound a
+        have leR := mr.lowerBound b
+        have low' : (reader.get s w positive fits).value ≤ ml.value+mr.value+price s l r := by
+          rw [cost_castWidth] at low
+          simpa only [cost,mlCost,mrCost] using low
         have optL : a.cost price = ml.value := by omega
         have optR : b.cost price = mr.value := by omega
         have bound := cut.isLt
         have leftFits : s+(cut.val+1) ≤ slots := by omega
         have rightFits : (s+(cut.val+1))+(w-(cut.val+1)) ≤ slots := by omega
         have startR : s+(cut.val+1) = s+l := by omega
-        have eqPrice : knownPrice chart s w positive fits cut =
-            (chart.spanMinimum s w positive fits).value := by
-          have leftValue := chart.spanMinimum_congr (fun m => m.value) (by omega) leftFits lp (by omega) rfl splitL
-          have rightValue := chart.spanMinimum_congr (fun m => m.value) (by omega) rightFits rp (by omega) startR splitR
+        have eqPrice : knownPrice reader s w positive fits cut =
+            (reader.get s w positive fits).value := by
+          have leftValue := reader.get_congr (fun m => m.value) (by omega) leftFits lp (by omega) rfl splitL
+          have rightValue := reader.get_congr (fun m => m.value) (by omega) rightFits rp (by omega) startR splitR
           unfold knownPrice
           dsimp only
           dsimp only at leftValue rightValue
           rw [leftValue,rightValue,congr (congrArg (price s) splitL) splitR]
           change ml.value+mr.value+price s l r = _
           omega
-        have leftAvoids := chart.spanMinimum_congr (fun m => m.AvoidsWhere reject) (by omega) leftFits lp (by omega) rfl splitL
-        have rightAvoids := chart.spanMinimum_congr (fun m => m.AvoidsWhere reject) (by omega) rightFits rp (by omega) startR splitR
+        have leftAvoids := reader.get_congr (fun m => m.AvoidsWhere reject) (by omega) leftFits lp (by omega) rfl splitL
+        have rightAvoids := reader.get_congr (fun m => m.AvoidsWhere reject) (by omega) rightFits rp (by omega) startR splitR
         exact ⟨⟨eqPrice,leftAvoids.mpr ⟨a,optL,good.1⟩⟩,rightAvoids.mpr ⟨b,optR,good.2⟩⟩
     exact complete plan rfl tied absent
+
+def Chart.tiedAlternatives (chart : Chart allowed price slots) (available : (s w : Nat) → Decidable (allowed s w))
+    (reject : Nat → Nat → Bool) (s w : Nat) (positive : 0 < w) (fits : s+w ≤ slots)
+    (earlier : ∀ t v, 0 < v → v < w → s ≤ t → t+v ≤ slots → Bool) : Bool :=
+  chart.valueReader.tiedAlternatives available reject s w positive fits earlier
+
+theorem Chart.tiedAlternatives_iff (chart : Chart allowed price slots)
+    (available : (s w : Nat) → Decidable (allowed s w)) (reject : Nat → Nat → Bool) (s w : Nat)
+    (positive : 0 < w) (fits : s+w ≤ slots)
+    (earlier : ∀ t v, 0 < v → v < w → s ≤ t → t+v ≤ slots → Bool)
+    (exact : ∀ t v p h lo f, earlier t v p h lo f = true ↔ (chart.spanMinimum t v p f).AvoidsWhere reject) :
+    chart.tiedAlternatives available reject s w positive fits earlier = true ↔
+      (chart.spanMinimum s w positive fits).AvoidsWhere reject :=
+  chart.valueReader.tiedAlternatives_iff available reject s w positive fits earlier exact
 
 private def rejectOne (x y s w : Nat) : Bool := (s,w) == (x,y)
 
