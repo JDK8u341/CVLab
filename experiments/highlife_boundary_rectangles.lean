@@ -1,5 +1,5 @@
 import CVLab.HighLifeCompactWitnessCache
-import CVLab.HighLifeBoundaryClassDirectory
+import CVLab.HighLifeBoundaryHistory
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1097,6 +1097,63 @@ private def checkProductResegmentation : IO Unit := do
   IO.println "Moving the cut from 2 to 5 kept 162 original path reads exact. The new cut rebuilt its supports with zero new physical reads."
   IO.println "Across two 256-port histories, the class buckets looked up 512 source classes and proposed two of 131072 potential directed keys. Disjoint classes proposed no keys or ordinal buckets."
 
+private def runAppendHistory {base : ClosedView k} {classify : Fin k → Nat} {w : Nat}
+    (p : ClassDirectory.History base classify w) (stays : base.PreservesClasses classify) (edges : List (Edge k)) :
+    Sigma (ClassDirectory.History base classify) :=
+  edges.foldl (fun state edge => ⟨state.1+1,state.2.push stays edge⟩) ⟨w,p⟩
+
+private def checkIndexedHistory : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let start := ClassDirectory.History.empty base Fin.val
+  let two := (start.push stays (0,1)).push stays (1,0)
+  let six := (((two.push stays (0,1)).push stays (2,2)).push stays (1,0)).push stays (0,1)
+  let full := ((six.push stays (1,0)).push stays (0,1)).push stays (1,0)
+  let cold : Index 8 9 := compile base [(0,1),(1,0),(0,1),(2,2),(1,0),(0,1),(1,0),(0,1),(1,0)]
+  let memo : BridgeMemo base := SourceMemo.empty _
+  let mut next := memo
+  for cut in List.finRange 10 do
+    let parts := full.cutAt cut stays next
+    let joined := parts.connect stays
+    unless (List.finRange cut.val).all (fun i =>
+        parts.left.index.edges.get i == cold.edges.get ⟨i.val,by have h := i.isLt; have b := cut.isLt; omega⟩) &&
+        (List.finRange (9-cut.val)).all (fun j =>
+          parts.suffix.directory.index.edges.get j ==
+            cold.edges.get ⟨cut.val+j.val,by have h := j.isLt; omega⟩) &&
+        (List.finRange 9).all (fun i => (List.finRange 9).all fun j => joined.read i j == cold.link i j) do
+      throw (IO.userError "indexed cut changed a physical endpoint or the original occurrence path")
+    if cut.val == 0 then
+      unless parts.suffix.reads == 2 && joined.scan.reads == 0 do
+        throw (IO.userError "the all-right cut should read each physical key once")
+    else
+      unless parts.suffix.reads == 0 && joined.scan.reads == 0 do
+        throw (IO.userError "a warm re-cut did not reuse all relevant physical keys")
+    next := joined.scan.next
+  let wide := identityPorts (2^129)
+  let wideStays := identity_classes (2^129)
+  let wideStart := ClassDirectory.History.empty wide Fin.val
+  let loops : List (Edge (2^129)) := (List.finRange 256).map fun j =>
+    let port : Fin (2^129) := ⟨j.val,by have h := j.isLt; omega⟩
+    (port,port)
+  let long := runAppendHistory wideStart wideStays (loops ++ List.replicate 12 (0,0))
+  if h : long.1 = 268 then
+    let full := cast (congrArg (ClassDirectory.History wide Fin.val) h) long.2
+    let cut := full.cutAt 256 wideStays (SourceMemo.empty _)
+    let linked := cut.connect wideStays
+    let shifted := full.cutAt 262 wideStays linked.scan.next
+    let relinked := shifted.connect wideStays
+    unless cut.suffix.scheduled == 132 && cut.suffix.reads == 1 && linked.scan.reads == 0 &&
+        shifted.suffix.scheduled == 30 && shifted.suffix.reads == 0 && relinked.scan.reads == 0 &&
+        linked.linkBits == 4 && relinked.linkBits == 4 &&
+        linked.read 0 267 && linked.read 267 0 && !linked.read 1 267 &&
+        relinked.read 0 267 && relinked.read 267 0 && !relinked.read 1 267 do
+      throw (IO.userError "late cuts replayed the wrong suffix or failed to share its physical reads")
+    IO.println "A 268-occurrence history restored its 256-occurrence prefix by index. The 12-occurrence replay served 132 scheduled probes with one cold read, and bridge compilation needed no further reads."
+    IO.println "Moving this cut six steps reused every physical read from the first cut."
+  else
+    throw (IO.userError "history stored the wrong number of prefix snapshots")
+  IO.println "All ten cuts of an ordered history matched 90 cold endpoint reads and 810 cold path reads. The warm cuts needed no new physical reads."
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -1254,4 +1311,5 @@ def main : IO Unit := do
   checkBridgeDiscovery
   checkBridgeProducts
   checkProductResegmentation
+  checkIndexedHistory
   checkPriorPairMemo

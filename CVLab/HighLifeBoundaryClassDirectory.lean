@@ -278,6 +278,19 @@ theorem ClassDirectory.commitPush_exact (p : ClassDirectory base classify m) (ed
   exact p.index.pushWithBorders_view edge _ _
     (borderOfHits_exact _ _ edit.enter_exact) (borderOfHits_exact _ _ edit.leave_exact)
 
+theorem ClassDirectory.index_base (p : ClassDirectory base classify m) : p.index.base = base :=
+  p.base_eq
+
+@[simp] theorem ClassDirectory.push_old (p : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (edge : Edge k) (i : Fin m) :
+    (p.push stays edge).index.edges.get i.castSucc = p.index.edges.get i := by
+  simp [push,commitPush,pushSampled]
+
+@[simp] theorem ClassDirectory.push_last (p : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (edge : Edge k) :
+    (p.push stays edge).index.edges.get (Fin.last m) = edge := by
+  simp [push,commitPush,pushSampled]
+
 theorem ClassDirectory.push_exact (p : ClassDirectory base classify m)
     (stays : base.PreservesClasses classify) (edge : Edge k) :
     (p.push stays edge).index.view = (p.index.pushView edge).view :=
@@ -462,6 +475,49 @@ private def crossedPorts (left : ClassDirectory base classify n) (right : ClassD
 
 /-- The memo uses ordered physical ports. The bridge inventory still uses occurrence ordinals. -/
 abbrev BridgeMemo (base : ClosedView k) := SourceMemo (fun pair : Edge k => base.reaches pair.1 pair.2)
+
+/-- Local append sampling can use the same ordered physical keys as a cross-block scan. -/
+structure ClassDirectory.CachedPush (p : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (edge : Edge k) (memo : BridgeMemo base) where
+  directory : ClassDirectory base classify (m+1)
+  next : BridgeMemo base
+  reads : Nat
+  scheduled : Nat
+  exact : directory = p.push stays edge
+  growth : next.size = memo.size+reads
+  scheduled_exact : scheduled = p.baseReads edge
+  bounded : reads ≤ scheduled
+
+/-- Compute each cold physical pair once while retaining all occurrence ordinals in the append. -/
+def ClassDirectory.pushCached (p : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (edge : Edge k) (memo : BridgeMemo base) :
+    p.CachedPush stays edge memo :=
+  let enter := p.incomingCandidates edge
+  let leave := p.outgoingCandidates edge
+  let first := memo.batch (enter.map fun i => ((p.index.edges.get i).2,edge.1))
+  let last := first.next.batch (leave.map fun j => (edge.2,(p.index.edges.get j).1))
+  let into := selectedHits enter first.values
+  let out := selectedHits leave last.values
+  have inSame : into = enter.filter (p.index.incoming edge) := by
+    unfold Index.incoming
+    simp only [into,first,SourceMemo.Batch.exact,List.map_map,Function.comp_def,selectedHits_map,p.base_eq]
+  have outSame : out = leave.filter (p.index.outgoing edge) := by
+    unfold Index.outgoing
+    simp only [out,last,SourceMemo.Batch.exact,List.map_map,Function.comp_def,selectedHits_map,p.base_eq]
+  have inSound : ∀ i, i ∈ into ↔ p.index.incoming edge i = true := by
+    rw [inSame]
+    exact filteredSupport_exact _ _ (p.incoming_covered stays edge)
+  have outSound : ∀ i, i ∈ out ↔ p.index.outgoing edge i = true := by
+    rw [outSame]
+    exact filteredSupport_exact _ _ (p.outgoing_covered stays edge)
+  ⟨p.commitPush edge ⟨into,out,inSound,outSound⟩,last.next,first.reads+last.reads,enter.length+leave.length,
+    by
+      unfold ClassDirectory.push ClassDirectory.deferPush
+      congr 1
+      congr 1,
+    by rw [last.growth,first.growth,Nat.add_assoc],
+    (p.baseReads_eq edge).symm,
+    by simpa only [List.length_map] using Nat.add_le_add first.bounded last.bounded⟩
 
 def ClassDirectory.bridgeProbeKeys (left : ClassDirectory base classify n) (right : ClassDirectory base classify m) :
     List (Edge k) := (left.crossCandidates right).map (crossedPorts left right)
@@ -735,17 +791,17 @@ theorem ClassDirectory.ProductScan.link_exact {left : ClassDirectory base classi
     leftEdges rightEdges (fun a b => by rw [sameBase]; exact scan.forward a b)
     (fun a b => by rw [sameBase]; exact scan.backward a b)).symm
 
-private theorem retag_base {a b : Nat} (same : a = b) (full : Index k a) :
+theorem Index.cast_base {a b : Nat} (same : a = b) (full : Index k a) :
     (cast (congrArg (Index k) same) full).base = full.base := by
   cases same
   rfl
 
-private theorem retag_edge {a b : Nat} (same : a = b) (full : Index k a) (i : Fin b) :
+theorem Index.cast_edge {a b : Nat} (same : a = b) (full : Index k a) (i : Fin b) :
     (cast (congrArg (Index k) same) full).edges.get i = full.edges.get (i.cast same.symm) := by
   cases same
   rfl
 
-private theorem retag_link {a b : Nat} (same : a = b) (full : Index k a) (i j : Fin b) :
+theorem Index.cast_link {a b : Nat} (same : a = b) (full : Index k a) (i j : Fin b) :
     (cast (congrArg (Index k) same) full).link i j = full.link (i.cast same.symm) (j.cast same.symm) := by
   cases same
   rfl
@@ -766,14 +822,14 @@ theorem ClassDirectory.ProductScan.resegment_exact {left : ClassDirectory base c
       (next.bridges.compile newLeft.index.linkBoundary newRight.index.linkBoundary).reaches
         (i.cast sameWidth) (j.cast sameWidth) := by
   let relabeled : Index k (u+v) := cast (congrArg (Index k) sameWidth) full
-  have relabeledBase : relabeled.base = base := (retag_base sameWidth full).trans sameBase
+  have relabeledBase : relabeled.base = base := (Index.cast_base sameWidth full).trans sameBase
   have sameLeft (a : Fin u) : relabeled.edges.get (a.castAdd v) = newLeft.index.edges.get a :=
-    (retag_edge sameWidth full _).trans (newLeftEdges a)
+    (Index.cast_edge sameWidth full _).trans (newLeftEdges a)
   have sameRight (a : Fin v) : relabeled.edges.get (a.natAdd u) = newRight.index.edges.get a :=
-    (retag_edge sameWidth full _).trans (newRightEdges a)
+    (Index.cast_edge sameWidth full _).trans (newRightEdges a)
   rw [scan.link_exact full sameBase leftEdges rightEdges,next.link_exact relabeled relabeledBase sameLeft sameRight]
   have cancel (a : Fin (n+m)) : (a.cast sameWidth).cast sameWidth.symm = a := Fin.ext rfl
-  simpa only [cancel] using (retag_link sameWidth full (i.cast sameWidth) (j.cast sameWidth)).symm
+  simpa only [cancel] using (Index.cast_link sameWidth full (i.cast sameWidth) (j.cast sameWidth)).symm
 
 private def candidatePaths (hidden : Option (Fin m)) (i j : Fin (m+1)) : Bool :=
   (i == j) || (hidden.any fun a => (i == a.castSucc) && (j == Fin.last m))
