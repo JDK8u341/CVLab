@@ -1,5 +1,4 @@
-import CVLab.SeparatorTree
-import Std.Data.TreeSet.Lemmas
+import CVLab.SeparatorBoundaryOrder
 
 namespace CVLab.SeparatorTree
 
@@ -145,10 +144,12 @@ private structure LeftBoundary (boundary : List Point) (left : SeparatorTree Poi
   keys : List Point
   exact : keys = SeparatorTree.restrict boundary left.scope
   index : AddressIndex keys
+  order : BoundaryOrder keys
   dropped : Nat
   unchanged : dropped = 0 → keys = boundary
 
 private def AddressIndex.projectLeft (index : AddressIndex boundary)
+    (order : BoundaryOrder boundary)
     (left : ScopePlan a) (right : ScopePlan b)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a b).scope) :
     LeftBoundary boundary a :=
@@ -172,13 +173,21 @@ private def AddressIndex.projectLeft (index : AddressIndex boundary)
       apply List.filter_eq_self.mpr
       intro point listed
       have contained := ((survives point).mp ⟨listed,by simp [List.isEmpty_iff.mp empty]⟩).2
-      exact (@List.contains_iff_mem Point instBEqOfDecidableEq _ _ _).mpr contained,index,0,fun _ => rfl⟩
+      exact (@List.contains_iff_mem Point instBEqOfDecidableEq _ _ _).mpr contained,index,order,0,fun _ => rfl⟩
   else
+    have keysEq : boundary.filter (fun point => !removed.contains point) = left.restrict boundary := by
+      rw [left.restrict_exact]
+      apply List.filter_congr
+      intro point listed
+      apply Bool.eq_iff_iff.mpr
+      simp only [Bool.not_eq_true',← Bool.not_eq_true,List.contains_iff_mem]
+      exact ⟨fun stays => ((survives point).mp ⟨listed,stays⟩).2,
+        fun used => ((survives point).mpr ⟨listed,used⟩).2⟩
     ⟨left.restrict boundary,left.restrict_exact _,
       ⟨removed.foldl TreeSet.erase index.members,fun point => by
         rw [← TreeSet.mem_iff_contains,eraseAddresses_mem,TreeSet.mem_iff_contains,index.exact,
           left.restrict_exact,mem_restrict]
-        exact survives point⟩,removed.length,by
+        exact survives point⟩,keysEq ▸ order.remove removed,removed.length,by
         intro lengthZero
         exact (empty (List.isEmpty_iff.mpr (List.length_eq_zero_iff.mp lengthZero))).elim⟩
 
@@ -242,6 +251,9 @@ structure ScopePlan.IndexedPorts (left right : SeparatorTree Point) (boundary : 
   ordered : ScopePlan.Ports left right boundary
   loIndex : AddressIndex ordered.lo
   hiIndex : AddressIndex ordered.hi
+  loOrder : BoundaryOrder ordered.lo
+  hiOrder : BoundaryOrder ordered.hi
+  usedRightOrder : Bool
   scannedLeftScope : Bool
   leftErases : Nat
   reusedLeftBoundary : Bool
@@ -250,11 +262,23 @@ structure ScopePlan.IndexedPorts (left right : SeparatorTree Point) (boundary : 
 
 /-- A right-side overlap already covered by the parent boundary means
 there are no unpinned shared cells to find in the left-side order. -/
-def ScopePlan.indexedPorts (left : ScopePlan a) (right : ScopePlan b) (boundary : List Point)
-    (incoming : AddressIndex boundary)
+def ScopePlan.indexedPortsFromOrder (left : ScopePlan a) (right : ScopePlan b) (boundary : List Point)
+    (incoming : AddressIndex boundary) (order : BoundaryOrder boundary)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a b).scope) : IndexedPorts a b boundary :=
-  let externalLeft := incoming.projectLeft left right within
-  let externalRight := right.restrict boundary
+  let externalLeft := incoming.projectLeft order left right within
+  let rightIndex := right.data.addresses
+  let useOrder := rightIndex.members.size ≤ 16
+  let externalRight := if useOrder then order.select rightIndex.members.toList else right.restrict boundary
+  have externalRightEq : externalRight = SeparatorTree.restrict boundary b.scope := by
+    unfold externalRight
+    split
+    · rw [order.select_exact]
+      apply List.filter_congr
+      intro point _
+      apply Bool.eq_iff_iff.mpr
+      simp only [List.contains_iff_mem,TreeSet.mem_toList,TreeSet.mem_iff_contains,rightIndex.exact,
+        ← show right.data.route.sites = b.scope from right.geometry_exact]
+    · exact right.restrict_exact _
   let newRight := incoming.outside (left.restrict right.geometry.sites)
   let newLeft := if newRight.isEmpty then [] else incoming.outside (right.restrict left.geometry.sites)
   have newRightEq : newRight =
@@ -280,12 +304,13 @@ def ScopePlan.indexedPorts (left : ScopePlan a) (right : ScopePlan b) (boundary 
     ⟨appendPorts externalLeft.keys newLeft,appendPorts externalRight newRight,newLeft,by
       rw [appendPorts_eq,externalLeft.exact,newLeftEq,← incoming.outside_exact]
       exact appendChild_eq boundary a.scope b.scope incoming,by
-      dsimp only [externalRight]
-      rw [appendPorts_eq,right.restrict_exact,newRightEq,← incoming.outside_exact]
+      rw [appendPorts_eq,externalRightEq,newRightEq,← incoming.outside_exact]
       exact appendChild_eq boundary b.scope a.scope incoming,newLeftEq⟩
   let loIndex : AddressIndex ordered.lo := Eq.mp (congrArg AddressIndex (appendPorts_eq externalLeft.keys newLeft).symm)
     (externalLeft.index.append newLeft)
-  ⟨ordered,loIndex,AddressIndex.ofList ordered.hi,
+  let loOrder : BoundaryOrder ordered.lo := Eq.mp (congrArg BoundaryOrder (appendPorts_eq externalLeft.keys newLeft).symm)
+    (externalLeft.order.append newLeft)
+  ⟨ordered,loIndex,AddressIndex.ofList ordered.hi,loOrder,BoundaryOrder.ofList ordered.hi,decide useOrder,
     !newRight.isEmpty,externalLeft.dropped,externalLeft.dropped == 0 && newLeft.isEmpty,by
       intro skipped
       have empty : newRight.isEmpty = true := by simpa using skipped
@@ -296,10 +321,10 @@ def ScopePlan.indexedPorts (left : ScopePlan a) (right : ScopePlan b) (boundary 
       change appendPorts externalLeft.keys newLeft = boundary
       rw [appendPorts_eq,reused.2,List.append_nil,externalLeft.unchanged reused.1]⟩
 
-theorem ScopePlan.indexedPorts_ordered (left : ScopePlan a) (right : ScopePlan b) (boundary : List Point)
-    (incoming : AddressIndex boundary)
+theorem ScopePlan.indexedPortsFromOrder_ordered (left : ScopePlan a) (right : ScopePlan b) (boundary : List Point)
+    (incoming : AddressIndex boundary) (order : BoundaryOrder boundary)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a b).scope) :
-    (left.indexedPorts right boundary incoming within).ordered = left.ports right boundary := by
+    (left.indexedPortsFromOrder right boundary incoming order within).ordered = left.ports right boundary := by
   have entirelyOrdered (fresh old : ScopePlan.Ports a b boundary) : fresh = old := by
     cases fresh with
     | mk lo hi free loEq hiEq freeEq =>
@@ -313,5 +338,17 @@ theorem ScopePlan.indexedPorts_ordered (left : ScopePlan a) (right : ScopePlan b
         subst free'
         rfl
   exact entirelyOrdered _ _
+
+/-- Prepare one pair of indexed ports from a standalone parent boundary. -/
+def ScopePlan.indexedPorts (left : ScopePlan a) (right : ScopePlan b) (boundary : List Point)
+    (incoming : AddressIndex boundary)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a b).scope) : IndexedPorts a b boundary :=
+  left.indexedPortsFromOrder right boundary incoming (.ofList boundary) within
+
+theorem ScopePlan.indexedPorts_ordered (left : ScopePlan a) (right : ScopePlan b) (boundary : List Point)
+    (incoming : AddressIndex boundary)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a b).scope) :
+    (left.indexedPorts right boundary incoming within).ordered = left.ports right boundary :=
+  left.indexedPortsFromOrder_ordered right boundary incoming _ within
 
 end CVLab.SeparatorTree

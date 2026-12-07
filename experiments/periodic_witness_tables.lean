@@ -280,29 +280,42 @@ private def orderedGeometry : IO Unit := do
   let allFixed := test [a,b,c] (by simp [left,right,SeparatorTree.scope,a,b,c] <;> grind)
   let partlyFixed := test [a,c,a] (by simp [left,right,SeparatorTree.scope,a,b,c] <;> grind)
   let retained := test [a,b,b,a] (by simp [left,right,SeparatorTree.scope,a,b,c] <;> grind)
+  let bigRight : SeparatorTree Point := .leaf ⟨(List.range 20).map fun (i : Nat) => ((i : Int),0),fun _ => true,fun _ _ _ => rfl⟩
+  let wide := lo.indexedPorts (SeparatorTree.ScopePlan.prepare bigRight) [a]
+    (SeparatorTree.AddressIndex.ofList [a]) (by
+      intro point listed
+      have hit : point = a := by simpa using listed
+      subst point
+      exact (SeparatorTree.mem_join_scope _ _ _).mpr (Or.inl (by simp [left,SeparatorTree.scope])))
+  let original := SeparatorTree.BoundaryOrder.ofList [a,c,b,a,c,b]
+  let edited := (original.remove [c]).append [a,c,b]
   unless scope == [b,a,b,c,c] && ports.lo == [a,a,b,b] && ports.hi == [a,c,a,b] && ports.free == [b,b] &&
       allFixed.ordered.free.isEmpty && !allFixed.scannedLeftScope && allFixed.leftErases == 2 &&
       partlyFixed.ordered.lo == ports.lo && partlyFixed.ordered.hi == ports.hi && partlyFixed.ordered.free == ports.free &&
       partlyFixed.scannedLeftScope && !partlyFixed.reusedLeftBoundary &&
       retained.reusedLeftBoundary && retained.ordered.lo == [a,b,b,a] && !retained.scannedLeftScope &&
-      retained.leftErases == 0 do
+      retained.leftErases == 0 && partlyFixed.usedRightOrder && !wide.usedRightOrder && wide.ordered.hi.isEmpty &&
+      edited.select [b,a,b] == [a,b,a,b,a,b] && edited.select [c] == [c] &&
+      original.select [c,c,a] == [a,c,a,c] && (edited.select [(900,0)]).isEmpty do
     throw (IO.userError "geometry changed the address order or discarded the repetitions of the reference lists")
   IO.println "Repeated slots survive projection. A covered seam skips the left scope scan and an unchanged left boundary is reused."
 
 private def projectionWork {shape : SeparatorTree Point} :
     (plan : SeparatorTree.ScopePlan shape) → (keys : List Point) → SeparatorTree.AddressIndex keys →
-    (∀ point ∈ keys, point ∈ shape.scope) → Nat × Nat × Nat
-  | .leaf _ _, _, _, _ => (0,0,0)
-  | .join (left := left) (right := right) lo hi _, keys, index, within =>
-    let child := lo.indexedPorts hi keys index within
-    let low := projectionWork lo child.ordered.lo child.loIndex
+    SeparatorTree.BoundaryOrder keys → (∀ point ∈ keys, point ∈ shape.scope) → Nat × Nat × Nat × Nat × Nat
+  | .leaf _ _, _, _, _, _ => (0,0,0,0,0)
+  | .join (left := left) (right := right) lo hi _, keys, index, order, within =>
+    let child := lo.indexedPortsFromOrder hi keys index order within
+    let (oldLo,scanLo,eraseLo,oldRightLo,probesLo) := projectionWork lo child.ordered.lo child.loIndex child.loOrder
       (fun p h => SeparatorTree.childBoundary_subset keys left.scope right.scope p (child.ordered.lo_eq ▸ h))
-    let high := projectionWork hi child.ordered.hi child.hiIndex
+    let (oldHi,scanHi,eraseHi,oldRightHi,probesHi) := projectionWork hi child.ordered.hi child.hiIndex child.hiOrder
       (fun p h => SeparatorTree.childBoundary_subset keys right.scope left.scope p (child.ordered.hi_eq ▸ h))
     let visits := lo.geometry.sites.length
-    (low.1 + high.1 + visits,
-      low.2.1 + high.2.1 + (if child.scannedLeftScope then visits else 0),
-      low.2.2 + high.2.2 + child.leftErases)
+    (oldLo + oldHi + visits,
+      scanLo + scanHi + (if child.scannedLeftScope then visits else 0),
+      eraseLo + eraseHi + child.leftErases,
+      oldRightLo + oldRightHi + keys.length,
+      probesLo + probesHi + (if child.usedRightOrder then hi.geometry.sites.length else 0))
 
 @[noinline] private def timePreparation {tree : SeparatorTree Point} {boundary : List Point}
     (prepare : Unit → SeparatorTree.Demand tree boundary) (edited : Config) :
@@ -350,11 +363,13 @@ private def geometryBenchmark (n : Nat) (indexFirst : Bool) : IO Unit := do
       refBadCost.attempts == gotBadCost.attempts && refBadCost.hits == gotBadCost.hits do
     throw (IO.userError "prepared geometry disagreed with the reference solver")
   IO.println s!"{n} leaves. Reference preparation {slowTime} μs, indexed preparation {fastTime} μs."
-  let (priorScan,currentScan,erases) := projectionWork (SeparatorTree.ScopePlan.prepare tree) boundary
-    (SeparatorTree.AddressIndex.ofList boundary) within
-  unless priorScan == n*(n+1)/2-1 && currentScan == 0 && erases == n-1 do
+  let (priorScan,currentScan,erases,rightScan,rightProbes) := projectionWork (SeparatorTree.ScopePlan.prepare tree) boundary
+    (SeparatorTree.AddressIndex.ofList boundary) (SeparatorTree.BoundaryOrder.ofList boundary) within
+  unless priorScan == n*(n+1)/2-1 && currentScan == 0 && erases == n-1 &&
+      rightScan == (n+1)*(n+2)/2-3 && rightProbes == 2*(n-1) do
     throw (IO.userError "the preparation scan counters did not match the covered chain")
   IO.println s!"Left shared-scope visits {priorScan} to {currentScan}, left membership deletions {erases}."
+  IO.println s!"Right projection previously read {rightScan} parent slots. It now probes {rightProbes} address buckets."
 
 set_option exponentiation.threshold 1024 in
 private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
