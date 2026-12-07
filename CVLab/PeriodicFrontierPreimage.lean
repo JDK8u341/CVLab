@@ -880,7 +880,14 @@ def ReadingTree.prepareSparse (tree : ReadingTree p) (rule : LocalPolynomialRule
     tree.Sparse rule expose :=
   let pins := collectPins tree.requests
   let raw := tree.localTree rule pins
-  ⟨pins,raw.demand (exposedSites raw expose) (fun point listed => ((tree.mem_boundary rule expose point).mp listed).2),rfl⟩
+  let geometry := SeparatorTree.ScopePlan.prepare raw
+  let boundary := (Std.TreeSet.ofList (geometry.restrict expose)).toList
+  have exactBoundary : boundary = tree.boundary rule expose := by
+    simp only [boundary,geometry.restrict_exact,ReadingTree.boundary,exposedSites]
+    rfl
+  let cache := geometry.demand boundary (fun point listed =>
+    ((tree.mem_boundary rule expose point).mp (exactBoundary ▸ listed)).2)
+  ⟨pins,exactBoundary ▸ cache,rfl⟩
 
 def ReadingTree.Sparse.query {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (prepared : tree.Sparse rule expose) (pin : Config) :
@@ -896,7 +903,9 @@ theorem ReadingTree.Sparse.rootEntries_le {tree : ReadingTree p} {rule : LocalPo
   prepared.cache.localEntries_le
 
 theorem ReadingTree.prepareSparse_empty (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) :
-    (tree.prepareSparse rule expose).rootEntries = 0 := SeparatorTree.demand_localEntries _ _ _
+    (tree.prepareSparse rule expose).rootEntries = 0 := by
+  simp only [prepareSparse,ReadingTree.Sparse.rootEntries,SeparatorTree.Demand.localEntries_boundaryCast,
+    SeparatorTree.ScopePlan.demand_localEntries]
 
 theorem ReadingTree.Sparse.query_exact {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (prepared : tree.Sparse rule expose) (pin : Config) : (prepared.query pin).1.isSome = true ↔ ∃ grid : Config,

@@ -265,6 +265,67 @@ private def indexedPriority : IO Unit := do
     throw (IO.userError "sharing a prefix did not preserve the left table and the new right fallback")
   IO.println "Duplicate and overlapping scopes gave two overrides after five insertion calls. A hidden left decision and points outside the index use the original fallback."
 
+private def orderedGeometry : IO Unit := do
+  let a : Point := (-4,9)
+  let b : Point := (7,9)
+  let c : Point := (32,9)
+  let left : SeparatorTree Point := .leaf ⟨[b,a,b],fun _ => true,fun _ _ _ => rfl⟩
+  let right : SeparatorTree Point := .leaf ⟨[c,b,c,a],fun _ => true,fun _ _ _ => rfl⟩
+  let lo := SeparatorTree.ScopePlan.prepare left
+  let hi := SeparatorTree.ScopePlan.prepare right
+  let ports := lo.ports hi [a,c,a]
+  let scope := (SeparatorTree.ScopePlan.prepare (left.join right)).geometry.sites
+  unless scope == [b,a,b,c,c] && ports.lo == [a,a,b,b] && ports.hi == [a,c,a,b] && ports.free == [b,b] do
+    throw (IO.userError "geometry changed the address order or discarded the repetitions of the reference lists")
+  IO.println "Indexed geometry preserves ordered scopes, port order, and duplicate-address slots."
+
+@[noinline] private def timePreparation {tree : SeparatorTree Point} {boundary : List Point}
+    (prepare : Unit → SeparatorTree.Demand tree boundary) (edited : Config) :
+    IO (Nat × SeparatorTree.CacheWork × SeparatorTree.CacheWork) := do
+  let start ← IO.monoNanosNow
+  let built := prepare ()
+  let finish ← IO.monoNanosNow
+  let (good,warm,accepted) := built.query (fun _ => true)
+  let (bad,_,rejected) := warm.query edited
+  unless built.localEntries == 0 && (good.map (fun grid => boundary.all grid)).getD false && bad.isNone do
+    throw (IO.userError "a prepared geometry failed the admission checks")
+  return ((finish-start)/1000,accepted,rejected)
+
+set_option exponentiation.threshold 1024 in
+private def geometryBenchmark (n : Nat) (indexFirst : Bool) : IO Unit := do
+  let site (i : Nat) : Point := ((2*i : Nat),2^300)
+  let obs (i : Nat) : SeparatorTree Point :=
+    let a := site i
+    let b := site (i+1)
+    .leaf ⟨[a,b],fun seed => seed a && seed b,fun _ _ same => by
+      dsimp only
+      rw [same a (by simp),same b (by simp)]⟩
+  let tree := (List.range (n-1)).foldl (fun tree i => tree.join (obs (i+1))) (obs 0)
+  let expose := (List.range (n+1)).map site
+  let boundary := (Std.TreeSet.ofList (SeparatorTree.restrict expose tree.scope)).toList
+  have within : ∀ point ∈ boundary, point ∈ tree.scope := by
+    intro point listed
+    have found : point ∈ SeparatorTree.restrict expose tree.scope := by
+      simpa only [boundary,Std.TreeSet.mem_toList,Std.TreeSet.mem_iff_contains,Std.TreeSet.contains_ofList,
+        List.contains_iff_mem] using listed
+    exact ((SeparatorTree.mem_restrict point ..).mp found).2
+  let slow : Unit → SeparatorTree.Demand tree boundary := fun _ => tree.demand boundary within
+  let fast : Unit → SeparatorTree.Demand tree boundary := fun _ => (SeparatorTree.ScopePlan.prepare tree).demand boundary within
+  let edited : Config := fun point => point != site (n/2)
+  let ((slowTime,refCost,refBadCost),(fastTime,gotCost,gotBadCost)) ←
+    if indexFirst then do
+      let new ← timePreparation fast edited
+      let old ← timePreparation slow edited
+      pure (old,new)
+    else do
+      let old ← timePreparation slow edited
+      let new ← timePreparation fast edited
+      pure (old,new)
+  unless refCost.attempts == gotCost.attempts && refCost.misses == gotCost.misses &&
+      refBadCost.attempts == gotBadCost.attempts && refBadCost.hits == gotBadCost.hits do
+    throw (IO.userError "prepared geometry disagreed with the reference solver")
+  IO.println s!"{n} leaves. Reference preparation {slowTime} μs, indexed preparation {fastTime} μs."
+
 set_option exponentiation.threshold 1024 in
 private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   unless n ≥ 2 do
@@ -378,7 +439,13 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
     throw (IO.userError "an independent extension did not reuse the complete old subtree")
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
+  if args.head? == some "geometry" then
+    let first := args == ["geometry","index-first"]
+    geometryBenchmark 128 first
+    geometryBenchmark 256 first
+    geometryBenchmark 512 first
+    return
   verify lifeLocalPolynomial
   verify highLifeLocalPolynomial
   internalInterface
@@ -388,6 +455,7 @@ def main : IO Unit := do
   physicalOrderChange lifeLocalPolynomial
   physicalOrderChange highLifeLocalPolynomial
   indexedPriority
+  orderedGeometry
   longChain lifeLocalPolynomial 32
   longChain lifeLocalPolynomial 64
   longChain highLifeLocalPolynomial 32

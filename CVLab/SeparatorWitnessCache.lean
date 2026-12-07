@@ -1,4 +1,5 @@
 import CVLab.SeparatorWitnessTable
+import CVLab.SeparatorGeometry
 import Std.Data.TreeMap.Lemmas
 
 namespace CVLab.SeparatorTree
@@ -10,26 +11,6 @@ private def freeSites (sites boundary : List Point) : List Point :=
 
 private theorem mem_freeSites {sites boundary : List Point} {point : Point} :
     point ∈ freeSites sites boundary ↔ point ∈ sites ∧ point ∉ boundary := by simp [freeSites]
-
-/-- Keep the ordered scope alongside the way it was extended during
-preparation. Hand-built witnesses can specify just the scope. -/
-inductive WitnessScope where
-  | plain (sites : List Point)
-  | grown (before added sites : List Point) (exact : sites = before ++ added)
-
-def WitnessScope.sites : WitnessScope → List Point
-  | .plain sites => sites
-  | .grown _ _ sites _ => sites
-
-private def WitnessScope.leaf (sites : List Point) : WitnessScope :=
-  .grown [] sites sites rfl
-
-private def WitnessScope.extend (left right : WitnessScope) : WitnessScope :=
-  let added := right.sites.filter fun point => !left.sites.contains point
-  .grown left.sites added (left.sites ++ added) rfl
-
-private theorem WitnessScope.extend_sites (left right : WitnessScope) :
-    (left.extend right).sites = regionUnion left.sites right.sites := rfl
 
 /-- A witness retains the two shared children selected at each join. -/
 inductive Witness where
@@ -843,6 +824,10 @@ theorem Demand.localEntries_cast (cache : Demand tree boundary) (treeEq : tree =
   cases boundaryEq
   rfl
 
+theorem Demand.localEntries_boundaryCast (cache : Demand tree boundary) (eq : boundary = newBoundary) :
+    (show Demand tree newBoundary from eq ▸ cache).localEntries = cache.localEntries :=
+  cache.localEntries_cast rfl eq
+
 theorem Demand.localEntries_le (cache : Demand tree boundary) : cache.localEntries ≤ 2^boundary.length := by
   have bound : cache.localEntries ≤ 2^cache.keys.length := cache.entries.size_le
   simpa only [cache.keys_eq] using bound
@@ -1091,8 +1076,9 @@ private def joinTrial (geometry : WitnessScope) (boundary : List Point) (lo : Po
 
 private theorem joinTrial_sound (left right : SeparatorTree Point) (geometry : WitnessScope) (boundary : List Point)
     (leftAt : geometry.sites = left.scope)
-    (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
-    (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
+    (lo : PortSolver left loBoundary σ) (hi : PortSolver right hiBoundary τ)
+    (loEq : loBoundary = childBoundary boundary left.scope right.scope)
+    (hiEq : hiBoundary = childBoundary boundary right.scope left.scope)
     (within : ∀ point ∈ boundary, point ∈ (join left right).scope) (pin row : Config) (state : σ × τ)
     {seed : Witness} (found : (joinTrial geometry boundary lo hi pin row state).answer = some seed) :
     ValidAnswer (.join left right) boundary pin (some seed) := by
@@ -1114,6 +1100,8 @@ private theorem joinTrial_sound (left right : SeparatorTree Point) (geometry : W
       rw [atB] at checkedB
       obtain ⟨acceptA,pinA⟩ := checkedA
       obtain ⟨acceptB,pinB⟩ := checkedB
+      rw [loEq] at pinA
+      rw [hiEq] at pinB
       have same : compatibleRegions left.scope right.scope a.read b.read := fun point ha hb =>
         (pinA point (mem_childBoundary.mpr ⟨ha,.inr hb⟩)).trans
           (pinB point (mem_childBoundary.mpr ⟨hb,.inr ha⟩)).symm
@@ -1128,8 +1116,9 @@ private theorem joinTrial_sound (left right : SeparatorTree Point) (geometry : W
       · exact (pasteRegion_right same point hb).trans ((pinB point (mem_childBoundary.mpr ⟨hb,.inl fixed⟩)).trans value)
 
 private theorem joinTrial_complete (left right : SeparatorTree Point) (geometry : WitnessScope) (boundary : List Point)
-    (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
-    (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
+    (lo : PortSolver left loBoundary σ) (hi : PortSolver right hiBoundary τ)
+    (loEq : loBoundary = childBoundary boundary left.scope right.scope)
+    (hiEq : hiBoundary = childBoundary boundary right.scope left.scope)
     (pin row seed : Config) (state : σ × τ) (good : (join left right).accepts seed = true)
     (fixed : ∀ point ∈ boundary, seed point = pin point)
     (shared : ∀ point ∈ freeSites (restrict left.scope right.scope) boundary, row point = seed point) :
@@ -1142,12 +1131,14 @@ private theorem joinTrial_complete (left right : SeparatorTree Point) (geometry 
     · have same := shared point (mem_freeSites.mpr ⟨(mem_restrict ..).mpr (used.resolve_left known),known⟩)
       exact same.symm.trans (if_neg known).symm
   have both := Bool.and_eq_true_iff.mp good
-  have feasibleA : left.realizes (childBoundary boundary left.scope right.scope) ports := by
+  have feasibleA : left.realizes loBoundary ports := by
+    rw [loEq]
     refine ⟨seed,both.1,fun point found => agrees point ?_⟩
     obtain ⟨ha,known|hb⟩ := mem_childBoundary.mp found
     · exact .inl known
     · exact .inr ⟨ha,hb⟩
-  have feasibleB : right.realizes (childBoundary boundary right.scope left.scope) ports := by
+  have feasibleB : right.realizes hiBoundary ports := by
+    rw [hiEq]
     refine ⟨seed,both.2,fun point found => agrees point ?_⟩
     obtain ⟨hb,known|ha⟩ := mem_childBoundary.mp found
     · exact .inl known
@@ -1170,8 +1161,10 @@ private theorem joinTrial_complete (left right : SeparatorTree Point) (geometry 
 private def joinCore (left right : SeparatorTree Point) (geometry : WitnessScope) (boundary unknowns : List Point)
     (leftAt : geometry.sites = left.scope) (correct : unknowns = freeSites (restrict left.scope right.scope) boundary)
     (within : ∀ point ∈ boundary, point ∈ (join left right).scope)
-    (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
-    (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
+    (loBoundary hiBoundary : List Point)
+    (lo : PortSolver left loBoundary σ) (hi : PortSolver right hiBoundary τ)
+    (loEq : loBoundary = childBoundary boundary left.scope right.scope)
+    (hiEq : hiBoundary = childBoundary boundary right.scope left.scope)
     (code : SiteBits boundary) (state : σ × τ) : Answered (.join left right) boundary code (σ × τ) :=
   let pin := decodeSites boundary code
   let tested := search (joinTrial geometry boundary lo hi pin) unknowns emptySeed state
@@ -1182,14 +1175,41 @@ private def joinCore (left right : SeparatorTree Point) (geometry : WitnessScope
       have accepted := search_complete (joinTrial geometry boundary lo hi pin) unknowns unknowns seed emptySeed state
         (fun _ present absent => (absent present).elim) (by
           intro row cache agrees
-          exact joinTrial_complete left right geometry boundary lo hi pin row seed cache good fixed
+          exact joinTrial_complete left right geometry boundary lo hi loEq hiEq pin row seed cache good fixed
             (fun point listed => agrees point (correct.symm ▸ listed)))
       change tested.answer.isSome = true at accepted
       simp [found] at accepted
     | some seed =>
       apply search_sound (joinTrial geometry boundary lo hi pin) unknowns emptySeed state _ found
       intro row cache candidate hit
-      exact joinTrial_sound left right geometry boundary leftAt lo hi within pin row cache hit⟩,tested.next,tested.work⟩
+      exact joinTrial_sound left right geometry boundary leftAt lo hi loEq hiEq within pin row cache hit⟩,tested.next,tested.work⟩
+
+@[nospecialize] private def Demand.joinKnown (left right : SeparatorTree Point) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
+    (loBoundary hiBoundary : List Point)
+    (lo : InterfaceSnapshot left loBoundary) (hi : InterfaceSnapshot right hiBoundary)
+    (loEq : loBoundary = childBoundary boundary left.scope right.scope)
+    (hiEq : hiBoundary = childBoundary boundary right.scope left.scope)
+    (geometry : WitnessScope) (geometryEq : geometry.sites = (SeparatorTree.join left right).scope)
+    (unknowns : List Point) (unknownsEq : unknowns = freeSites (restrict left.scope right.scope) boundary) :
+    Demand (SeparatorTree.join left right) boundary :=
+  let loPlan := lo.plan
+  let hiPlan := hi.plan
+  let loPort := loPlan.port
+  let hiPort := hiPlan.port
+  let loChildren := Eq.mp (congrArg (fun layout => ChildPlans left layout lo.inner.State) lo.inner.keys_eq.symm)
+    lo.inner.children
+  let hiChildren := Eq.mp (congrArg (fun layout => ChildPlans right layout hi.inner.State) hi.inner.keys_eq.symm)
+    hi.inner.children
+  let children : ChildPlans (SeparatorTree.join left right) boundary _ := by
+    subst loBoundary
+    subst hiBoundary
+    exact .join loPlan hiPlan loChildren hiChildren
+  ⟨(Entries left loPlan.keys × loPlan.State) × (Entries right hiPlan.keys × hiPlan.State),
+    ((lo.inner.entries,lo.inner.state),(hi.inner.entries,hi.inner.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
+      joinCore left right loPlan.geometry boundary unknowns loPlan.geometry_eq unknownsEq within
+        loBoundary hiBoundary loPort hiPort loEq hiEq code saved,
+    children,geometry,geometryEq⟩
 
 /-- Prepare a new parent using the supplied child snapshots, which may
 already contain solved keys. The parent starts with its own empty map. -/
@@ -1213,16 +1233,7 @@ already contain solved keys. The parent starts with its own empty map. -/
   let unknowns := freeSites (restrict loPlan.geometry.sites hiPlan.geometry.sites) boundary
   have unknownsEq : unknowns = freeSites (restrict left.scope right.scope) boundary := by
     simp only [unknowns,loPlan.geometry_eq,hiPlan.geometry_eq]
-  let loPort := loPlan.port
-  let hiPort := hiPlan.port
-  let loChildren := Eq.mp (congrArg (fun layout => ChildPlans left layout lo.inner.State) lo.inner.keys_eq.symm)
-    lo.inner.children
-  let hiChildren := Eq.mp (congrArg (fun layout => ChildPlans right layout hi.inner.State) hi.inner.keys_eq.symm)
-    hi.inner.children
-  ⟨(Entries left loPlan.keys × loPlan.State) × (Entries right hiPlan.keys × hiPlan.State),
-    ((lo.inner.entries,lo.inner.state),(hi.inner.entries,hi.inner.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
-      joinCore left right loPlan.geometry boundary unknowns loPlan.geometry_eq unknownsEq within loPort hiPort code saved,
-    .join loPlan hiPlan loChildren hiChildren,geometry,geometryEq⟩
+  Demand.joinKnown left right boundary within _ _ lo hi rfl rfl geometry geometryEq unknowns unknownsEq
 
 theorem Demand.joinWith_branches (left right : SeparatorTree Point) (boundary : List Point)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
@@ -1293,21 +1304,24 @@ theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : L
     simp only [trial,joinTrial,← show ports = pasteRegion boundary trialPin emptySeed from rfl,hit.1,hit.2,and_self]
   have unknownEmpty : freeSites (restrict lo.geometry.sites hi.geometry.sites) boundary = [] := by
     simpa only [lo.geometry_eq,hi.geometry_eq] using noUnknown
-  simp only [Demand.query,Demand.queryWitness,Demand.join,Demand.joinWith,memoize,Entries.empty,TreeMap.getElem?_emptyc,
+  simp only [Demand.query,Demand.queryWitness,Demand.join,Demand.joinWith,Demand.joinKnown,memoize,Entries.empty,TreeMap.getElem?_emptyc,
     joinCore,InterfaceSnapshot.plan,Demand.interface,unknownEmpty,search]
   change trial.answer.map Witness.read = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
     {hits := 1,misses := 1,attempts := 1}
   rw [tried.1,tried.2]
   exact ⟨rfl,rfl⟩
 
-/-- Prepare geometry and empty maps. Evaluating one key recursively fills
-only child keys reached while searching that key's shared assignments. -/
+private def Demand.leaf (clause : LocalClause Point) (boundary : List Point)
+    (geometry : WitnessScope) (geometryEq : geometry.sites = clause.sites) : Demand (.leaf clause) boundary :=
+  let unknowns := freeSites clause.sites boundary
+  ⟨Unit,(),boundary,rfl,Entries.empty _ _,(fun code _ => leafCore clause boundary unknowns rfl code),
+    .leaf,geometry,geometryEq⟩
+
+/-- Prepare empty maps using the reference list operations. Evaluating
+one key recursively fills only the child keys reached by the search. -/
 @[nospecialize] def demand : (tree : SeparatorTree Point) → (boundary : List Point) →
     (∀ point ∈ boundary, point ∈ tree.scope) → Demand tree boundary
-  | .leaf clause, boundary, _ =>
-    let unknowns := freeSites clause.sites boundary
-    ⟨Unit,(),boundary,rfl,Entries.empty _ _,(fun code _ => leafCore clause boundary unknowns rfl code),
-      .leaf,WitnessScope.leaf clause.sites,rfl⟩
+  | .leaf clause, boundary, _ => Demand.leaf clause boundary (WitnessScope.leaf clause.sites) rfl
   | .join left right, boundary, within =>
     let leftScope := left.scope
     let rightScope := right.scope
@@ -1318,6 +1332,67 @@ only child keys reached while searching that key's shared assignments. -/
 theorem demand_localEntries (tree : SeparatorTree Point) (boundary : List Point)
     (valid : ∀ point ∈ boundary, point ∈ tree.scope) : (tree.demand boundary valid).localEntries = 0 := by
   cases tree <;> rfl
+
+/-- Install an empty cache using the geometry and membership already
+prepared at each node. -/
+@[nospecialize] def ScopePlan.demand : (plan : ScopePlan tree) → (boundary : List Point) →
+    (∀ point ∈ boundary, point ∈ tree.scope) → Demand tree boundary
+  | .leaf clause index, boundary, _ =>
+    let plan := ScopePlan.leaf clause index
+    Demand.leaf clause boundary plan.geometry plan.geometry_exact
+  | .join (left := left) (right := right) lo hi index, boundary, within =>
+    let ports := lo.ports hi boundary
+    let lower := lo.demand ports.lo (by
+      rw [ports.lo_eq]
+      exact childBoundary_subset boundary left.scope right.scope)
+    let upper := hi.demand ports.hi (by
+      rw [ports.hi_eq]
+      exact childBoundary_subset boundary right.scope left.scope)
+    let geometry := (ScopePlan.join lo hi index).geometry
+    Demand.joinKnown left right boundary within ports.lo ports.hi lower.interface upper.interface ports.lo_eq ports.hi_eq
+      geometry (ScopePlan.join lo hi index).geometry_exact ports.free ports.free_eq
+
+theorem ScopePlan.demand_localEntries (plan : ScopePlan tree) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) : (plan.demand boundary within).localEntries = 0 := by
+  cases plan <;> rfl
+
+private theorem ScopePlan.demand_geometry (plan : ScopePlan tree) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) : (plan.demand boundary within).geometry = plan.geometry := by
+  cases plan <;> rfl
+
+theorem ScopePlan.prepare_demand_eq (tree : SeparatorTree Point) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) :
+    (ScopePlan.prepare tree).demand boundary within = tree.demand boundary within := by
+  induction tree generalizing boundary with
+  | leaf _ => rfl
+  | join left right hl hr =>
+    have geometryEq := ScopePlan.prepare_join_geometry left right
+    have leftGeometry : ∀ boundary within, (left.demand boundary within).geometry = (ScopePlan.prepare left).geometry :=
+      fun _ _ => (congrArg Demand.geometry (hl _ _)).symm.trans (demand_geometry _ _ _)
+    have rightGeometry : ∀ boundary within, (right.demand boundary within).geometry = (ScopePlan.prepare right).geometry :=
+      fun _ _ => (congrArg Demand.geometry (hr _ _)).symm.trans (demand_geometry _ _ _)
+    simp only [← leftGeometry (childBoundary boundary left.scope right.scope) (childBoundary_subset _ _ _),
+      ← rightGeometry (childBoundary boundary right.scope left.scope) (childBoundary_subset _ _ _)] at geometryEq
+    let plan := ScopePlan.prepare (SeparatorTree.join left right)
+    have align (ports : ScopePlan.Ports left right boundary) :
+        let lower := (ScopePlan.prepare left).demand ports.lo (fun p h =>
+          childBoundary_subset boundary left.scope right.scope p (ports.lo_eq ▸ h))
+        let upper := (ScopePlan.prepare right).demand ports.hi (fun p h =>
+          childBoundary_subset boundary right.scope left.scope p (ports.hi_eq ▸ h))
+        Demand.joinKnown left right boundary within ports.lo ports.hi lower.interface upper.interface
+          ports.lo_eq ports.hi_eq plan.geometry plan.geometry_exact ports.free ports.free_eq =
+          (SeparatorTree.join left right).demand boundary within := by
+      cases ports with
+      | mk lo hi free loEq hiEq freeEq =>
+        subst lo
+        subst hi
+        subst free
+        simp only [hl,hr,SeparatorTree.demand,Demand.join,Demand.joinWith,InterfaceSnapshot.plan,Demand.interface]
+        dsimp only [plan] at *
+        have loScope := (left.demand (childBoundary boundary left.scope right.scope) (childBoundary_subset _ _ _)).geometry_eq
+        have hiScope := (right.demand (childBoundary boundary right.scope left.scope) (childBoundary_subset _ _ _)).geometry_eq
+        simp only [geometryEq,loScope,hiScope,freeSites]
+    exact align ((ScopePlan.prepare left).ports (ScopePlan.prepare right) boundary)
 
 /-- Keep an entire snapshot at the very same ordered interface. A
 different interface needs its own preparation, including underneath it. -/
