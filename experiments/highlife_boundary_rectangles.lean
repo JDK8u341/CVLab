@@ -2086,7 +2086,11 @@ private def checkWindowScopedPremium : IO Unit := do
   let opaquePrepared := JoinPlan.BoundCharts.build table replaced.forgetPositions probe.next
   let opaqueSelected := opaquePrepared.rootValuesAfterErase 0 8
   unless unused.lowerReused && unused.upperReused && unused.lower.value == 0 && unused.upper.value == 0 &&
+      unused.lowerWork.checkedCells == 0 && unused.upperWork.checkedCells == 0 &&
+      !unused.lowerWork.rebuilt && !unused.upperWork.rebuilt &&
       !selected.lowerReused && !selected.upperReused && selected.lower.value == 4 &&
+      selected.lowerWork.checkedCells == 1 && selected.upperWork.checkedCells == 1 &&
+      selected.lowerWork.rebuilt && selected.upperWork.rebuilt &&
       selected.lower.value == reference.lower.root.value && selected.upper.value == reference.upper.root.value &&
       opaqueSelected.lower.value == selected.lower.value && opaqueSelected.upper.value == selected.upper.value &&
       prepared.lower.root.value == 0 && (replaced.lookup 0 8).isSome do
@@ -2115,19 +2119,32 @@ private def checkCoverErasure : IO Unit := do
   for mask in List.range 64 do
     let hasOffer (s w : Nat) := indexed.any fun (key,i) => mask.testBit i && key == (s,w)
     for price in prices do
-      let before := IntervalCover.minimize price (fun s w => inferInstanceAs (Decidable (hasOffer s w = true))) 3
+      let available (s w : Nat) := inferInstanceAs (Decidable (hasOffer s w = true))
+      let chart := IntervalCover.Chart.build price available 3
+      let before := chart.root
       for (s,w) in keys do
         let rule (i j : Nat) : (hasOffer i j = true ∧ (i,j) ≠ (s,w)) ↔
             hasOffer i j = true ∧ (i,j) ≠ (s,w) := Iff.rfl
         let rebuild := fun _ : Unit => IntervalCover.minimize price
           (fun i j => inferInstanceAs (Decidable (hasOffer i j = true ∧ (i,j) ≠ (s,w)))) 3
-        let (minimum,reused) := before.valueAfterErase s w rule rebuild
+        let (minimum,work) := chart.valueAfterCheckingErasure available s w rule rebuild
         let enumerated := coverPrices (fun i j => hasOffer i j && (i,j) != (s,w)) price 0 4
+        let selected := before.tree.cacheLeaves.contains (s,w)
+        let corridor := (List.range 4).foldl (fun count i =>
+          count+((List.range (4-i)).filter fun d => i ≤ s && s+w ≤ i+(d+1)).length) 0
         unless minimum.value == (rebuild ()).value && before.value ≤ minimum.value &&
             enumerated.contains minimum.value && enumerated.all (fun value => minimum.value ≤ value) &&
-            reused == !(before.tree.cacheLeaves.contains (s,w)) do
+            work.chosenReused == !selected && work.checkedCells == (if selected then corridor else 0) &&
+            work.rebuilt == !(enumerated.contains before.value) do
           throw (IO.userError s!"erasure certificate disagreed with direct minimization at ({s},{w}) in mask {mask}")
-  IO.println "1152 candidate erasures agreed with direct minimization, explicit cover enumeration and a scan of the selected cache leaves."
+  IO.println "1152 candidate erasures agreed with direct minimization and explicit cover enumeration. The rebuild flag matched strict increases, and the visited cells matched independent containment counts."
+
+  let wideAvailable (s w : Nat) := inferInstanceAs (Decidable (s = 0 ∧ w = 64))
+  let wide := IntervalCover.Chart.build (fun _ _ _ => 0) wideAvailable 63
+  let wideCheck := wide.checkErasure wideAvailable 0 64
+  unless !wideCheck.chosenAvoids && wideCheck.avoids && wideCheck.cells == 1 do
+    throw (IO.userError "the full-width erasure should only need the root interval to find a tied split")
+  IO.println "Erasing the 64-slot root cache found a tied split by checking one cell of the 2080-cell chart."
 
   let base := identityPorts 2
   let stays := identity_classes 2
@@ -2144,10 +2161,12 @@ private def checkCoverErasure : IO Unit := do
   let charts := JoinPlan.BoundCharts.build table offers cold
   let result := charts.rootValuesAfterErase 1 2
   unless !result.lowerReused && result.upperReused &&
+      result.lowerWork.checkedCells == 2 && result.upperWork.checkedCells == 0 &&
+      !result.lowerWork.rebuilt && !result.upperWork.rebuilt &&
       charts.lower.root.value == 0 && result.lower.value == 0 &&
       charts.upper.root.value == 8 && result.upper.value == 8 do
-    throw (IO.userError "a cache erasure should repair the lower optimum but reuse the upper optimum")
-  IO.println "A three-slot cold HighLife cover rebuilt only the lower bound after erasure. The optimum stayed zero, while the upper bound of eight reused its original bracketing."
+    throw (IO.userError "the tied lower optimum and the chosen upper optimum should both survive erasure")
+  IO.println "A three-slot cold HighLife cover checked two cells to certify the tied lower bound of zero. The upper bound of eight reused its chosen bracketing. Neither table was rebuilt."
 
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
