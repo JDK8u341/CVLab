@@ -50,18 +50,20 @@ private def checkKeys (plan : ReadingTree 11) (rule : LocalPolynomialRule r) (ex
     (prepared : plan.Prepared rule expose) (mask : Nat)
     (view : {view : SiteKeyView // view.sites = plan.boundary rule expose})
     (order : SeparatorTree.BoundaryOrder (plan.boundary rule expose)) (prefixPlan : plan.Prefix rule expose) :
-    List Nat → plan.Sparse rule expose → Nat → Except String (Nat × Nat)
-  | [], sparse, misses => .ok (sparse.rootEntries,misses)
-  | bits::rest, sparse, misses => do
+    List Nat → plan.Sparse rule expose → plan.PrefixCache prefixPlan → Nat → Except String (Nat × Nat)
+  | [], sparse, _, misses => .ok (sparse.rootEntries,misses)
+  | bits::rest, sparse, memo, misses => do
     let exact := agrees r (target mask) (source (pin bits))
     let found := plan.decode rule expose prepared (pin bits)
-    let (pruned,_) := prefixPlan.query (pin bits)
+    let (pruned,prunedWork) := prefixPlan.query (pin bits)
+    let (memoized,nextMemo,memoWork) := memo.query (pin bits)
     let (demand,next,work) :=
       match bits % 3 with
       | 0 => sparse.query (pin bits)
       | 1 => sparse.queryView view.val view.property (pin bits)
       | _ => sparse.queryOrder order (pin bits)
-    unless found.isSome == exact && demand.isSome == exact && pruned.isSome == exact do
+    unless found.isSome == exact && demand.isSome == exact && pruned.isSome == exact &&
+        memoized.isSome == exact && memoWork.trace == prunedWork.trace do
       throw s!"boundary key {bits} gave the wrong admission decision for target {mask}"
     if let some grid := found then
       unless agrees r plan.requests grid && grid (1,0) == (pin bits (1,0)) && grid (3,0) == (pin bits (3,0)) &&
@@ -72,12 +74,13 @@ private def checkKeys (plan : ReadingTree 11) (rule : LocalPolynomialRule r) (ex
         throw "the sparse snapshot lost a boundary assignment"
     if let some grid := pruned then
       unless agrees r plan.requests grid && (plan.boundary rule expose).all (fun p => grid p == pin bits p) &&
-          grid (-11,0) == grid (1,0) do
+          grid (-11,0) == grid (1,0) &&
+          (memoized.map fun result => [(1,0),(3,0),(-11,0),(9,40)].all (fun p => grid p == result p)).getD false do
         throw "the prefix witness changed its periodic or pinned reading"
     if bits ≥ 4 then
       unless work.hits == 1 && work.misses == 0 && work.attempts == 0 do
         throw "changing an unused address caused a cold lookup"
-    checkKeys plan rule expose prepared mask view order prefixPlan rest next (misses+work.misses)
+    checkKeys plan rule expose prepared mask view order prefixPlan rest next nextMemo (misses+work.misses)
 
 private def verify (rule : LocalPolynomialRule r) : IO Unit := do
   let expose : List Point := [(3,0),(1,0),(9,40),(1,0)]
@@ -95,7 +98,7 @@ private def verify (rule : LocalPolynomialRule r) : IO Unit := do
     let order := SeparatorTree.BoundaryOrder.ofList keys
     let prefixPlan := plan.preparePrefix rule expose
     let (entries,misses) ← match checkKeys plan rule expose prepared mask view order prefixPlan (List.range 8)
-        (plan.prepareSparse rule expose) 0 with
+        (plan.prepareSparse rule expose) prefixPlan.cache 0 with
       | .ok counts => pure counts
       | .error msg => throw (IO.userError msg)
     checks := checks+8
@@ -141,6 +144,80 @@ private def prefixRepeatedWrite : IO Unit := do
   unless compare pass.1 == some [false,false,true] && fail.1.isNone &&
       counts pass.2 == (1,0,1) && counts fail.2 == (1,0,1) do
     throw (IO.userError "depth zero failed to check a complete assignment")
+
+private def prefixMemoIdentity : IO Unit := do
+  let a : Point := (1,0)
+  let b : Point := (2,0)
+  let zero : LocalClause Point := ⟨[a,a],fun row => !row a,fun _ _ close => by
+    dsimp only
+    rw [close a (by simp)]⟩
+  let one : LocalClause Point := ⟨[a,a],fun row => row a,fun _ _ close => close a (by simp)⟩
+  let compiled := SeparatorTree.PrefixPlan.compile (.join (.leaf zero) (.leaf one)) [a]
+  let empty := compiled.memo
+  let (first,warm,coldWork) := empty.query (fun _ => false)
+  let (again,still,work) := warm.query (fun p => p == b)
+  let (forked,other,forkWork) := empty.query (fun p => p == b)
+  unless first.isNone && again.isNone && forked.isNone && coldWork.guardChecks == 3 &&
+      coldWork.cacheHits == 0 && work.cacheHits == 3 && work.trace == coldWork.trace &&
+      still.entries == 3 && empty.entries == 0 && other.entries == 3 && forkWork.cacheHits == 0 do
+    throw (IO.userError "local memo lost a failed branch, an occurrence identity, or an older version")
+
+private def prefixCacheEdit (rule : LocalPolynomialRule r) (n age : Nat) (benchmark : Bool)
+    (directFirst : Bool := false) : IO Unit := do
+  let reading (i : Nat) : Reading 15 := ⟨10+11*Int.ofNat i,7,age,false⟩
+  let observations := (List.range n).map reading
+  let plan := (List.range (n-1)).foldl
+    (fun tree i => ReadingTree.join tree (.leaf (reading (i+1)))) (.leaf (reading 0))
+  let expose := observations.flatMap coneSites
+  let prepared := plan.preparePrefix rule expose
+  let input (i : Nat) : Config := fun p => i % 2 == 1 && p == (7,10)
+  let empty := prepared.cache
+  let (original,warm,first) := empty.query (input 0)
+  let (changed,edited,second) := warm.query (input 1)
+  let (reference,refWork) := prepared.query (input 1)
+  let observes (a : Option Config) := (a.map fun grid => (grid (7,10),agrees r observations grid))
+  unless prepared.choices == 0 && observes original == some (false,true) &&
+      observes changed == some (true,true) && observes changed == observes reference &&
+      first.guardChecks == n && first.cacheHits == 0 && second.cacheHits == n-1 &&
+      second.trace == refWork.trace && empty.entries == 0 && warm.entries == n && edited.entries == n+1 do
+    throw (IO.userError "one edited pin did not isolate exactly one periodic observation")
+  if benchmark then
+    let rounds := 8
+    let warmQueries : IO Nat := do
+      let mut hits := 0
+      let mut state := edited
+      for i in [:rounds] do
+        let (answer,next,work) := state.query (input i)
+        if !answer.isSome then
+          throw (IO.userError "a warm periodic query rejected a feasible boundary")
+        hits := hits + work.cacheHits
+        state := next
+      return hits
+    let directQueries : IO Nat := do
+      let mut checked := 0
+      for i in [:rounds] do
+        let (answer,work) := prepared.query (input i)
+        if !answer.isSome then
+          throw (IO.userError "a direct periodic query rejected a feasible boundary")
+        checked := checked + work.guardChecks
+      return checked
+    let measure (action : IO Nat) : IO (Nat × Nat) := do
+      let start ← IO.monoNanosNow
+      let checks ← action
+      let finish ← IO.monoNanosNow
+      return ((finish-start)/1000,checks)
+    let ((warmTime,hits),(directTime,checked)) ←
+      if directFirst then do
+        let direct ← measure directQueries
+        let warm ← measure warmQueries
+        pure (warm,direct)
+      else do
+        let warm ← measure warmQueries
+        let direct ← measure directQueries
+        pure (warm,direct)
+    unless hits == rounds*n && checked == hits do
+      throw (IO.userError "the cache benchmark changed the guard traversal")
+    IO.println s!"{n} age-{age} observations: {hits} hits in {rounds} queries. Warm {warmTime} μs; direct {directTime} μs."
 
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
@@ -882,6 +959,11 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args.head? == some "prefix-cache" then
+    let directFirst := args == ["prefix-cache","direct-first"]
+    prefixCacheEdit lifeLocalPolynomial 8 4 true directFirst
+    prefixCacheEdit highLifeLocalPolynomial 8 4 true directFirst
+    return
   if args.head? == some "accepted-prefix" then
     prefixAccepted lifeLocalPolynomial 32
     prefixAccepted highLifeLocalPolynomial 32
@@ -925,6 +1007,9 @@ def main (args : List String) : IO Unit := do
   verify lifeLocalPolynomial
   verify highLifeLocalPolynomial
   prefixRepeatedWrite
+  prefixMemoIdentity
+  prefixCacheEdit lifeLocalPolynomial 3 2 false
+  prefixCacheEdit highLifeLocalPolynomial 3 2 false
   prefixPhysical lifeLocalPolynomial 1
   prefixPhysical highLifeLocalPolynomial 1
   sharedKeyViews

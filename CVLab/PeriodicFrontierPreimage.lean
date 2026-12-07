@@ -871,6 +871,40 @@ def ReadingTree.Prefix.query {tree : ReadingTree p} {rule : LocalPolynomialRule 
   let result := prepared.plan.search (pasteRegion prepared.boundary pin (fun _ => false))
   (result.1.map (fun seed => place (rows p prepared.pins seed)),result.2)
 
+/-- Local checks retained across different boundary queries to the same
+periodic plan. The rule, addresses and guard positions are fixed by the plan. -/
+structure ReadingTree.PrefixCache {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Prefix rule expose) where
+  private mk ::
+  private inner : SeparatorTree.PrefixMemo prepared.plan
+
+def ReadingTree.Prefix.cache {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Prefix rule expose) : tree.PrefixCache prepared :=
+  ⟨prepared.plan.memo⟩
+
+def ReadingTree.PrefixCache.entries {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    {prepared : tree.Prefix rule expose} (memo : tree.PrefixCache prepared) : Nat :=
+  memo.inner.entries
+
+def ReadingTree.PrefixCache.query {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    {prepared : tree.Prefix rule expose} (memo : tree.PrefixCache prepared) (pin : Config) :
+    Option Config × tree.PrefixCache prepared × SeparatorTree.PrefixWork :=
+  let (answer,next,work) := memo.inner.query (pasteRegion prepared.boundary pin (fun _ => false))
+  (answer.map (fun seed => place (rows p prepared.pins seed)),⟨next⟩,work)
+
+theorem ReadingTree.PrefixCache.query_exact {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    {prepared : tree.Prefix rule expose} (memo : tree.PrefixCache prepared) (pin : Config) :
+    (memo.query pin).1 = (prepared.query pin).1 ∧
+      (memo.query pin).2.2.trace = (prepared.query pin).2.trace := by
+  obtain ⟨answer,work⟩ := memo.inner.query_exact (pasteRegion prepared.boundary pin (fun _ => false))
+  exact ⟨congrArg (Option.map (fun seed => place (rows p prepared.pins seed))) answer,work⟩
+
+theorem ReadingTree.PrefixCache.query_entries {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    {prepared : tree.Prefix rule expose} (memo : tree.PrefixCache prepared) (pin : Config) :
+    let result := memo.query pin
+    result.2.1.entries + result.2.2.cacheHits = memo.entries + result.2.2.guardChecks :=
+  memo.inner.query_entries (pasteRegion prepared.boundary pin (fun _ => false))
+
 def ReadingTree.Prefix.choices {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (prepared : tree.Prefix rule expose) : Nat :=
   prepared.plan.schedule.length
