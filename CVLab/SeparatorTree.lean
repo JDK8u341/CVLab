@@ -16,7 +16,7 @@ namespace SeparatorTree
 
 variable {α : Type} [DecidableEq α]
 
-def scope : SeparatorTree α → List α
+@[nospecialize] def scope : SeparatorTree α → List α
   | .leaf clause => clause.sites
   | .join left right => regionUnion left.scope right.scope
 
@@ -33,15 +33,21 @@ theorem localCongr (tree : SeparatorTree α) : regionDepends tree.scope tree.acc
   | leaf clause => exact clause.localCongr
   | join left right hl hr => exact regionDepends_and hl hr
 
-def restrict (sites available : List α) : List α :=
+@[nospecialize] def restrict (sites available : List α) : List α :=
   sites.filter available.contains
 
 @[simp] theorem mem_restrict (p : α) (sites available : List α) :
     p ∈ restrict sites available ↔ p ∈ sites ∧ p ∈ available := by
   simp only [restrict,List.mem_filter,List.contains_iff_mem]
 
-def childBoundary (boundary child sibling : List α) : List α :=
+@[nospecialize] def childBoundary (boundary child sibling : List α) : List α :=
   regionUnion (restrict boundary child) (restrict child sibling)
+
+theorem mem_childBoundary {point : α} {boundary child sibling : List α} :
+    point ∈ childBoundary boundary child sibling ↔ point ∈ child ∧ (point ∈ boundary ∨ point ∈ sibling) := by
+  rw [childBoundary,mem_regionUnion,mem_restrict,mem_restrict]
+  exact ⟨fun h => h.elim (fun ⟨a,b⟩ => ⟨b,.inl a⟩) (fun ⟨a,b⟩ => ⟨a,.inr b⟩),
+    fun ⟨a,h⟩ => h.elim (fun b => .inl ⟨b,a⟩) (fun b => .inr ⟨a,b⟩)⟩
 
 theorem childBoundary_disjoint (a b : List α) (different : ∀ p ∈ a, p ∉ b) :
     childBoundary [] a b = [] := by
@@ -77,7 +83,7 @@ private def setBit (a : α → Bool) (p : α) (bit : Bool) : α → Bool :=
 
 /-- The table domain consists of Boolean assignments on the indicated sites.
     The zero values outside this list have no role in a join. -/
-def assignments : List α → List (α → Bool)
+@[nospecialize] def assignments : List α → List (α → Bool)
   | [] => [fun _ => false]
   | p::rest =>
     let tail := assignments rest

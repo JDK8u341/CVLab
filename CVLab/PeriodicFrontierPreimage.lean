@@ -3,6 +3,7 @@ import CVLab.ColumnSweep
 import CVLab.FrontierWitness
 import CVLab.PackedBitRouting
 import CVLab.SupportComponents
+import CVLab.SeparatorWitnessTable
 
 namespace CVLab.PeriodicColumns.FrontierPreimage
 
@@ -729,5 +730,132 @@ theorem candidate_column_bound (rule : LocalPolynomialRule r) (requests : List (
     (lane : Fin (p+1)) (ages : ∀ q ∈ requests, q.age ≤ t) (aligned : ∀ q ∈ requests, q.lane = lane) :
     FrontierWitness.candidateBound (profile rule requests) ≤ requests.length * 2^(min (p+1) (2*t+1)*(2*t+1)) :=
   candidate_bound_of_width rule requests _ (profile_column_width rule requests t lane ages aligned)
+
+/-- A nested cut grammar for periodic reading requests. Each leaf retains
+its original absolute row and quotient column. -/
+inductive ReadingTree (p : Nat) where
+  | leaf (query : Reading p)
+  | join (left right : ReadingTree p)
+
+def ReadingTree.requests : ReadingTree p → List (Reading p)
+  | .leaf q => [q]
+  | .join left right => left.requests++right.requests
+
+private def ReadingTree.localTree (rule : LocalPolynomialRule r) (pins : Pins) :
+    ReadingTree p → SeparatorTree Point
+  | .leaf q => .leaf (clause rule pins q)
+  | .join left right => .join (left.localTree rule pins) (right.localTree rule pins)
+
+def ReadingTree.clauses (tree : ReadingTree p) (rule : LocalPolynomialRule r) : SeparatorTree Point :=
+  tree.localTree rule (collectPins tree.requests)
+
+private theorem ReadingTree.localTree_exact (rule : LocalPolynomialRule r) (pins : Pins) (tree : ReadingTree p)
+    (seed : Config) : (tree.localTree rule pins).accepts seed = true ↔ Fits r tree.requests (place (rows p pins seed)) := by
+  induction tree with
+  | leaf q => simp [localTree,requests,SeparatorTree.accepts,clause,readBand_exact,Fits]
+  | join left right ihLeft ihRight =>
+    simp only [localTree,requests,SeparatorTree.accepts,Bool.and_eq_true,ihLeft,ihRight]
+    constructor
+    · rintro ⟨a,b⟩ q found
+      exact (List.mem_append.mp found).elim (a q) (b q)
+    · intro fit
+      exact ⟨fun q found => fit q (List.mem_append_left _ found),fun q found => fit q (List.mem_append_right _ found)⟩
+
+private theorem ReadingTree.scope_exact (rule : LocalPolynomialRule r) (pins : Pins) (tree : ReadingTree p)
+    (point : Point) : point ∈ (tree.localTree rule pins).scope ↔ ∃ q ∈ tree.requests, point ∈ freeSites pins q := by
+  induction tree with
+  | leaf q => simp [localTree,requests,SeparatorTree.scope,clause]
+  | join left right ihLeft ihRight =>
+    simp only [localTree,requests,SeparatorTree.mem_join_scope,ihLeft,ihRight,List.mem_append]
+    constructor
+    · rintro (⟨q,listed,used⟩ | ⟨q,listed,used⟩)
+      · exact ⟨q,.inl listed,used⟩
+      · exact ⟨q,.inr listed,used⟩
+    · rintro ⟨q,listed|listed,used⟩
+      · exact .inl ⟨q,listed,used⟩
+      · exact .inr ⟨q,listed,used⟩
+
+private def exposedSites (raw : SeparatorTree Point) (expose : List Point) : List Point :=
+  (Std.TreeSet.ofList (SeparatorTree.restrict expose raw.scope)).toList
+
+/-- Only free representatives used by the tree are part of its external interface. -/
+def ReadingTree.boundary (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) : List Point :=
+  exposedSites (tree.clauses rule) expose
+
+theorem ReadingTree.mem_boundary (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
+    (point : Point) : point ∈ tree.boundary rule expose ↔ point ∈ expose ∧ point ∈ (tree.clauses rule).scope := by
+  simp only [boundary,exposedSites,Std.TreeSet.mem_toList,Std.TreeSet.mem_iff_contains,Std.TreeSet.contains_ofList,
+    List.contains_iff_mem,SeparatorTree.mem_restrict]
+
+theorem ReadingTree.boundary_nodup (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) :
+    (tree.boundary rule expose).Nodup :=
+  Std.TreeSet.distinct_toList.imp fun apart eq => apart (Std.compare_eq_iff_eq.mpr eq)
+
+structure ReadingTree.Prepared (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) where
+  private mk ::
+  private pins : Pins
+  private table : SeparatorTree.WitnessTable (tree.clauses rule) (tree.boundary rule expose)
+  private pins_eq : pins = collectPins tree.requests
+
+def ReadingTree.Prepared.work {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Prepared rule expose) : SeparatorTree.WitnessTableWork :=
+  prepared.table.work
+
+def ReadingTree.prepare (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) :
+    tree.Prepared rule expose :=
+  let pins := collectPins tree.requests
+  let raw := tree.localTree rule pins
+  ⟨pins,raw.witnessTable (exposedSites raw expose)
+    (fun point listed => ((tree.mem_boundary rule expose point).mp listed).2),rfl⟩
+
+def ReadingTree.decode (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
+    (prepared : tree.Prepared rule expose) (pin : Config) : Option Config :=
+  (prepared.table.read pin).map (fun seed => place (rows p prepared.pins seed))
+
+theorem ReadingTree.decode_congr (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
+    (table : tree.Prepared rule expose) {a b : Config}
+    (same : ∀ point ∈ tree.boundary rule expose, a point = b point) :
+    tree.decode rule expose table a = tree.decode rule expose table b := by
+  simp only [decode,table.table.read_congr same]
+
+theorem ReadingTree.decode_sound (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
+    (table : tree.Prepared rule expose) (pin grid : Config)
+    (found : tree.decode rule expose table pin = some grid) :
+    Periodic p grid ∧ Fits r tree.requests grid ∧ ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
+  unfold decode at found
+  rw [table.pins_eq] at found
+  cases row : table.table.read pin with
+  | none => simp [row] at found
+  | some seed =>
+    have same : place (rows p (collectPins tree.requests) seed) = grid := by simpa [row] using found
+    subst grid
+    obtain ⟨accepted,fixed⟩ := table.table.read_sound pin seed row
+    refine ⟨place_periodic _,(tree.localTree_exact rule _ seed).mp accepted,?_⟩
+    intro point listed
+    have inScope := ((tree.mem_boundary rule expose point).mp listed).2
+    obtain ⟨q,_,appears⟩ := (tree.scope_exact rule _ point).mp inScope
+    have unpinned := (List.mem_filter.mp appears).2
+    obtain ⟨physical,_,loc⟩ := (coneSites_exact q point).mp (List.mem_filter.mp appears).1
+    have normalized : (((residue p point.1).val : Int),point.2) = point := by
+      rw [← loc]
+      simp only [Prod.fst,Prod.snd,residue_repr]
+    change readSite (collectPins tree.requests) seed (((residue p point.1).val : Int),point.2) = _
+    rw [normalized,readSite,Option.isNone_iff_eq_none.mp unpinned]
+    exact fixed point listed
+
+theorem ReadingTree.decode_exact (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
+    (table : tree.Prepared rule expose) (pin : Config) :
+    (tree.decode rule expose table pin).isSome = true ↔ ∃ grid : Config,
+      Periodic p grid ∧ Fits r tree.requests grid ∧ ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
+  constructor
+  · intro available
+    cases found : tree.decode rule expose table pin with
+    | none => simp [found] at available
+    | some grid => exact ⟨grid,tree.decode_sound rule expose table pin grid found⟩
+  · rintro ⟨seed,period,fit,fixed⟩
+    simp only [decode,Option.isSome_map']
+    apply (table.table.read_exact pin).mpr
+    have same := place_rows_of_fits period fit
+    exact ⟨seed,(tree.localTree_exact rule _ seed).mpr (same.symm ▸ fit),fixed⟩
 
 end CVLab.PeriodicColumns.FrontierPreimage
