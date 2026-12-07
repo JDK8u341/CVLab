@@ -1,4 +1,4 @@
-import CVLab.PeriodTwoProjectedPreimage
+import CVLab.PeriodTwoFrontierPreimage
 import CVLab.PeriodTwoReceiverConflict
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.ReceiverPreimage
@@ -16,9 +16,13 @@ private def checkProfiles : Bool :=
   (List.range 64).all fun mask =>
     let word := requested mask
     let baseline := (compile 0 (-1) word).isSome
-    match compileProjected 0 (-1) word with
-    | none => !baseline
-    | some program => baseline && profile program.decode == mask
+    let projected := match compileProjected 0 (-1) word with
+      | none => !baseline
+      | some program => baseline && profile program.decode == mask
+    let frontier := match compileFrontier (-1) word with
+      | none => !baseline
+      | some program => baseline && profile program.decode == mask
+    projected && frontier
 
 set_option exponentiation.threshold 1024 in
 private def hugeHeight : Bool :=
@@ -28,11 +32,12 @@ private def hugeHeight : Bool :=
   let lower : Reading k := ⟨0,1,1,true⟩
   let fixed : Reading k := ⟨0,0,0,true⟩
   let word := [[upper,fixed],[lower]]
+  let check (seed : Config) :=
+    let next := step highLife seed
+    next (0,-1) && next (1,0) && seed (0,-((k+1 : Nat) : Int)) && !(seed (0,-100))
   supportSizes k (-1) word == [0,4,4,0] &&
-    ((compileProjected k (-1) word).map fun p =>
-      let next := step highLife p.decode
-      next (0,-1) && next (1,0) && p.decode (0,-((k+1 : Nat) : Int)) &&
-        !(p.decode (0,-100))).getD false
+    ((compileProjected k (-1) word).map fun p => check p.decode).getD false &&
+    ((compileFrontier (-1) word).map fun p => check p.decode).getD false
 
 private def pattern : Nat := 0xe8e5b393d
 
@@ -49,7 +54,15 @@ private def ageEight (mask : Nat) : List (List (Reading 7)) :=
 private def checkAgeEight : Bool :=
   (List.range 4).all fun mask =>
     let word := ageEight mask
+    let swept := compileFrontier (-1) word
+    let frontier := match swept with
+      | none => mask == 1
+      | some p =>
+        let rows := sample (p := 1) p.decode
+        let band := runBand (encoding true) 2 8 (crop (-8) (expandedHeight 2 8) rows)
+        mask != 1 && (band[0][0] == mask.testBit 0) && (band[1][1] == mask.testBit 1)
     supportSizes 7 (-1) word == [0,1,1,0,0] &&
+      frontier &&
       match compileProjected 7 (-1) word with
       | none => mask == 1
       | some p =>
@@ -62,7 +75,10 @@ private def checkAgeEight : Bool :=
 
 private def checkContradiction : Bool :=
   let word : List (List (Reading 0)) := [[⟨0,0,0,true⟩,⟨0,0,0,false⟩]]
-  supportSizes 0 0 word == [0,0,0] && (compileProjected 0 0 word).isNone
+  let long : List (List (Reading 15)) := [[⟨0,0,0,true⟩,⟨0,0,0,false⟩,⟨0,1,16,true⟩]]
+  supportSizes 0 0 word == [0,0,0] &&
+    (compileProjected 0 0 word).isNone && (compileFrontier 0 word).isNone &&
+    (compileFrontier 0 long).isNone
 
 private def checkUnequal : Bool :=
   let word : List (List (Reading 7)) := [[],[⟨3,0,2,true⟩],[⟨0,1,0,true⟩],[]]
@@ -71,6 +87,28 @@ private def checkUnequal : Bool :=
     ((compileProjected 7 0 word).map fun program =>
       program.codes.size == 6 && program.decode (1,16) &&
         evolve highLife 2 program.decode (0,11)).getD false
+
+private def checkLastUse : Bool :=
+  let requestedRows : List (Fin 32) := [1,3,9,11,17,19]
+  let interleavedRows : List (Fin 32) := [1,9,17,3,11,19]
+  let wordFor (rows : List (Fin 32)) : List (List (Reading 31)) :=
+    [rows.map fun y => ⟨y,0,1,true⟩]
+  let word := wordFor requestedRows
+  let interleaved := wordFor interleavedRows
+  let profile := frontierProfile 0 word
+  let candidateBound (counts : List (Nat × Nat)) :=
+    (counts.map fun (active,fresh) => (2 : Nat)^(active+fresh)).sum
+  let check (program : FrontierProgram) :=
+    let future := step highLife program.decode
+    requestedRows.all fun y => future (0,y.val)
+  supportSizes 31 0 word == [0,30,0] &&
+    pairPoolSizes 31 0 word == [2^30,2^30] &&
+    profile == [(0,6),(2,4),(0,6),(2,4),(0,6),(2,4)] &&
+    candidateBound profile == 384 &&
+    frontierProfile 0 interleaved == [(0,6),(2,6),(4,6),(6,4),(4,4),(2,4)] &&
+    candidateBound (frontierProfile 0 interleaved) == 2688 &&
+    ((compileFrontier 0 word).map check).getD false &&
+    ((compileFrontier 0 interleaved).map check).getD false
 
 def main : IO Unit := do
   unless checkProfiles do
@@ -81,7 +119,11 @@ def main : IO Unit := do
     throw (IO.userError "fixed inputs lost an independent bit or accepted a conflicting pin")
   unless checkUnequal do
     throw (IO.userError "unequal block supports gave the wrong pool sizes or witness")
-  IO.println "64 local receiver profiles matched the dense solver and direct replay."
+  unless checkLastUse do
+    throw (IO.userError "last-use compilation lost a shared bit or kept an expired address")
+  IO.println "64 local receiver profiles matched the dense, projected and last-use solvers and direct replay."
   IO.println "Blocks of height 2^400 used at most four unknown bits per block."
   IO.println "At age eight, 34 fixed sites left two shared unknowns in separate blocks. Three of four output pairs were possible."
   IO.println "One locally wide block used pair pools of [1, 1024, 1024, 1, 1] bits and retained the age-two witness."
+  IO.println "Six unpinned age-one readings in one block needed at most two carried bits, with 384 candidate checks as an upper bound."
+  IO.println "Interleaving those same readings gave a six-bit frontier and a candidate bound of 2688."

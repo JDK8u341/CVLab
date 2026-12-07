@@ -13,7 +13,7 @@ def Reading.initialSites (q : Reading k) (center : Int) : List Point :=
     let y := (q.site center).2-(q.age.val : Int)+(i : Int)
     [(0,y),(1,y)]
 
-private theorem Reading.site_in_cone (q : Reading k) (center : Int) (p : Point)
+theorem Reading.site_in_cone (q : Reading k) (center : Int) (p : Point)
     (inside : within q.age.val (q.site center) p) :
     (((residue 1 p.1).val : Int),p.2) ∈ q.initialSites center := by
   obtain ⟨hl,hr,lo,hi⟩ := inside
@@ -63,15 +63,16 @@ private theorem mem_initialSites (base : Int) (word : List (List (Reading k))) (
     (((residue 1 p.1).val : Int),p.2) ∈ initialSites base word :=
   List.mem_flatMap.mpr ⟨i,mem_finRange i,List.mem_flatMap.mpr ⟨q,requested,q.site_in_cone _ _ near⟩⟩
 
-private def fixedSites (base : Int) (word : List (List (Reading k))) : List (Point × Bool) :=
+/-- Keep the pinned age-zero conditions, including conflicting requests. -/
+def fixedSites (base : Int) (word : List (List (Reading k))) : List (Point × Bool) :=
   (List.finRange word.length).flatMap fun i =>
     word[i.val].filterMap fun q =>
       if q.age.val = 0 then some (q.site (base+i.val),q.value) else none
 
-private def pinnedAt (pins : List (Point × Bool)) (p : Point) : Option Bool :=
+def pinnedAt (pins : List (Point × Bool)) (p : Point) : Option Bool :=
   (pins.find? fun entry => entry.1 == p).map Prod.snd
 
-private theorem pinnedAt_sound (base : Int) (word : List (List (Reading k))) (seed : Config)
+theorem pinnedAt_sound (base : Int) (word : List (List (Reading k))) (seed : Config)
     (fits : Fits base word seed) (p : Point) {value : Bool} (read : pinnedAt (fixedSites base word) p = some value) :
     seed p = value := by
   unfold pinnedAt at read

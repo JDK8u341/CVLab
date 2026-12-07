@@ -1,0 +1,411 @@
+import CVLab.SeparatorTree
+import CVLab.FiniteBoard
+import Std.Data.TreeSet.Lemmas
+
+namespace CVLab.FrontierWitness
+
+open Std
+
+abbrev Witness := TreeSet Point
+abbrev Pool := TreeMap Nat Witness
+
+def read (witness : Witness) : Config := witness.contains
+
+private def overwrite (fresh : List Point) (bits : Config) (old : Witness) : Witness :=
+  fresh.foldr (fun p next => if bits p then next.insert p else next.erase p) old
+
+private theorem overwrite_read (fresh : List Point) (bits : Config) (old : Witness) (p : Point) :
+    read (overwrite fresh bits old) p = if p ∈ fresh then bits p else read old p := by
+  induction fresh with
+  | nil => rfl
+  | cons q rest ih =>
+    by_cases same : q = p
+    · subst q
+      cases hit : bits p <;> simp [overwrite,read,hit]
+    · have different : compare q p ≠ .eq := fun eq => same (compare_eq_iff_eq.mp eq)
+      change read (if bits q then (overwrite rest bits old).insert q else (overwrite rest bits old).erase q) p = _
+      have eraseKeeps : read ((overwrite rest bits old).erase q) p = read (overwrite rest bits old) p := by
+        simp only [read,TreeSet.contains_erase,bne_iff_ne.mpr different,Bool.true_and]
+      have insertKeeps : read ((overwrite rest bits old).insert q) p = read (overwrite rest bits old) p := by
+        simp only [read,TreeSet.contains_insert,beq_eq_false_iff_ne.mpr different,Bool.false_or]
+      cases hit : bits q <;> simp [hit,eraseKeeps,insertKeeps,Ne.symm same,ih]
+
+def freshSites (active : List Point) (clause : LocalClause Point) : List Point :=
+  clause.sites.filter fun p => !active.contains p
+
+private theorem mem_fresh (active : List Point) (clause : LocalClause Point) (p : Point) :
+    p ∈ freshSites active clause ↔ p ∈ clause.sites ∧ p ∉ active := by
+  simp [freshSites]
+
+def Used (clauses : List (LocalClause Point)) (p : Point) : Prop :=
+  ∃ clause ∈ clauses, p ∈ clause.sites
+
+@[simp] theorem used_cons (clause : LocalClause Point) (rest : List (LocalClause Point)) (p : Point) :
+    Used (clause::rest) p ↔ p ∈ clause.sites ∨ Used rest p := by
+  simp [Used]
+
+@[simp] theorem used_append (left right : List (LocalClause Point)) (p : Point) :
+    Used (left++right) p ↔ Used left p ∨ Used right p := by
+  simp only [Used,List.mem_append]
+  constructor
+  · rintro ⟨clause,here|there,found⟩
+    · exact .inl ⟨clause,here,found⟩
+    · exact .inr ⟨clause,there,found⟩
+  · rintro (⟨clause,here,found⟩ | ⟨clause,there,found⟩)
+    · exact ⟨clause,.inl here,found⟩
+    · exact ⟨clause,.inr there,found⟩
+
+def carrySites (active : List Point) (clause : LocalClause Point) (rest : List (LocalClause Point)) : List Point :=
+  (regionUnion active clause.sites).filter (rest.flatMap LocalClause.sites).contains
+
+theorem carrySites_exact (active : List Point) (clause : LocalClause Point) (rest : List (LocalClause Point))
+    (p : Point) : p ∈ carrySites active clause rest ↔ (p ∈ active ∨ p ∈ clause.sites) ∧ Used rest p := by
+  simp only [carrySites,List.mem_filter,List.contains_iff_mem,mem_regionUnion,List.mem_flatMap,Used]
+
+def AtCut (done rest : List (LocalClause Point)) (active : List Point) : Prop :=
+  ∀ p, p ∈ active ↔ Used done p ∧ Used rest p
+
+theorem AtCut.step {done rest : List (LocalClause Point)} {active : List Point} {clause : LocalClause Point}
+    (prior : AtCut done (clause::rest) active) : AtCut (done++[clause]) rest (carrySites active clause rest) := by
+  intro p
+  have single : Used [clause] p ↔ p ∈ clause.sites := by simp [Used]
+  rw [carrySites_exact,prior p,used_cons,used_append,single]
+  constructor
+  · rintro ⟨⟨before,_⟩ | now,later⟩
+    · exact ⟨.inl before,later⟩
+    · exact ⟨.inr now,later⟩
+  · rintro ⟨before | now,later⟩
+    · exact ⟨.inl ⟨before,.inr later⟩,later⟩
+    · exact ⟨.inr now,later⟩
+
+private def key (sites : List Point) (seed : Config) : Nat := (encodeSites sites seed).val
+
+private theorem same_key (sites : List Point) (a b : Config) :
+    key sites a = key sites b ↔ ∀ p ∈ sites, a p = b p := by
+  constructor
+  · intro same p member
+    have ranks : encodeSites sites a = encodeSites sites b := Fin.ext same
+    rw [← decodeSites_encode_at sites a member,← decodeSites_encode_at sites b member,ranks]
+  · exact fun same => congrArg Fin.val (encodeSites_congr sites same)
+
+private def Valid (property : Nat → Witness → Prop) (pool : Pool) : Prop :=
+  ∀ number witness, pool[number]? = some witness → property number witness
+
+private theorem insert_valid {property : Nat → Witness → Prop} {pool : Pool} {number : Nat} {witness : Witness}
+    (old : Valid property pool) (good : property number witness) : Valid property (pool.insert number witness) := by
+  intro j w hit
+  by_cases same : number = j
+  · subst j
+    rw [TreeMap.getElem?_insert_self] at hit
+    exact Option.some.inj hit ▸ good
+  · rw [TreeMap.getElem?_insert,if_neg (by simpa only [compare_eq_iff_eq] using same)] at hit
+    exact old j w hit
+
+private theorem insert_has (pool : Pool) (i j : Nat) (w : Witness) :
+    ((pool.insert i w)[j]?).isSome = true ↔ i = j ∨ (pool[j]?).isSome = true := by
+  by_cases same : i = j <;> simp [TreeMap.getElem?_insert,compare_eq_iff_eq,same]
+
+private def record (clause : LocalClause Point) (fresh carry : List Point) (prior : Witness)
+    (bits : SiteBits fresh) (out : Pool) : Pool :=
+  let candidate := overwrite fresh (decodeSites fresh bits) prior
+  if clause.accepts (read candidate) then out.insert (key carry (read candidate)) candidate else out
+
+def advance (clause : LocalClause Point) (fresh carry : List Point) (pool : Pool) : Pool :=
+  let choices := List.finRange (2^fresh.length)
+  pool.toList.foldr (fun entry out => choices.foldr (record clause fresh carry entry.2) out) ∅
+
+private theorem fold_preserves {α : Type} {property : Nat → Witness → Prop}
+    (step : α → Pool → Pool) (items : List α) (output : Pool)
+    (keeps : ∀ item ∈ items, ∀ state, Valid property state → Valid property (step item state))
+    (valid : Valid property output) : Valid property (items.foldr step output) := by
+  induction items with
+  | nil => exact valid
+  | cons item rest ih =>
+    exact keeps item List.mem_cons_self _ (ih fun other found => keeps other (List.mem_cons_of_mem _ found))
+
+private theorem fold_has {α : Type} (step : α → Pool → Pool) (items : List α) (output : Pool)
+    (number : Nat) (wins : α → Prop)
+    (adds : ∀ item ∈ items, ∀ state, ((step item state)[number]?).isSome = true ↔
+      wins item ∨ (state[number]?).isSome = true) :
+    ((items.foldr step output)[number]?).isSome = true ↔ (∃ item ∈ items, wins item) ∨ (output[number]?).isSome = true := by
+  induction items with
+  | nil => simp
+  | cons item rest ih =>
+    rw [List.foldr_cons,adds item List.mem_cons_self,ih (fun other found => adds other (List.mem_cons_of_mem _ found))]
+    simp only [List.mem_cons,exists_eq_or_imp,or_assoc]
+
+private theorem record_has (clause : LocalClause Point) (fresh carry : List Point) (prior : Witness)
+    (bits : SiteBits fresh) (out : Pool) (number : Nat) :
+    ((record clause fresh carry prior bits out)[number]?).isSome = true ↔
+      (let candidate := read (overwrite fresh (decodeSites fresh bits) prior)
+       clause.accepts candidate = true ∧ key carry candidate = number) ∨ (out[number]?).isSome = true := by
+  unfold record
+  dsimp only
+  split
+  · rename_i accepted
+    rw [insert_has]
+    simp only [accepted,true_and]
+  · rename_i rejected
+    simp [rejected]
+
+private theorem advance_has (clause : LocalClause Point) (fresh carry : List Point) (pool : Pool) (number : Nat) :
+    ((advance clause fresh carry pool)[number]?).isSome = true ↔
+      ∃ entry ∈ pool.toList, ∃ bits : SiteBits fresh,
+        let candidate := read (overwrite fresh (decodeSites fresh bits) entry.2)
+        clause.accepts candidate = true ∧ key carry candidate = number := by
+  unfold advance
+  rw [fold_has (wins := fun entry => ∃ bits : SiteBits fresh,
+    let candidate := read (overwrite fresh (decodeSites fresh bits) entry.2)
+    clause.accepts candidate = true ∧ key carry candidate = number)]
+  · simp
+  · intro entry _ state
+    rw [fold_has (wins := fun bits =>
+      let candidate := read (overwrite fresh (decodeSites fresh bits) entry.2)
+      clause.accepts candidate = true ∧ key carry candidate = number)]
+    · simp only [mem_finRange,true_and]
+    · exact fun bits _ out => record_has clause fresh carry entry.2 bits out number
+
+private theorem advance_valid (clause : LocalClause Point) (fresh carry : List Point) (pool : Pool)
+    (property : Nat → Witness → Prop)
+    (accept : ∀ entry ∈ pool.toList, ∀ bits : SiteBits fresh,
+      let candidate := overwrite fresh (decodeSites fresh bits) entry.2
+      clause.accepts (read candidate) = true → property (key carry (read candidate)) candidate) :
+    Valid property (advance clause fresh carry pool) := by
+  unfold advance
+  apply fold_preserves
+  · intro entry listed out prior
+    apply fold_preserves
+    · intro bits _ state keeps
+      unfold record
+      dsimp only
+      split
+      · rename_i yes
+        exact insert_valid keeps (accept entry listed bits yes)
+      · exact keeps
+    · exact prior
+  · intro number witness found
+    simp at found
+
+private def Consistent (active : List Point) (pool : Pool) : Prop :=
+  Valid (fun i witness => i = key active (read witness)) pool
+
+private theorem advance_consistent (clause : LocalClause Point) (fresh carry : List Point) (pool : Pool) :
+    Consistent carry (advance clause fresh carry pool) :=
+  advance_valid clause fresh carry pool _ (fun _ _ _ _ => rfl)
+
+theorem advance_bound (clause : LocalClause Point) (fresh carry : List Point) (pool : Pool) :
+    (advance clause fresh carry pool).size ≤ 2^carry.length := by
+  let next := advance clause fresh carry pool
+  have consistent : Consistent carry next := advance_consistent clause fresh carry pool
+  have distinct : next.keys.Nodup :=
+    (TreeMap.distinct_keys (t := next)).imp (fun apart eq => apart (compare_eq_iff_eq.mpr eq))
+  have contained (i : Nat) (member : i ∈ next.keys) : i ∈ List.range (2^carry.length) := by
+    have known := TreeMap.mem_iff_isSome_getElem?.mp (TreeMap.mem_keys.mp member)
+    cases found : next[i]? with
+    | none => simp [found] at known
+    | some witness =>
+      apply List.mem_range.mpr
+      rw [consistent i witness found]
+      exact (encodeSites carry (read witness)).isLt
+  simpa only [TreeMap.length_keys,List.length_range] using
+    nodup_length_of_subset next.keys (List.range (2^carry.length)) distinct contained
+
+private def Satisfies (clauses : List (LocalClause Point)) (seed : Config) : Prop :=
+  ∀ clause ∈ clauses, clause.accepts seed = true
+
+private theorem advance_keeps (done rest : List (LocalClause Point)) (active : List Point)
+    (clause : LocalClause Point) (pool : Pool) (cut : AtCut done (clause::rest) active)
+    (valid : Valid (fun _ witness => Satisfies done (read witness)) pool) :
+    Valid (fun _ witness => Satisfies (done++[clause]) (read witness))
+      (advance clause (freshSites active clause) (carrySites active clause rest) pool) := by
+  apply advance_valid
+  intro ⟨number,prior⟩ listed bits
+  dsimp only
+  intro accepted other found
+  let fresh := freshSites active clause
+  let candidate := overwrite fresh (decodeSites fresh bits) prior
+  rcases List.mem_append.mp found with earlier|current
+  · have kept : ∀ p ∈ other.sites, read candidate p = read prior p := by
+      intro p member
+      have no : p ∉ fresh := by
+        intro introduced
+        obtain ⟨here,unused⟩ := (mem_fresh active clause p).mp introduced
+        exact unused ((cut p).mpr ⟨⟨other,earlier,member⟩,(used_cons ..).mpr (.inl here)⟩)
+      dsimp only [candidate]
+      rw [overwrite_read,if_neg no]
+    exact (other.localCongr _ _ kept).trans (valid number prior (TreeMap.mem_toList_iff_getElem?_eq_some.mp listed) other earlier)
+  · have eq := List.mem_singleton.mp current
+    subst other
+    exact accepted
+
+private theorem advance_finds (clause : LocalClause Point) (rest : List (LocalClause Point))
+    (active : List Point) (pool : Pool) (target : Config)
+    (consistent : Consistent active pool) (prior : (pool[key active target]?).isSome = true)
+    (accepted : clause.accepts target = true) :
+    ((advance clause (freshSites active clause) (carrySites active clause rest) pool)[key (carrySites active clause rest) target]?).isSome = true := by
+  let fresh := freshSites active clause
+  let carry := carrySites active clause rest
+  cases found : pool[key active target]? with
+  | none => simp [found] at prior
+  | some witness =>
+    have matching := (same_key active target (read witness)).mp (consistent _ _ found)
+    let bits := encodeSites fresh target
+    let candidate := read (overwrite fresh (decodeSites fresh bits) witness)
+    have matchesNext (p : Point) (used : p ∈ active ∨ p ∈ clause.sites) : candidate p = target p := by
+      unfold candidate
+      rw [overwrite_read]
+      by_cases here : p ∈ active
+      · have outside : p ∉ fresh := fun h => ((mem_fresh active clause p).mp h).2 here
+        rw [if_neg outside]
+        exact (matching p here).symm
+      · have listed : p ∈ fresh := (mem_fresh active clause p).mpr ⟨used.resolve_left here,here⟩
+        rw [if_pos listed]
+        exact decodeSites_encode_at _ _ listed
+    apply (advance_has clause fresh carry pool (key carry target)).mpr
+    refine ⟨(key active target,witness),TreeMap.mem_toList_iff_getElem?_eq_some.mpr found,bits,?_,?_⟩
+    · exact (clause.localCongr _ _ (fun p h => matchesNext p (.inr h))).trans accepted
+    · exact (same_key carry candidate target).mpr (fun p h => matchesNext p ((carrySites_exact active clause rest p).mp h).1)
+
+private def run (active : List Point) (pool : Pool) : List (LocalClause Point) → Option Witness
+  | [] => pool.toList.head?.map Prod.snd
+  | clause::rest =>
+    let carry := carrySites active clause rest
+    run carry (advance clause (freshSites active clause) carry pool) rest
+
+private theorem run_sound {active : List Point} {pool : Pool} (done rest : List (LocalClause Point))
+    (cut : AtCut done rest active) (valid : Valid (fun _ witness => Satisfies done (read witness)) pool)
+    {witness : Witness} (found : run active pool rest = some witness) :
+    Satisfies (done++rest) (read witness) := by
+  induction rest generalizing active pool done with
+  | nil =>
+    rw [List.append_nil]
+    unfold run at found
+    cases first : pool.toList.head? with
+    | none => simp [first] at found
+    | some entry =>
+      have listed := List.mem_of_mem_head? (show entry ∈ pool.toList.head? by simp [first])
+      have same : entry.2 = witness := by simpa [first] using found
+      exact same ▸ valid _ _ (TreeMap.mem_toList_iff_getElem?_eq_some.mp listed)
+  | cons clause rest ih =>
+    rw [show done++clause::rest = (done++[clause])++rest by simp]
+    exact ih (done++[clause]) cut.step (advance_keeps done rest active clause pool cut valid) found
+
+private theorem run_complete (active : List Point) (pool : Pool) (clauses : List (LocalClause Point))
+    (target : Config) (satisfies : Satisfies clauses target)
+    (consistent : Consistent active pool) (prior : (pool[key active target]?).isSome = true) :
+    (run active pool clauses).isSome = true := by
+  induction clauses generalizing active pool with
+  | nil =>
+    cases found : pool[key active target]? with
+    | none => simp [found] at prior
+    | some w =>
+      have member := TreeMap.mem_toList_iff_getElem?_eq_some.mpr found
+      cases table : pool.toList with
+      | nil => simp [table] at member
+      | cons entry rest => simp [run,table]
+  | cons clause rest ih =>
+    apply ih _ _ (fun item listed => satisfies item (List.mem_cons_of_mem _ listed))
+    · exact advance_consistent _ _ _ _
+    · exact advance_finds clause rest active pool target consistent prior (satisfies clause List.mem_cons_self)
+
+private abbrev Layer := LocalClause Point × TreeSet Point
+
+private def prepare : List (LocalClause Point) → TreeSet Point × List Layer
+  | [] => (∅,[])
+  | clause::rest =>
+    let (uses,tail) := prepare rest
+    (uses.insertMany clause.sites,(clause,uses)::tail)
+
+private theorem prepare_uses (clauses : List (LocalClause Point)) (p : Point) :
+    (prepare clauses).1.contains p = true ↔ Used clauses p := by
+  induction clauses with
+  | nil => simp [prepare,Used]
+  | cons clause rest ih =>
+    change ((prepare rest).1.insertMany clause.sites).contains p = true ↔ Used (clause::rest) p
+    simp only [TreeSet.contains_insertMany_list,Bool.or_eq_true,ih,List.contains_iff_mem,used_cons]
+    exact or_comm
+
+private def preparedCarry (active : List Point) (layer : Layer) : List Point :=
+  (regionUnion active layer.1.sites).filter layer.2.contains
+
+private theorem preparedCarry_exact (active : List Point) (clause : LocalClause Point)
+    (rest : List (LocalClause Point)) :
+    preparedCarry active (clause,(prepare rest).1) = carrySites active clause rest := by
+  unfold preparedCarry carrySites
+  congr 1
+  funext p
+  exact Bool.eq_iff_iff.mpr ((prepare_uses rest p).trans (by simp only [List.contains_iff_mem,List.mem_flatMap,Used]))
+
+private theorem run_empty (active : List Point) (pool : Pool) (clauses : List (LocalClause Point))
+    (empty : pool.isEmpty = true) : run active pool clauses = none := by
+  have noEntries : pool.toList = [] := List.isEmpty_iff.mp (by simpa only [TreeMap.isEmpty_toList] using empty)
+  induction clauses generalizing active pool with
+  | nil => simp [run,noEntries]
+  | cons clause rest ih =>
+    rw [run,show advance clause (freshSites active clause) (carrySites active clause rest) pool = ∅ by simp [advance,noEntries]]
+    exact ih _ _ rfl rfl
+
+private def runPrepared (active : List Point) (pool : Pool) : List Layer → Option Witness
+  | [] => pool.toList.head?.map Prod.snd
+  | layer::rest =>
+    if pool.isEmpty then none else
+      let carry := preparedCarry active layer
+      runPrepared carry (advance layer.1 (freshSites active layer.1) carry pool) rest
+
+private theorem runPrepared_exact (active : List Point) (pool : Pool) (clauses : List (LocalClause Point)) :
+    runPrepared active pool (prepare clauses).2 = run active pool clauses := by
+  induction clauses generalizing active pool with
+  | nil => rfl
+  | cons clause rest ih =>
+    change runPrepared active pool ((clause,(prepare rest).1)::(prepare rest).2) = _
+    rw [runPrepared]
+    by_cases empty : pool.isEmpty = true
+    · rw [if_pos empty,run_empty _ _ _ empty]
+    · rw [if_neg empty,run,preparedCarry_exact,ih]
+
+/-- Compile a sequence of local clauses, using an empty frontier
+initially and one persistent witness per reachable frontier key. -/
+def solve (clauses : List (LocalClause Point)) : Option Witness :=
+  runPrepared [] ((∅ : Pool).insert 0 ∅) (prepare clauses).2
+
+theorem solve_sound (clauses : List (LocalClause Point)) {witness : Witness}
+    (found : solve clauses = some witness) : ∀ clause ∈ clauses, clause.accepts (read witness) = true := by
+  rw [solve,runPrepared_exact] at found
+  exact run_sound [] clauses (fun _ => by simp [Used])
+    (fun _ _ _ _ absent => (List.not_mem_nil absent).elim) found
+
+theorem solve_exact (clauses : List (LocalClause Point)) :
+    (solve clauses).isSome = true ↔ ∃ seed : Config, ∀ clause ∈ clauses, clause.accepts seed = true := by
+  constructor
+  · intro found
+    cases someWitness : solve clauses with
+    | none => simp [someWitness] at found
+    | some witness => exact ⟨read witness,solve_sound clauses someWitness⟩
+  · rintro ⟨seed,satisfies⟩
+    rw [solve,runPrepared_exact]
+    apply run_complete [] _ clauses seed satisfies
+    · intro i witness found
+      by_cases isZero : i = 0
+      · exact isZero
+      · simp [TreeMap.getElem?_insert,compare_eq_iff_eq,Ne.symm isZero] at found
+    · change (((∅ : Pool).insert 0 ∅)[0]?).isSome = true
+      simp
+
+/-- Reordering requests can change the search costs and chosen witness while
+preserving the existence of a solution. -/
+theorem solve_admission_perm {a b : List (LocalClause Point)} (order : a.Perm b) :
+    (solve a).isSome = (solve b).isSome := by
+  apply Bool.eq_iff_iff.mpr
+  rw [solve_exact,solve_exact]
+  exact ⟨fun ⟨seed,good⟩ => ⟨seed,fun q member => good q (order.mem_iff.mpr member)⟩,
+    fun ⟨seed,good⟩ => ⟨seed,fun q member => good q (order.mem_iff.mp member)⟩⟩
+
+private def profilePrepared (active : List Point) : List Layer → List (Nat × Nat)
+  | [] => []
+  | layer::rest =>
+    (active.length,(freshSites active layer.1).length)::profilePrepared (preparedCarry active layer) rest
+
+def profile (clauses : List (LocalClause Point)) : List (Nat × Nat) :=
+  profilePrepared [] (prepare clauses).2
+
+end CVLab.FrontierWitness
