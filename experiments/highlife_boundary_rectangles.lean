@@ -912,6 +912,75 @@ private def checkMixedBridges : IO Unit := do
   IO.println "Mixed bridges matched 25 cold occurrence paths and 16 dense boundary paths, with pin and conflict checks."
   IO.println "Three bridge occurrences closed two symbolic blocks of 2^128 ports each with nine auxiliary bits."
 
+private def checkBridgeDiscovery : IO Unit := do
+  let base := identityPorts 8
+  let tag (i : Fin 8) := i.val/4
+  let stays : base.PreservesClasses tag := by
+    intro i j path
+    have same : i = j := by simpa [base,identityPorts] using path
+    exact congrArg tag same
+  let empty := ClassDirectory.empty base tag
+  let leftEdges : List (Edge 8) := [(0,1),(0,1),(2,3),(4,5)]
+  let rightEdges : List (Edge 8) := [(1,2),(1,2),(3,0),(0,1),(6,7)]
+  let left := (((empty.push stays (0,1)).push stays (0,1)).push stays (2,3)).push stays (4,5)
+  let right := ((((empty.push stays (1,2)).push stays (1,2)).push stays (3,0)).push stays (0,1)).push stays (6,7)
+  let memo : BridgeMemo base := SourceMemo.empty _
+  let joined := left.scanBridges right stays memo
+  let packed := joined.bridges.compile left.index.linkBoundary right.index.linkBoundary
+  let cold : Index 8 9 := compile base (leftEdges ++ rightEdges)
+  let agreesWith {n : Nat} (read reference : Fin n → Fin n → Bool) :=
+    (List.finRange n).all fun i => (List.finRange n).all fun j => read i j == reference i j
+  unless (left.crossCandidates right).length == 13 && (right.crossCandidates left).length == 13 &&
+      joined.forwardReads == 7 && joined.backwardReads == 6 && joined.next.size == 13 &&
+      joined.bridges.forward == [(0,1),(0,0),(1,1),(1,0),(2,2)] &&
+      joined.bridges.backward == [(0,2),(1,2),(2,1),(2,0)] &&
+      agreesWith packed.guardedReach cold.link do
+    throw (IO.userError "bridge discovery lost an occurrence, probed an extra key or changed a path")
+  let sibling := left.push stays (0,1)
+  let warm := sibling.scanBridges right stays joined.next
+  let warmPacked := warm.bridges.compile sibling.index.linkBoundary right.index.linkBoundary
+  let warmCold : Index 8 10 := compile base (leftEdges ++ ((0,1) :: rightEdges))
+  unless warm.forwardReads == 0 && warm.backwardReads == 0 && warm.next.size == 13 &&
+      warm.bridges.forward.length == 7 && warm.bridges.backward.length == 5 &&
+      memo.size == 0 && agreesWith warmPacked.guardedReach warmCold.link do
+    throw (IO.userError "a changed split reused stale occurrence pairs or reread warm ports")
+  let wide := identityPorts (2^129)
+  let wideStays := identity_classes (2^129)
+  let initial := ClassDirectory.empty wide Fin.val
+  let leftLoops : List (Edge (2^129)) := (List.finRange 128).map fun i =>
+    let port : Fin (2^129) := ⟨i.val,by have bound := i.isLt; omega⟩
+    (port,port)
+  let rightLoops : List (Edge (2^129)) := (List.finRange 128).map fun i =>
+    let port : Fin (2^129) := ⟨127+i.val,by have bound := i.isLt; omega⟩
+    (port,port)
+  let (wLeft,_) := runDirectory initial wideStays leftLoops
+  let (wRight,_) := runDirectory initial wideStays rightLoops
+  let wideJoined := wLeft.2.scanBridges wRight.2 wideStays (SourceMemo.empty _)
+  let widePacked := wideJoined.bridges.compile wLeft.2.index.linkBoundary wRight.2.index.linkBoundary
+  unless wLeft.1 == 128 && wRight.1 == 128 &&
+      (wLeft.2.crossCandidates wRight.2).length == 1 && (wRight.2.crossCandidates wLeft.2).length == 1 &&
+      wideJoined.forwardReads == 1 && wideJoined.backwardReads == 0 && widePacked.linkBits == 4 do
+    throw (IO.userError "a shared class at symbolic width should require one physical read and two bridges")
+  let directedClauses : List (Clause (Fin 2)) := [.arrow 0 1]
+  let directed := ClosedView.ofSummary (summarize directedClauses id) (summarize_closed directedClauses id)
+  let oneClass := ClassDirectory.empty directed (fun _ => 0)
+  let preserves : directed.PreservesClasses (fun _ => 0) := fun _ _ _ => rfl
+  let before := oneClass.push preserves (0,0)
+  let after := oneClass.push preserves (1,1)
+  let ordered := before.scanBridges after preserves (SourceMemo.empty _)
+  unless ordered.forwardReads == 1 && ordered.backwardReads == 1 &&
+      ordered.bridges.forward == [(0,0)] && ordered.bridges.backward.isEmpty do
+    throw (IO.userError "cross-cut memoization identified the two directions of a physical key")
+  let (repeated,_) := runDirectory (ClassDirectory.empty base Fin.val) (identity_classes 8)
+    (List.replicate 12 ((0,0) : Edge 8))
+  let denseBridges := repeated.2.scanBridges repeated.2 (identity_classes 8) (SourceMemo.empty _)
+  unless denseBridges.forwardReads == 1 && denseBridges.backwardReads == 0 &&
+      denseBridges.bridges.forward.length == 144 && denseBridges.bridges.backward.length == 144 do
+    throw (IO.userError "the repeated pair should produce all 288 distinct occurrence pairs")
+  IO.println "A uniform repeated port produced 288 bridge occurrences from one physical read. The dense bridge compiler would allocate 82944 Boolean entries."
+  IO.println "Of 26 shortlisted occurrence pairs, 13 ordered physical reads sufficed. A warm extension inserted three new bridge pairs with zero new reads. All 181 path comparisons agreed."
+  IO.println "Across two 128-occurrence lists at 2^129 physical ports, the directory shortlisted two of 32768 candidate pairs. Both shared one physical read, and the bridge matrix kept four Boolean entries."
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -1066,4 +1135,5 @@ def main : IO Unit := do
   checkOneWayHistory
   checkCertifiedOneWay
   checkMixedBridges
+  checkBridgeDiscovery
   checkPriorPairMemo

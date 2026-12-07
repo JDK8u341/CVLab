@@ -816,7 +816,8 @@ theorem SourceMemo.size_le {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulE
     (fun different equal => different (Std.compare_eq_iff_eq.mpr equal))
   simpa [size] using nodup_length_of_subset memo.table.keys keys unique (fun j _ => covers j)
 
-private structure SourceMemo.Request {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) where
+private structure SourceMemo.Request {α : Type u} [Ord α]
+    {read : α → Bool} (memo : SourceMemo read) (i : α) where
   value : Bool
   exact : value = read i
   next : SourceMemo read
@@ -824,7 +825,8 @@ private structure SourceMemo.Request {read : Fin k → Bool} (memo : SourceMemo 
   growth : next.size = memo.size + reads
   keys : ∀ j, next.contains j = true ↔ memo.contains j = true ∨ j = i
 
-private def SourceMemo.request {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) : memo.Request i :=
+@[inline] private def SourceMemo.request {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (i : α) : memo.Request i :=
   match cached : memo.table[i]? with
   | some b => ⟨b,memo.sound i b cached,memo,0,by simp,fun j => by
       have present : memo.contains i = true := by simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,cached]
@@ -841,12 +843,14 @@ private def SourceMemo.request {read : Fin k → Bool} (memo : SourceMemo read) 
         exact ⟨fun h => h.elim (fun same => .inr same.symm) Or.inl,
           fun h => h.elim Or.inr (fun same => .inl same.symm)⟩⟩
 
-private theorem SourceMemo.request_zero {read : Fin k → Bool} (memo : SourceMemo read) (i : Fin k) :
+private theorem SourceMemo.request_zero {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (i : α) :
     (memo.request i).reads = 0 ↔ memo.contains i = true := by
   unfold request
   split <;> rename_i cached <;> simp [contains,Std.TreeMap.contains_eq_isSome_getElem?,cached]
 
-structure SourceMemo.Batch {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) where
+structure SourceMemo.Batch {α : Type u} [Ord α]
+    {read : α → Bool} (memo : SourceMemo read) (keys : List (α)) where
   values : List Bool
   exact : values = keys.map read
   next : SourceMemo read
@@ -855,8 +859,9 @@ structure SourceMemo.Batch {read : Fin k → Bool} (memo : SourceMemo read) (key
   membership : ∀ j, next.contains j = true ↔ memo.contains j = true ∨ j ∈ keys
   bounded : reads ≤ keys.length
 
-def SourceMemo.batch {read : Fin k → Bool} (memo : SourceMemo read) :
-    (keys : List (Fin k)) → memo.Batch keys
+@[nospecialize] def SourceMemo.batch {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) :
+    (keys : List (α)) → memo.Batch keys
   | [] => ⟨[],rfl,memo,0,by simp,fun _ => by simp,by simp⟩
   | i::keys =>
     let first := memo.request i
@@ -875,12 +880,14 @@ def SourceMemo.batch {read : Fin k → Bool} (memo : SourceMemo read) :
         omega⟩
 
 /-- Each requested key absent from the starting cache costs one read, regardless of multiplicity. -/
-def SourceMemo.FreshReads {read : Fin k → Bool} (memo : SourceMemo read)
-    (keys : List (Fin k)) (reads : Nat) : Prop :=
-  ∃ misses : List (Fin k), misses.Nodup ∧ misses.length = reads ∧
+def SourceMemo.FreshReads {α : Type u} [Ord α]
+    {read : α → Bool} (memo : SourceMemo read)
+    (keys : List (α)) (reads : Nat) : Prop :=
+  ∃ misses : List (α), misses.Nodup ∧ misses.length = reads ∧
     ∀ j, j ∈ misses ↔ j ∈ keys ∧ memo.contains j = false
 
-theorem SourceMemo.batch_freshReads {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) :
+theorem SourceMemo.batch_freshReads {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (keys : List (α)) :
     memo.FreshReads keys (memo.batch keys).reads := by
   induction keys generalizing memo with
   | nil => exact ⟨[],by simp,by simp [batch],by simp⟩
@@ -889,7 +896,7 @@ theorem SourceMemo.batch_freshReads {read : Fin k → Bool} (memo : SourceMemo r
     obtain ⟨misses,unique,count,member⟩ := ih first.next
     simp only [batch]
     change memo.FreshReads (i :: keys) (first.reads+(first.next.batch keys).reads)
-    have missing (j : Fin k) : first.next.contains j = false ↔ memo.contains j = false ∧ j ≠ i := by
+    have missing (j : α) : first.next.contains j = false ↔ memo.contains j = false ∧ j ≠ i := by
       simp only [Bool.eq_false_iff,Ne,first.keys,not_or]
     by_cases cached : memo.contains i = true
     · have zero := (memo.request_zero i).mpr cached
@@ -917,7 +924,23 @@ theorem SourceMemo.batch_freshReads {read : Fin k → Bool} (memo : SourceMemo r
           simp [Bool.eq_false_iff.mpr cached]
         · simp [same]
 
-private theorem SourceMemo.batch_zero {read : Fin k → Bool} (memo : SourceMemo read) (keys : List (Fin k)) :
+/-- Splitting a requested list into batches preserves the total number of cold keys. -/
+theorem SourceMemo.batch_append_reads {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (left right : List α) :
+    (memo.batch (left ++ right)).reads =
+      (memo.batch left).reads + ((memo.batch left).next.batch right).reads := by
+  induction left generalizing memo with
+  | nil =>
+    rw [List.nil_append]
+    rw [batch.eq_1]
+    simp
+  | cons i left ih =>
+    rw [List.cons_append,batch.eq_2,batch.eq_2]
+    simp only
+    rw [ih,Nat.add_assoc]
+
+private theorem SourceMemo.batch_zero {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (keys : List (α)) :
     (memo.batch keys).reads = 0 ↔ ∀ j ∈ keys, memo.contains j = true := by
   induction keys generalizing memo with
   | nil => simp [batch]

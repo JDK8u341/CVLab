@@ -1,4 +1,4 @@
-import CVLab.HighLifeBoundaryRectangles
+import CVLab.HighLifeBridgeEndpoints
 import Std.Data.TreeMap.Lemmas
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
@@ -298,10 +298,10 @@ theorem ClassDirectory.push_no_payload (p : ClassDirectory base classify m)
 def ClassDirectory.classCounts (p : ClassDirectory base classify m) : Nat × Nat :=
   (p.starts.table.size,p.ends.table.size)
 
-private def selectedHits (ordinals : List (Fin m)) (bits : List Bool) : List (Fin m) :=
+private def selectedHits (ordinals : List α) (bits : List Bool) : List α :=
   (ordinals.zip bits).filterMap fun (i,bit) => if bit then some i else none
 
-private theorem selectedHits_map (ordinals : List (Fin m)) (read : Fin m → Bool) :
+private theorem selectedHits_map (ordinals : List α) (read : α → Bool) :
     selectedHits ordinals (ordinals.map read) = ordinals.filter read := by
   induction ordinals with
   | nil => rfl
@@ -373,6 +373,155 @@ def ClassDirectory.pushMemo (p : ClassDirectory base classify m)
       rw [p.baseReads_eq edge]
       have bound := Nat.add_le_add before.bounded after.bounded
       simpa [incomingKeys,outgoingKeys] using bound⟩
+
+variable {n : Nat}
+
+/-- Look up only the matching source class of the destination block for each origin occurrence. -/
+def ClassDirectory.crossCandidates (left : ClassDirectory base classify n) (right : ClassDirectory base classify m) :
+    List (Fin n × Fin m) :=
+  (List.finRange n).flatMap fun i =>
+    (right.outgoingCandidates (left.index.edges.get i)).map fun j => (i,j)
+
+theorem ClassDirectory.mem_crossCandidates (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) (i : Fin n) (j : Fin m) :
+    (i,j) ∈ left.crossCandidates right ↔
+      classify (left.index.edges.get i).2 = classify (right.index.edges.get j).1 := by
+  constructor
+  · intro included
+    obtain ⟨a,_,row⟩ := List.mem_flatMap.mp included
+    obtain ⟨b,inClass,identified⟩ := List.mem_map.mp row
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj identified
+    exact ((right.mem_outgoingCandidates (left.index.edges.get a) b).mp inClass).symm
+  · intro inClass
+    exact List.mem_flatMap.mpr ⟨i,mem_finRange i,List.mem_map.mpr
+      ⟨j,(right.mem_outgoingCandidates (left.index.edges.get i) j).mpr inClass.symm,rfl⟩⟩
+
+theorem ClassDirectory.crossCandidates_nodup (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) : (left.crossCandidates right).Nodup := by
+  unfold ClassDirectory.crossCandidates List.Nodup
+  rw [List.pairwise_flatMap]
+  refine ⟨?_,?_⟩
+  · intro i _
+    rw [List.pairwise_map]
+    exact (right.outgoingCandidates_ordered (left.index.edges.get i)).imp fun smaller equal => by
+      obtain ⟨_,rfl⟩ := Prod.mk.inj equal
+      exact Nat.lt_irrefl _ smaller
+  · apply (finRange_distinct n).imp
+    intro a b different x hx y hy same
+    obtain ⟨j,_,rfl⟩ := List.mem_map.mp hx
+    obtain ⟨i,_,rfl⟩ := List.mem_map.mp hy
+    exact different (congrArg Prod.fst same)
+
+theorem ClassDirectory.crossCandidates_length_le (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) : (left.crossCandidates right).length ≤ n*m := by
+  unfold crossCandidates
+  rw [List.length_flatMap]
+  have rowBound : ∀ i : Fin n,
+      ((right.outgoingCandidates (left.index.edges.get i)).map (fun j => (i,j))).length ≤ m := by
+    intro i
+    simpa [outgoingCandidates] using right.starts.indices_length_le (classify (left.index.edges.get i).2)
+  have total (rows : List (Fin n)) :
+      (rows.map (fun i => ((right.outgoingCandidates (left.index.edges.get i)).map (fun j => (i,j))).length)).sum ≤
+        rows.length*m := by
+    induction rows with
+    | nil => simp
+    | cons i rest ih =>
+      simpa [Nat.add_mul,Nat.add_comm] using Nat.add_le_add (rowBound i) ih
+  simpa only [List.length_finRange,List.map_map,Function.comp_def] using total (List.finRange n)
+
+private def crossedPorts (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+    (pair : Fin n × Fin m) : Edge k :=
+  ((left.index.edges.get pair.1).2,(right.index.edges.get pair.2).1)
+
+/-- The memo uses ordered physical ports. The bridge inventory still uses occurrence ordinals. -/
+abbrev BridgeMemo (base : ClosedView k) := SourceMemo (fun pair : Edge k => base.reaches pair.1 pair.2)
+
+def ClassDirectory.bridgeProbeKeys (left : ClassDirectory base classify n) (right : ClassDirectory base classify m) :
+    List (Edge k) := (left.crossCandidates right).map (crossedPorts left right)
+
+structure ClassDirectory.BridgeScan (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+    (memo : BridgeMemo base) where
+  bridges : BridgeList n m
+  next : BridgeMemo base
+  forwardReads : Nat
+  backwardReads : Nat
+  forward : ∀ i j, (i,j) ∈ bridges.forward ↔ base.reaches (left.index.edges.get i).2 (right.index.edges.get j).1 = true
+  backward : ∀ i j, (i,j) ∈ bridges.backward ↔ base.reaches (right.index.edges.get i).2 (left.index.edges.get j).1 = true
+  fresh : memo.FreshReads (left.bridgeProbeKeys right ++ right.bridgeProbeKeys left) (forwardReads+backwardReads)
+  growth : next.size = memo.size+forwardReads+backwardReads
+  membership : ∀ pair, next.contains pair = true ↔
+    memo.contains pair = true ∨ pair ∈ left.bridgeProbeKeys right ++ right.bridgeProbeKeys left
+  bounded : forwardReads+backwardReads ≤ (left.crossCandidates right).length+(right.crossCandidates left).length
+
+private theorem selectedBridges_exact (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) (stays : base.PreservesClasses classify)
+    (memo : BridgeMemo base) (i : Fin n) (j : Fin m) :
+    (i,j) ∈ selectedHits (left.crossCandidates right) (memo.batch (left.bridgeProbeKeys right)).values ↔
+      base.reaches (left.index.edges.get i).2 (right.index.edges.get j).1 = true := by
+  simp only [SourceMemo.Batch.exact,ClassDirectory.bridgeProbeKeys,List.map_map,Function.comp_def,
+    selectedHits_map,List.mem_filter,left.mem_crossCandidates,crossedPorts]
+  exact ⟨And.right,fun hit => ⟨stays _ _ hit,hit⟩⟩
+
+/-- Discover both cross-block relations, sharing cold physical path reads between directions
+and retaining every distinct occurrence pair. -/
+def ClassDirectory.scanBridges (left : ClassDirectory base classify n) (right : ClassDirectory base classify m)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base) : left.BridgeScan right memo :=
+  let ahead := left.crossCandidates right
+  let behind := right.crossCandidates left
+  let forward := memo.batch (ahead.map (crossedPorts left right))
+  let backward := forward.next.batch (behind.map (crossedPorts right left))
+  ⟨⟨selectedHits ahead forward.values,selectedHits behind backward.values⟩,
+    backward.next,forward.reads,backward.reads,
+    selectedBridges_exact left right stays memo,selectedBridges_exact right left stays forward.next,
+    by
+      have count := memo.batch_append_reads (left.bridgeProbeKeys right) (right.bridgeProbeKeys left)
+      exact count ▸ memo.batch_freshReads _,
+    by rw [backward.growth,forward.growth],
+    fun key => by rw [backward.membership,forward.membership,List.mem_append,or_assoc,bridgeProbeKeys,bridgeProbeKeys],
+    by simpa [ahead,behind] using Nat.add_le_add forward.bounded backward.bounded⟩
+
+theorem ClassDirectory.scanBridges_forward_nodup (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) (stays : base.PreservesClasses classify) (memo : BridgeMemo base) :
+    (left.scanBridges right stays memo).bridges.forward.Nodup := by
+  simp only [scanBridges,SourceMemo.Batch.exact,List.map_map,selectedHits_map]
+  exact (left.crossCandidates_nodup right).filter _
+
+theorem ClassDirectory.scanBridges_backward_nodup (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) (stays : base.PreservesClasses classify) (memo : BridgeMemo base) :
+    (left.scanBridges right stays memo).bridges.backward.Nodup := by
+  simp only [scanBridges,SourceMemo.Batch.exact,List.map_map,selectedHits_map]
+  exact (right.crossCandidates_nodup left).filter _
+
+/-- A new split can reuse a warm cache whenever its shortlist uses only known physical pairs. -/
+theorem ClassDirectory.scanBridges_noReads (left : ClassDirectory base classify n)
+    (right : ClassDirectory base classify m) (stays : base.PreservesClasses classify)
+    (memo : BridgeMemo base)
+    (warm : ∀ key ∈ left.bridgeProbeKeys right ++ right.bridgeProbeKeys left, memo.contains key = true) :
+    let scan := left.scanBridges right stays memo
+    scan.forwardReads + scan.backwardReads = 0 := by
+  let scan := left.scanBridges right stays memo
+  obtain ⟨misses,_,count,exact⟩ := scan.fresh
+  have empty : misses = [] := by
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro key missing
+    obtain ⟨asked,absent⟩ := (exact key).mp missing
+    rw [warm key asked] at absent
+    contradiction
+  simpa [empty] using count.symm
+
+/-- The extracted inventory compiles to the exact joint reader at the original ordinals. -/
+theorem ClassDirectory.BridgeScan.link_exact {left : ClassDirectory base classify n}
+    {right : ClassDirectory base classify m} {memo : BridgeMemo base} (scan : left.BridgeScan right memo)
+    (full : Index k (n+m)) (sameBase : full.base = base)
+    (leftEdges : ∀ i, full.edges.get (i.castAdd m) = left.index.edges.get i)
+    (rightEdges : ∀ j, full.edges.get (j.natAdd n) = right.index.edges.get j) (i j : Fin (n+m)) :
+    (scan.bridges.compile left.index.linkBoundary right.index.linkBoundary).guardedReach i j = full.link i j := by
+  rw [Index.guardedReach_exact]
+  have equal := full.link_bridgeClosure left.index right.index scan.bridges
+    (left.base_eq.trans sameBase.symm) (right.base_eq.trans sameBase.symm)
+    leftEdges rightEdges (fun a b => by rw [sameBase]; exact scan.forward a b)
+    (fun a b => by rw [sameBase]; exact scan.backward a b)
+  rw [equal]
 
 private def candidatePaths (hidden : Option (Fin m)) (i j : Fin (m+1)) : Bool :=
   (i == j) || (hidden.any fun a => (i == a.castSucc) && (j == Fin.last m))
