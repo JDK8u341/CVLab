@@ -1335,49 +1335,57 @@ theorem demand_localEntries (tree : SeparatorTree Point) (boundary : List Point)
 
 /-- Install an empty cache using the geometry and membership already
 prepared at each node. -/
-@[nospecialize] def ScopePlan.demand : (plan : ScopePlan tree) → (boundary : List Point) →
-    (∀ point ∈ boundary, point ∈ tree.scope) → Demand tree boundary
-  | .leaf clause index, boundary, _ =>
+@[nospecialize] private def ScopePlan.demandFromIndex : (plan : ScopePlan tree) → (boundary : List Point) →
+    AddressIndex boundary → (∀ point ∈ boundary, point ∈ tree.scope) → Demand tree boundary
+  | .leaf clause index, boundary, _, _ =>
     let plan := ScopePlan.leaf clause index
     Demand.leaf clause boundary plan.geometry plan.geometry_exact
-  | .join (left := left) (right := right) lo hi index, boundary, within =>
-    let ports := lo.ports hi boundary
-    let lower := lo.demand ports.lo (by
+  | .join (left := left) (right := right) lo hi index, boundary, incoming, within =>
+    let indexed := lo.indexedPorts hi boundary incoming within
+    let ports := indexed.ordered
+    let lower := lo.demandFromIndex ports.lo indexed.loIndex (by
       rw [ports.lo_eq]
       exact childBoundary_subset boundary left.scope right.scope)
-    let upper := hi.demand ports.hi (by
+    let upper := hi.demandFromIndex ports.hi indexed.hiIndex (by
       rw [ports.hi_eq]
       exact childBoundary_subset boundary right.scope left.scope)
     let geometry := (ScopePlan.join lo hi index).geometry
     Demand.joinKnown left right boundary within ports.lo ports.hi lower.interface upper.interface ports.lo_eq ports.hi_eq
       geometry (ScopePlan.join lo hi index).geometry_exact ports.free ports.free_eq
 
+@[nospecialize] def ScopePlan.demand (plan : ScopePlan tree) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) : Demand tree boundary :=
+  plan.demandFromIndex boundary (AddressIndex.ofList boundary) within
+
 theorem ScopePlan.demand_localEntries (plan : ScopePlan tree) (boundary : List Point)
     (within : ∀ point ∈ boundary, point ∈ tree.scope) : (plan.demand boundary within).localEntries = 0 := by
   cases plan <;> rfl
 
-private theorem ScopePlan.demand_geometry (plan : ScopePlan tree) (boundary : List Point)
-    (within : ∀ point ∈ boundary, point ∈ tree.scope) : (plan.demand boundary within).geometry = plan.geometry := by
+private theorem ScopePlan.demand_geometry (plan : ScopePlan tree) (boundary : List Point) (incoming : AddressIndex boundary)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) :
+    (plan.demandFromIndex boundary incoming within).geometry = plan.geometry := by
   cases plan <;> rfl
 
-theorem ScopePlan.prepare_demand_eq (tree : SeparatorTree Point) (boundary : List Point)
+private theorem ScopePlan.prepare_demandFromIndex_eq (tree : SeparatorTree Point) (boundary : List Point)
+    (incoming : AddressIndex boundary)
     (within : ∀ point ∈ boundary, point ∈ tree.scope) :
-    (ScopePlan.prepare tree).demand boundary within = tree.demand boundary within := by
+    (ScopePlan.prepare tree).demandFromIndex boundary incoming within = tree.demand boundary within := by
   induction tree generalizing boundary with
   | leaf _ => rfl
   | join left right hl hr =>
     have geometryEq := ScopePlan.prepare_join_geometry left right
     have leftGeometry : ∀ boundary within, (left.demand boundary within).geometry = (ScopePlan.prepare left).geometry :=
-      fun _ _ => (congrArg Demand.geometry (hl _ _)).symm.trans (demand_geometry _ _ _)
+      fun keys inside => (congrArg Demand.geometry (hl keys (AddressIndex.ofList keys) inside)).symm.trans (demand_geometry _ _ _ _)
     have rightGeometry : ∀ boundary within, (right.demand boundary within).geometry = (ScopePlan.prepare right).geometry :=
-      fun _ _ => (congrArg Demand.geometry (hr _ _)).symm.trans (demand_geometry _ _ _)
+      fun keys inside => (congrArg Demand.geometry (hr keys (AddressIndex.ofList keys) inside)).symm.trans (demand_geometry _ _ _ _)
     simp only [← leftGeometry (childBoundary boundary left.scope right.scope) (childBoundary_subset _ _ _),
       ← rightGeometry (childBoundary boundary right.scope left.scope) (childBoundary_subset _ _ _)] at geometryEq
     let plan := ScopePlan.prepare (SeparatorTree.join left right)
-    have align (ports : ScopePlan.Ports left right boundary) :
-        let lower := (ScopePlan.prepare left).demand ports.lo (fun p h =>
+    have align (ports : ScopePlan.Ports left right boundary)
+        (loIndex : AddressIndex ports.lo) (hiIndex : AddressIndex ports.hi) :
+        let lower := (ScopePlan.prepare left).demandFromIndex ports.lo loIndex (fun p h =>
           childBoundary_subset boundary left.scope right.scope p (ports.lo_eq ▸ h))
-        let upper := (ScopePlan.prepare right).demand ports.hi (fun p h =>
+        let upper := (ScopePlan.prepare right).demandFromIndex ports.hi hiIndex (fun p h =>
           childBoundary_subset boundary right.scope left.scope p (ports.hi_eq ▸ h))
         Demand.joinKnown left right boundary within ports.lo ports.hi lower.interface upper.interface
           ports.lo_eq ports.hi_eq plan.geometry plan.geometry_exact ports.free ports.free_eq =
@@ -1392,7 +1400,13 @@ theorem ScopePlan.prepare_demand_eq (tree : SeparatorTree Point) (boundary : Lis
         have loScope := (left.demand (childBoundary boundary left.scope right.scope) (childBoundary_subset _ _ _)).geometry_eq
         have hiScope := (right.demand (childBoundary boundary right.scope left.scope) (childBoundary_subset _ _ _)).geometry_eq
         simp only [geometryEq,loScope,hiScope,freeSites]
-    exact align ((ScopePlan.prepare left).ports (ScopePlan.prepare right) boundary)
+    let ports := (ScopePlan.prepare left).indexedPorts (ScopePlan.prepare right) boundary incoming within
+    exact align ports.ordered ports.loIndex ports.hiIndex
+
+theorem ScopePlan.prepare_demand_eq (tree : SeparatorTree Point) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) :
+    (ScopePlan.prepare tree).demand boundary within = tree.demand boundary within :=
+  prepare_demandFromIndex_eq tree boundary (AddressIndex.ofList boundary) within
 
 /-- Keep an entire snapshot at the very same ordered interface. A
 different interface needs its own preparation, including underneath it. -/
