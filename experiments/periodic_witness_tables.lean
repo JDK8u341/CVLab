@@ -229,6 +229,23 @@ private def physicalOrderChange (rule : LocalPolynomialRule r) : IO Unit := do
     throw (IO.userError "a translated physical boundary key failed to select the original witness")
   IO.println "A reordered physical interface hit an existing entry and agreed with planar replay."
 
+private def indexedPriority : IO Unit := do
+  let x : Point := (-3,2)
+  let y : Point := (4,2)
+  let z : Point := (100,2)
+  let outside : Point := (900,2)
+  let left : SeparatorTree.Witness := .join [z] (.leaf (fun _ => false)) (.leaf (fun _ => true))
+  let right : SeparatorTree.Witness := .join [x,y] (.leaf (fun _ => false)) (.leaf (fun _ => true))
+  let witness := SeparatorTree.Witness.join [x,x] left right
+  let index := witness.index
+  let over := index.overlay [(x,false),(x,true),(z,true),(z,false)]
+  unless index.entries == 2 && witness.indexWrites == 5 &&
+      index.hasOverride x && index.read x && index.hasOverride y && !index.read y &&
+      !index.hasOverride z && index.read z && !index.hasOverride outside && index.read outside &&
+      over.entries == 3 && !over.read x && over.read z && !over.read y && over.read outside do
+    throw (IO.userError "index changed overlap priority, duplicate keys, or the rightmost fallback")
+  IO.println "Duplicate and overlapping scopes gave two overrides after five insertion calls. A hidden left decision and points outside the index use the original fallback."
+
 set_option exponentiation.threshold 1024 in
 private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   unless n ≥ 2 do
@@ -313,6 +330,21 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
       knownGood.hits == 1 && knownGood.attempts == 0 && knownBad.hits == 1 && knownBad.attempts == 0 do
     throw (IO.userError s!"prefix rotations changed a cached answer or gave unexpected read depths {repr oldDepths}, {repr copiedDepths}, {repr freshDepths}")
   IO.println s!"After {n-1} prefix rotations, warm queries took zero attempts. Endpoints traverse {n}/2 joins in the retained witness and 1/{n} in a fresh witness ({coldWork.attempts} search attempts)."
+  let some (some indexed) := rotated.indexCached full
+    | throw (IO.userError "failed to index the retained successful witness")
+  let some original := oldGood
+    | throw (IO.userError "missing the retained initial state")
+  let points := (List.range (2*n+5)).flatMap fun (column : Nat) =>
+    ([-2,-1,0,1,2] : List Int).map fun row => ((column : Int)-2,y+row)
+  let writes := n*(n+3)/2 + 5*n+2
+  unless indexed.entries == 6*n+3 && indexed.read headSite && indexed.read tailSite &&
+      rotated.cachedIndexWrites full == some writes &&
+      agrees r rotatedPlan.requests indexed.read &&
+      (points.all fun point => indexed.read point == original point) &&
+      indexed.read ((2^128 : Int)-1,y) == original headSite &&
+      (rotated.indexCached altered).any Option.isNone && (rotated.indexCached lateEdit).isNone do
+    throw (IO.userError s!"indexed periodic witness failed to preserve the planar reads ({indexed.entries} overrides)")
+  IO.println s!"Indexed the retained witness and fixed cells together with {indexed.entries} entries after {writes} insertion calls. Both endpoints need one indexed lookup and no witness joins."
   let followup : Reading p := ⟨y+8,residue p 0,1,true⟩
   let edited := plan.join (.leaf followup)
   let attached := mixed.addReading followup (by decide)
@@ -334,6 +366,7 @@ def main : IO Unit := do
   orderChange
   physicalOrderChange lifeLocalPolynomial
   physicalOrderChange highLifeLocalPolynomial
+  indexedPriority
   longChain lifeLocalPolynomial 32
   longChain lifeLocalPolynomial 64
   longChain highLifeLocalPolynomial 32

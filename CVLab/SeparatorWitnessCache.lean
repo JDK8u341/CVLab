@@ -46,6 +46,145 @@ theorem Witness.readDepth_le (witness : Witness) (point : Point) : witness.readD
     · exact Nat.add_le_add_left (Nat.le_trans hl (Nat.le_max_left ..)) _
     · exact Nat.add_le_add_left (Nat.le_trans hr (Nat.le_max_right ..)) _
 
+/-- An indexed witness stores the finite address overrides and a leaf
+reader for all other addresses. -/
+structure Witness.PointIndex where
+  private mk ::
+  private overrides : TreeMap Point Bool
+  private fallback : Config
+
+def Witness.PointIndex.read (index : Witness.PointIndex) (point : Point) : Bool :=
+  match index.overrides[point]? with
+  | some value => value
+  | none => index.fallback point
+
+def Witness.PointIndex.entries (index : Witness.PointIndex) : Nat := index.overrides.size
+
+def Witness.PointIndex.hasOverride (index : Witness.PointIndex) (point : Point) : Bool :=
+  index.overrides[point]?.isSome
+
+private theorem Witness.overlay_get (fixed : List (Point × Bool)) (prior : TreeMap Point Bool) (point : Point) :
+    (fixed.foldr (fun entry map => map.insert entry.1 entry.2) prior)[point]? =
+      ((fixed.find? (fun entry => entry.1 == point)).map Prod.snd).or prior[point]? := by
+  induction fixed with
+  | nil => rfl
+  | cons entry rest ih =>
+    rw [List.foldr_cons,TreeMap.getElem?_insert]
+    by_cases same : entry.1 = point
+    · have cmp : compare entry.1 point = .eq := compare_eq_iff_eq.mpr same
+      simp [List.find?_cons,same,cmp]
+    · have cmp : compare entry.1 point ≠ .eq := fun equal => same (compare_eq_iff_eq.mp equal)
+      simp [List.find?_cons,same,cmp,ih]
+
+/-- Add higher-priority fixed values. The first occurrence of an address
+in the list wins, and the original fallback is retained. -/
+def Witness.PointIndex.overlay (index : Witness.PointIndex) (fixed : List (Point × Bool)) : Witness.PointIndex :=
+  ⟨fixed.foldr (fun entry map => map.insert entry.1 entry.2) index.overrides,index.fallback⟩
+
+theorem Witness.PointIndex.overlay_read (index : Witness.PointIndex) (fixed : List (Point × Bool)) (point : Point) :
+    (index.overlay fixed).read point =
+      match (fixed.find? (fun entry => entry.1 == point)).map Prod.snd with
+      | some value => value
+      | none => index.read point := by
+  unfold overlay read
+  dsimp only
+  rw [overlay_get]
+  cases (fixed.find? (fun entry => entry.1 == point)).map Prod.snd <;> rfl
+
+theorem Witness.PointIndex.overlay_entries_le (index : Witness.PointIndex) (fixed : List (Point × Bool)) :
+    (index.overlay fixed).entries ≤ index.entries + fixed.length := by
+  unfold overlay entries
+  dsimp only
+  induction fixed with
+  | nil => exact Nat.le_refl _
+  | cons entry rest ih =>
+    rw [List.foldr_cons]
+    have added := TreeMap.size_insert_le
+      (t := rest.foldr (fun entry map => map.insert entry.1 entry.2) index.overrides)
+      (k := entry.1) (v := entry.2)
+    simp only [List.length_cons]
+    omega
+
+private def Witness.install (sites : List Point) (value : Config) (prior : TreeMap Point Bool) : TreeMap Point Bool :=
+  sites.foldl (fun map point => map.insert point (value point)) prior
+
+private theorem Witness.install_get (sites : List Point) (value : Config) (prior : TreeMap Point Bool) (point : Point) :
+    (install sites value prior)[point]? = if point ∈ sites then some (value point) else prior[point]? := by
+  induction sites generalizing prior with
+  | nil => rfl
+  | cons site tail ih =>
+    rw [install,List.foldl_cons,← install,ih]
+    by_cases later : point ∈ tail
+    · simp [later]
+    · by_cases same : site = point
+      · subst site
+        simp [TreeMap.getElem?_insert_self]
+      · have cmp : compare site point ≠ .eq := fun equal => same (compare_eq_iff_eq.mp equal)
+        have reverse : point ≠ site := Ne.symm same
+        simp [later,reverse,TreeMap.getElem?_insert,cmp]
+
+private theorem Witness.install_size (sites : List Point) (value : Config) (prior : TreeMap Point Bool) :
+    (install sites value prior).size ≤ prior.size + sites.length := by
+  induction sites generalizing prior with
+  | nil => exact Nat.le_refl _
+  | cons site tail ih =>
+    rw [install,List.foldl_cons,← install]
+    have count := ih (prior.insert site (value site))
+    have added := TreeMap.size_insert_le (t := prior) (k := site) (v := value site)
+    simp only [List.length_cons]
+    omega
+
+/-- Compile the original left-priority joins into an ordered point
+index. A miss invokes the rightmost leaf reader. -/
+@[nospecialize] def Witness.index : Witness → Witness.PointIndex
+  | .leaf seed => ⟨∅,seed⟩
+  | .join sites left right =>
+    let lhs := left.index
+    let rhs := right.index
+    ⟨install sites lhs.read rhs.overrides,rhs.fallback⟩
+
+theorem Witness.index_read (witness : Witness) : witness.index.read = witness.read := by
+  induction witness with
+  | leaf seed =>
+    funext point
+    simp only [index,PointIndex.read,TreeMap.getElem?_emptyc,read]
+  | join sites left right hl hr =>
+    funext point
+    simp only [index,PointIndex.read,install_get,read]
+    by_cases inside : point ∈ sites
+    · simpa only [if_pos inside] using congrFun hl point
+    · simpa only [if_neg inside,PointIndex.read] using congrFun hr point
+
+/-- Sum of left-scope list lengths. Each occurrence submits one index
+insertion and reads its value from the prepared left index. -/
+def Witness.indexWrites : Witness → Nat
+  | .leaf _ => 0
+  | .join sites left right => left.indexWrites + right.indexWrites + sites.length
+
+theorem Witness.index_entries_le (witness : Witness) : witness.index.entries ≤ witness.indexWrites := by
+  induction witness with
+  | leaf _ => exact Nat.le_refl _
+  | join sites left right _ ih =>
+    have writes := install_size sites left.index.read right.index.overrides
+    change right.index.overrides.size ≤ right.indexWrites at ih
+    change (install sites left.index.read right.index.overrides).size ≤ _
+    rw [indexWrites]
+    omega
+
+def Witness.overrideSites : Witness → List Point
+  | .leaf _ => []
+  | .join sites _ right => regionUnion sites right.overrideSites
+
+theorem Witness.index_hasOverride (witness : Witness) (point : Point) :
+    witness.index.hasOverride point = true ↔ point ∈ witness.overrideSites := by
+  induction witness with
+  | leaf _ => simp [index,PointIndex.hasOverride,TreeMap.getElem?_emptyc,overrideSites]
+  | join sites left right _ ih =>
+    simp only [index,PointIndex.hasOverride,install_get,overrideSites,mem_regionUnion]
+    by_cases inside : point ∈ sites
+    · simp [inside]
+    · simpa only [if_neg inside,false_or,inside] using ih
+
 private def ValidAnswer (tree : SeparatorTree Point) (boundary : List Point) (pin : Config) :
     Option Witness → Prop
   | none => ¬ tree.realizes boundary pin

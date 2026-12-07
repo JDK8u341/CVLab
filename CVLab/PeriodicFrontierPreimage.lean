@@ -945,6 +945,74 @@ def ReadingTree.Sparse.cachedReadDepth {tree : ReadingTree p} {rule : LocalPolyn
   ((prepared.cache.cachedWitness pin).bind id).map fun witness =>
     if (pinned prepared.pins representative).isSome then 0 else witness.readDepth representative
 
+/-- A periodic initial state with a shared index of all witness overrides
+and fixed cells. -/
+structure IndexedSeed (p : Nat) where
+  private mk ::
+  private index : SeparatorTree.Witness.PointIndex
+
+def IndexedSeed.read (seed : IndexedSeed p) : Config :=
+  place (p := p) fun y column => seed.index.read (column.val,y)
+
+def IndexedSeed.entries (seed : IndexedSeed p) : Nat := seed.index.entries
+
+private def IndexedSeed.ofWitness (p : Nat) (pins : Pins) (witness : SeparatorTree.Witness) : IndexedSeed p :=
+  ⟨witness.index.overlay pins⟩
+
+private theorem IndexedSeed.ofWitness_read (p : Nat) (pins : Pins) (witness : SeparatorTree.Witness) :
+    (ofWitness p pins witness).read = place (rows p pins witness.read) := by
+  funext point
+  simp only [ofWitness,read,place,rows,readSite,pinned]
+  rw [SeparatorTree.Witness.PointIndex.overlay_read,SeparatorTree.Witness.index_read]
+  rfl
+
+/-- Prepare a read index for a cached success. The two outer cases
+distinguish a pending key from a certified rejection. -/
+def ReadingTree.Sparse.indexCached {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) : Option (Option (IndexedSeed p)) :=
+  (prepared.cache.cachedWitness pin).map (Option.map (IndexedSeed.ofWitness p prepared.pins))
+
+/-- Count index insertions for one cached success, including repeated
+addresses and the fixed values. -/
+def ReadingTree.Sparse.cachedIndexWrites {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) : Option Nat :=
+  ((prepared.cache.cachedWitness pin).bind id).map fun witness =>
+    witness.indexWrites + prepared.pins.length
+
+theorem ReadingTree.Sparse.indexCached_exact {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) :
+    (prepared.indexCached pin).map (Option.map IndexedSeed.read) = prepared.cached pin := by
+  unfold indexCached cached SeparatorTree.Demand.cached
+  cases prepared.cache.cachedWitness pin with
+  | none => rfl
+  | some answer =>
+    cases answer with
+    | none => rfl
+    | some witness =>
+      change some (some (IndexedSeed.ofWitness p prepared.pins witness).read) =
+        some (some (place (rows p prepared.pins witness.read)))
+      rw [IndexedSeed.ofWitness_read]
+
+theorem ReadingTree.Sparse.indexCached_entries_le {tree : ReadingTree p} {rule : LocalPolynomialRule r}
+    {expose : List Point} (prepared : tree.Sparse rule expose) (pin : Config) (seed : IndexedSeed p)
+    (found : prepared.indexCached pin = some (some seed)) :
+    ∃ writes, prepared.cachedIndexWrites pin = some writes ∧ seed.entries ≤ writes := by
+  obtain ⟨prior,hit,selected⟩ := Option.map_eq_some'.mp found
+  obtain ⟨witness,rfl,rfl⟩ := Option.map_eq_some'.mp selected
+  refine ⟨witness.indexWrites + prepared.pins.length,by simp [cachedIndexWrites,hit],?_⟩
+  exact Nat.le_trans (witness.index.overlay_entries_le prepared.pins)
+    (Nat.add_le_add_right witness.index_entries_le _)
+
+theorem ReadingTree.Sparse.indexCached_sound {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) (seed : IndexedSeed p)
+    (found : prepared.indexCached pin = some (some seed)) :
+    Periodic p seed.read ∧ Fits r tree.requests seed.read ∧
+      ∀ point ∈ tree.boundary rule expose, seed.read point = pin point := by
+  have prior := prepared.indexCached_exact pin
+  rw [found] at prior
+  have cached : prepared.cached pin = some (some seed.read) := prior.symm
+  exact prepared.query_sound pin seed.read (prepared.query_hit pin cached).1
+
 /-- Apply up to the requested number of rotations along the left spine. -/
 def ReadingTree.rotatePrefix : Nat → ReadingTree p → ReadingTree p
   | 0, tree => tree
