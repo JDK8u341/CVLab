@@ -126,23 +126,85 @@ private theorem bandSites_nodup (p : Nat) (bottom : Int) (height : Nat) :
 
 private def bottom (q : Reading p) : Int := q.row-(q.age : Int)
 
-private def coneSites (q : Reading p) : List Point :=
-  if q.age = 0 then [q.site] else bandSites p (bottom q) (2*q.age+1)
+private def leftEdge (q : Reading p) : Int := (q.lane.val : Int)-(q.age : Int)
 
-private theorem coneSites_subset (q : Reading p) {point : Point} (inside : point ∈ coneSites q) :
-    point ∈ bandSites p (bottom q) (2*q.age+1) := by
-  by_cases now : q.age = 0
-  · have same : point = q.site := by simpa [coneSites,now] using inside
-    subst point
-    apply (mem_bandSites _ _ _ _).mpr
-    have lane := q.lane.isLt
-    simp only [Reading.site,Prod.fst,Prod.snd,bottom,now,Int.natCast_zero,Int.sub_zero]
-    exact ⟨by omega,by exact_mod_cast lane,by omega,by omega⟩
-  · simpa only [coneSites,if_neg now] using inside
+private def localPeriod (q : Reading p) : Nat := min p (2*q.age)
+
+private def worldSite (q : Reading p) (point : Point) : Point :=
+  ((residue p (leftEdge q+point.1)).val,point.2)
+
+/-- The distinct quotient representatives of the square causal cone. -/
+def coneSites (q : Reading p) : List Point :=
+  (bandSites (localPeriod q) (bottom q) (2*q.age+1)).map (worldSite q)
+
+theorem coneSites_length (q : Reading p) :
+    (coneSites q).length = min (p+1) (2*q.age+1)*(2*q.age+1) := by
+  simp only [coneSites,List.length_map,bandSites_length,area,localPeriod]
+  congr 1
+  omega
+
+private theorem left_residue (q : Reading p) (x : Int) (nonneg : 0 ≤ x) (upper : x ≤ 2*(q.age : Int)) :
+    residue p (leftEdge q+((residue (localPeriod q) x).val : Int)) = residue p (leftEdge q+x) := by
+  by_cases narrow : p ≤ 2*q.age
+  · rw [localPeriod,Nat.min_eq_left narrow]
+    simpa only [translate,Int.add_comm] using translate_residue p x (leftEdge q)
+  · have wide : 2*q.age ≤ p := by omega
+    have xr := residue_value (localPeriod q) x
+    rw [localPeriod,Nat.min_eq_right wide,Int.emod_eq_of_lt nonneg (by omega)] at xr
+    rw [localPeriod,Nat.min_eq_right wide,xr]
+
+theorem coneSites_exact (q : Reading p) (site : Point) : site ∈ coneSites q ↔
+    ∃ point : Point, within q.age q.site point ∧ (((residue p point.1).val : Int),point.2) = site := by
+  constructor
+  · intro found
+    obtain ⟨point,inside,rfl⟩ := List.mem_map.mp found
+    obtain ⟨xlo,xhi,ylo,yhi⟩ := (mem_bandSites _ _ _ _).mp inside
+    have bound : localPeriod q ≤ 2*q.age := Nat.min_le_right ..
+    refine ⟨(leftEdge q+point.1,point.2),?_,rfl⟩
+    simp only [within,Reading.site,Prod.fst,Prod.snd,leftEdge,bottom] at *
+    omega
+  · rintro ⟨point,near,rfl⟩
+    let x := point.1-leftEdge q
+    have xlo : 0 ≤ x := by simp [x,leftEdge,Reading.site] at *; omega
+    have xhi : x ≤ 2*(q.age : Int) := by simp [x,leftEdge,Reading.site] at *; omega
+    have join : leftEdge q+x = point.1 := by dsimp [x]; omega
+    let lane := residue (localPeriod q) x
+    apply List.mem_map.mpr
+    refine ⟨((lane.val : Int),point.2),(mem_bandSites _ _ _ _).mpr ?_,?_⟩
+    · have below := lane.isLt
+      simp only [bottom,Reading.site,within,Prod.fst,Prod.snd] at near ⊢
+      exact ⟨by omega,by exact_mod_cast below,by omega,by omega⟩
+    · unfold worldSite
+      simp only [Prod.fst,Prod.snd]
+      rw [left_residue q x xlo xhi,join]
+
+theorem coneSites_nodup (q : Reading p) : (coneSites q).Nodup := by
+  apply List.pairwise_map.mpr
+  apply (bandSites_nodup (localPeriod q) (bottom q) (2*q.age+1)).imp_of_mem
+  intro a b inA inB distinct same
+  have row := congrArg Prod.snd same
+  have sameLane := congrArg Prod.fst same
+  have ⟨alo,ahi,_,_⟩ := (mem_bandSites _ _ _ _).mp inA
+  have ⟨blo,bhi,_,_⟩ := (mem_bandSites _ _ _ _).mp inB
+  have small : localPeriod q ≤ p := Nat.min_le_left ..
+  let u := leftEdge q
+  let m : Int := (p+1 : Nat)
+  have residues : (u+a.1)%m = (u+b.1)%m := by
+    simpa only [worldSite,Prod.fst,residue_value,u,m] using sameLane
+  have adjust : a.1%m = b.1%m := by
+    have h := congrArg (fun x : Int => (x-u)%m) residues
+    simpa only [Int.emod_sub_emod,show u+a.1-u = a.1 by omega,show u+b.1-u = b.1 by omega] using h
+  rw [Int.emod_eq_of_lt alo (by omega),Int.emod_eq_of_lt blo (by omega)] at adjust
+  exact distinct (Prod.ext adjust row)
+
+private def localRows (q : Reading p) (source : Signal p) : Signal (localPeriod q) :=
+  fun y lane => source y (residue p (leftEdge q+lane.val))
+
+private def targetLane (q : Reading p) : Fin (localPeriod q+1) := residue (localPeriod q) (q.age : Int)
 
 private def readBand (rule : LocalPolynomialRule r) (q : Reading p) (source : Signal p) : Bool :=
   if q.age = 0 then source q.row q.lane
-  else (runBand rule 1 q.age (crop (bottom q) (expandedHeight 1 q.age) source))[0][q.lane.val]
+  else (runBand rule 1 q.age (crop (bottom q) (expandedHeight 1 q.age) (localRows q source)))[0][(targetLane q).val]
 
 private theorem readBand_exact (rule : LocalPolynomialRule r) (q : Reading p) (source : Signal p) :
     readBand rule q source = evolve r q.age (place source) q.site := by
@@ -151,9 +213,21 @@ private theorem readBand_exact (rule : LocalPolynomialRule r) (q : Reading p) (s
   · rename_i now
     rw [now,evolve]
     simp only [Reading.site,place,Prod.fst,Prod.snd,residue_repr]
-  · rw [runBand_exact,← replay_exact rule]
-    simp only [crop,Vector.getElem_ofFn,Reading.site,place,Prod.fst,Prod.snd,Int.natCast_zero,
-      Int.add_zero,residue_repr]
+  · let delta : Point := (-leftEdge q,0)
+    let center : Point := ((q.age : Int),q.row)
+    have agrees : agreeWithin q.age center (place (localRows q source)) (shift delta (place source)) := by
+      intro point ⟨xlo,xhi,_,_⟩
+      change source point.2 (residue p (leftEdge q+((residue (localPeriod q) point.1).val : Int))) =
+        source (point.2-0) (residue p (point.1-(-leftEdge q)))
+      rw [left_residue q point.1 (by dsimp [center] at xlo; omega) (by dsimp [center] at xhi; omega)]
+      simp [Int.add_comm]
+    have read := congrFun (replay_exact rule q.age (localRows q source)) center
+    change replay rule q.age (localRows q source) q.row (targetLane q) = _ at read
+    rw [runBand_exact]
+    simp only [crop,Vector.getElem_ofFn,Int.natCast_zero,Int.add_zero]
+    rw [read,evolve_local r q.age agrees,evolve_shift]
+    apply congrArg (evolve r q.age (place source))
+    simp [shift,sub,delta,center,leftEdge,Reading.site] <;> omega
 
 private def clause (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) : LocalClause Point where
   sites := (coneSites q).filter fun point => (pinned pins point).isNone
@@ -164,18 +238,7 @@ private def clause (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) 
     have same : agreeWithin q.age q.site (place (rows p pins a)) (place (rows p pins b)) := by
       intro point near
       let representative : Point := ((residue p point.1).val,point.2)
-      have inCone : representative ∈ coneSites q := by
-        unfold coneSites
-        split
-        · rename_i now
-          have xeq : point.1 = (q.lane.val : Int) := by simp [now,Reading.site] at near; omega
-          have yeq : point.2 = q.row := by simp [now,Reading.site] at near; omega
-          simp [representative,xeq,yeq,Reading.site,residue_repr]
-        · obtain ⟨_,_,lo,hi⟩ := near
-          have lane := (residue p point.1).isLt
-          apply (mem_bandSites _ _ _ _).mpr
-          simp only [representative,Prod.fst,Prod.snd,bottom,Reading.site] at lo hi ⊢
-          omega
+      have inCone : representative ∈ coneSites q := (coneSites_exact q _).mpr ⟨point,near,rfl⟩
       change readSite pins a representative = readSite pins b representative
       unfold readSite
       cases fixed : pinned pins representative with
@@ -267,34 +330,40 @@ private def wordBand (p height : Nat) (word : Nat) : Band p height :=
     Vector.ofFn fun lane => word.testBit ((p+1)*row.val+lane.val)
 
 private def readPacked (rule : LocalPolynomialRule r) (q : Reading p) (word : Nat) : Bool :=
-  (runBand rule 1 q.age (wordBand p (expandedHeight 1 q.age) word))[0][q.lane.val]
+  (runBand rule 1 q.age (wordBand (localPeriod q) (expandedHeight 1 q.age) word))[0][(targetLane q).val]
+
+private def inputWidth (q : Reading p) : Nat := area (localPeriod q) (expandedHeight 1 q.age)
+
+private def inputSite (q : Reading p) (i : Nat) : Point :=
+  worldSite q (bandSite (localPeriod q) (bottom q) i)
 
 private theorem readPacked_exact (rule : LocalPolynomialRule r) (q : Reading p) (pins : Pins)
     (active fresh : List Point) (held : Nat) (bits : SiteBits fresh) (future : q.age ≠ 0) :
-    let layout (i : Fin (area p (expandedHeight 1 q.age))) := route pins active fresh (bandSite p (bottom q) i.val)
+    let layout (i : Fin (inputWidth q)) := route pins active fresh (inputSite q i.val)
     let plan := PackedBitRouting.plan layout
     readPacked rule q (plan.extend (plan.base held) bits.val).val =
       readBand rule q (rows p pins (FrontierWitness.projectedInput active fresh held bits)) := by
-  let layout (i : Fin (area p (expandedHeight 1 q.age))) := route pins active fresh (bandSite p (bottom q) i.val)
+  let layout (i : Fin (inputWidth q)) := route pins active fresh (inputSite q i.val)
   let plan := PackedBitRouting.plan layout
   change readPacked rule q (plan.extend (plan.base held) bits.val).val = _
   unfold readPacked readBand
   rw [if_neg future]
-  have same : wordBand p (expandedHeight 1 q.age) (plan.extend (plan.base held) bits.val).val =
-      crop (bottom q) (expandedHeight 1 q.age) (rows p pins (FrontierWitness.projectedInput active fresh held bits)) := by
+  have same : wordBand (localPeriod q) (expandedHeight 1 q.age) (plan.extend (plan.base held) bits.val).val =
+      crop (bottom q) (expandedHeight 1 q.age) (localRows q (rows p pins (FrontierWitness.projectedInput active fresh held bits))) := by
     apply Vector.ext
     intro row rh
     apply Vector.ext
     intro lane lh
-    have below : (p+1)*row+lane < area p (expandedHeight 1 q.age) := by
-      have room := Nat.mul_le_mul_left (p+1) (Nat.succ_le_of_lt rh)
+    have below : (localPeriod q+1)*row+lane < inputWidth q := by
+      have room := Nat.mul_le_mul_left (localPeriod q+1) (Nat.succ_le_of_lt rh)
       rw [Nat.mul_succ] at room
       exact Nat.lt_of_lt_of_le (Nat.add_lt_add_left lh _) room
-    let i : Fin (area p (expandedHeight 1 q.age)) := ⟨(p+1)*row+lane,below⟩
+    let i : Fin (inputWidth q) := ⟨(localPeriod q+1)*row+lane,below⟩
     simp only [crop,wordBand,Vector.getElem_ofFn]
     change ((PackedBitRouting.plan layout).extend ((PackedBitRouting.plan layout).base held) bits.val).val.testBit i.val = _
     rw [PackedBitRouting.plan_bit _ held bits.val i,route_read]
-    change readSite _ _ (bandSite p (bottom q) ((p+1)*row+(⟨lane,lh⟩ : Fin (p+1)).val)) = _
+    change readSite _ _ (worldSite q (bandSite (localPeriod q) (bottom q)
+      ((localPeriod q+1)*row+(⟨lane,lh⟩ : Fin (localPeriod q+1)).val))) = _
     rw [bandSite_index]
     rfl
   rw [same]
@@ -306,9 +375,9 @@ private def prepareKeyed (rule : LocalPolynomialRule r) (pins : Pins) (q : Readi
     let plan := PackedBitRouting.plan fun _ : Fin 1 => route pins active fresh q.site
     ⟨1,plan.base,fun base bits _ => ((plan.extend base bits.val).val.testBit 0 == q.value,())⟩
   else
-    let plan := PackedBitRouting.plan fun i : Fin (area p (expandedHeight 1 q.age)) =>
-      route pins active fresh (bandSite p (bottom q) i.val)
-    ⟨area p (expandedHeight 1 q.age),plan.base,fun base bits _ =>
+    let plan := PackedBitRouting.plan fun i : Fin (inputWidth q) =>
+      route pins active fresh (inputSite q i.val)
+    ⟨inputWidth q,plan.base,fun base bits _ =>
       (readPacked rule q (plan.extend base bits.val).val == q.value,())⟩
 
 private def keyed (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) :
@@ -352,64 +421,100 @@ theorem compilePacked_exact (rule : LocalPolynomialRule r) (requests : List (Rea
 def profile (rule : LocalPolynomialRule r) (requests : List (Reading p)) : List (Nat × Nat) :=
   FrontierWitness.profile ((ordered requests).map (clause rule (collectPins requests)))
 
-private theorem clause_bounds (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) (site : Point)
+private theorem clause_row_bounds (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) (site : Point)
     (found : site ∈ (clause rule pins q).sites) :
-    0 ≤ site.1 ∧ site.1 < ((p+1 : Nat) : Int) ∧ bottom q ≤ site.2 ∧ site.2 ≤ q.row+(q.age : Int) := by
-  have ⟨xlo,xhi,ylo,yhi⟩ := (mem_bandSites _ _ _ _).mp (coneSites_subset q (List.mem_filter.mp found).1)
-  exact ⟨xlo,xhi,ylo,by unfold bottom at yhi; omega⟩
+    q.row-(q.age : Int) ≤ site.2 ∧ site.2 ≤ q.row+(q.age : Int) := by
+  obtain ⟨point,near,rfl⟩ := (coneSites_exact q _).mp (List.mem_filter.mp found).1
+  exact near.2.2
+
+private theorem profile_of_cover (rule : LocalPolynomialRule r) (requests : List (Reading p)) (t width : Nat)
+    (ages : ∀ q ∈ requests, q.age ≤ t)
+    (cover : ∀ y : Int, ∃ bag : List Point, bag.length ≤ width ∧ ∀ point,
+      (∃ a ∈ requests, point ∈ coneSites a) → y-(t : Int) ≤ point.2 → point.2 ≤ y+(t : Int) → point ∈ bag) :
+    ∀ sizes ∈ profile rule requests, sizes.1+sizes.2 ≤ width := by
+  let pins := collectPins requests
+  let schedule := ordered requests
+  change ∀ sizes ∈ FrontierWitness.profile (schedule.map (clause rule pins)), _
+  have original {q : Reading p} (listed : q ∈ schedule) :=
+    (ColumnSweep.orderBy_perm Reading.row requests).mem_iff.mp listed
+  have sorted : schedule.Pairwise (fun a b => a.row ≤ b.row) := ColumnSweep.orderBy_sorted Reading.row requests
+  apply FrontierWitness.profile_bounded
+  · intro q _
+    exact (coneSites_nodup q).filter _
+  · intro before q after split
+    have inOrder := split ▸ sorted
+    have listed : q ∈ schedule := by rw [split]; exact List.mem_append_right _ List.mem_cons_self
+    have ageQ := ages q (original listed)
+    obtain ⟨bag,size,contains⟩ := cover q.row
+    refine ⟨bag,size,?_⟩
+    intro point present
+    rcases present with direct | ⟨early,late⟩
+    · have ⟨ylo,yhi⟩ := clause_row_bounds rule pins q point direct
+      exact contains point ⟨q,original listed,(List.mem_filter.mp direct).1⟩ (by omega) (by omega)
+    · obtain ⟨left,foundLeft,insideLeft⟩ := early
+      obtain ⟨right,foundRight,insideRight⟩ := late
+      obtain ⟨a,prior,rfl⟩ := List.mem_map.mp foundLeft
+      obtain ⟨b,later,rfl⟩ := List.mem_map.mp foundRight
+      have originalA : a ∈ requests := original (by rw [split]; exact List.mem_append_left _ prior)
+      have ageA := ages a originalA
+      have ageB := ages b (original (by rw [split]; exact List.mem_append_right _ later))
+      have aBelow := inOrder.rel_of_mem_append prior List.mem_cons_self
+      have bAbove : q.row ≤ b.row := by
+        rcases List.mem_cons.mp later with rfl | afterQ
+        · exact Int.le_refl _
+        · exact (List.pairwise_cons.mp (List.pairwise_append.mp inOrder).2.1).1 b afterQ
+      have ⟨_,hi⟩ := clause_row_bounds rule pins a point insideLeft
+      have ⟨lo,_⟩ := clause_row_bounds rule pins b point insideRight
+      exact contains point ⟨a,originalA,(List.mem_filter.mp insideLeft).1⟩ (by omega) (by omega)
 
 /-- For a row-ordered list, every carried or newly introduced address
 at a request belongs to a band of `2*t+1` rows around it. -/
 theorem profile_width (rule : LocalPolynomialRule r) (requests : List (Reading p)) (t : Nat)
     (ages : ∀ q ∈ requests, q.age ≤ t) :
     ∀ sizes ∈ profile rule requests, sizes.1+sizes.2 ≤ (p+1)*(2*t+1) := by
-  let pins := collectPins requests
-  let schedule := ordered requests
-  change ∀ sizes ∈ FrontierWitness.profile (schedule.map (clause rule pins)), _
-  have ageOf (q : Reading p) (listed : q ∈ schedule) :=
-    ages q ((ColumnSweep.orderBy_perm Reading.row requests).mem_iff.mp listed)
-  have sorted : schedule.Pairwise (fun a b => a.row ≤ b.row) := ColumnSweep.orderBy_sorted Reading.row requests
-  apply FrontierWitness.profile_bounded
-  · intro q _
-    have distinct : (coneSites q).Nodup := by
-      unfold coneSites
-      split
-      · simp
-      · exact bandSites_nodup _ _ _
-    exact distinct.filter _
-  · intro before q after split
-    have inOrder := split ▸ sorted
-    have listed : q ∈ schedule := by rw [split]; exact List.mem_append_right _ List.mem_cons_self
-    have ageQ := ageOf q listed
-    refine ⟨bandSites p (q.row-(t : Int)) (2*t+1),by simp [bandSites_length,area],?_⟩
-    intro point present
-    apply (mem_bandSites _ _ _ _).mpr
-    rcases present with direct | ⟨early,late⟩
-    · have ⟨xlo,xhi,ylo,yhi⟩ := clause_bounds rule pins q point direct
-      unfold bottom at ylo
-      exact ⟨xlo,xhi,by omega,by omega⟩
-    · obtain ⟨left,foundLeft,insideLeft⟩ := early
-      obtain ⟨right,foundRight,insideRight⟩ := late
-      obtain ⟨a,prior,rfl⟩ := List.mem_map.mp foundLeft
-      obtain ⟨b,later,rfl⟩ := List.mem_map.mp foundRight
-      have ageA := ageOf a (by rw [split]; exact List.mem_append_left _ prior)
-      have ageB := ageOf b (by rw [split]; exact List.mem_append_right _ later)
-      have aBelow := inOrder.rel_of_mem_append prior List.mem_cons_self
-      have bAbove : q.row ≤ b.row := by
-        rcases List.mem_cons.mp later with rfl | afterQ
-        · exact Int.le_refl _
-        · exact (List.pairwise_cons.mp (List.pairwise_append.mp inOrder).2.1).1 b afterQ
-      have ⟨xlo,xhi,_,hi⟩ := clause_bounds rule pins a point insideLeft
-      have ⟨_,_,lo,_⟩ := clause_bounds rule pins b point insideRight
-      unfold bottom at lo
-      exact ⟨xlo,xhi,by omega,by omega⟩
+  apply profile_of_cover rule requests t _ ages
+  intro y
+  refine ⟨bandSites p (y-(t : Int)) (2*t+1),by simp [bandSites_length,area],?_⟩
+  rintro point ⟨q,_,read⟩ lo hi
+  obtain ⟨physical,_,rfl⟩ := (coneSites_exact q point).mp read
+  have lane := (residue p physical.1).isLt
+  apply (mem_bandSites _ _ _ _).mpr
+  simp only [Prod.fst,Prod.snd] at lo hi ⊢
+  exact ⟨by omega,by exact_mod_cast lane,lo,by omega⟩
 
-theorem candidate_bound (rule : LocalPolynomialRule r) (requests : List (Reading p)) (t : Nat)
-    (ages : ∀ q ∈ requests, q.age ≤ t) :
-    FrontierWitness.candidateBound (profile rule requests) ≤ requests.length * 2^((p+1)*(2*t+1)) := by
+/-- In a single receiver column, the row sweep is bounded by the clipped
+square, regardless of its height, the coordinate spread, or the period. -/
+theorem profile_column_width (rule : LocalPolynomialRule r) (requests : List (Reading p)) (t : Nat)
+    (lane : Fin (p+1)) (ages : ∀ q ∈ requests, q.age ≤ t) (aligned : ∀ q ∈ requests, q.lane = lane) :
+    ∀ sizes ∈ profile rule requests, sizes.1+sizes.2 ≤ min (p+1) (2*t+1)*(2*t+1) := by
+  apply profile_of_cover rule requests t _ ages
+  intro y
+  let receiver : Reading p := ⟨y,lane,t,false⟩
+  refine ⟨coneSites receiver,by simp [receiver,coneSites_length],?_⟩
+  rintro point ⟨q,listed,used⟩ lo hi
+  obtain ⟨physical,near,rfl⟩ := (coneSites_exact q point).mp used
+  have age := ages q listed
+  apply (coneSites_exact receiver _).mpr
+  refine ⟨physical,?_,rfl⟩
+  simp only [Reading.site,aligned q listed,receiver,within,Prod.fst,Prod.snd] at near ⊢
+  exact ⟨by omega,by omega,lo,hi⟩
+
+private theorem candidate_bound_of_width (rule : LocalPolynomialRule r) (requests : List (Reading p)) (width : Nat)
+    (bounded : ∀ sizes ∈ profile rule requests, sizes.1+sizes.2 ≤ width) :
+    FrontierWitness.candidateBound (profile rule requests) ≤ requests.length * 2^width := by
   have len : (profile rule requests).length = requests.length := by
     simp [profile,FrontierWitness.profile_length,ordered,ColumnSweep.orderBy]
   rw [← len]
-  exact FrontierWitness.candidateBound_le _ _ (profile_width rule requests t ages)
+  exact FrontierWitness.candidateBound_le _ _ bounded
+
+theorem candidate_bound (rule : LocalPolynomialRule r) (requests : List (Reading p)) (t : Nat)
+    (ages : ∀ q ∈ requests, q.age ≤ t) :
+    FrontierWitness.candidateBound (profile rule requests) ≤ requests.length * 2^((p+1)*(2*t+1)) :=
+  candidate_bound_of_width rule requests _ (profile_width rule requests t ages)
+
+theorem candidate_column_bound (rule : LocalPolynomialRule r) (requests : List (Reading p)) (t : Nat)
+    (lane : Fin (p+1)) (ages : ∀ q ∈ requests, q.age ≤ t) (aligned : ∀ q ∈ requests, q.lane = lane) :
+    FrontierWitness.candidateBound (profile rule requests) ≤ requests.length * 2^(min (p+1) (2*t+1)*(2*t+1)) :=
+  candidate_bound_of_width rule requests _ (profile_column_width rule requests t lane ages aligned)
 
 end CVLab.PeriodicColumns.FrontierPreimage

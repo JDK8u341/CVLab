@@ -66,13 +66,21 @@ private def checkRules : IO Unit := do
 private def checkScopes : IO Unit := do
   let short : List (Reading 3) := [⟨0,0,1,true⟩,⟨1,3,1,false⟩,⟨2,1,1,true⟩]
   let counts := profile lifeLocalPolynomial short
-  unless counts == [(0,12),(8,4),(8,4)] && FrontierWitness.candidateBound counts == 12288 do
-    throw (IO.userError "period-four packed frontiers did not attain their age-one bound")
+  unless counts == [(0,9),(5,5),(5,4)] && FrontierWitness.candidateBound counts == 2048 do
+    throw (IO.userError "period-four clipping gave the wrong frontier profile")
   let conflict : List (Reading 4) := [⟨-4,4,0,true⟩,⟨-4,4,0,false⟩,⟨-4,0,100,true⟩]
   let (rejected,work) := compilePacked lifeLocalPolynomial conflict
   unless rejected.isNone && work.checked == 2 && work.materialized == 1 do
     throw (IO.userError "conflicting absolute pins did not short circuit")
-  IO.println "Period-four frontiers reached 12 bits, and conflicting pins cancelled a later age-100 check."
+  IO.println "Period-four clipping cut the example's candidate bound from 12288 to 2048. Conflicting pins cancelled a later age-100 check."
+
+private def checkInterleaved : IO Unit := do
+  let lanes := (List.finRange 24).filter fun lane => lane.val%3 == 1
+  let row (y : Int) := lanes.map fun lane => (⟨y,lane,1,true⟩ : Reading 23)
+  let counts := profile lifeLocalPolynomial (row 0 ++ row 1)
+  unless counts[8]? == some (48,3) && (counts.map fun (held,fresh) => held+fresh).foldl max 0 == 51 do
+    throw (IO.userError "expected live dependencies from eight disjoint groups at the row cut")
+  IO.println "Eight interleaved column pairs at period 24 reached 51 carried plus fresh bits, despite nine sites per cone."
 
 set_option exponentiation.threshold 1024 in
 private def checkHuge : IO Unit := do
@@ -86,10 +94,25 @@ private def checkHuge : IO Unit := do
     throw (IO.userError "period/address bit-length regression")
   IO.println "Two age-zero constraints used a period of 2^256 and rows at ±2^300."
 
+  let requests : List (Reading p) := [⟨y,0,1,true⟩,⟨y+1,0,1,true⟩,⟨y+2,0,1,true⟩]
+  let counts := profile lifeLocalPolynomial requests
+  let (future,search) := compilePacked lifeLocalPolynomial requests
+  let some live := future | throw (IO.userError "missing giant period positive-age witness")
+  unless counts == [(0,9),(6,3),(6,3)] && FrontierWitness.candidateBound counts == 1536 &&
+      search.checked ≤ 1536 && planarFits life requests live.decode &&
+      live.readAfter lifeLocalPolynomial 1 (-period,y) && live.readAfter lifeLocalPolynomial 1 (period,y+2) do
+    throw (IO.userError "wide positive-age cone did not recover its planar reads")
+  let seam : Reading p := ⟨y,0,1,true⟩
+  let expected : List Point := [y-1,y,y+1].flatMap fun row => [(period-1,row),(0,row),(1,row)]
+  unless coneSites seam == expected do
+    throw (IO.userError "wide cone used the wrong representatives across the seam")
+  IO.println s!"At the same giant period, three age-one observations used {search.checked} candidates with a bound of 1536 and nine sites per cone."
+
 def main : IO Unit := do
   for p in [0,1,2,3,4] do
     checkOracle p lifeLocalPolynomial
     checkOracle p highLifeLocalPolynomial
   checkRules
   checkScopes
+  checkInterleaved
   checkHuge
