@@ -154,7 +154,8 @@ import CVLab.PeriodicEighthWitness
 import CVLab.PeriodicEighthPiece
 import CVLab.GapRankCapacity
 import CVLab.PeriodicNinthWitness
-import CVLab.PeriodicNinthPiece
+import CVLab.PeriodicNinthExpiry
+import CVLab.PeriodicUniformLayer
 import CVLab.PeriodicNinthHighCut
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence

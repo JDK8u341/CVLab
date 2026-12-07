@@ -46,7 +46,10 @@ EARLIER_CERTIFICATES = tuple(
     f"CVLab.Certificates.Ninth{where}{rule}"
     for rule in ("Life", "HighLife") for where in ("Outer", "Inner")
 )
-RESULTS = ("ninthHighLife_column_blank", "ninthHighLife_uniform_cutoff_iff", "ninthHighLife_piece_read")
+RESULTS = (
+    "ninthHighLife_column_blank", "ninthHighLife_uniform_cutoff_iff",
+    "ninthHighLife_piece_read", "ninthHighLife_run_read",
+)
 
 
 def block_source(plan: Slab, row: int, column: int) -> str:
@@ -96,7 +99,7 @@ def dispatch(plan: Slab) -> str:
 
 
 def assembly() -> str:
-    imports = ["import CVLab.PeriodicNinthHighCut", "import CVLab.PeriodicNinthPiece"]
+    imports = ["import CVLab.PeriodicNinthHighCut", "import CVLab.PeriodicNinthExpiry"]
     imports.extend(f"import {MODULE}.{plan.name(a, b)}"
                    for plan in PLANS for a, b in plan.parts())
     return "\n".join(imports) + """
@@ -134,9 +137,20 @@ theorem {RESULTS[2]} (row : Int → Bool) (origin a : Int) (width elapsed : Nat)
     exact {RESULTS[0]}
   exact NinthPiece.read_planar true settled row origin a width elapsed piece accepted j i
 
+theorem {RESULTS[3]} (row : Int → Bool) (origin a : Int) (width t : Nat)
+    (live : ∀ y, a ≤ y → y < a+width → row y = true)
+    (left : row (a-1) = false) (right : row (a+width) = false)
+    (x : Int) (lo : a ≤ x) (hi : x < a+width) :
+    readNinthRun true row width t x = evolve highLife t (rowSeed origin row) (x,origin-t+8) := by
+  have settled : NinthGuardsSettle true := by
+    unfold NinthGuardsSettle
+    exact {RESULTS[0]}
+  exact readNinthRun_exact true settled row origin a width t live left right x lo hi
+
 #print axioms {RESULTS[0]}
 #print axioms {RESULTS[1]}
 #print axioms {RESULTS[2]}
+#print axioms {RESULTS[3]}
 
 end CVLab.PeriodicColumns
 """
@@ -147,7 +161,7 @@ def lake_output(*args: str) -> str:
 
 
 def build(directory: Path, jobs: int) -> None:
-    for target in (*EARLIER_CERTIFICATES, "CVLab.PeriodicNinthHighCut", "CVLab.PeriodicNinthPiece"):
+    for target in (*EARLIER_CERTIFICATES, "CVLab.PeriodicNinthHighCut", "CVLab.PeriodicNinthExpiry"):
         subprocess.run(["lake", "build", target], cwd=ROOT, check=True)
 
     lib = ROOT / ".lake/build/lib/lean/CVLab"

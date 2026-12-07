@@ -560,6 +560,25 @@ def check_ninth_life_separator() -> int:
     return count
 
 
+def check_ninth_run_expiry(rule: Rule) -> int:
+    rng = Random(716)
+    reads = 0
+    for width in (1, 2, 5, 11, 20, 29):
+        a = -13
+        run = {(x, 0) for x in range(a, a + width)}
+        exterior = (*range(a - 17, a - 1), *range(a + width + 1, a + width + 17))
+        # The guards remain dead initially even when the exterior differs.
+        seeds = [run, run | {(x, 0) for x in exterior if rng.getrandbits(1)}]
+        for plane in seeds:
+            for age in range(1, 139):
+                plane = step(plane, rule=rule)
+                if age >= 135:
+                    for x in range(a, a + width):
+                        assert (x, 8 - age) not in plane and (x, age - 8) not in plane
+                        reads += 2
+    return reads
+
+
 def check_ninth_highlife_witness() -> None:
     seed = {(x, 0) for x in (*range(-13, -1), *range(1, 5), *range(7, 12))}
     assert (0, 0) not in seed
@@ -719,6 +738,8 @@ if __name__ == "__main__":
     check_eighth_highlife_witness()
     print("HighLife: a seed hole was live on both eighth moving lines at generation fourteen")
     print(f"Life: {check_ninth_life_separator()} ninth-line cut cell reads matched full replay")
+    for rule in (local_rule, highlife_rule):
+        print(f"{rule.__name__}: {check_ninth_run_expiry(rule)} late ninth-line cells matched the empty readout")
     check_ninth_highlife_witness()
     print("HighLife: a seed hole was live on both ninth moving lines at generation sixteen")
     for period, life, highlife in (
