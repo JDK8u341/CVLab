@@ -1,4 +1,4 @@
-import CVLab.PeriodicThirdRuns
+import CVLab.PeriodicFourthRuns
 import CVLab.PersistentRangeMaximum
 
 namespace CVLab.PeriodicColumns
@@ -378,6 +378,19 @@ theorem SparseRow.inner_exact (row : SparseRow p) (rule : Rule) (supported : rul
     rw [lift,inner_full rule supported]
   · exact readInnerDistances_exact rule supported row.alive x t
 
+/-- Fourth moving row. The full seed row has a dark fourth line. -/
+def SparseRow.fourth (row : SparseRow p) (t : Nat) (x : Int) : Bool :=
+  row.readSeparated x false (fun left right => readFourthDistances left right t x)
+
+theorem SparseRow.fourth_exact (row : SparseRow p) (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (t : Nat) (x : Int) :
+    row.fourth t x = (fourthReplay rule (fun z => row.alive (residue p z)) t).2 x := by
+  apply row.readSeparated_exact x
+  · intro full
+    have lift : (fun z => row.alive (residue p z)) = fun _ => true := funext fun z => full (residue p z)
+    rw [lift,fourth_full rule supported]
+  · exact readFourthDistances_exact rule supported row.alive x t
+
 /-- Editing a different run preserves the read at every clock. The
 address exclusion includes both delimiting holes and periodic aliases. -/
 theorem SparseRow.trail_set_outside_run (row : SparseRow p) (edit : Fin (p+1)) (newValue : Bool)
@@ -424,7 +437,7 @@ private def FrontProgram.interior (program : FrontProgram p) (high : Bool) (site
   let grid := crop (site.2-program.time) (expandedHeight 1 program.time) program.seedRows
   ((runBand (encoding high) 1 program.time grid).get 0).get (residue p site.1)
 
-/-- Fast readout at both arrival boundaries and two lines immediately
+/-- Fast readout at both arrival boundaries and three lines immediately
 inside each one, with local periodic-band evaluation farther inside. -/
 def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : Bool :=
   let lo := program.origin-(program.time : Int)
@@ -433,6 +446,7 @@ def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : 
   else if site.2 = lo ∨ site.2 = hi then program.row.front program.time site.1
   else if site.2 = lo+1 ∨ site.2 = hi-1 then program.row.trail program.time site.1
   else if site.2 = lo+2 ∨ site.2 = hi-2 then program.row.inner program.time site.1
+  else if site.2 = lo+3 ∨ site.2 = hi-3 then program.row.fourth program.time site.1
   else program.interior high site
 
 theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site : Point) :
@@ -487,15 +501,25 @@ theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site :
           · have point : site = (site.1,program.origin+program.time-2) := Prod.ext rfl top
             exact (innerReplay_above _ supported _ program.origin program.time site.1).trans
               (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
-        · unfold interior
-          dsimp only
-          rw [runBand_exact (encoding high) site.2 1 program.time program.seedRows]
-          change ((crop site.2 1 (replay (encoding high) program.time program.seedRows))[0])[residue p site.1] = _
-          simp only [crop,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
-          change (Vector.ofFn (fun i => replay (encoding high) program.time program.seedRows site.2 i))[
-            (residue p site.1).val] = _
-          rw [Vector.getElem_ofFn]
-          exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
+        · split
+          · next edge =>
+            rw [SparseRow.fourth_exact program.row _ supported]
+            rcases edge with bottom | top
+            · have point : site = (site.1,program.origin-program.time+3) := Prod.ext rfl bottom
+              exact (fourth_exact _ supported _ program.origin program.time site.1).trans
+                (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
+            · have point : site = (site.1,program.origin+program.time-3) := Prod.ext rfl top
+              exact (fourth_above _ supported _ program.origin program.time site.1).trans
+                (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
+          · unfold interior
+            dsimp only
+            rw [runBand_exact (encoding high) site.2 1 program.time program.seedRows]
+            change ((crop site.2 1 (replay (encoding high) program.time program.seedRows))[0])[residue p site.1] = _
+            simp only [crop,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
+            change (Vector.ofFn (fun i => replay (encoding high) program.time program.seedRows site.2 i))[
+              (residue p site.1).val] = _
+            rw [Vector.getElem_ofFn]
+            exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
 
 theorem FrontProgram.advance_exact (program : FrontProgram p) (high : Bool) (delta : Nat) :
     (program.advance delta).read high = evolve (planarRule high) delta (program.read high) := by
@@ -541,17 +565,19 @@ theorem FrontProgram.trailingWindow_exact (program : FrontProgram p) (high : Boo
   rw [trailingWindow,Vector.getElem_ofFn,SparseRow.trail_exact]
   exact trailingRow_seed _ supported program.row.alive program.origin program.time (start+i.val)
 
-/-- Agreement on the third moving row holds for any single seed row.
-A periodic copy of the requested light cone supplies the same read. -/
-theorem singleRow_third_agreement (row : Int → Bool) (origin : Int) (t : Nat) (x : Int) :
-    evolve life t (rowSeed origin row) (x,origin-t+2) =
-      evolve highLife t (rowSeed origin row) (x,origin-t+2) := by
+private theorem singleRow_agreement_of_periodic (row : Int → Bool)
+    (origin : Int) (t : Nat) (x offset : Int)
+    (periodic : ∀ (p : Nat) (indexed : SparseRow p),
+      evolve life t (rowSeed origin (fun z => indexed.alive (residue p z))) (x,origin-t+offset) =
+        evolve highLife t (rowSeed origin (fun z => indexed.alive (residue p z))) (x,origin-t+offset)) :
+    evolve life t (rowSeed origin row) (x,origin-t+offset) =
+      evolve highLife t (rowSeed origin row) (x,origin-t+offset) := by
   let p := 2*t
   let start := x-(t : Int)
   let sample : Row p := fun i => row (start+(((i.val : Int)-start) % ((p+1 : Nat) : Int)))
   let indexed := SparseRow.encode p sample
   let copy := fun z => indexed.alive (residue p z)
-  let site : Point := (x,origin-t+2)
+  let site : Point := (x,origin-t+offset)
   have same : agreeWithin t site (rowSeed origin row) (rowSeed origin copy) := by
     rintro ⟨z,y⟩ near
     have sameRow : row z = copy z := by
@@ -564,11 +590,17 @@ theorem singleRow_third_agreement (row : Int → Bool) (origin : Int) (t : Nat) 
       congr 1
       omega
     simp only [rowSeed,sameRow]
-  have living := indexed.inner_exact life (.inl rfl) t x
-  have high := indexed.inner_exact highLife (.inr rfl) t x
-  rw [innerReplay_exact life (.inl rfl) _ origin t x] at living
-  rw [innerReplay_exact highLife (.inr rfl) _ origin t x] at high
-  exact (evolve_local life t same).trans (living.symm.trans (high.trans (evolve_local highLife t same).symm))
+  exact (evolve_local life t same).trans ((periodic p indexed).trans (evolve_local highLife t same).symm)
+
+/-- Agreement on the third moving row holds for any single seed row.
+A periodic copy of the requested light cone supplies the same read. -/
+theorem singleRow_third_agreement (row : Int → Bool) (origin : Int) (t : Nat) (x : Int) :
+    evolve life t (rowSeed origin row) (x,origin-t+2) =
+      evolve highLife t (rowSeed origin row) (x,origin-t+2) := by
+  apply singleRow_agreement_of_periodic
+  intro p indexed
+  rw [← innerReplay_exact life (.inl rfl),← innerReplay_exact highLife (.inr rfl),
+    ← indexed.inner_exact life (.inl rfl),← indexed.inner_exact highLife (.inr rfl)]
 
 theorem singleRow_third_agreement_above (row : Int → Bool) (origin : Int) (t : Nat) (x : Int) :
     evolve life t (rowSeed origin row) (x,origin+t-2) =
@@ -578,6 +610,43 @@ theorem singleRow_third_agreement_above (row : Int → Bool) (origin : Int) (t :
   change evolve life t (rowSeed (-origin) row) (x,-(origin+(t : Int)-2)) = _
   rw [show -(origin+(t : Int)-2) = -origin-(t : Int)+2 by omega]
   exact singleRow_third_agreement row (-origin) t x
+
+/-- Agreement extends to the fourth moving row for any single seed row. -/
+theorem singleRow_fourth_agreement (row : Int → Bool) (origin : Int) (t : Nat) (x : Int) :
+    evolve life t (rowSeed origin row) (x,origin-t+3) =
+      evolve highLife t (rowSeed origin row) (x,origin-t+3) := by
+  apply singleRow_agreement_of_periodic
+  intro p indexed
+  rw [← fourth_exact life (.inl rfl),← fourth_exact highLife (.inr rfl),
+    ← indexed.fourth_exact life (.inl rfl),← indexed.fourth_exact highLife (.inr rfl)]
+
+theorem singleRow_fourth_agreement_above (row : Int → Bool) (origin : Int) (t : Nat) (x : Int) :
+    evolve life t (rowSeed origin row) (x,origin+t-3) =
+      evolve highLife t (rowSeed origin row) (x,origin+t-3) := by
+  rw [rowSeed_evolve_reflect life origin row t (x,origin+t-3),
+    rowSeed_evolve_reflect highLife origin row t (x,origin+t-3)]
+  change evolve life t (rowSeed (-origin) row) (x,-(origin+(t : Int)-3)) = _
+  rw [show -(origin+(t : Int)-3) = -origin-(t : Int)+3 by omega]
+  exact singleRow_fourth_agreement row (-origin) t x
+
+/-- The four outermost moving lines agree at every clock for every
+single seed row. -/
+theorem singleRow_first_four_agree (row : Int → Bool) (origin : Int) (t : Nat) (x : Int)
+    (depth : Fin 4) :
+    evolve life t (rowSeed origin row) (x,origin-t+depth.val) =
+      evolve highLife t (rowSeed origin row) (x,origin-t+depth.val) := by
+  have indices : depth.val = 0 ∨ depth.val = 1 ∨ depth.val = 2 ∨ depth.val = 3 := by
+    have := depth.isLt
+    omega
+  rcases indices with h | h | h | h
+  · simpa only [h,Int.ofNat_zero,Int.add_zero] using
+      (moving_front_seed life (.inl rfl) row origin t x).symm.trans
+        (moving_front_seed highLife (.inr rfl) row origin t x)
+  · simpa only [h] using
+      (moving_trail_seed life (.inl rfl) row origin t x).symm.trans
+        (moving_trail_seed highLife (.inr rfl) row origin t x)
+  · simpa only [h] using singleRow_third_agreement row origin t x
+  · simpa only [h] using singleRow_fourth_agreement row origin t x
 
 /-- A single full row still distinguishes the rules farther inside.
 This witness is at the fifth moving row after five ticks. -/

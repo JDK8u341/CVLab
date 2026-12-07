@@ -127,6 +127,49 @@ def sparse_inner(period: int, holes: tuple[int, ...], time: int, x: int) -> bool
     return inner[index]
 
 
+def sparse_fourth(period: int, holes: tuple[int, ...], time: int, x: int) -> bool:
+    if not holes or not time:
+        return False
+    left = min((x - hole) % period for hole in holes)
+    right = min((hole - x) % period for hole in holes)
+    if not left or not right:
+        return False
+    lo, hi = x - left + 2, x + right - 2
+    cycles = min((time - 1) // 4, max(0, hi - lo) // 8)
+    lo += 4 * cycles
+    hi -= 4 * cycles
+    remaining = time - 1 - 4 * cycles
+    if hi - lo >= 8:
+        assert remaining < 4
+        if remaining == 0:
+            return cycles > 0 and x in (lo - 4, hi + 4)
+        if remaining == 1:
+            return x in (lo, hi)
+        if remaining == 2:
+            return x in (lo - 1, lo, hi, hi + 1)
+        return x in (lo - 1, hi + 1)
+    # Replay the bounded terminal strip independently of the Lean table.
+    index = x - lo + 4
+    if not 0 <= index < 16 or remaining >= 9:
+        return False
+    width = max(0, hi - lo + 1)
+    front = [4 <= i < 4 + width for i in range(16)]
+    fourth = [cycles > 0 and i in (0, width + 7) for i in range(16)]
+    band = [front, front, front, fourth]
+    for _ in range(remaining):
+        padded = [[False] * 18, [False] * 18, *([False, *line, False] for line in band)]
+        band = [
+            [
+                local_rule(padded[j+1][i], sum(
+                    sum(line[i-1:i+2]) for line in padded[j:j+3]
+                ) - padded[j+1][i])
+                for i in range(1, 17)
+            ]
+            for j in range(4)
+        ]
+    return band[3][index]
+
+
 def compare_trail(period: int, holes: tuple[int, ...], rule: Rule, horizon: int) -> int:
     grid = {(x, 0) for x in range(period) if x not in holes}
     for time in range(horizon + 1):
@@ -137,6 +180,9 @@ def compare_trail(period: int, holes: tuple[int, ...], rule: Rule, horizon: int)
             inner = sparse_inner(period, holes, time, x)
             assert inner == ((x % period, 2 - time) in grid), (period, holes, time, x)
             assert inner == ((x % period, time - 2) in grid), (period, holes, time, x)
+            fourth = sparse_fourth(period, holes, time, x)
+            assert fourth == ((x % period, 3 - time) in grid), (period, holes, time, x)
+            assert fourth == ((x % period, time - 3) in grid), (period, holes, time, x)
         if time < horizon:
             grid = cyclic_step(period, grid, rule)
     return 2 * (horizon + 1) * (2 * period + 1)
@@ -224,7 +270,7 @@ if __name__ == "__main__":
         )
         trail_reads += compare_trail(65, (0,), rule, 40)
         trail_reads += compare_trail(65, (3, 3, 7, 18, 54), rule, 40)
-        print(f"{rule.__name__}: {trail_reads} reads for each of the second and third lines "
+        print(f"{rule.__name__}: {trail_reads} reads for each of the second through fourth lines "
               "matched direct cyclic updates")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),

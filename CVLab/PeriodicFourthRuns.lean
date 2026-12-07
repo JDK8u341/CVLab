@@ -1,0 +1,361 @@
+import CVLab.PeriodicFourthBand
+
+namespace CVLab.PeriodicColumns
+
+private def carriedMargin (carry : Bool) (a b : Int) : Int → Bool :=
+  if carry then endpointPair (a-4) (b+4) else fun _ => false
+
+private def shoulders (a b : Int) (x : Int) : Bool :=
+  endpointPair a b x || endpointPair (a-1) (b+1) x
+
+def fourthInterval (carry : Bool) (a b : Int) : FourthRows :=
+  (tripleInterval a b,carriedMargin carry a b)
+
+private theorem fourth_phase_one (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (a b : Int) (wide : a+8 ≤ b) (carry : Bool) :
+    innerStep rule (liveInterval a b) (liveInterval a b) (carriedMargin carry a b) =
+      endpointPair a b := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  cases carry <;> rcases supported with rfl | rfl <;>
+    simp only [carriedMargin,innerStep,innerCount,life,highLife,bit,liveInterval,endpointPair,
+      Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,if_true,Bool.false_eq_true,
+      if_false,Nat.add_zero] <;>
+    (repeat' first | omega | split)
+
+private theorem fourth_phase_two (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (a b : Int) (wide : a+8 ≤ b) :
+    innerStep rule (endpointPair a b) (endpointPair (a-1) (b+1)) (endpointPair a b) =
+      shoulders a b := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  rcases supported with rfl | rfl <;>
+    simp only [innerStep,innerCount,life,highLife,bit,endpointPair,shoulders,
+      Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] <;>
+    (repeat' first | omega | split)
+
+private theorem fourth_phase_three (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (a b : Int) (wide : a+8 ≤ b) :
+    innerStep rule (liveInterval (a+1) (b-1)) (liveInterval a b) (shoulders a b) =
+      endpointPair (a-1) (b+1) := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  rcases supported with rfl | rfl <;>
+    simp only [innerStep,innerCount,life,highLife,bit,liveInterval,endpointPair,shoulders,
+      Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] <;>
+    (repeat' first | omega | split)
+
+private theorem fourth_phase_four (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (a b : Int) (wide : a+8 ≤ b) :
+    innerStep rule (endpointPair (a+1) (b-1)) (endpointPair a b) (endpointPair (a-1) (b+1)) =
+      endpointPair a b := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  rcases supported with rfl | rfl <;>
+    simp only [innerStep,innerCount,life,highLife,bit,endpointPair,
+      Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] <;>
+    (repeat' first | omega | split)
+
+theorem fourth_four (rule : Rule) (supported : rule = life ∨ rule = highLife) (carry : Bool)
+    (a b : Int) (wide : a+8 ≤ b) :
+    iterate (fourthTick rule) 4 (fourthInterval carry a b) = fourthInterval true (a+4) (b-4) := by
+  have left₂ : a+1+1 = a+2 := by omega
+  have left₃ : a+2+1 = a+3 := by omega
+  have left₄ : a+3+1 = a+4 := by omega
+  have right₂ : b-1-1 = b-2 := by omega
+  have right₃ : b-2-1 = b-3 := by omega
+  have right₄ : b-3-1 = b-4 := by omega
+  have leftBack : a+4-4 = a := by omega
+  have rightBack : b-4+4 = b := by omega
+  have close : carriedMargin true (a+4) (b-4) = endpointPair a b := by
+    simp [carriedMargin,leftBack,rightBack]
+  simp only [iterate,fourthTick,innerTick,movingTick,fourthInterval,tripleInterval,pairedInterval,
+    erode_interval,left₂,left₃,left₄,right₂,right₃,right₄,
+    trail_from_pair _ _ wide,trail_after_pair _ _ wide,trail_after_thick _ _ wide,trail_reset _ _ wide,
+    inner_phase_one rule supported _ _ wide,inner_phase_two rule supported _ _ wide,
+    inner_phase_three rule supported _ _ wide,inner_phase_four rule supported _ _ wide,
+    fourth_phase_one rule supported _ _ wide,fourth_phase_two rule supported _ _ wide,
+    fourth_phase_three rule supported _ _ wide,fourth_phase_four rule supported _ _ wide,
+    close]
+
+private abbrev Words := Nat × Nat × Nat × Nat
+
+/-- Terminal trajectories use at most 16 positions. The two possible
+initial margins have the same trajectory from the first transition. -/
+private def terminalRest : Nat → List Words
+  | 1 => [(0,0,56,0), (0,0,16,16)]
+  | 2 => [(0,48,72,48), (0,0,48,72), (0,0,0,48)]
+  | 3 => [(32,80,136,80), (0,32,112,216), (0,0,112,136), (0,0,32,112), (0,0,0,112), (0,0,0,32)]
+  | 4 => [(96,144,264,144), (0,96,240,408), (0,0,144,264)]
+  | 5 => [(224,272,520,272), (64,224,496,792), (0,224,272,520), (0,64,224,496), (0,0,224,272),
+      (0,0,64,224), (0,0,0,224), (0,0,0,64)]
+  | 6 => [(480,528,1032,528), (192,480,1008,1560), (0,288,528,1032), (0,0,0,528)]
+  | 7 => [(992,1040,2056,1040), (448,992,2032,3096), (128,544,1040,2056), (0,0,0,1040)]
+  | 8 => [(2016,2064,4104,2064), (960,2016,4080,6168), (384,1056,2064,4104), (0,0,0,2064)]
+  | _ => []
+
+private def terminalAt (carry : Bool) (width : Nat) : Nat → Words
+  | 0 =>
+    let span := (2^width-1) <<< 4
+    (span,span,span,if carry then 1 ||| 2^(width+7) else 0)
+  | t+1 => if t < 8 then (terminalRest width)[t]?.getD (0,0,0,0) else (0,0,0,0)
+
+private def wordAt (word : Nat) (i : Int) : Bool :=
+  decide (0 ≤ i ∧ i < 16) && word.testBit i.toNat
+
+private def wordBand (origin : Int) (word : Words) : FourthRows :=
+  (((fun x => wordAt word.1 (x-origin+4),fun x => wordAt word.2.1 (x-origin+4)),
+    fun x => wordAt word.2.2.1 (x-origin+4)),fun x => wordAt word.2.2.2 (x-origin+4))
+
+private def cellsAt (band : FourthRows) (x : Int) : Bool × Bool × Bool × Bool :=
+  (band.1.1.1 x,band.1.1.2 x,band.1.2 x,band.2 x)
+
+private theorem cells_ext {first second : FourthRows} (same : ∀ x, cellsAt first x = cellsAt second x) :
+    first = second :=
+  Prod.ext (Prod.ext (Prod.ext (funext fun x => congrArg Prod.fst (same x))
+    (funext fun x => congrArg (fun values => values.2.1) (same x)))
+    (funext fun x => congrArg (fun values => values.2.2.1) (same x)))
+    (funext fun x => congrArg (fun values => values.2.2.2) (same x))
+
+-- The two guard coordinates cover every possible neighbor of the 16 positions.
+set_option maxRecDepth 4096 in
+private theorem terminal_initial_tick (high carry : Bool) (w : Fin 9) (i : Fin 18) :
+    cellsAt (fourthTick (planarRule high) (wordBand 0 (terminalAt carry w.val 0))) ((i.val : Int)-5) =
+      cellsAt (wordBand 0 (terminalAt carry w.val 1)) ((i.val : Int)-5) := by
+  cases high <;> cases carry <;> revert w i <;> decide +kernel
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 2000000 in
+private theorem terminal_later_tick (high : Bool) (w : Fin 9) (t : Fin 8) (i : Fin 18) :
+    cellsAt (fourthTick (planarRule high) (wordBand 0 (terminalAt false w.val (t.val+1)))) ((i.val : Int)-5) =
+      cellsAt (wordBand 0 (terminalAt false w.val (t.val+1+1))) ((i.val : Int)-5) := by
+  have times : t.val = 0 ∨ t.val = 1 ∨ t.val = 2 ∨ t.val = 3 ∨ t.val = 4 ∨ t.val = 5 ∨
+      t.val = 6 ∨ t.val = 7 := by have := t.isLt; omega
+  rcases times with h | h | h | h | h | h | h | h <;> rw [h] <;>
+    cases high <;> revert w i <;> decide +kernel
+
+private theorem terminal_transition_check (high carry : Bool) (w : Fin 9) (t : Fin 9) (i : Fin 18) :
+    cellsAt (fourthTick (planarRule high) (wordBand 0 (terminalAt carry w.val t.val))) ((i.val : Int)-5) =
+      cellsAt (wordBand 0 (terminalAt carry w.val (t.val+1))) ((i.val : Int)-5) := by
+  by_cases zero : t.val = 0
+  · simpa only [zero,Nat.zero_add] using terminal_initial_tick high carry w i
+  · let k : Fin 8 := ⟨t.val-1,by have := t.isLt; omega⟩
+    have val : k.val+1 = t.val := by dsimp [k]; omega
+    rw [← val]
+    exact terminal_later_tick high w k i
+
+private theorem wordBand_moved (a x : Int) (word : Words) :
+    cellsAt (wordBand a word) x = cellsAt (wordBand 0 word) (x-a) := by
+  simp [cellsAt,wordBand]
+
+private theorem tickWord_moved (rule : Rule) (a x : Int) (word : Words) :
+    cellsAt (fourthTick rule (wordBand a word)) x =
+      cellsAt (fourthTick rule (wordBand 0 word)) (x-a) := by
+  have l : x-1-a = x-a-1 := by omega
+  have r : x+1-a = x-a+1 := by omega
+  simp [cellsAt,fourthTick,innerTick,movingTick,rowErode,trailStep,innerStep,innerCount,wordBand,l,r]
+
+private theorem terminal_initial (carry : Bool) (a : Int) (w : Fin 9) :
+    wordBand a (terminalAt carry w.val 0) = fourthInterval carry a (a+(w.val : Int)-1) := by
+  have width := w.isLt
+  have span : (fun x => wordAt ((2^w.val-1) <<< 4) (x-a+4)) = liveInterval a (a+(w.val : Int)-1) := by
+    funext x
+    apply Bool.eq_iff_iff.mpr
+    simp only [wordAt,liveInterval,Nat.testBit_shiftLeft,Nat.testBit_two_pow_sub_one,
+      Bool.and_eq_true,decide_eq_true_eq]
+    omega
+  have margin : (fun x => wordAt (1 ||| 2^(w.val+7)) (x-a+4)) =
+      endpointPair (a-4) (a+(w.val : Int)-1+4) := by
+    funext x
+    apply Bool.eq_iff_iff.mpr
+    simp only [wordAt,endpointPair,Nat.testBit_or,show (1 : Nat) = 2^0 by rfl,Nat.testBit_two_pow,
+      Bool.and_eq_true,Bool.or_eq_true,decide_eq_true_eq]
+    omega
+  cases carry
+  · simp only [terminalAt,wordBand,fourthInterval,tripleInterval,pairedInterval,carriedMargin,
+      Bool.false_eq_true,if_false,span]
+    simp [wordAt]
+  · simp only [terminalAt,wordBand,fourthInterval,tripleInterval,pairedInterval,carriedMargin,
+      if_true,span,margin]
+
+private theorem terminal_tick (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (carry : Bool) (a : Int) (w : Fin 9) (t : Nat) :
+    fourthTick rule (wordBand a (terminalAt carry w.val t)) = wordBand a (terminalAt carry w.val (t+1)) := by
+  apply cells_ext
+  intro x
+  by_cases inside : a-5 ≤ x ∧ x ≤ a+12
+  · let i : Fin 18 := ⟨(x-a+5).toNat,by omega⟩
+    have coordinate : (i.val : Int)-5 = x-a := by dsimp [i]; omega
+    rw [tickWord_moved,wordBand_moved]
+    by_cases early : t < 9
+    · obtain ⟨high,hRule⟩ : ∃ high, planarRule high = rule := by
+        rcases supported with rfl | rfl
+        · exact ⟨false,rfl⟩
+        · exact ⟨true,rfl⟩
+      have checked := terminal_transition_check high carry w ⟨t,early⟩ i
+      rw [coordinate,hRule] at checked
+      exact checked
+    · obtain ⟨n,rfl⟩ : ∃ n, t=n+1 := ⟨t-1,by omega⟩
+      have no₁ : ¬ n < 8 := by omega
+      have no₂ : ¬ n+1 < 8 := by omega
+      simp only [terminalAt,if_neg no₁,if_neg no₂]
+      rcases supported with rfl | rfl <;>
+        simp [cellsAt,fourthTick,innerTick,movingTick,rowErode,trailStep,innerStep,innerCount,
+          wordBand,wordAt,bit,life,highLife]
+  · have emptyL : ¬ (0 ≤ x-1-a+4 ∧ x-1-a+4 < 16) := by omega
+    have empty0 : ¬ (0 ≤ x-a+4 ∧ x-a+4 < 16) := by omega
+    have emptyR : ¬ (0 ≤ x+1-a+4 ∧ x+1-a+4 < 16) := by omega
+    rcases supported with rfl | rfl <;>
+      simp only [cellsAt,fourthTick,innerTick,movingTick,rowErode,trailStep,innerStep,innerCount,
+        wordBand,wordAt,decide_eq_false emptyL,decide_eq_false empty0,decide_eq_false emptyR,
+        Bool.false_and] <;> rfl
+
+private theorem terminal_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (carry : Bool) (a : Int) (w : Fin 9) (t : Nat) :
+    wordBand a (terminalAt carry w.val t) =
+      iterate (fourthTick rule) t (fourthInterval carry a (a+(w.val : Int)-1)) := by
+  induction t with
+  | zero => exact terminal_initial carry a w
+  | succ t ih =>
+    rw [iterate,← ih,terminal_tick rule supported]
+
+private def wideRead (carry : Bool) (a b : Int) (t : Nat) (x : Int) : Bool :=
+  match t with
+  | 0 => carriedMargin carry a b x
+  | 1 => endpointPair a b x
+  | 2 => shoulders a b x
+  | _ => endpointPair (a-1) (b+1) x
+
+private theorem wideRead_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (carry : Bool) (a b : Int) (wide : a+8 ≤ b) (t : Nat) (early : t < 4) (x : Int) :
+    wideRead carry a b t x = (iterate (fourthTick rule) t (fourthInterval carry a b)).2 x := by
+  have left₂ : a+1+1 = a+2 := by omega
+  have right₂ : b-1-1 = b-2 := by omega
+  rcases (show t = 0 ∨ t = 1 ∨ t = 2 ∨ t = 3 by omega) with rfl | rfl | rfl | rfl <;>
+    simp only [wideRead,iterate,fourthTick,innerTick,movingTick,fourthInterval,tripleInterval,
+      pairedInterval,erode_interval,left₂,right₂,trail_from_pair _ _ wide,trail_after_pair _ _ wide,
+      inner_phase_one rule supported _ _ wide,inner_phase_two rule supported _ _ wide,
+      fourth_phase_one rule supported _ _ wide,fourth_phase_two rule supported _ _ wide,
+      fourth_phase_three rule supported _ _ wide]
+
+private theorem fourth_cycles (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (a b : Int) (n : Nat) (width : n = 0 ∨ (8 : Int)*(n : Int) ≤ b-a) :
+    iterate (fourthTick rule) (4*n) (fourthInterval false a b) =
+      fourthInterval (decide (0 < n)) (a+4*(n : Int)) (b-4*(n : Int)) := by
+  cases n with
+  | zero => simp [iterate]
+  | succ n =>
+    have bound : (8 : Int)*((n+1 : Nat) : Int) ≤ b-a := width.resolve_left (by omega)
+    have room : a+8 ≤ b := by omega
+    have tail : n = 0 ∨ (8 : Int)*(n : Int) ≤ (b-4)-(a+4) := .inr (by omega)
+    rw [show 4*(n+1) = 4+4*n by omega,iterate_split,fourth_four rule supported false a b room,
+      iterate_interval_cycles _ _ (fourth_four rule supported true) _ _ n tail]
+    have left : a+4+4*(n : Int) = a+4*((n+1 : Nat) : Int) := by omega
+    have right : b-4-4*(n : Int) = b-4*((n+1 : Nat) : Int) := by omega
+    simp only [left,right,Nat.zero_lt_succ,decide_true]
+
+/-- Read the fourth moving line using only interval arithmetic, a margin
+flag, and the fixed terminal trajectory table. -/
+def readFourthRun (lo hi : Int) (t : Nat) (x : Int) : Bool :=
+  if t = 0 then false else
+    let a := lo+1
+    let b := hi-1
+    let n := min ((t-1)/4) ((b-a).toNat/8)
+    let phase := t-(1+4*n)
+    let l := a+4*(n : Int)
+    let r := b-4*(n : Int)
+    let carry := decide (0 < n)
+    if l+8 ≤ r then wideRead carry l r phase x
+    else wordAt (terminalAt carry (r-l+1).toNat phase).2.2.2 (x-l+4)
+
+theorem readFourthRun_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (lo hi : Int) (t : Nat) (x : Int) :
+    readFourthRun lo hi t x = (fourthReplay rule (liveInterval lo hi) t).2 x := by
+  by_cases zero : t = 0
+  · simp [zero,readFourthRun,fourthReplay,iterate]
+  · let a := lo+1
+    let b := hi-1
+    let n := min ((t-1)/4) ((b-a).toNat/8)
+    let phase := t-(1+4*n)
+    let l := a+4*(n : Int)
+    let r := b-4*(n : Int)
+    let carry := decide (0 < n)
+    have timeLimit : n ≤ (t-1)/4 := Nat.min_le_left ..
+    have spaceLimit : n ≤ (b-a).toNat/8 := Nat.min_le_right ..
+    have next : t = 1+4*n+phase := by dsimp [phase]; omega
+    have enough : n = 0 ∨ (8 : Int)*(n : Int) ≤ b-a := by omega
+    have first : fourthReplay rule (liveInterval lo hi) 1 = fourthInterval false a b := by
+      rw [fourth_first rule supported,erode_interval]
+      rfl
+    have actual : fourthReplay rule (liveInterval lo hi) t =
+        iterate (fourthTick rule) phase (fourthInterval carry l r) := by
+      unfold fourthReplay at first ⊢
+      rw [next,iterate_split (fourthTick rule) (1+4*n) phase,
+        iterate_split (fourthTick rule) 1 (4*n),first,fourth_cycles rule supported a b n enough]
+    rw [actual]
+    simp only [readFourthRun,if_neg zero]
+    change (if l+8 ≤ r then wideRead carry l r phase x
+      else wordAt (terminalAt carry (r-l+1).toNat phase).2.2.2 (x-l+4)) = _
+    by_cases wide : l+8 ≤ r
+    · have room : n < (b-a).toNat/8 := by dsimp only [l,r] at wide; omega
+      have limit : n = (t-1)/4 := by
+        dsimp only [n] at room ⊢
+        have less : (t-1)/4 ≤ (b-a).toNat/8 := by
+          apply Nat.le_of_not_gt
+          intro opposite
+          simp [Nat.min_eq_right (Nat.le_of_lt opposite)] at room
+        exact Nat.min_eq_left less
+      have early : phase < 4 := by omega
+      rw [if_pos wide]
+      exact wideRead_exact rule supported carry l r wide phase early x
+    · rw [if_neg wide]
+      let w : Fin 9 := ⟨(r-l+1).toNat,by omega⟩
+      have same : fourthInterval carry l (l+(w.val : Int)-1) = fourthInterval carry l r := by
+        by_cases nonempty : l ≤ r
+        · have endEq : l+(w.val : Int)-1 = r := by dsimp [w]; omega
+          rw [endEq]
+        · have nZero : n = 0 := by
+            rcases enough with h | h
+            · exact h
+            · dsimp only [l,r] at nonempty
+              omega
+          have interval : liveInterval l (l+(w.val : Int)-1) = liveInterval l r := by
+            funext z
+            apply Bool.eq_iff_iff.mpr
+            simp only [liveInterval,decide_eq_true_eq,w]
+            omega
+          simp [fourthInterval,tripleInterval,pairedInterval,interval,carriedMargin,carry,nZero]
+      have read := terminal_exact rule supported carry l w phase
+      rw [same] at read
+      exact congrArg (fun band : FourthRows => band.2 x) read
+
+def readFourthDistances (left right : Int) (t : Nat) (x : Int) : Bool :=
+  if left = 0 ∨ right = 0 then false else readFourthRun (x-left+1) (x+right-1) t x
+
+theorem readFourthDistances_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    {p : Nat} (row : Row p) (x : Int) (t : Nat) (left right : Int)
+    (leftNear : DeadDistance row (leftDistance x) left)
+    (rightNear : DeadDistance row (rightDistance x) right) :
+    readFourthDistances left right t x = (fourthReplay rule (fun z => row (residue p z)) t).2 x := by
+  let signal := fun z => row (residue p z)
+  let a := x-left+1
+  let b := x+right-1
+  obtain ⟨leftDead,rightDead,clear⟩ := deadDistance_bounds row x left right leftNear rightNear
+  change (if left = 0 ∨ right = 0 then false else readFourthRun a b t x) = (fourthReplay rule signal t).2 x
+  split
+  · rename_i onHole
+    have dead : signal x = false := by
+      rcases onHole with isLeft | isRight
+      · simpa [signal,isLeft] using leftDead
+      · simpa [signal,isRight] using rightDead
+    exact (fourth_dead rule supported signal x dead t).symm
+  · rename_i offHoles
+    have l : a-1 = x-left := by dsimp [a]; omega
+    have r : b+1 = x+right := by dsimp [b]; omega
+    have leftNonneg := leftNear.nonneg
+    have rightNonneg := rightNear.nonneg
+    rw [readFourthRun_exact rule supported]
+    exact (fourth_isolate rule supported signal a b t x clear (l ▸ leftDead) (r ▸ rightDead)
+      (by dsimp only [a]; omega) (by dsimp only [b]; omega)).symm
+
+end CVLab.PeriodicColumns

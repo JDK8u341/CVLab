@@ -5,7 +5,7 @@ namespace CVLab.PeriodicColumns
 def tripleInterval (a b : Int) : InnerRows :=
   (pairedInterval a b,liveInterval a b)
 
-private theorem inner_phase_one (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem inner_phase_one (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (a b : Int) (wide : a+8 ≤ b) :
     innerStep rule (liveInterval a b) (liveInterval a b) (liveInterval a b) =
       endpointPair (a-1) (b+1) := by
@@ -16,7 +16,7 @@ private theorem inner_phase_one (rule : Rule) (supported : rule = life ∨ rule 
       Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] <;>
     (repeat' first | omega | split)
 
-private theorem inner_phase_two (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem inner_phase_two (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (a b : Int) (wide : a+8 ≤ b) :
     innerStep rule (liveInterval (a+1) (b-1)) (endpointPair a b) (endpointPair (a-1) (b+1)) =
       liveInterval a b := by
@@ -27,7 +27,7 @@ private theorem inner_phase_two (rule : Rule) (supported : rule = life ∨ rule 
       Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] <;>
     (repeat' first | omega | split)
 
-private theorem inner_phase_three (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem inner_phase_three (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (a b : Int) (wide : a+8 ≤ b) :
     innerStep rule (liveInterval (a+2) (b-2)) (liveInterval (a+1) (b-1)) (liveInterval a b) =
       endpointPair a b := by
@@ -38,7 +38,7 @@ private theorem inner_phase_three (rule : Rule) (supported : rule = life ∨ rul
       Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] <;>
     (repeat' first | omega | split)
 
-private theorem inner_phase_four (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem inner_phase_four (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (a b : Int) (wide : a+8 ≤ b) :
     innerStep rule (liveInterval (a+3) (b-3)) (endpointPair (a+1) (b-1)) (endpointPair a b) =
       liveInterval (a+4) (b-4) := by
