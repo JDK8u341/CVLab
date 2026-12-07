@@ -2,7 +2,7 @@ import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundarySlidingGroups
 import CVLab.HighLifeBoundaryWindowForecast
-import CVLab.HighLifeBoundaryJoinPlan
+import CVLab.HighLifeBoundaryJoinOptimal
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1539,7 +1539,28 @@ private theorem matrixBits_depend_on_bracketing :
     ((a.join b).join c).matrixBits Fin.val = 8 ∧ (a.join (b.join c)).matrixBits Fin.val = 16 := by
   decide
 
+private def enumerateBracketingCosts (price : Nat → Nat → Nat → Nat) (start : Nat) : Nat → List Nat
+  | 0 => []
+  | 1 => [0]
+  | size+2 => (List.finRange (size+1)).flatMap fun cut =>
+    let left := cut.val+1
+    let right := size+1-cut.val
+    (enumerateBracketingCosts price start left).flatMap fun a =>
+      (enumerateBracketingCosts price (start+left) right).map fun b => a+b+price start left right
+termination_by total => total
+decreasing_by all_goals have := cut.isLt; omega
+
+private def checkBracketingMinimum : IO Unit := do
+  for size in List.finRange 8 do
+    for seed in List.finRange 7 do
+      let price (offset left right : Nat) := (offset*13 + left^2*7 + right^2*11 + seed.val*10) % (7+seed.val)
+      let chosen := IntervalBracketing.minimize price size.val
+      unless (enumerateBracketingCosts price 0 (size.val+1)).min? == some chosen.value do
+        throw (IO.userError s!"interval bracketing disagreed with enumeration for {size.val+1} slots")
+  IO.println "All 56 small price tables agreed with exhaustive ordered bracketing."
+
 private def checkJoinPlan : IO Unit := do
+  checkBracketingMinimum
   let base := identityPorts (2^129)
   let stays := identity_classes (2^129)
   let built := runForest base stays [(0,0),(1,1),(2,2),(2,2),(0,0),(2,2),(1,1),(2,2)]
@@ -1552,6 +1573,7 @@ private def checkJoinPlan : IO Unit := do
       let c := JoinPlan.leaf last.block
       let left := (a.join b).join c
       let right := a.join (b.join c)
+      let leaves : Vector (JoinPlan.Leaf base) 3 := #v[⟨4,first.block⟩,⟨2,middle.block⟩,⟨2,last.block⟩]
       let keys : List (Edge (2^129)) := [(0,0),(1,1),(2,2)]
       unless (left.footprint Fin.val).toList == keys && (right.footprint Fin.val).toList == keys &&
           (left.probeKeys Fin.val).length == 8 && (right.probeKeys Fin.val).length == 8 do
@@ -1570,7 +1592,21 @@ private def checkJoinPlan : IO Unit := do
               (List.finRange 8).all fun j => older.block.closure.reaches i j == reference.closure.reaches i j &&
                 newer.block.closure.reaches i j == reference.closure.reaches i j) do
           throw (IO.userError "join plan execution disagreed with the key forecast, matrix count, or reference")
+        let optimized := right.optimizeMatrices leaves (by
+          simp only [right,a,b,c,leaves,JoinPlan.inventory,List.cons_append,List.nil_append]) Fin.val starting
+        let prepared := optimized.1.plan.compile stays optimized.2.1
+        unless optimized.1.value == min older.work.bridgeBits newer.work.bridgeBits &&
+            optimized.2.2 == reads && prepared.work.baseReads == 0 && prepared.work.bridgeBits == 32 do
+          throw (IO.userError "optimizing the parentheses changed the cold budget or missed the matrix minimum")
+        if hWidth : optimized.1.width = 8 then
+          let block := cast (congrArg (OccurrenceBlock base) hWidth) prepared.block
+          unless (List.finRange 8).all (fun i => block.ports.edge i == reference.ports.edge i &&
+              (List.finRange 8).all fun j => block.closure.reaches i j == reference.closure.reaches i j) do
+            throw (IO.userError "optimizing the parentheses changed the original order or a path")
+        else
+          throw (IO.userError "optimizing the parentheses changed the width")
       IO.println "Three retained windows used eight directional probes in two associations. Both footprints had three distinct keys and predicted three, two, and zero physical reads. The compiled matrices used 32 versus 40 entries and all 384 path reads matched."
+      IO.println "The dynamic program selected 32 entries over the 40-entry baseline in every cache state. It paid for each missing key during pricing, and the chosen execution used zero new physical reads. All 192 optimized path reads matched."
     | _,_,_ => throw (IO.userError "the expected aligned leaves were unavailable")
   else
     throw (IO.userError "the join plan fixture has the wrong width")

@@ -35,15 +35,14 @@ private theorem ofFn_concatenate {α : Type} (f : Fin n → α) (g : Fin m → �
       have same : j.natAdd n = ⟨i,total⟩ := Fin.ext (by change n+(i-n) = i; omega)
       simpa only [same,List.getElem_ofFn,List.length_ofFn,j] using right j
 
+theorem OccurrencePorts.append_edgeList (left : OccurrencePorts k n) (right : OccurrencePorts k m) :
+    List.ofFn (left.append right).edge = List.ofFn left.edge ++ List.ofFn right.edge :=
+  ofFn_concatenate _ _ _ (left.append_edge_left right) (left.append_edge_right right)
+
 theorem OccurrenceBlock.Join.edgeList {left : OccurrenceBlock base n} {right : OccurrenceBlock base m}
     {memo : BridgeMemo base} (joined : left.Join right classify memo) :
     joined.block.edgeList = left.edgeList ++ right.edgeList := by
-  unfold OccurrenceBlock.edgeList
-  apply ofFn_concatenate
-  · intro i
-    rw [joined.portOrder,OccurrencePorts.append_edge_left]
-  · intro j
-    rw [joined.portOrder,OccurrencePorts.append_edge_right]
+  simpa only [OccurrenceBlock.edgeList,joined.portOrder] using left.ports.append_edgeList right.ports
 
 /-- A power-of-two interval retains its equal children and the certificate tying their order
 to the compiled summary. -/

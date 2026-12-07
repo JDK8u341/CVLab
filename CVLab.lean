@@ -52,6 +52,7 @@ import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundaryIntervalForest
 import CVLab.HighLifeBoundaryWindowForecast
 import CVLab.HighLifeBoundaryJoinPlan
+import CVLab.HighLifeBoundaryJoinOptimal
 import CVLab.HighLifeBoundarySlidingWindows
 import CVLab.HighLifeBoundarySlidingSchedule
 import CVLab.HighLifeBoundarySlidingGroups

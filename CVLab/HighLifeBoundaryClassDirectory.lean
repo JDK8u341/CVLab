@@ -703,7 +703,7 @@ def ClassDirectory.occurrencePorts (p : ClassDirectory base classify m) : Occurr
     (Std.TreeMap.ordered_keys (t := p.physicalStarts.table)).imp (fun h => Nat.compare_eq_lt.mp h),
     (Std.TreeMap.ordered_keys (t := p.physicalEnds.table)).imp (fun h => Nat.compare_eq_lt.mp h)⟩
 
-private theorem endpointLists_eq (first second : List (Fin k))
+theorem endpointLists_eq (first second : List (Fin k))
     (firstOrder : first.Pairwise (· < ·)) (secondOrder : second.Pairwise (· < ·))
     (members : ∀ x, x ∈ first ↔ x ∈ second) : first = second := by
   induction first generalizing second with
@@ -747,12 +747,14 @@ theorem OccurrencePorts.endpointLists_eq_of_edges (first second : OccurrencePort
     simp only [mem_endPorts,same,implies_true]
 
 /-- Probe distinct physical endpoints first. Only winning keys will read the ordinal buckets. -/
-def OccurrencePorts.productProbeKeys (left : OccurrencePorts k n) (classify : Fin k → Nat)
-    (right : OccurrencePorts k m) :
-    List (Edge k) :=
-  let starts := classifyPorts classify right.startPorts
-  left.endPorts.flatMap fun x =>
+def productProbeKeysFrom (classify : Fin k → Nat) (endPorts startPorts : List (Fin k)) : List (Edge k) :=
+  let starts := classifyPorts classify startPorts
+  endPorts.flatMap fun x =>
     (entriesOf starts (classify x)).map fun y => (x,y)
+
+abbrev OccurrencePorts.productProbeKeys (left : OccurrencePorts k n) (classify : Fin k → Nat)
+    (right : OccurrencePorts k m) : List (Edge k) :=
+  productProbeKeysFrom classify left.endPorts right.startPorts
 
 /-- Count directed candidates by target class sizes without listing the candidate pairs. -/
 def OccurrencePorts.productProbeCount (left : OccurrencePorts k n) (classify : Fin k → Nat)
@@ -763,7 +765,7 @@ def OccurrencePorts.productProbeCount (left : OccurrencePorts k n) (classify : F
 theorem OccurrencePorts.productProbeCount_eq (left : OccurrencePorts k n) (classify : Fin k → Nat)
     (right : OccurrencePorts k m) :
     left.productProbeCount classify right = (left.productProbeKeys classify right).length := by
-  simp only [productProbeCount,productProbeKeys,List.length_flatMap,List.length_map,classSizes_exact]
+  simp only [productProbeCount,productProbeKeys,productProbeKeysFrom,List.length_flatMap,List.length_map,classSizes_exact]
 
 theorem OccurrencePorts.productProbeKeys_congr {left nextLeft : OccurrencePorts k n}
     {right nextRight : OccurrencePorts k m} (classify : Fin k → Nat)
@@ -772,10 +774,9 @@ theorem OccurrencePorts.productProbeKeys_congr {left nextLeft : OccurrencePorts 
   simp only [productProbeKeys,(left.endpointLists_eq_of_edges nextLeft sameLeft).2,
     (right.endpointLists_eq_of_edges nextRight sameRight).1]
 
-theorem OccurrencePorts.mem_productProbeKeys (left : OccurrencePorts k n)
-    (classify : Fin k → Nat) (right : OccurrencePorts k m) (x y : Fin k) :
-    (x,y) ∈ left.productProbeKeys classify right ↔
-      x ∈ left.endPorts ∧ y ∈ right.startPorts ∧ classify x = classify y := by
+theorem mem_productProbeKeysFrom (classify : Fin k → Nat) (endPorts startPorts : List (Fin k)) (x y : Fin k) :
+    (x,y) ∈ productProbeKeysFrom classify endPorts startPorts ↔
+      x ∈ endPorts ∧ y ∈ startPorts ∧ classify x = classify y := by
   constructor
   · intro member
     obtain ⟨a,first,row⟩ := List.mem_flatMap.mp member
@@ -784,10 +785,16 @@ theorem OccurrencePorts.mem_productProbeKeys (left : OccurrencePorts k n)
     rw [classifyPorts_exact] at second
     exact ⟨first,(List.mem_filter.mp second).1,(beq_iff_eq.mp (List.mem_filter.mp second).2).symm⟩
   · rintro ⟨first,second,tag⟩
-    have grouped : y ∈ entriesOf (classifyPorts classify right.startPorts) (classify x) := by
+    have grouped : y ∈ entriesOf (classifyPorts classify startPorts) (classify x) := by
       rw [classifyPorts_exact]
       exact List.mem_filter.mpr ⟨second,beq_iff_eq.mpr tag.symm⟩
     exact List.mem_flatMap.mpr ⟨x,first,List.mem_map.mpr ⟨y,grouped,rfl⟩⟩
+
+theorem OccurrencePorts.mem_productProbeKeys (left : OccurrencePorts k n)
+    (classify : Fin k → Nat) (right : OccurrencePorts k m) (x y : Fin k) :
+    (x,y) ∈ left.productProbeKeys classify right ↔
+      x ∈ left.endPorts ∧ y ∈ right.startPorts ∧ classify x = classify y :=
+  mem_productProbeKeysFrom classify left.endPorts right.startPorts x y
 
 private def selectProducts (left : OccurrencePorts k n) (right : OccurrencePorts k m)
     (keys : List (Edge k)) (bits : List Bool) : List (BridgeProduct n m) :=

@@ -21,7 +21,7 @@ def joins : {n : Nat} → JoinPlan base n → Nat
   | _, .leaf _ => 0
   | _, .join left right => left.joins+right.joins+1
 
-private def bridgeKeys (classify : Fin k → Nat) (left : OccurrencePorts k n) (right : OccurrencePorts k m) :
+def bridgeKeys (classify : Fin k → Nat) (left : OccurrencePorts k n) (right : OccurrencePorts k m) :
     List (Edge k) :=
   left.productProbeKeys classify right ++ right.productProbeKeys classify left
 
@@ -143,11 +143,11 @@ def leafPorts : {n : Nat} → JoinPlan base n → List (LeafPorts k)
   | _, .leaf block => [⟨block.ports.startPorts,block.ports.endPorts⟩]
   | _, .join left right => left.leafPorts ++ right.leafPorts
 
-private def LeafPorts.crosses (left right : LeafPorts k) (classify : Fin k → Nat) (key : Edge k) : Prop :=
+def LeafPorts.crosses (left right : LeafPorts k) (classify : Fin k → Nat) (key : Edge k) : Prop :=
   (key.1 ∈ left.ends ∧ key.2 ∈ right.starts ∨ key.1 ∈ right.ends ∧ key.2 ∈ left.starts) ∧
     classify key.1 = classify key.2
 
-private theorem mem_start_leaf (plan : JoinPlan base n) (x : Fin k) :
+theorem mem_start_leaf (plan : JoinPlan base n) (x : Fin k) :
     x ∈ plan.ports.startPorts ↔ ∃ leaf ∈ plan.leafPorts, x ∈ leaf.starts := by
   induction plan with
   | leaf block => simp [ports,leafPorts]
@@ -161,7 +161,7 @@ private theorem mem_start_leaf (plan : JoinPlan base n) (x : Fin k) :
       · exact .inl ⟨leaf,member,used⟩
       · exact .inr ⟨leaf,member,used⟩
 
-private theorem mem_end_leaf (plan : JoinPlan base n) (x : Fin k) :
+theorem mem_end_leaf (plan : JoinPlan base n) (x : Fin k) :
     x ∈ plan.ports.endPorts ↔ ∃ leaf ∈ plan.leafPorts, x ∈ leaf.ends := by
   induction plan with
   | leaf block => simp [ports,leafPorts]
@@ -189,7 +189,7 @@ private theorem mem_bridgeKeys_iff (left : JoinPlan base n) (right : JoinPlan ba
     · exact .inl ⟨⟨a,ha,source⟩,⟨b,hb,target⟩,same⟩
     · exact .inr ⟨⟨b,hb,source⟩,⟨a,ha,target⟩,same⟩
 
-private theorem not_mem_probeKeys_iff (plan : JoinPlan base n) (classify : Fin k → Nat) (key : Edge k) :
+theorem not_mem_probeKeys_iff (plan : JoinPlan base n) (classify : Fin k → Nat) (key : Edge k) :
     key ∉ plan.probeKeys classify ↔ plan.leafPorts.Pairwise (fun a b => ¬ a.crosses b classify key) := by
   induction plan with
   | leaf block => simp [probeKeys,leafPorts]
