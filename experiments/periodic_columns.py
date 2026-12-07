@@ -529,6 +529,14 @@ def check_wide_seventh_phases(rule: Rule) -> tuple[int, int, int]:
     return separated, phases, terminals
 
 
+def check_ninth_highlife_witness() -> None:
+    seed = {(x, 0) for x in (*range(-13, -1), *range(1, 5), *range(7, 12))}
+    assert (0, 0) not in seed
+    for _ in range(16):
+        seed = step(seed, rule=highlife_rule)
+    assert (0, -8) in seed and (0, 8) in seed
+
+
 def check_wide_eighth_phases(rule: Rule) -> tuple[int, int]:
     rng = Random(714)
     high = rule is highlife_rule
@@ -679,6 +687,8 @@ if __name__ == "__main__":
     print(f"{check_eroded_input_language()} valid 13-bit inputs matched erosion of their dilations")
     check_eighth_highlife_witness()
     print("HighLife: a seed hole was live on both eighth moving lines at generation fourteen")
+    check_ninth_highlife_witness()
+    print("HighLife: a seed hole was live on both ninth moving lines at generation sixteen")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

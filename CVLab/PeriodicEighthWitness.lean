@@ -8,7 +8,7 @@ private def eighthWitnessSites : List Int :=
 
 def eighthWitnessSeed (x : Int) : Bool := eighthWitnessSites.contains x
 
-private theorem finiteRow_exact (sites : List Int) :
+theorem finiteRowPattern_exact (sites : List Int) :
     finitePattern (sites.map (fun x => (x,0))) = rowSeed 0 sites.contains := by
   funext site
   obtain ⟨x,y⟩ := site
@@ -26,7 +26,7 @@ theorem eighth_highlife_hole_at_fourteen :
     eighthWitnessSeed 0 = false ∧ evolve highLife 14 (rowSeed 0 eighthWitnessSeed) (0,-7) = true := by
   refine ⟨rfl,?_⟩
   unfold eighthWitnessSeed
-  rw [← finiteRow_exact]
+  rw [← finiteRowPattern_exact]
   have checked : eighthWitnessBox.checksReading true 14
       (eighthWitnessSites.map (fun x => (x,0))) (0,-7) true = true := by decide +kernel
   exact @PlanarRaster.checksReading_sound eighthWitnessBox true 14 _ (0,-7) true checked
@@ -40,7 +40,7 @@ theorem eighth_life_hole_at_ten :
   let box : PlanarRaster := ⟨(-19,-12),36,25⟩
   refine ⟨rfl,?_⟩
   unfold eighthLifeWitnessSeed
-  rw [← finiteRow_exact]
+  rw [← finiteRowPattern_exact]
   have checked : box.checksReading false 10
       (eighthLifeSites.map (fun x => (x,0))) (0,-3) true = true := by
     dsimp only [box]
