@@ -61,4 +61,13 @@ theorem fringes_le_two (length offset count : Nat) : fringes length offset count
   unfold fringes
   split <;> split <;> decide
 
+/-- If both window endpoints move right, the same clipping of two nested
+scopes must already be one whole scope. Two proper clippings cannot coincide. -/
+theorem shifted_nested_clippings {a b c d lo hi lo' hi' : Nat}
+    (starts : a < c) (ends : b < d)
+    (nested : (lo ≤ lo' ∧ hi' ≤ hi) ∨ (lo' ≤ lo ∧ hi ≤ hi'))
+    (sameStart : max a lo = max c lo') (sameEnd : min b hi = min d hi') :
+    (max a lo = lo ∧ min b hi = hi) ∨ (max c lo' = lo' ∧ min d hi' = hi') := by
+  omega
+
 end CVLab.FiniteIntervalVisits

@@ -1367,6 +1367,19 @@ private def checkIntervalForest : IO Unit := do
         !cropped.result.aligned.block.closure.reaches 1 0 &&
         after.block.closure.reaches 1 0 do
       throw (IO.userError "cross-root windows missed their bridges or took paths through discarded occurrences")
+    let retained := old.compileWindowCached 1 6 (by decide) stays grown.memo old.emptyWindowCache
+    let advanced := last.advanceCache retained.cache
+    let replay := last.forestNext.compileWindowCached 1 6 (by decide) stays last.next advanced
+    let oldFull := last.forestNext.compileWindow 0 8 (by decide) stays last.next
+    let withCycle := advanced.record oldFull.result.aligned
+    let noCycle := last.forestNext.compileWindowCached 0 7 (by decide) stays last.next withCycle
+    unless retained.cache.contains 1 6 && advanced.contains 1 6 &&
+        replay.window.result.work.joinCacheHits == 1 && replay.window.result.work.joins == 0 &&
+        agrees replay.window.result.aligned.block.closure.reaches middle.result.aligned.block.closure.reaches &&
+        withCycle.contains 0 8 && !withCycle.contains 0 7 &&
+        !noCycle.window.result.aligned.block.closure.reaches 1 0 &&
+        oldFull.result.aligned.block.closure.reaches 1 0 do
+      throw (IO.userError "the window cache disagreed after a carry or reused an out-of-window cycle")
     IO.println s!"Automatic windows matched {oldRanges+newRanges} ranges and {oldPairs+newPairs} cold path reads, including empty windows. One crossing query rebuilt {middle.result.work.bridgeBits} bridge bits."
   else
     throw (IO.userError "the seven-occurrence forest has the wrong width")
@@ -1414,6 +1427,35 @@ private def checkIntervalForest : IO Unit := do
     throw (IO.userError "the wide forest has the wrong width")
   IO.println "Two online histories matched 113 cold path reads through a carry. At width 255 both sibling appends made eight merges. Distinct ports needed no reads or bridge bits, while a repeated port needed one read and four bits."
   IO.println "The original 128-occurrence subtree remained available by aligned lookup in the extended history."
+
+private def checkWindowJoinCache : IO Unit := do
+  let base := identityPorts 2
+  let stays := identity_classes 2
+  let grown := runForest base stays (List.replicate 7 (0,0))
+  if h : grown.result.1 = 7 then
+    let forest := cast (congrArg (OccurrenceForest base) h) grown.result.2
+    let first := forest.compileWindowCached 1 5 (by decide) stays grown.memo forest.emptyWindowCache
+    let cold := forest.compileWindow 1 6 (by decide) stays grown.memo
+    let warm := forest.compileWindowCached 1 6 (by decide) stays first.window.result.next first.cache
+    let identical := forest.compileWindowCached 1 6 (by decide) stays warm.window.result.next warm.cache
+    let slidingCold := forest.compileWindow 2 5 (by decide) stays grown.memo
+    let sliding := forest.compileWindowCached 2 5 (by decide) stays warm.window.result.next warm.cache
+    let paths := warm.window.result.aligned.block.closure.reaches
+    unless first.cache.size == 2 && first.cache.contains 1 5 &&
+        cold.result.work.joins == 3 && cold.result.work.bridgeBits == 12 &&
+        warm.window.result.work.joins == 1 && warm.window.result.work.bridgeBits == 4 &&
+        warm.window.result.work.joinCacheHits == 1 && warm.window.result.work.baseReads == 0 &&
+        identical.window.result.work.joins == 0 && identical.window.result.work.bridgeBits == 0 &&
+        identical.window.result.work.joinCacheHits == 1 && identical.cache.size == warm.cache.size &&
+        sliding.window.result.work.joinCacheHits == 0 &&
+        sliding.window.result.work.joins == slidingCold.result.work.joins &&
+        (List.finRange 6).all (fun i => (List.finRange 6).all fun j =>
+          paths i j == cold.result.aligned.block.closure.reaches i j &&
+          paths i j == identical.window.result.aligned.block.closure.reaches i j) do
+      throw (IO.userError "exact-span caching did not reuse the shared join, or reused an unrelated span")
+    IO.println "Extending the right end reused a cached crossing span. Joins fell from three to one and bridge entries from 12 to 4. Repeating the extended request did no new joins. A one-position fixed-width slide found no cached crossing span in this fixture."
+  else
+    throw (IO.userError "the repeated-endpoint window fixture has the wrong width")
 
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
@@ -1576,4 +1618,5 @@ def main : IO Unit := do
   checkIntervalReassociation
   checkIntervalTree
   checkIntervalForest
+  checkWindowJoinCache
   checkPriorPairMemo
