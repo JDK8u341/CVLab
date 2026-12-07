@@ -257,11 +257,24 @@ theorem Demand.query_hit (cache : Demand tree boundary) (pin : Config) {answer :
     (known : cache.cached pin = some answer) : (cache.query pin).1 = answer ∧ (cache.query pin).2.2 = {hits := 1} :=
   memoize_hits _ _ _ _ _ known
 
+theorem Demand.cached_congr (cache : Demand tree boundary) {a b : Config}
+    (same : ∀ point ∈ boundary, a point = b point) : cache.cached a = cache.cached b := by
+  have agree : ∀ point ∈ cache.keys, a point = b point := cache.keys_eq.symm ▸ same
+  unfold cached
+  rw [encodeSites_congr cache.keys agree]
+
 theorem Demand.query_keeps (cache : Demand tree boundary) (next pin : Config) {answer : Option Config}
     (known : cache.cached pin = some answer) : (cache.query next).2.1.cached pin = some answer :=
   memoize_keeps _ _ _ _ _ _ known
 
 def Demand.localEntries (cache : Demand tree boundary) : Nat := cache.entries.rows.size
+
+theorem Demand.localEntries_cast (cache : Demand tree boundary) (treeEq : tree = newTree)
+    (boundaryEq : boundary = newBoundary) :
+    (show Demand newTree newBoundary from treeEq ▸ boundaryEq ▸ cache).localEntries = cache.localEntries := by
+  cases treeEq
+  cases boundaryEq
+  rfl
 
 theorem Demand.localEntries_le (cache : Demand tree boundary) : cache.localEntries ≤ 2^boundary.length := by
   have bound : cache.localEntries ≤ 2^cache.keys.length := cache.entries.size_le
@@ -280,6 +293,12 @@ theorem Demand.query_rehit (cache : Demand tree boundary) {a b : Config}
 
 private def agreeKeys (source : Demand old before) (target : Demand new after) (same : before = after) :
     source.keys = target.keys := source.keys_eq.trans (same.trans target.keys_eq.symm)
+
+/-- Compare the stored keys rather than reconstructing the two interfaces. -/
+def Demand.decideBoundary (source : Demand old before) (target : Demand new after) : Decidable (before = after) :=
+  if same : source.keys = target.keys then
+    isTrue (source.keys_eq.symm.trans (same.trans target.keys_eq))
+  else isFalse (fun eq => same (agreeKeys source target eq))
 
 /-- Keep all root entries across an equivalent rewrite with the same ordered
 boundary. A subsequent miss uses the target's own descendants and evaluator. -/
@@ -536,6 +555,56 @@ private def joinCore (left right : SeparatorTree Point) (leftScope boundary unkn
       rw [leftAt] at hit
       exact joinTrial_sound left right boundary lo hi within pin row cache hit⟩,tested.next,tested.work⟩
 
+/-- Prepare a new parent using the supplied child snapshots, which may
+already contain solved keys. The parent starts with its own empty map. -/
+@[nospecialize] def Demand.join (left right : SeparatorTree Point) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
+    (lo : Demand left (childBoundary boundary left.scope right.scope))
+    (hi : Demand right (childBoundary boundary right.scope left.scope)) :
+    Demand (SeparatorTree.join left right) boundary :=
+  let leftScope := left.scope
+  let unknowns := freeSites (restrict leftScope right.scope) boundary
+  ⟨(Entries left lo.keys × lo.State) × (Entries right hi.keys × hi.State),
+    ((lo.entries,lo.state),(hi.entries,hi.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
+      joinCore left right leftScope boundary unknowns rfl rfl within lo.port hi.port code saved⟩
+
+theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : List Point)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
+    (lo : Demand left (childBoundary boundary left.scope right.scope))
+    (hi : Demand right (childBoundary boundary right.scope left.scope)) (pin : Config)
+    (fixed : ∀ point ∈ left.scope, point ∈ right.scope → point ∈ boundary)
+    (known : lo.cached pin = some none) :
+    let result := (Demand.join left right boundary within lo hi).query pin
+    result.1 = none ∧ result.2.2 = {hits := 1,misses := 1,attempts := 1} := by
+  let code := encodeSites boundary pin
+  let trialPin := decodeSites boundary code
+  let ports := pasteRegion boundary trialPin emptySeed
+  have close : ∀ point ∈ childBoundary boundary left.scope right.scope, ports point = pin point := by
+    intro point listed
+    obtain ⟨onLeft,external|onRight⟩ := mem_childBoundary.mp listed
+    · exact (pasteRegion_left _ _ _ _ external).trans (decodeSites_encode_at boundary pin external)
+    · have external := fixed point onLeft onRight
+      exact (pasteRegion_left _ _ _ _ external).trans (decodeSites_encode_at boundary pin external)
+  have fromCache : lo.cached ports = some none := (lo.cached_congr close).trans known
+  have hit : (lo.port.pull ports (lo.entries,lo.state)).answer = none ∧
+      (lo.port.pull ports (lo.entries,lo.state)).work = {hits := 1} :=
+    memoize_hits _ _ _ _ _ fromCache
+  have noUnknown : freeSites (restrict left.scope right.scope) boundary = [] := by
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro point occurs
+    obtain ⟨shared,absent⟩ := mem_freeSites.mp occurs
+    obtain ⟨onLeft,onRight⟩ := (mem_restrict ..).mp shared
+    exact absent (fixed point onLeft onRight)
+  let trial := joinTrial left.scope boundary lo.port hi.port trialPin emptySeed
+    ((lo.entries,lo.state),(hi.entries,hi.state))
+  have tried : trial.answer = none ∧ trial.work = {hits := 1} := by
+    simp only [trial,joinTrial,← show ports = pasteRegion boundary trialPin emptySeed from rfl,hit.1,hit.2,and_self]
+  simp only [Demand.query,Demand.join,memoize,Entries.empty,TreeMap.getElem?_emptyc,joinCore,noUnknown,search]
+  change trial.answer = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
+    {hits := 1,misses := 1,attempts := 1}
+  rw [tried.1,tried.2]
+  exact ⟨rfl,rfl⟩
+
 /-- Prepare geometry and empty maps. Evaluating one key recursively fills
 only child keys reached while searching that key's shared assignments. -/
 @[nospecialize] def demand : (tree : SeparatorTree Point) → (boundary : List Point) →
@@ -548,13 +617,57 @@ only child keys reached while searching that key's shared assignments. -/
     let rightScope := right.scope
     let lo := demand left (childBoundary boundary leftScope rightScope) (childBoundary_subset _ _ _)
     let hi := demand right (childBoundary boundary rightScope leftScope) (childBoundary_subset _ _ _)
-    let unknowns := freeSites (restrict leftScope rightScope) boundary
-    ⟨(Entries left lo.keys × lo.State) × (Entries right hi.keys × hi.State),
-      ((lo.entries,lo.state),(hi.entries,hi.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
-        joinCore left right leftScope boundary unknowns rfl rfl within lo.port hi.port code saved⟩
+    Demand.join left right boundary within lo hi
 
 theorem demand_localEntries (tree : SeparatorTree Point) (boundary : List Point)
     (valid : ∀ point ∈ boundary, point ∈ tree.scope) : (tree.demand boundary valid).localEntries = 0 := by
   cases tree <;> rfl
+
+/-- Keep an entire snapshot at the very same ordered interface. A
+different interface needs its own preparation, including underneath it. -/
+@[nospecialize] def Demand.atBoundary (source : Demand tree before) (after : List Point)
+    (within : ∀ point ∈ after, point ∈ tree.scope) : Demand tree after :=
+  if same : source.keys = after then (source.keys_eq.symm.trans same) ▸ source
+  else tree.demand after within
+
+theorem Demand.atBoundary_eq (source : Demand tree before) (after : List Point)
+    (within : ∀ point ∈ after, point ∈ tree.scope) (same : before = after) :
+    source.atBoundary after within = same ▸ source := by
+  subst after
+  simp only [atBoundary,dif_pos source.keys_eq]
+
+theorem Demand.atBoundary_fresh (source : Demand tree before) (after : List Point)
+    (within : ∀ point ∈ after, point ∈ tree.scope) (changed : before ≠ after) :
+    source.atBoundary after within = tree.demand after within :=
+  dif_neg fun same => changed (source.keys_eq.symm.trans same)
+
+/-- Attach a fresh right branch, using the previous left subtree whenever
+its ordered child interface agrees with its prior external interface. -/
+@[nospecialize] def Demand.attach (source : Demand left before) (right : SeparatorTree Point)
+    (boundary : List Point) (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope) :
+    Demand (SeparatorTree.join left right) boundary :=
+  let leftScope := left.scope
+  let rightScope := right.scope
+  let lo := source.atBoundary (childBoundary boundary leftScope rightScope) (childBoundary_subset _ _ _)
+  let hi := right.demand (childBoundary boundary rightScope leftScope) (childBoundary_subset _ _ _)
+  Demand.join left right boundary within lo hi
+
+theorem Demand.attach_localEntries (source : Demand left before) (right : SeparatorTree Point)
+    (boundary : List Point) (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope) :
+    (source.attach right boundary within).localEntries = 0 := rfl
+
+theorem Demand.attach_keeps (source : Demand left before) (right : SeparatorTree Point)
+    (boundary : List Point) (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
+    (same : before = childBoundary boundary left.scope right.scope) :
+    source.attach right boundary within =
+      Demand.join left right boundary within (same ▸ source)
+        (right.demand (childBoundary boundary right.scope left.scope) (childBoundary_subset _ _ _)) := by
+  simp only [attach,atBoundary_eq _ _ _ same]
+
+theorem Demand.attach_rebuilds (source : Demand left before) (right : SeparatorTree Point)
+    (boundary : List Point) (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
+    (changed : before ≠ childBoundary boundary left.scope right.scope) :
+    source.attach right boundary within = (SeparatorTree.join left right).demand boundary within := by
+  simp only [attach,atBoundary_fresh _ _ _ changed,demand]
 
 end CVLab.SeparatorTree

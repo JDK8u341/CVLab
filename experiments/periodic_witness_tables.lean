@@ -130,6 +130,8 @@ private def migration (rule : LocalPolynomialRule r) : IO Unit := do
   let (keptAfterEdit,_,retainedHit) := retained.query (pin 1)
   let (absentAfterEdit,_,negativeHit) := replaced.query (pin 0)
   let (foundNew,filled,recovery) := replaced.query (pin 1)
+  let extended := base.join (.leaf right)
+  let (coldWitness,_,coldRecovery) := (extended.prepareSparse rule outer).query (pin 1)
   let (_,_,replacementHit) := filled.query (pin 1)
   let some oldGrid := found | throw (IO.userError "the old request should admit a witness")
   let some newGrid := foundNew | throw (IO.userError "an invalidated witness hid an admissible key")
@@ -140,15 +142,27 @@ private def migration (rule : LocalPolynomialRule r) : IO Unit := do
       agrees r (base.requests ++ [right]) newGrid &&
       retainedHit.hits == 1 && retainedHit.misses == 0 && retainedHit.attempts == 0 &&
       negativeHit.hits == 1 && negativeHit.misses == 0 && negativeHit.attempts == 0 &&
-      recovery.misses > 0 && replacementHit.hits == 1 && replacementHit.attempts == 0 do
+      (coldWitness.map (agrees r extended.requests)).getD false &&
+      recovery.hits == 1 && recovery.attempts < coldRecovery.attempts &&
+      replacementHit.hits == 1 && replacementHit.attempts == 0 do
     throw (IO.userError "strengthening lost a compatible answer or failed to replace an invalid witness")
   let (_,initiallyWarm,_) := (base.prepareSparse rule seams).query (pin 1)
   let widened := initiallyWarm.addReading right (by decide)
   let (incompatible,_,changedMiss) := widened.query (pin 1)
   unless initiallyWarm.rootEntries == 1 && widened.rootEntries == 0 &&
-      incompatible.isNone && changedMiss.misses > 0 do
-    throw (IO.userError "an entry was reused after the external boundary gained another variable")
-  IO.println s!"Rebracketing preserved two answers with zero attempts. Adding a reading reused a negative answer and recovered a different witness in {recovery.attempts} attempts."
+      incompatible.isNone && changedMiss.hits == 1 && changedMiss.misses > 0 do
+    throw (IO.userError "widening the root lost a compatible child or reused its root answer")
+  let both := (left.join (.leaf {right with value := false})).join fixed
+  let (beforeJoin,seen,_) := (both.prepareSparse rule outer).query (pin 1)
+  let conjunct : Reading 11 := ⟨0,2,1,true⟩
+  let changedChild := seen.addReading conjunct (by decide)
+  let (conflict,_,childWork) := changedChild.query (pin 1)
+  let (coldConflict,_,coldChildWork) := ((both.join (.leaf conjunct)).prepareSparse rule outer).query (pin 1)
+  unless beforeJoin.isSome && changedChild.rootEntries == 0 && conflict.isNone && coldConflict.isNone &&
+      childWork.hits == coldChildWork.hits && childWork.misses == coldChildWork.misses &&
+      childWork.attempts == coldChildWork.attempts do
+    throw (IO.userError "a subtree was reused after adding a hidden shared variable to its interface")
+  IO.println s!"Rebracketing preserved two answers with zero attempts. Adding a reading recovered a different witness in {recovery.attempts} attempts with the old subtree and {coldRecovery.attempts} from scratch."
 
 set_option exponentiation.threshold 1024 in
 private def longChain (n : Nat) : IO Unit := do
@@ -209,6 +223,17 @@ private def longChain (n : Nat) : IO Unit := do
       newGoodWork.attempts > 0 && newBadWork.attempts > 0 do
     throw (IO.userError "the long chain lost known answers or the cold comparison did not perform search")
   IO.println s!"Rebracketed {n}-reading chain: two known keys used {movedGood.attempts+movedBad.attempts} attempts after migration and {newGoodWork.attempts+newBadWork.attempts} attempts in a fresh snapshot of the same tree."
+  let followup : Reading p := ⟨y+8,residue p 0,1,true⟩
+  let edited := plan.join (.leaf followup)
+  let attached := mixed.addReading followup (by decide)
+  let (warmWitness,_,warmAttach) := attached.query full
+  let (coldWitness,_,coldAttach) := (edited.prepareSparse rule exposed).query full
+  unless attached.rootEntries == 1 && (warmWitness.map (agrees life edited.requests)).getD false &&
+      (coldWitness.map (agrees life edited.requests)).getD false &&
+      warmAttach.hits == 1 && warmAttach.misses < coldAttach.misses &&
+      warmAttach.attempts < coldAttach.attempts do
+    throw (IO.userError "an independent extension did not reuse the complete old subtree")
+  IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main : IO Unit := do
   verify lifeLocalPolynomial
