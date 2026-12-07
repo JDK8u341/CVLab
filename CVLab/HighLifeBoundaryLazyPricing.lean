@@ -1,5 +1,5 @@
 import CVLab.HighLifeBoundaryMixedJoin
-import CVLab.HighLifeBoundaryPricePatch
+import CVLab.HighLifeBoundaryCutCounts
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 namespace JoinPlan
@@ -20,12 +20,25 @@ structure BoundCharts {leaves : Vector (Leaf base) slots} (table : SpanProbeTabl
     (offers : CacheOffers leaves) (memo : BridgeMemo base) where
   lower : IntervalCover.Chart offers.available (table.price memo.cachedTrue) slots
   upper : IntervalCover.Chart offers.available (table.price memo.cachedPossible) slots
+  lowerTerms : CutCounting memo false
+  upperTerms : CutCounting memo true
 
-def BoundCharts.build {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbeTable leaves classify)
+def BoundCharts.buildDirect {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbeTable leaves classify)
     (offers : CacheOffers leaves) (memo : BridgeMemo base) : BoundCharts table offers memo :=
   let available (s l : Nat) := inferInstanceAs (Decidable ((offers s l).isSome = true))
   ⟨IntervalCover.Chart.build (table.price memo.cachedTrue) available slots,
-    IntervalCover.Chart.build (table.price memo.cachedPossible) available slots⟩
+    IntervalCover.Chart.build (table.price memo.cachedPossible) available slots,
+    CutCounting.build memo false,CutCounting.build memo true⟩
+
+/-- Initialize exact bounds from observed-key terms and class counts, with
+direct product enumeration available for small candidate sets. -/
+def BoundCharts.build {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbeTable leaves classify)
+    (offers : CacheOffers leaves) (memo : BridgeMemo base) : BoundCharts table offers memo :=
+  let available (s l : Nat) := inferInstanceAs (Decidable ((offers s l).isSome = true))
+  let lower := CutCounting.build memo false
+  let upper := CutCounting.build memo true
+  ⟨(lower.price_eq table) ▸ IntervalCover.Chart.build (lower.price table) available slots,
+    (upper.price_eq table) ▸ IntervalCover.Chart.build (upper.price table) available slots,lower,upper⟩
 
 /-- A new true bit can only change the lower chart, and a new false bit can
 only change the upper chart. The other chart is retained by equality. -/
@@ -34,6 +47,8 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
     (probe : memo.Batch [key]) (verified : probe = memo.batch [key]) :
     BoundCharts table offers probe.next × IntervalCover.PatchWork :=
   let next := probe.next
+  let lowerTerms := charts.lowerTerms.advance key probe verified
+  let upperTerms := charts.upperTerms.advance key probe verified
   let available (s l : Nat) := inferInstanceAs (Decidable ((offers s l).isSome = true))
   if answer : probe.values.headD false = true then
     have truth : base.reaches key.1 key.2 = true := by
@@ -43,8 +58,11 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
       simpa only [next,verified] using memo.singleton_upper_same key truth
     let patch := table.pricePatch key memo.cachedTrue next.cachedTrue (fun other differs =>
       by simpa only [next,verified] using (memo.singleton_other key other differs).1)
-    let (lower,work) := charts.lower.updateRight patch available
-    ⟨⟨lower,same.symm ▸ charts.upper⟩,work⟩
+    have priceSame := lowerTerms.price_eq table
+    let fastPatch : IntervalCover.RightPricePatch (table.price memo.cachedTrue) (lowerTerms.price table) (slots+1) :=
+      priceSame.symm ▸ patch
+    let (lower,work) := charts.lower.updateRight fastPatch available
+    ⟨⟨priceSame ▸ lower,same.symm ▸ charts.upper,lowerTerms,upperTerms⟩,work⟩
   else
     have falsity : base.reaches key.1 key.2 = false := by
       rw [probe.exact] at answer
@@ -53,8 +71,11 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
       simpa only [next,verified] using memo.singleton_lower_same key falsity
     let patch := table.pricePatch key memo.cachedPossible next.cachedPossible (fun other differs =>
       by simpa only [next,verified] using (memo.singleton_other key other differs).2)
-    let (upper,work) := charts.upper.updateRight patch available
-    ⟨⟨same.symm ▸ charts.lower,upper⟩,work⟩
+    have priceSame := upperTerms.price_eq table
+    let fastPatch : IntervalCover.RightPricePatch (table.price memo.cachedPossible) (upperTerms.price table) (slots+1) :=
+      priceSame.symm ▸ patch
+    let (upper,work) := charts.upper.updateRight fastPatch available
+    ⟨⟨same.symm ▸ charts.lower,priceSame ▸ upper,lowerTerms,upperTerms⟩,work⟩
 
 def BoundCharts.bounds {leaves : Vector (Leaf base) (slots+1)} {table : SpanProbeTable leaves classify}
     {offers : CacheOffers leaves} {memo : BridgeMemo base} (charts : BoundCharts table offers memo)

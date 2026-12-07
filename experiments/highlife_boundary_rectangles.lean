@@ -1775,7 +1775,7 @@ private def checkSparsePricePatch : IO Unit := do
   let probe := cold.batch [key]
   let (updated,work) := charts.advance key probe rfl
   let incremental := updated.bounds prices
-  let rebuilt := JoinPlan.BoundCharts.build table offers probe.next
+  let rebuilt := JoinPlan.BoundCharts.buildDirect table offers probe.next
   let fresh := rebuilt.bounds prices
   let sameCells := (List.finRange 8).all fun d =>
     (List.finRange (8-d.val)).all fun s =>
@@ -1788,7 +1788,7 @@ private def checkSparsePricePatch : IO Unit := do
   let loop : Edge (2^129) := (3,3)
   let loopProbe := probe.next.batch [loop]
   let (loopCharts,loopWork) := updated.advance loop loopProbe rfl
-  let loopFresh := JoinPlan.BoundCharts.build table offers loopProbe.next
+  let loopFresh := JoinPlan.BoundCharts.buildDirect table offers loopProbe.next
   unless loopProbe.values == [true] && loopWork.reused == 36 && loopWork.visited == 0 &&
       loopWork.refreshed == 0 && loopWork.splitPrices == 0 &&
       loopCharts.lower.root.value == loopFresh.lower.root.value &&
@@ -1826,7 +1826,7 @@ private def checkKeyEndDirectory : IO Unit := do
     | key :: rest =>
       let probe := memo.batch [key]
       let (next,work) := charts.advance key probe rfl
-      let reference := JoinPlan.BoundCharts.build table offers probe.next
+      let reference := JoinPlan.BoundCharts.buildDirect table offers probe.next
       let ends := JoinPlan.keyEndDirectory leaves classify key
       let dirty := (List.finRange 6).foldl (fun sum s =>
         sum + ((List.range (6-s.val)).filter fun d =>
@@ -1841,6 +1841,41 @@ private def checkKeyEndDirectory : IO Unit := do
   let keys := (List.finRange 3).flatMap fun x => (List.finRange 3).map fun y => (x,y)
   checkUpdates keys empty (JoinPlan.BoundCharts.build table offers empty)
   IO.println "The endpoint directory matched 486 explicit span/key checks, including repeated endpoints, both cut orders and incompatible classes. Nine cumulative updates matched all 378 rebuilt chart entries."
+
+private def checkCutCounting : IO Unit := do
+  let base := identityPorts 256
+  let initial := ClassDirectory.empty base Fin.val
+  let (built,_) := runDirectory initial (identity_classes 256) ((List.finRange 256).map fun p => (p,p))
+  let leaves : Vector (JoinPlan.Leaf base) 2 := #v[⟨built.1,built.2.occurrenceBlock⟩,⟨built.1,built.2.occurrenceBlock⟩]
+  let classify (_ : Fin 256) : Nat := 0
+  let dense := JoinPlan.spanProbeTable leaves classify
+  let separated := JoinPlan.spanProbeTable leaves Fin.val
+  let offers := JoinPlan.CacheOffers.empty leaves
+  let cold : BridgeMemo base := SourceMemo.empty _
+  let initialCharts := JoinPlan.BoundCharts.build dense offers cold
+  let hit : Edge 256 := (0,0)
+  let miss : Edge 256 := (0,1)
+  let one := cold.batch [hit]
+  let (first,_) := initialCharts.advance hit one rfl
+  let two := one.next.batch [miss]
+  let (second,_) := first.advance miss two rfl
+  let again := two.next.batch [hit]
+  let (third,_) := second.advance hit again rfl
+  let lower := third.lowerTerms.evaluate dense 0 1 1
+  let upper := third.upperTerms.evaluate dense 0 1 1
+  let sparse := third.lowerTerms.evaluate separated 0 1 1
+  let empty := third.upperTerms.evaluate dense 0 0 1
+  let withProducts := JoinPlan.BoundCharts.buildDirect dense offers again.next
+  let keys := dense.keys 0 1 1
+  unless keys.length == 131072 && keys.count hit == 2 && keys.count miss == 2 &&
+      lower.groups == 2 && upper.groups == 131070 &&
+      !lower.enumerated && !upper.enumerated &&
+      sparse.enumerated && sparse.groups == 2 && !empty.enumerated && empty.groups == 0 &&
+      third.lowerTerms.size == 1 && third.upperTerms.size == 1 && again.reads == 0 &&
+      third.lower.root.value == withProducts.lower.root.value &&
+      third.upper.root.value == withProducts.upper.root.value do
+    throw (IO.userError "factored cut pricing lost a directional copy, expanded a dense cut, or failed to share known keys")
+  IO.println "Factored pricing skipped 131072 candidate copies in each bound on a cut with one observed true key and one observed false key. Each observation contributed twice. The direct counts and optima matched, and the smaller separated cut used direct enumeration."
 
 private def checkWindowJoinCache : IO Unit := do
   let base := identityPorts 2
@@ -2248,6 +2283,7 @@ def main : IO Unit := do
   checkBoundedPricing
   checkSparsePricePatch
   checkKeyEndDirectory
+  checkCutCounting
   checkWindowJoinCache
   checkSlidingOverlap
   checkSlidingGroups

@@ -757,15 +757,22 @@ abbrev OccurrencePorts.productProbeKeys (left : OccurrencePorts k n) (classify :
   productProbeKeysFrom classify left.endPorts right.startPorts
 
 /-- Count directed candidates by target class sizes without listing the candidate pairs. -/
+def productProbeCountFrom (classify : Fin k → Nat) (endPorts startPorts : List (Fin k)) : Nat :=
+  let sizes := classSizes classify startPorts
+  (endPorts.map fun x => sizes[classify x]?.getD 0).sum
+
+theorem productProbeCountFrom_eq (classify : Fin k → Nat) (endPorts startPorts : List (Fin k)) :
+    productProbeCountFrom classify endPorts startPorts = (productProbeKeysFrom classify endPorts startPorts).length := by
+  simp only [productProbeCountFrom,productProbeKeysFrom,List.length_flatMap,List.length_map,classSizes_exact]
+
 def OccurrencePorts.productProbeCount (left : OccurrencePorts k n) (classify : Fin k → Nat)
     (right : OccurrencePorts k m) : Nat :=
-  let sizes := classSizes classify right.startPorts
-  (left.endPorts.map fun x => sizes[classify x]?.getD 0).sum
+  productProbeCountFrom classify left.endPorts right.startPorts
 
 theorem OccurrencePorts.productProbeCount_eq (left : OccurrencePorts k n) (classify : Fin k → Nat)
     (right : OccurrencePorts k m) :
-    left.productProbeCount classify right = (left.productProbeKeys classify right).length := by
-  simp only [productProbeCount,productProbeKeys,productProbeKeysFrom,List.length_flatMap,List.length_map,classSizes_exact]
+    left.productProbeCount classify right = (left.productProbeKeys classify right).length :=
+  productProbeCountFrom_eq classify left.endPorts right.startPorts
 
 theorem OccurrencePorts.productProbeKeys_congr {left nextLeft : OccurrencePorts k n}
     {right nextRight : OccurrencePorts k m} (classify : Fin k → Nat)
@@ -789,6 +796,20 @@ theorem mem_productProbeKeysFrom (classify : Fin k → Nat) (endPorts startPorts
       rw [classifyPorts_exact]
       exact List.mem_filter.mpr ⟨second,beq_iff_eq.mpr tag.symm⟩
     exact List.mem_flatMap.mpr ⟨x,first,List.mem_map.mpr ⟨y,grouped,rfl⟩⟩
+
+theorem productProbeKeysFrom_nodup (classify : Fin k → Nat) {endPorts startPorts : List (Fin k)}
+    (endUnique : endPorts.Nodup) (startUnique : startPorts.Nodup) :
+    (productProbeKeysFrom classify endPorts startPorts).Nodup := by
+  unfold productProbeKeysFrom List.Nodup
+  rw [List.pairwise_flatMap]
+  refine ⟨?_,endUnique.imp ?_⟩
+  · intro x _
+    rw [List.pairwise_map,classifyPorts_exact]
+    exact (startUnique.filter _).imp (fun distinct equal => distinct (congrArg Prod.snd equal))
+  · intro a b distinct first onFirst second onSecond equal
+    obtain ⟨x,_,rfl⟩ := List.mem_map.mp onFirst
+    obtain ⟨y,_,rfl⟩ := List.mem_map.mp onSecond
+    exact distinct (congrArg Prod.fst equal)
 
 theorem OccurrencePorts.mem_productProbeKeys (left : OccurrencePorts k n)
     (classify : Fin k → Nat) (right : OccurrencePorts k m) (x y : Fin k) :

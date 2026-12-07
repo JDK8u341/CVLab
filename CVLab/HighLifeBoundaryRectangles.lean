@@ -758,6 +758,32 @@ structure SourceMemo {α : Type u} [Ord α] (read : α → Bool) where
   | some b => some ⟨b,memo.sound i b found⟩
   | none => none
 
+/-- Enumerate just the stored keys with the requested answer. -/
+@[nospecialize] def SourceMemo.keysWith {α : Type u} [Ord α] {read : α → Bool} (memo : SourceMemo read) (answer : Bool) :
+    List α :=
+  (memo.table.toList.filter (fun entry => entry.2 == answer)).map Prod.fst
+
+theorem SourceMemo.keysWith_nodup {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (answer : Bool) : (memo.keysWith answer).Nodup := by
+  simp only [keysWith,List.Nodup,List.pairwise_map]
+  exact (Std.TreeMap.distinct_keys_toList.filter _).imp
+    (fun notSame eq => notSame (Std.compare_eq_iff_eq.mpr eq))
+
+theorem SourceMemo.mem_keysWith {α : Type u} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    {read : α → Bool} (memo : SourceMemo read) (answer : Bool) (key : α) :
+    key ∈ memo.keysWith answer ↔ (memo.lookup key).map Subtype.val = some answer := by
+  have erase : (memo.lookup key).map Subtype.val = memo.table[key]? := by
+    unfold lookup
+    split <;> rename_i hit <;> exact hit.symm
+  rw [erase]
+  simp only [keysWith,List.mem_map,List.mem_filter,beq_iff_eq]
+  constructor
+  · rintro ⟨⟨name,bit⟩,⟨found,same⟩,rfl⟩
+    change bit = answer at same
+    exact Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp (same ▸ found)
+  · intro found
+    exact ⟨(key,answer),⟨Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found,rfl⟩,rfl⟩
+
 theorem SourceMemo.lookup_none {α : Type u} [Ord α] [Std.TransOrd α] {read : α → Bool} (memo : SourceMemo read) (i : α) :
     memo.lookup i = none ↔ memo.contains i = false := by
   unfold lookup
