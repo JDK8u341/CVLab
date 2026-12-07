@@ -1,4 +1,5 @@
 import CVLab.IntervalCacheMarks
+import CVLab.WindowCacheReach
 
 namespace CVLab.IntervalCacheLayout
 
@@ -166,7 +167,8 @@ theorem query_cardinality (index : WindowMarks layout mark) (start : Fin slots) 
       exact ⟨i.val,(selectedIff i.val).mpr ⟨⟨lo,hi⟩,hit⟩,by simpa only [label,i.isLt,dif_pos] using equal⟩
 
 /-- Two marked slots that no registered cache span can contain together. -/
-structure UnhiddenPair (mark : Nat → Bool) (start width : Nat) where
+structure UnhiddenPair (mark : Nat → Bool) (start width : Nat)
+    (admissible : Nat × Nat → Prop := fun _ => True) where
   left : Nat
   right : Nat
   ordered : left < right
@@ -174,17 +176,19 @@ structure UnhiddenPair (mark : Nat → Bool) (start width : Nat) where
   ends : right < start+width
   leftMarked : mark left = true
   rightMarked : mark right = true
-  separated : ∀ span ∈ spans, span.1 ≤ left → span.2 ≤ right
+  separated : ∀ span ∈ spans, admissible span → span.1 ≤ left → span.2 ≤ right
 
-/-- Find the first mark and the first later mark beyond the reach of every
-cache beginning at or before it. The inclusive prefix reach is shared. -/
-def unhiddenPair (index : WindowMarks layout mark) (s w : Nat) : Option (UnhiddenPair (spans := spans) mark s w) :=
+private def findPair (index : WindowMarks layout mark) (s w : Nat) (admissible : Nat × Nat → Prop)
+    (reach : Fin slots → Nat)
+    (sound : s+w ≤ slots → ∀ (i : Fin slots) stop, reach i ≤ stop ↔
+      ∀ span ∈ spans, admissible span → span.1 ≤ i.val → span.2 ≤ stop) :
+    Option (UnhiddenPair (spans := spans) mark s w admissible) :=
   if outer : s < slots ∧ s+w ≤ slots then
     let start : Fin slots := ⟨s,outer.1⟩
     let left := index.next.first start
     if inLeft : left < s+w then
       let i : Fin slots := ⟨left,by omega⟩
-      let bound := max (left+1) (layout.rightEnds.get i)
+      let bound := max (left+1) (reach i)
       if inside : bound < slots then
         let after : Fin slots := ⟨bound,inside⟩
         let right := index.next.first after
@@ -193,19 +197,23 @@ def unhiddenPair (index : WindowMarks layout mark) (s w : Nat) : Option (Unhidde
           let b := index.next.first_marked after (by omega : right < slots)
           have lower : bound ≤ right := b.1
           have strict : left < right := by dsimp [bound] at lower; omega
-          have reach : layout.rightEnds.get i ≤ right := by dsimp [bound] at lower; omega
-          some ⟨left,right,strict,a.1,inRight,a.2,b.2,(layout.endsExact i right).mp reach⟩
+          have boundReaches : reach i ≤ right := by dsimp [bound] at lower; omega
+          some ⟨left,right,strict,a.1,inRight,a.2,b.2,(sound outer.2 i right).mp boundReaches⟩
         else none
       else none
     else none
   else none
 
-theorem unhiddenPair_iff (index : WindowMarks layout mark) {s w : Nat} (fits : s+w ≤ slots) :
-    (index.unhiddenPair s w).isSome = true ↔
+private theorem findPair_iff (index : WindowMarks layout mark) {s w : Nat} (admissible : Nat × Nat → Prop)
+    (reach : Fin slots → Nat)
+    (sound : s+w ≤ slots → ∀ (i : Fin slots) stop, reach i ≤ stop ↔
+      ∀ span ∈ spans, admissible span → span.1 ≤ i.val → span.2 ≤ stop)
+    (fits : s+w ≤ slots) :
+    (index.findPair s w admissible reach sound).isSome = true ↔
       ∃ a b, s ≤ a ∧ a < b ∧ b < s+w ∧ mark a = true ∧ mark b = true ∧
-        ∀ span ∈ spans, span.1 ≤ a → span.2 ≤ b := by
+        ∀ span ∈ spans, admissible span → span.1 ≤ a → span.2 ≤ b := by
   constructor
-  · cases found : index.unhiddenPair s w with
+  · cases found : index.findPair s w admissible reach sound with
     | none => simp
     | some pair =>
       intro _
@@ -217,16 +225,59 @@ theorem unhiddenPair_iff (index : WindowMarks layout mark) {s w : Nat} (fits : s
     have least : left ≤ a := index.next.minimal start lo (by omega) la
     have inLeft : left < s+w := by omega
     let i : Fin slots := ⟨left,by omega⟩
-    let bound := max (left+1) (layout.rightEnds.get i)
-    have maxEnd : layout.rightEnds.get i ≤ b :=
-      (layout.endsExact i b).mpr (fun span listed begins => separated span listed (Nat.le_trans begins least))
+    let bound := max (left+1) (reach i)
+    have maxEnd : reach i ≤ b :=
+      (sound fits i b).mpr (fun span listed eligible begins => separated span listed eligible (Nat.le_trans begins least))
     have below : bound ≤ b := by dsimp [bound]; omega
     have inside : bound < slots := by omega
     let after : Fin slots := ⟨bound,inside⟩
     have reachable : index.next.first after ≤ b := index.next.minimal after below (by omega) lb
     have inRight : index.next.first after < s+w := by omega
-    rw [unhiddenPair,dif_pos valid,dif_pos inLeft,dif_pos inside,dif_pos inRight]
+    rw [findPair,dif_pos valid,dif_pos inLeft,dif_pos inside,dif_pos inRight]
     rfl
+
+
+private theorem allReach (layout : IntervalCacheLayout spans slots) (i : Fin slots) (stop : Nat) :
+    layout.rightEnds.get i ≤ stop ↔ ∀ span ∈ spans, True → span.1 ≤ i.val → span.2 ≤ stop := by
+  simpa only [true_implies] using layout.endsExact i stop
+
+/-- Find a pair that cannot be hidden by any span in the entire log. -/
+def unhiddenPair (index : WindowMarks layout mark) (s w : Nat) :
+    Option (UnhiddenPair (spans := spans) mark s w) :=
+  index.findPair s w (fun _ => True) layout.rightEnds.get (fun _ => allReach layout)
+
+theorem unhiddenPair_iff (index : WindowMarks layout mark) {s w : Nat} (fits : s+w ≤ slots) :
+    (index.unhiddenPair s w).isSome = true ↔
+      ∃ a b, s ≤ a ∧ a < b ∧ b < s+w ∧ mark a = true ∧ mark b = true ∧
+        ∀ span ∈ spans, span.1 ≤ a → span.2 ≤ b := by
+  simpa only [unhiddenPair,true_implies] using
+    index.findPair_iff (fun _ => True) layout.rightEnds.get (fun _ => allReach layout) fits
+
+private theorem windowReach (reach : WindowCacheReach spans slots) (s w : Nat)
+    (fits : s+w ≤ slots) (i : Fin slots) (stop : Nat) :
+    reach.query s i.val (s+w) ≤ stop ↔
+      ∀ span ∈ spans, (s ≤ span.1 ∧ span.2 ≤ s+w) → span.1 ≤ i.val → span.2 ≤ stop := by
+  rw [reach.query_le s i.val (s+w) stop i.isLt fits]
+  constructor
+  · intro h span listed admissible upper
+    exact h span listed admissible.1 upper admissible.2
+  · intro h span listed lo upper hi
+    exact h span listed ⟨lo,hi⟩ upper
+
+/-- Find a pair that cannot be hidden by any logged span entirely within
+the requested window, using the right-end version for this window. -/
+def unhiddenPairWithin (index : WindowMarks layout mark) (reach : WindowCacheReach spans slots) (s w : Nat) :
+    Option (UnhiddenPair (spans := spans) mark s w (fun span => s ≤ span.1 ∧ span.2 ≤ s+w)) :=
+  index.findPair s w (fun span => s ≤ span.1 ∧ span.2 ≤ s+w)
+    (fun i => reach.query s i.val (s+w)) (windowReach reach s w)
+
+theorem unhiddenPairWithin_iff (index : WindowMarks layout mark) (reach : WindowCacheReach spans slots)
+    {s w : Nat} (fits : s+w ≤ slots) :
+    (index.unhiddenPairWithin reach s w).isSome = true ↔
+      ∃ a b, s ≤ a ∧ a < b ∧ b < s+w ∧ mark a = true ∧ mark b = true ∧
+        ∀ span ∈ spans, (s ≤ span.1 ∧ span.2 ≤ s+w) → span.1 ≤ a → span.2 ≤ b :=
+  index.findPair_iff (fun span => s ≤ span.1 ∧ span.2 ≤ s+w)
+    (fun i => reach.query s i.val (s+w)) (windowReach reach s w) fits
 
 end WindowMarks
 end CVLab.IntervalCacheLayout

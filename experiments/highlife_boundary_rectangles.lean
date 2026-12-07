@@ -1909,7 +1909,9 @@ private def checkCachedLayoutPremium : IO Unit := do
   let coarseOffers : JoinPlan.CacheOffers leaves :=
     { localOffers with
       spans := [(0,10)]
-      listed := fun _ _ fits _ => ⟨0,10,by simp,Nat.zero_le _,fits⟩ }
+      listed := fun _ _ fits _ => ⟨0,10,by simp,Nat.zero_le _,fits⟩
+      recordsExact := false
+      exactListed := fun impossible => by contradiction }
   let cold : BridgeMemo base := SourceMemo.empty _
   let key : Edge 2 := (1,1)
   let probe := cold.batch [key]
@@ -1930,6 +1932,14 @@ private def checkWindowGroupCounts : IO Unit := do
   let layouts := ([[],[(0,6)],[(0,3),(3,6)],[(0,3),(2,5)],[(1,4),(4,6)],[(0,2),(3,5)]] : List (List (Nat × Nat)))
   for spans in layouts do
     let layout := IntervalCacheLayout.build spans 6
+    let reach := WindowCacheReach.build spans 6
+    for left in List.range 7 do
+      for mark in List.range 6 do
+        for stop in List.range 7 do
+          let expected := spans.foldl (fun best (s,e) =>
+            if left ≤ s && s ≤ mark && e ≤ stop then max best e else best) 0
+          unless reach.query left mark stop == expected do
+            throw (IO.userError s!"range maximum disagreed with direct interval logging: {repr spans}")
     for mask in List.range 64 do
       let mark := mask.testBit
       let index := layout.windowMarks mark
@@ -1941,13 +1951,16 @@ private def checkWindowGroupCounts : IO Unit := do
             s ≤ i.val && i.val < s+width && mark i.val
           let somePair := marked.any fun a => marked.any fun b =>
             a.val < b.val && !(spans.any fun (lo,hi) => lo ≤ a.val && b.val < hi)
-          unless index.query s width == occupied.size && (index.unhiddenPair s width).isSome == somePair do
+          let insidePair := marked.any fun a => marked.any fun b =>
+            a.val < b.val && !(spans.any fun (lo,hi) => s ≤ lo && lo ≤ a.val && b.val < hi && hi ≤ s+width)
+          unless index.query s width == occupied.size && (index.unhiddenPair s width).isSome == somePair &&
+              (index.unhiddenPairWithin reach s width).isSome == insidePair do
             throw (IO.userError s!"incorrect occupied-group count for {repr spans}, mask {mask}, span ({s},{width})")
   let layout := IntervalCacheLayout.build [(0,6)] 8
   let index := layout.windowMarks (fun i => ([0,1,7] : List Nat).contains i)
   unless index.prefixCounts.query 1 7 == 1 && index.query 1 7 == 2 do
     throw (IO.userError "the window lost its first occupied group after excluding the global representative")
-  IO.println "The corrected query and unhidden-pair search matched 10752 explicit group and pair checks. A partial first group added its local mark when the global representative was outside the window."
+  IO.println "The persistent reach index matched 1764 direct maxima. Group counts and both unhidden-pair searches matched 10752 explicit window checks. A partial first group added its local mark when the global representative was outside the window."
 
 private def checkOverlappingCacheGroupLimit : IO Unit := do
   let base := identityPorts 2
@@ -1972,6 +1985,39 @@ private def checkOverlappingCacheGroupLimit : IO Unit := do
       work.visited == 1 && work.early == 1 && work.splitPrices == 1 && next.lower.root.value == 4 && reference.lower.root.value == 4 do
     throw (IO.userError s!"overlapping offers unexpectedly hid the marked pair: {repr work}")
   IO.println "Two overlapping cache spans joined all five slots into one group. Neither could hide both marked endpoints, and one pricing of the old cut certified the rebuilt premium of four."
+
+private def checkWindowScopedPremium : IO Unit := do
+  let base := identityPorts 2
+  let stays := identity_classes 2
+  let empty := ClassDirectory.empty base Fin.val
+  let leaf (p : Fin 2) : JoinPlan.Leaf base := ⟨1,(empty.push stays (p,p)).occurrenceBlock⟩
+  let leaves : Vector (JoinPlan.Leaf base) 8 :=
+    #v[leaf 0,leaf 0,leaf 1,leaf 0,leaf 0,leaf 0,leaf 1,leaf 0]
+  let first := (((empty.push stays (0,0)).push stays (0,0)).push stays (1,1)).push stays (0,0)
+  let all := (((first.push stays (0,0)).push stays (0,0)).push stays (1,1)).push stays (0,0)
+  let offer : JoinPlan.CacheOffer leaves 0 8 := ⟨8,all.occurrenceBlock,rfl⟩
+  let indexed := (JoinPlan.CacheOffers.empty leaves).withEntry 0 8 (some offer)
+  let opaqueOffers := JoinPlan.CacheOffers.ofFn indexed.lookup
+  let table := JoinPlan.spanProbeTable leaves Fin.val
+  let cold : BridgeMemo base := SourceMemo.empty _
+  let key : Edge 2 := (1,1)
+  let probe := cold.batch [key]
+  let initial := JoinPlan.BoundCharts.build table indexed cold
+  let index := initial.layout.windowMarks (JoinPlan.keyMark leaves key)
+  let reach := WindowCacheReach.build indexed.spans 8
+  unless !(index.unhiddenPair 1 7).isSome && (index.unhiddenPairWithin reach 1 7).isSome &&
+      !(index.unhiddenPairWithin reach 0 8).isSome do
+    throw (IO.userError "a whole-window cache was considered admissible for its strict subwindow")
+  for (offers,early,priced) in [(indexed,5,5),(opaqueOffers,0,26)] do
+    let chart := JoinPlan.BoundCharts.build table offers cold
+    let (next,work) := chart.advance key probe rfl
+    let rebuilt := JoinPlan.BoundCharts.buildDirect table offers probe.next
+    unless work.visited == 6 && work.early == early && work.splitPrices == priced && next.lower.root.value == 0 &&
+        (List.finRange 8).all (fun d => (List.finRange (8-d.val)).all fun s =>
+          (next.lower.get d s).value == (rebuilt.lower.get d s).value &&
+          (next.upper.get d s).value == (rebuilt.upper.get d s).value) do
+      throw (IO.userError s!"window eligibility lost a cache or changed the optimum: {repr work}")
+  IO.println "The whole-window cache remained usable at the root. Its five affected strict subwindows needed 5 cut prices with the scoped index versus 26 with the conservative lookup, with identical rebuilt entries."
 
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
@@ -2464,6 +2510,7 @@ def main : IO Unit := do
   checkCachedLayoutPremium
   checkWindowGroupCounts
   checkOverlappingCacheGroupLimit
+  checkWindowScopedPremium
   checkKeyEndDirectory
   checkCutCounting
   checkWindowJoinCache

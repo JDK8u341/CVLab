@@ -79,6 +79,8 @@ structure CacheOffers (leaves : Vector (Leaf base) slots) where
   capSound : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → w ≤ atomCap
   spans : List (Nat × Nat)
   listed : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → ∃ a b, (a,b) ∈ spans ∧ a ≤ s ∧ s+w ≤ b
+  recordsExact : Bool
+  exactListed : recordsExact = true → ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → (s,s+w) ∈ spans
 
 instance {leaves : Vector (Leaf base) slots} :
     CoeFun (CacheOffers leaves) (fun _ => (start length : Nat) → Option (CacheOffer leaves start length)) where
@@ -91,11 +93,11 @@ def CacheOffers.available {leaves : Vector (Leaf base) slots} (offers : CacheOff
 def CacheOffers.ofFn {leaves : Vector (Leaf base) slots}
     (lookup : (start length : Nat) → Option (CacheOffer leaves start length)) : CacheOffers leaves :=
   ⟨lookup,max 1 slots,by omega,fun _ _ fits _ => by omega,
-    [(0,slots)],fun s w fits _ => ⟨0,slots,by simp,Nat.zero_le _,fits⟩⟩
+    [(0,slots)],(fun s w fits _ => ⟨0,slots,by simp,Nat.zero_le _,fits⟩),false,fun impossible => by contradiction⟩
 
 def CacheOffers.empty (leaves : Vector (Leaf base) slots) : CacheOffers leaves :=
   ⟨fun _ _ => none,1,by decide,fun _ _ _ impossible => by contradiction,
-    [],fun _ _ _ impossible => by contradiction⟩
+    [],(fun _ _ _ impossible => by contradiction),true,fun _ _ _ _ impossible => by contradiction⟩
 
 def CacheOffers.withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
     (start length : Nat) (candidate : Option (CacheOffer leaves start length)) : CacheOffers leaves :=
@@ -121,7 +123,7 @@ def CacheOffers.withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOff
         have kept := offers.capSound s w fits present
         dsimp [cap]
         split <;> omega),
-    spans,fun s w fits present => by
+    spans,(fun s w fits present => by
       change (lookup s w).isSome = true at present
       by_cases same : s = start ∧ w = length
       · obtain ⟨rfl,rfl⟩ := same
@@ -129,7 +131,15 @@ def CacheOffers.withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOff
         exact ⟨s,s+w,by simp [spans,add,candidatePresent,fits],Nat.le_refl _,Nat.le_refl _⟩
       · simp only [lookup,dif_neg same] at present
         obtain ⟨a,b,listed,lo,hi⟩ := offers.listed s w fits present
-        exact ⟨a,b,staysListed (a,b) listed,lo,hi⟩⟩
+        exact ⟨a,b,staysListed (a,b) listed,lo,hi⟩),
+    offers.recordsExact,fun precise s w fits present => by
+      change (lookup s w).isSome = true at present
+      by_cases same : s = start ∧ w = length
+      · obtain ⟨rfl,rfl⟩ := same
+        have candidatePresent : candidate.isSome = true := by simpa [lookup] using present
+        simp [spans,add,candidatePresent,fits]
+      · simp only [lookup,dif_neg same] at present
+        exact staysListed (s,s+w) (offers.exactListed precise s w fits present)⟩
 
 structure Covered (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat)
     (start length : Nat) (price : Nat) where
