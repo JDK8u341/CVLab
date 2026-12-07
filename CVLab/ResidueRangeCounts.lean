@@ -1,4 +1,4 @@
-import CVLab.IntervalMarkCounts
+import CVLab.PackedPrefixRanks
 
 namespace CVLab.ResidueRangeCounts
 
@@ -62,29 +62,14 @@ private theorem childKeys_length (xs : List Int) :
     cases h : lowBit e <;> simp [follows,h]
   rw [same,count_zeroes]
 
-private structure Prefix (xs : List Int) where
-  slots : Nat
-  size : slots = xs.length
-  counts : IntervalMarkCounts.Prefix (marks xs) slots
-
-private def Prefix.build (xs : List Int) : Prefix xs :=
-  let array := xs.toArray
-  let mark := fun i => lowBit (array[i]?.getD 0)
-  have same : mark = marks xs := by funext i; simp [mark,array,marks]
-  ⟨array.size,by simp [array],same ▸ IntervalMarkCounts.build mark array.size⟩
-
-private def project (ranks : Array Nat) (bit : Bool) (i : Nat) : Nat :=
-  let ones := ranks.getD i 0
+private def project (ranks : PackedPrefixRanks.Table) (bit : Bool) (i : Nat) : Nat :=
+  let ones := PackedPrefixRanks.rank ranks i
   if bit then ones else i-ones
 
-private theorem Prefix.project_exact (ranks : Prefix xs) (bit : Bool) (i : Nat) (fits : i ≤ xs.length) :
-    project ranks.counts.entries.toArray bit i = (xs.take i).countP (follows bit) := by
-  have within : i < ranks.slots+1 := by rw [ranks.size]; omega
-  have entry := ranks.counts.exactAt ⟨i,within⟩
-  have sampled : ranks.counts.entries.toArray.getD i 0 = (xs.take i).countP lowBit := by
-    rw [← count_ones xs i fits,← entry]
-    simp [Vector.getD,Vector.get,Array.getD,within]
-  simp only [project,sampled]
+private theorem project_exact (valid : PackedPrefixRanks.Valid (marks xs) xs.length ranks)
+    (bit : Bool) (i : Nat) (fits : i ≤ xs.length) :
+    project ranks bit i = (xs.take i).countP (follows bit) := by
+  simp only [project,PackedPrefixRanks.rank_exact valid i fits,count_ones xs i fits]
   cases bit with
   | false =>
     have sizes := count_zeroes (xs.take i)
@@ -97,13 +82,14 @@ private theorem Prefix.project_exact (ranks : Prefix xs) (bit : Bool) (i : Nat) 
     intro e _
     simp [follows]
 
-private theorem Prefix.project_window (ranks : Prefix xs) (bit : Bool) (lo hi : Nat)
+private theorem project_window (valid : PackedPrefixRanks.Valid (marks xs) xs.length ranks)
+    (bit : Bool) (lo hi : Nat)
     (ordered : lo ≤ hi) (fits : hi ≤ xs.length) :
-    project ranks.counts.entries.toArray bit lo ≤ project ranks.counts.entries.toArray bit hi ∧
-      project ranks.counts.entries.toArray bit hi ≤ (childKeys xs bit).length ∧
-      window (childKeys xs bit) (project ranks.counts.entries.toArray bit lo) (project ranks.counts.entries.toArray bit hi) =
+    project ranks bit lo ≤ project ranks bit hi ∧
+      project ranks bit hi ≤ (childKeys xs bit).length ∧
+      window (childKeys xs bit) (project ranks bit lo) (project ranks bit hi) =
         childKeys (window xs lo hi) bit := by
-  rw [ranks.project_exact _ _ (Nat.le_trans ordered fits),ranks.project_exact _ _ fits]
+  rw [project_exact valid _ _ (Nat.le_trans ordered fits),project_exact valid _ _ fits]
   refine ⟨?_,?_,window_child xs bit lo hi ordered⟩
   · have split : xs.take lo <+: xs.take hi := by
       rw [← show (xs.take hi).take lo = xs.take lo by rw [List.take_take,Nat.min_eq_left ordered]]
@@ -113,26 +99,35 @@ private theorem Prefix.project_window (ranks : Prefix xs) (bit : Bool) (lo hi : 
       (List.take_prefix hi xs).countP_le (p := follows bit)
 
 /-- Runtime trie. Coordinates and validity witnesses do not occur in
-its constructors. Each split stores only one prefix array and two links. -/
+its constructors. Each split stores a packed rank table and two links. -/
 inductive Trie where
   | empty
   | limit
-  | split (ranks : Array Nat) (left right : Trie)
+  | split (ranks : PackedPrefixRanks.Table) (left right : Trie)
 
 inductive Trie.Valid : (depth : Nat) → (keys : List Int) → Trie → Prop where
   | empty : Valid depth [] .empty
   | limit : Valid 0 keys .limit
-  | split (nonempty : keys ≠ []) (ranks : Prefix keys)
+  | split (nonempty : keys ≠ []) (packed : PackedPrefixRanks.Valid (marks keys) keys.length ranks)
       (left : Valid depth (childKeys keys false) lhs)
       (right : Valid depth (childKeys keys true) rhs) :
-      Valid (depth+1) keys (.split ranks.counts.entries.toArray lhs rhs)
+      Valid (depth+1) keys (.split ranks lhs rhs)
+
+private def buildRanks (keys : List Int) : {ranks : PackedPrefixRanks.Table //
+    PackedPrefixRanks.Valid (marks keys) keys.length ranks} :=
+  let array := keys.toArray
+  let mark := fun i => lowBit (array[i]?.getD 0)
+  have same : mark = marks keys := by funext i; simp [mark,array,marks]
+  have len : array.size = keys.length := by simp [array]
+  let packed := PackedPrefixRanks.build mark array.size
+  ⟨packed.val,by simpa only [same,len] using packed.property⟩
 
 def Trie.build : Nat → List Int → Trie
   | _, [] => .empty
   | 0, _:: _ => .limit
   | depth+1, x::xs =>
     let keys := x::xs
-    .split (Prefix.build keys).counts.entries.toArray
+    .split (buildRanks keys).val
       (build depth (childKeys keys false)) (build depth (childKeys keys true))
 
 theorem Trie.build_valid (depth : Nat) (keys : List Int) : (build depth keys).Valid depth keys := by
@@ -141,28 +136,49 @@ theorem Trie.build_valid (depth : Nat) (keys : List Int) : (build depth keys).Va
   | succ depth ih =>
     cases keys with
     | nil => exact .empty
-    | cons x xs => exact .split (List.cons_ne_nil _ _) (Prefix.build (x::xs)) (ih _) (ih _)
+    | cons x xs => exact .split (List.cons_ne_nil _ _) (buildRanks (x::xs)).property (ih _) (ih _)
 
-def Trie.rankSlots : Trie → Nat
+def Trie.rankBlocks : Trie → Nat
   | .empty | .limit => 0
-  | .split ranks left right => ranks.size+left.rankSlots+right.rankSlots
+  | .split ranks left right => ranks.size+left.rankBlocks+right.rankBlocks
 
-theorem Trie.rankSlots_bound {trie : Trie} (valid : trie.Valid depth xs) :
-    trie.rankSlots ≤ 2*depth*xs.length := by
+def Trie.splitCount : Trie → Nat
+  | .empty | .limit => 0
+  | .split _ left right => 1+left.splitCount+right.splitCount
+
+theorem Trie.splitCount_bound {trie : Trie} (valid : trie.Valid depth xs) :
+    trie.splitCount ≤ min (depth*xs.length) (2^depth-1) := by
   induction valid with
   | empty => exact Nat.zero_le _
   | limit => exact Nat.zero_le _
-  | @split xs depth lhs rhs nonempty ranks left right leftBound rightBound =>
-    have one : 1 ≤ xs.length := by cases xs <;> simp_all
+  | @split xs ranks depth lhs rhs nonempty packed left right leftBound rightBound =>
+    have nonzero : 0 < xs.length := by cases xs <;> simp_all
+    have total : depth*(childKeys xs false).length+depth*(childKeys xs true).length = depth*xs.length := by
+      rw [← Nat.mul_add,childKeys_length]
+    have cap := Nat.two_pow_pos depth
+    have leftSize := Nat.le_trans leftBound (Nat.min_le_left _ _)
+    have rightSize := Nat.le_trans rightBound (Nat.min_le_left _ _)
+    have leftTree := Nat.le_trans leftBound (Nat.min_le_right _ _)
+    have rightTree := Nat.le_trans rightBound (Nat.min_le_right _ _)
+    rw [splitCount,Nat.le_min,Nat.succ_mul,Nat.pow_succ]
+    omega
+
+/-- Each split contributes at most one partial block in addition to the
+full words charged to actual endpoint occurrences at each level. -/
+theorem Trie.rankBlocks_bound {trie : Trie} (valid : trie.Valid depth xs) :
+    trie.rankBlocks ≤ (depth*xs.length)/32+trie.splitCount := by
+  induction valid with
+  | empty => exact Nat.zero_le _
+  | limit => exact Nat.zero_le _
+  | @split xs ranks depth lhs rhs _ packed left right leftBound rightBound =>
     have balance := childKeys_length xs
-    have node : ranks.counts.entries.toArray.size ≤ 2*xs.length := by
-      simp only [Vector.size_toArray,ranks.size]
-      omega
-    calc
-      _ ≤ 2*xs.length+(2*depth*(childKeys xs false).length+2*depth*(childKeys xs true).length) := by
-        simp only [rankSlots]
-        omega
-      _ = _ := by rw [← Nat.mul_add,balance,Nat.mul_add,Nat.mul_one,Nat.add_mul,Nat.add_comm]
+    have same : depth*(childKeys xs false).length+depth*(childKeys xs true).length = depth*xs.length := by
+      rw [← Nat.mul_add,balance]
+    have total : xs.length+depth*(childKeys xs false).length+depth*(childKeys xs true).length =
+        (depth+1)*xs.length := by
+      rw [Nat.add_assoc,same,Nat.succ_mul,Nat.add_comm]
+    rw [rankBlocks,splitCount,packed.size,← total]
+    omega
 
 /-- Membership count and number of prefix reads. A query carries only
 an ordinal interval and the remaining bits of the residue. -/
@@ -260,7 +276,7 @@ theorem Trie.query_exact {trie : Trie} (valid : trie.Valid depth xs) (bits lo hi
     have zero : bits = 0 := by omega
     subst bits
     simp [query,window_length _ _ _ fits]
-  | @split xs depth lhs rhs _ ranks left right ihL ihR =>
+  | @split xs ranks depth lhs rhs _ packed left right ihL ihR =>
     cases bits with
     | zero => simp [query,window_length _ _ _ fits]
     | succ bits =>
@@ -271,9 +287,9 @@ theorem Trie.query_exact {trie : Trie} (valid : trie.Valid depth xs) (bits lo hi
           (ih : ∀ b l h v, b ≤ depth → l ≤ h → h ≤ (childKeys xs bit).length →
             (trie.query b l h v).1 = (window (childKeys xs bit) l h).countP
               (fun e => decide (e%(2^b : Nat) = v%(2^b : Nat)))) :
-          (trie.query bits (project ranks.counts.entries.toArray bit lo) (project ranks.counts.entries.toArray bit hi) (r/2)).1 =
+          (trie.query bits (project ranks bit lo) (project ranks bit hi) (r/2)).1 =
             (window xs lo hi).countP (fun e => decide (e%(2^(bits+1) : Nat) = r%(2^(bits+1) : Nat))) := by
-        obtain ⟨orderChild,fitsChild,windowChild⟩ := ranks.project_window bit lo hi ordered fits
+        obtain ⟨orderChild,fitsChild,windowChild⟩ := project_window packed bit lo hi ordered fits
         rw [ih _ _ _ _ deeper orderChild fitsChild,windowChild,← same,child_count]
       cases chosen : lowBit r
       · simpa only [chosen,Bool.false_eq_true,if_false] using readChild false lhs chosen ihL

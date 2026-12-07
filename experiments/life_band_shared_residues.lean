@@ -8,7 +8,7 @@ private def seeds : List LifeBandSeed :=
 
 private def checkRanges (seed : LifeBandSeed) : Bool :=
   let index := LifeSharedResidueIndex.prepare 6 seed.edges
-  index.residues.rankSlots ≤ 12*seed.edges.length &&
+  index.residues.rankBlocks ≤ (6*seed.edges.length)/32+index.residues.splitCount &&
     (List.finRange 7).all fun bits =>
       let scale : LifeResidueScale 6 := .atBits bits.val (by omega)
       (List.range 11).all fun rCode =>
@@ -58,19 +58,50 @@ private def checkHuge : Bool × Nat × List Nat :=
     (initial.readBlock j).1 == seed.read 0 j &&
       (ordinary.readBlock j).1 == seed.read (ordinary.age/2) j &&
       (two.readBlock j).1 == seed.read (two.age/2) j
-  let slots := initial.index.residues.rankSlots
-  (initial.index.regular.entries.size == 65539 && slots ≤ 2*9*65539 &&
+  let blocks := initial.index.residues.rankBlocks
+  let oldSlots := 9*seed.edges.length+initial.index.residues.splitCount
+  (initial.index.regular.entries.size == 65539 && oldSlots == 590362 &&
+    blocks ≤ (9*65539)/32+initial.index.residues.splitCount && 2*blocks < oldSlots/10 &&
     selected ordinary.clock == none && selected two.clock == some (4,2) &&
-    tests.all Prod.fst && stillCorrect,slots,tests.map Prod.snd)
+    tests.all Prod.fst && stillCorrect,blocks,tests.map Prod.snd)
 
-def main : IO Unit := do
+private def testMark (n i : Nat) : Bool := i < n && ((73*i+i/7)%41 < 18 || i%32 == 31)
+
+private def checkPacked (n : Nat) : Bool :=
+  let mark := testMark n
+  let table := PackedPrefixRanks.build mark n
+  table.val.size == n/32+1 &&
+    (List.range (n+1)).all fun i => PackedPrefixRanks.rank table.val i == IntervalMarkCounts.count mark 0 i
+
+private def timeRanks (read : Nat → Nat) (n samples : Nat) : IO (Nat × Nat) := do
+  let start ← IO.monoNanosNow
+  let mut sum := 0
+  for i in [0:samples] do
+    sum := sum + read ((17+31249*i)%(n+1))
+  return ((← IO.monoNanosNow)-start,sum)
+
+private def compareRankTiming : IO Unit := do
+  let n := 65539
+  let samples := 200000
+  let packed := (PackedPrefixRanks.build (testMark n) n).val
+  let dense := (IntervalMarkCounts.build (testMark n) n).entries.toArray
+  let (denseTime,denseSum) ← timeRanks (fun i => dense.getD i 0) n samples
+  let (packedTime,packedSum) ← timeRanks (PackedPrefixRanks.rank packed) n samples
+  unless denseSum == packedSum do
+    throw (IO.userError "rank timing checksums differed")
+  IO.println s!"{samples} prefix lookups in this run: dense {denseTime/1000000} ms, packed {packedTime/1000000} ms."
+
+def main (args : List String) : IO Unit := do
+  unless [0,1,31,32,33,63,64,65,97,1025].all checkPacked do
+    throw (IO.userError "packed ranks disagreed at a word or endpoint boundary")
   unless seeds.all checkRanges do
     throw (IO.userError "a shared residue range disagreed with the direct count or exceeded its work bound")
   unless seeds.all checkPlane do
     throw (IO.userError "a shared residue snapshot disagreed with scalar replay")
-  let (passed,slots,work) := checkHuge
+  let (passed,blocks,work) := checkHuge
   unless passed do
     throw (IO.userError "large shared residue snapshots or prefix storage did not match their specifications")
   IO.println "12,474 range queries and 5,760 plane reads matched direct references."
-  IO.println s!"One 65,539-endpoint ordering and {slots} prefix slots served moduli 2^1, 2^2, 2^4, 2^7 and 2^9."
-  IO.println s!"Peak coordinate comparisons plus prefix reads at the five large clocks: {work}."
+  IO.println s!"One 65,539-endpoint ordering and {blocks} packed blocks replaced 590,362 dense prefix slots."
+  IO.println s!"Peak coordinate comparisons plus packed rank lookups at the five large clocks: {work}."
+  if args.contains "timing" then compareRankTiming

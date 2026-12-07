@@ -30,9 +30,9 @@ theorem LifeSharedResidueIndex.size (index : LifeSharedResidueIndex depth edges)
     index.regular.entries.size = edges.length := by
   simpa using index.regular.perm.length_eq
 
-theorem LifeSharedResidueIndex.rankSlots_bound (index : LifeSharedResidueIndex depth edges) :
-    index.residues.rankSlots ≤ 2*depth*edges.length := by
-  simpa only [Array.length_toList,index.size] using ResidueRangeCounts.Trie.rankSlots_bound index.valid
+theorem LifeSharedResidueIndex.rankBlocks_bound (index : LifeSharedResidueIndex depth edges) :
+    index.residues.rankBlocks ≤ (depth*edges.length)/32+index.residues.splitCount := by
+  simpa only [Array.length_toList,index.size] using ResidueRangeCounts.Trie.rankBlocks_bound index.valid
 
 private theorem coordinate_window (regular : LifeEndpointIndex edges) (lo hi : Int) (ordered : lo ≤ hi) :
     let keys := regular.entries.toList
@@ -75,7 +75,7 @@ private theorem coordinate_window (regular : LifeEndpointIndex edges) (lo hi : I
   omega
 
 /-- A quotient interval in one residue, with coordinate comparisons
-plus prefix reads returned as the measured work. -/
+plus packed rank lookups returned as the measured work. -/
 def LifeSharedResidueIndex.readRange (index : LifeSharedResidueIndex depth edges)
     (scale : LifeResidueScale depth) (r lo hi : Int) : Bool × Nat :=
   let first := index.regular.rank (lo*scale.modulus-1)
