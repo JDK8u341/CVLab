@@ -764,6 +764,22 @@ def check_overlapping_oscillator_signals() -> int:
     return reads
 
 
+def receiver_preimage_profiles() -> set[int]:
+    outcomes = set()
+    for mask in range(256):
+        initial = {
+            (x, y) for x, y in product(range(-1, 3), range(-2, 2))
+            if mask & (1 << (2 * (y + 2) + x % 2))
+        }
+        later = step(initial, rule=highlife_rule)
+        observed = (
+            (0, -1) in initial, (1, -1) in later,
+            (0, 0) in initial, (1, 0) in initial, (0, 0) in later, (1, 0) in later,
+        )
+        outcomes.add(sum(bit << i for i, bit in enumerate(observed)))
+    return outcomes
+
+
 def check_ninth_run_expiry(rule: Rule) -> int:
     rng = Random(716)
     reads = 0
@@ -895,6 +911,7 @@ if __name__ == "__main__":
     print(f"HighLife: {check_stripe_oscillator()} cells of oriented blocks matched direct planar replay")
     print(f"HighLife: {check_oscillator_signal()} signal edge and exterior cells matched direct planar replay")
     print(f"HighLife: {check_overlapping_oscillator_signals()} receivers shared initial rows in direct planar replay")
+    print(f"HighLife: {len(receiver_preimage_profiles())} of 64 receiver profiles realized by local planar replay")
     periods = (1, 2, 3, 5, 8)
     for rule, expected in ((local_rule, (3, 5, 8, 8, 8)), (highlife_rule, (2, 4, 6, 6, 6))):
         print(f"{rule.__name__}: {check_stripe_triplets(rule)} alternating-column triplet reads "
