@@ -5,13 +5,66 @@ import Std.Data.TreeSet.Lemmas
 
 namespace CVLab.PeriodicColumns.ReceiverPreimage
 
+/-- Two quotient representatives per row, starting at an absolute address. -/
+def twoColumnRows (low : Int) (height : Nat) : List Point :=
+  (List.range height).flatMap fun (i : Nat) => [(0,low+i),(1,low+i)]
+
+theorem twoColumnRows_length (low : Int) (height : Nat) :
+    (twoColumnRows low height).length = 2*height := by
+  simp [twoColumnRows,List.map_const',Nat.mul_comm]
+
+theorem mem_twoColumnRows (low : Int) (height : Nat) (p : Point) :
+    p ∈ twoColumnRows low height ↔ (p.1 = 0 ∨ p.1 = 1) ∧ low ≤ p.2 ∧ p.2 < low+(height : Int) := by
+  rcases p with ⟨x,y⟩
+  simp only [twoColumnRows,List.mem_flatMap,List.mem_range,List.mem_cons,List.not_mem_nil,
+    or_false,Prod.mk.injEq,Prod.fst,Prod.snd]
+  constructor
+  · rintro ⟨i,hi,⟨rfl,rfl⟩ | ⟨rfl,rfl⟩⟩ <;> omega
+  · rintro ⟨rfl | rfl,lo,hi⟩
+    · exact ⟨(y-low).toNat,by omega,.inl ⟨rfl,by omega⟩⟩
+    · exact ⟨(y-low).toNat,by omega,.inr ⟨rfl,by omega⟩⟩
+
+theorem twoColumnRows_nodup (low : Int) (height : Nat) : (twoColumnRows low height).Nodup := by
+  change (twoColumnRows low height).Pairwise (· ≠ ·)
+  rw [twoColumnRows,List.pairwise_flatMap]
+  constructor
+  · simp
+  · apply List.nodup_range.imp
+    intro i j separate p inI q inJ same
+    have rowOf (p : Point) (row : Int) (listed : p ∈ [(0,row),(1,row)]) : p.2 = row := by
+      rcases List.mem_cons.mp listed with rfl | second
+      · rfl
+      · rw [List.mem_singleton.mp second]
+    have inIRow := rowOf p (low+i) inI
+    have inJRow := rowOf q (low+j) inJ
+    have equalRow := congrArg Prod.snd same
+    omega
+
 /-- Required starting sites in the two-column quotient. A current
 reading uses its one site. A later reading uses its vertical cone. -/
 def Reading.initialSites (q : Reading k) (center : Int) : List Point :=
   if q.age.val = 0 then [q.site center]
-  else (List.range (2*q.age.val+1)).flatMap fun (i : Nat) =>
-    let y := (q.site center).2-(q.age.val : Int)+(i : Int)
-    [(0,y),(1,y)]
+  else twoColumnRows ((q.site center).2-(q.age.val : Int)) (2*q.age.val+1)
+
+theorem Reading.initialSites_bounds (q : Reading k) (center : Int) (p : Point)
+    (listed : p ∈ q.initialSites center) :
+    (p.1 = 0 ∨ p.1 = 1) ∧ (q.site center).2-(q.age.val : Int) ≤ p.2 ∧
+      p.2 ≤ (q.site center).2+(q.age.val : Int) := by
+  unfold Reading.initialSites at listed
+  split at listed
+  · rename_i zero
+    rw [List.mem_singleton.mp listed,zero]
+    have lane := q.lane.isLt
+    change ((q.lane.val : Int) = 0 ∨ (q.lane.val : Int) = 1) ∧ _
+    omega
+  · have ⟨lane,lo,hi⟩ := (mem_twoColumnRows _ _ _).mp listed
+    exact ⟨lane,lo,by omega⟩
+
+theorem Reading.initialSites_nodup (q : Reading k) (center : Int) : (q.initialSites center).Nodup := by
+  unfold Reading.initialSites
+  split
+  · simp
+  · exact twoColumnRows_nodup _ _
 
 theorem Reading.site_in_cone (q : Reading k) (center : Int) (p : Point)
     (inside : within q.age.val (q.site center) p) :
@@ -23,15 +76,12 @@ theorem Reading.site_in_cone (q : Reading k) (center : Int) (p : Point)
     have horizontal : p.1 = (q.site center).1 := by omega
     have vertical : p.2 = (q.site center).2 := by omega
     simp only [List.mem_singleton,horizontal,vertical,Reading.site,residue_repr]
-  · let i := (p.2-(q.site center).2+(q.age.val : Int)).toNat
-    have y : (q.site center).2-(q.age.val : Int)+(i : Int) = p.2 := by dsimp [i]; omega
-    have inRange : i < 2*q.age.val+1 := by dsimp [i]; omega
-    apply List.mem_flatMap.mpr
-    refine ⟨i,List.mem_range.mpr inRange,?_⟩
+  · apply (mem_twoColumnRows _ _ _).mpr
     have lane : (residue 1 p.1).val = 0 ∨ (residue 1 p.1).val = 1 := by
       have bound := (residue 1 p.1).isLt
       omega
-    rcases lane with lane|lane <;> simp [lane,y]
+    refine ⟨?_,lo,by omega⟩
+    rcases lane with lane | lane <;> simp [lane]
 
 private theorem Reading.cone_block (q : Reading k) (center : Int) (p : Point)
     (inside : within q.age.val (q.site center) p) :

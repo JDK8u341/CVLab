@@ -408,4 +408,70 @@ private def profilePrepared (active : List Point) : List Layer → List (Nat × 
 def profile (clauses : List (LocalClause Point)) : List (Nat × Nat) :=
   profilePrepared [] (prepare clauses).2
 
+private theorem profilePrepared_length (active : List Point) (clauses : List (LocalClause Point)) :
+    (profilePrepared active (prepare clauses).2).length = clauses.length := by
+  induction clauses generalizing active with
+  | nil => rfl
+  | cons clause rest ih =>
+    change (profilePrepared active ((clause,(prepare rest).1)::(prepare rest).2)).length = _
+    simp only [profilePrepared,List.length_cons,ih]
+
+theorem profile_length (clauses : List (LocalClause Point)) : (profile clauses).length = clauses.length :=
+  profilePrepared_length [] clauses
+
+/-- An upper bound for candidate checks, allowing all carried keys to be reachable. -/
+def candidateBound (counts : List (Nat × Nat)) : Nat :=
+  (counts.map fun (active,fresh) => (2 : Nat)^(active+fresh)).sum
+
+theorem candidateBound_le (counts : List (Nat × Nat)) (width : Nat)
+    (bounded : ∀ count ∈ counts, count.1+count.2 ≤ width) :
+    candidateBound counts ≤ counts.length * 2^width := by
+  induction counts with
+  | nil => simp [candidateBound]
+  | cons count rest ih =>
+    have head := Nat.pow_le_pow_right Nat.zero_lt_two (bounded count List.mem_cons_self)
+    have tail := ih (fun x found => bounded x (List.mem_cons_of_mem _ found))
+    change 2^(count.1+count.2) + candidateBound rest ≤ (rest.length+1)*2^width
+    rw [Nat.add_mul,Nat.one_mul,Nat.add_comm (rest.length*2^width)]
+    exact Nat.add_le_add head tail
+
+private theorem profilePrepared_bounded {β : Type} (make : β → LocalClause Point)
+    (whole : List β) (width : Nat)
+    (distinct : ∀ a ∈ whole, (make a).sites.Nodup)
+    (cover : ∀ left a right, whole = left ++ a::right → ∃ bag : List Point, bag.length ≤ width ∧
+      ∀ p, p ∈ (make a).sites ∨ Used (left.map make) p ∧ Used ((a::right).map make) p → p ∈ bag)
+    (before remaining : List β) (active : List Point) (split : whole = before ++ remaining)
+    (cut : AtCut (before.map make) (remaining.map make) active) (unique : active.Nodup) :
+    ∀ count ∈ profilePrepared active (prepare (remaining.map make)).2, count.1+count.2 ≤ width := by
+  induction remaining generalizing before active with
+  | nil => simp [prepare,profilePrepared]
+  | cons a rest ih =>
+    have listed : a ∈ whole := by rw [split]; exact List.mem_append_right _ List.mem_cons_self
+    have scopeUnique := regionUnion_distinct active (make a).sites unique (distinct a listed)
+    change ∀ count ∈ profilePrepared active ((make a,(prepare (rest.map make)).1)::(prepare (rest.map make)).2), _
+    simp only [profilePrepared,preparedCarry_exact,List.forall_mem_cons]
+    constructor
+    · obtain ⟨bag,card,contains⟩ := cover before a rest split
+      have included : ∀ p ∈ regionUnion active (make a).sites, p ∈ bag := by
+        intro p present
+        rcases (mem_regionUnion ..).mp present with carried | current
+        · exact contains p (.inr ((cut p).mp carried))
+        · exact contains p (.inl current)
+      have size := Nat.le_trans (nodup_length_of_subset _ _ scopeUnique included) card
+      simpa only [regionUnion,List.length_append,freshSites] using size
+    · have nextCut : AtCut ((before++[a]).map make) (rest.map make)
+          (carrySites active (make a) (rest.map make)) := by
+        simpa only [List.map_append,List.map_cons,List.map_nil] using
+          (AtCut.step (clause := make a) cut)
+      exact ih (before++[a]) _ (by simpa [List.append_assoc] using split) nextCut (scopeUnique.filter _)
+
+/-- Any bag covering the next request and the live intersection bounds the
+number of bits the solver considers together at that request. -/
+theorem profile_bounded {β : Type} (make : β → LocalClause Point) (whole : List β) (width : Nat)
+    (distinct : ∀ a ∈ whole, (make a).sites.Nodup)
+    (cover : ∀ left a right, whole = left ++ a::right → ∃ bag : List Point, bag.length ≤ width ∧
+      ∀ p, p ∈ (make a).sites ∨ Used (left.map make) p ∧ Used ((a::right).map make) p → p ∈ bag) :
+    ∀ count ∈ profile (whole.map make), count.1+count.2 ≤ width := by
+  exact profilePrepared_bounded make whole width distinct cover [] whole [] rfl (by simp [AtCut,Used]) List.nodup_nil
+
 end CVLab.FrontierWitness
