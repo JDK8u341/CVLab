@@ -1,5 +1,5 @@
 import CVLab.PeriodicFifthPhases
-import CVLab.PeriodicSeventhIsolation
+import CVLab.PeriodicEighthIsolation
 
 namespace CVLab.PeriodicColumns
 
@@ -304,5 +304,91 @@ theorem readSeventhIsolated_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int
     cases val : readSeventhWide high lo hi t x with
     | none => exact readSeventhFinal_exact high lo hi t x order (by omega) val
     | some value => exact readSeventhWide_exact high lo hi t x value val
+
+/-- Once extinction has been certified, even a very large clock can be
+answered without constructing any part of the column cone. -/
+def readEighthFinite (high : Bool) (row : Int → Bool) (width t : Nat) (x : Int) : Bool :=
+  if eighthRunExpiry width ≤ t then false else (eighthCone (planarRule high) row t x).eighth
+
+theorem readEighthFinite_exact (high : Bool) (row : Int → Bool) (a : Int) (width t : Nat) (x : Int)
+    (live : ∀ z, a ≤ z → z < a+width → row z = true)
+    (left : row (a-1) = false) (right : row (a+width) = false)
+    (lo : a ≤ x) (hi : x < a+width) :
+    readEighthFinite high row width t x = (eighthReplay (planarRule high) row t).2 x := by
+  unfold readEighthFinite
+  split
+  · next late => exact (eighth_run_expired high row a width t live left right late x lo hi).symm
+  · exact congrArg EighthColumn.eighth (eighthCone_exact _ _ _ _)
+
+private def readEighthFinal (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Bool :=
+  let skip := finalSkip lo hi 3
+  readEighthFinite high (liveInterval (lo+skip) (hi-skip)) (finalWidth lo hi 3) (t-skip) x
+
+theorem eighthTerminal_budget (lo hi : Int) :
+    finalWidth lo hi 3 ≤ 50 ∧ eighthRunExpiry (finalWidth lo hi 3) ≤ 200 := by
+  have bound := final_width_bound lo hi 3
+  refine ⟨bound,?_⟩
+  dsimp [eighthRunExpiry,seventhRunExpiry,sixthRunExpiry,fifthRunExpiry]
+  omega
+
+private theorem readEighthFinal_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
+    (order : lo ≤ hi) (late : 15 ≤ t) (terminal : readEighthWide high lo hi t x = none) :
+    readEighthFinal high lo hi t x = (eighthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
+  let skip := finalSkip lo hi 3
+  let width := finalWidth lo hi 3
+  let rule := planarRule high
+  let a := lo+(skip : Int)
+  let b := hi-(skip : Int)
+  let short := liveInterval a b
+  have endEq : a+(width : Int)-1 = b := final_endpoints lo hi order 3
+  have largeTime : eighthReplay rule (liveInterval lo hi) t =
+      eighthReplay rule short (t-skip) := by
+    by_cases large : lo+18 ≤ hi
+    · have failed : ¬ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) := by
+        intro would
+        have yes : 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) :=
+          ⟨by omega,would⟩
+        change (if 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int)
+          then some _ else none) = none at terminal
+        rw [if_pos yes] at terminal
+        contradiction
+      have room : lo+18+8*(finalCycles lo hi : Int) ≤ hi := by unfold finalCycles; omega
+      have passed : 4*finalCycles lo hi+1 ≤ t := by unfold finalCycles; omega
+      exact eighthReplay_trim high lo hi (finalCycles lo hi) t room passed
+    · have none : finalCycles lo hi = 0 := by unfold finalCycles; omega
+      simp [a,b,short,skip,finalSkip,none]
+  change readEighthFinite high short width (t-skip) x = (eighthReplay rule (liveInterval lo hi) t).2 x
+  rw [largeTime]
+  by_cases within : a ≤ x ∧ x < a+width
+  · exact readEighthFinite_exact high short a width (t-skip) x
+      (fun _ l u => decide_eq_true ⟨l,by omega⟩) (decide_eq_false (by omega))
+      (decide_eq_false (by omega)) within.1 within.2
+  · unfold readEighthFinite
+    split
+    · next expired =>
+      have minimum := Nat.le_max_left 15 (seventhRunExpiry width)
+      have settled : eighthHoleSettled high ≤ 15 := by cases high <;> decide
+      unfold eighthRunExpiry at expired
+      exact (eighth_hole_settled high short x (decide_eq_false (by omega)) (t-skip) (by omega)).symm
+    · exact congrArg EighthColumn.eighth (eighthCone_exact _ _ _ _)
+
+/-- The eighth-line isolated reader keeps at most three startup
+cycles and a terminal interval of at most fifty cells. -/
+def readEighthIsolated (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Bool :=
+  if t < 15 then (eighthCone (planarRule high) (liveInterval lo hi) t x).eighth
+  else match readEighthWide high lo hi t x with
+    | some value => value
+    | none => readEighthFinal high lo hi t x
+
+theorem readEighthIsolated_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (order : lo ≤ hi) :
+    readEighthIsolated high lo hi t x = (eighthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
+  unfold readEighthIsolated
+  by_cases early : t < 15
+  · rw [if_pos early]
+    exact congrArg EighthColumn.eighth (eighthCone_exact _ _ _ _)
+  · rw [if_neg early]
+    cases val : readEighthWide high lo hi t x with
+    | none => exact readEighthFinal_exact high lo hi t x order (by omega) val
+    | some value => exact readEighthWide_exact high lo hi t x value val
 
 end CVLab.PeriodicColumns

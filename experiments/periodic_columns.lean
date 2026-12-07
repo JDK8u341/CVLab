@@ -1,3 +1,4 @@
+import CVLab.PeriodicEighthPiece
 import CVLab.PeriodicTrailProgram
 import CVLab.PeriodicFifthFacts
 import CVLab.PeriodicFifthIndexed
@@ -382,6 +383,66 @@ private def checkHugeSeventhIndex : Bool :=
     [13,15,17,20,25,34].all fun t => [-3,0,3].all fun (d : Int) =>
       both row high (trim+t) (x+d) ((seventhCone (planarRule high) short t (x+d)).seventh)
 
+private def checkEighthPiece (width mask : Nat) : Bool :=
+  let a : Int := -8
+  let seed (x : Int) := (x ≠ a-1 && x ≠ a+width) &&
+    (x < a || a+width ≤ x || mask.testBit (x-a).toNat)
+  [false,true].all fun high =>
+    let clock := eighthHoleSettled high
+    let trim (x : Int) := (a-clock ≤ x && x < a+width+clock) && seed x
+    (compileEighthPiece high (fun _ => true) a width).isNone &&
+      match compileEighthPiece high trim a width with
+      | none => false
+      | some piece =>
+        (List.range 8).all fun elapsed =>
+          let t := clock+elapsed
+          let reference := runColumnWindow (EighthColumn.next (planarRule high)) width t
+            (Vector.ofFn fun i => ⟨⟨⟨FifthColumn.seed (seed (a-t+i.val)),false⟩,false⟩,false⟩)
+          let direct := (piece.advance elapsed).columns
+          let nested := ((piece.advance (elapsed/2)).advance (elapsed-elapsed/2)).columns
+          decide (direct = reference) && decide (nested = reference)
+
+private def checkEighthIndex (width : Nat) : Bool :=
+  let p := width+17
+  let a : Int := 7-(p+1 : Nat)
+  let row := SparseRow.ofZeros p [⟨6,by omega⟩,⟨width+7,by omega⟩,⟨width+13,by omega⟩]
+  let seed (x : Int) := row.alive (residue p x)
+  [false,true].all fun high =>
+    [7,10,11,12,14,15,16,17,22,31].all fun t =>
+      let program : FrontProgram p := ⟨row,13,t⟩
+      let reference := runColumnWindow (EighthColumn.next (planarRule high)) (width+2) t
+        (Vector.ofFn fun i => ⟨⟨⟨FifthColumn.seed (seed (a-1-t+i.val)),false⟩,false⟩,false⟩)
+      (List.finRange (width+2)).all fun j =>
+        let x := a-1+j.val
+        let expected := (reference.get j).eighth
+        program.read high (x,13-(t : Int)+7) == expected &&
+        program.read high (x,13+(t : Int)-7) == expected
+
+private def checkHugeEighthIndex : Bool :=
+  let period : Nat := 2^200
+  let full := SparseRow.full (period-1)
+  let row := full.set ⟨0,by decide⟩ false
+  let initial : Int := -(period : Int)+1
+  let n : Nat := 10^22
+  let a := initial+1+4*(n : Int)
+  let age := 4*n+1
+  let both (row : SparseRow (period-1)) (high : Bool) (t : Nat) (x : Int) (expected : Bool) :=
+    let p : FrontProgram (period-1) := ⟨row,-17,t⟩
+    p.read high (x,p.origin-(t : Int)+7) == expected &&
+      p.read high (x,p.origin+(t : Int)-7) == expected
+  let trim := 4*((period-20)/8-3)
+  let short := liveInterval (initial+trim) (initial+trim+46)
+  let x := initial+(period : Int)/2
+  let far : Nat := 10^100
+  both row false age (a-5) true && both row true age a false &&
+  both row false (age+1) (a-3) true && both row true (age+1) (a-1) true &&
+  both row false (age+2) (a-3) true && both row true (age+2) (a-2) true &&
+  both row false (age+3) (a+1) true && both row true (age+3) a false &&
+  [false,true].all fun high =>
+    both full high (far+3) x false && both row high far x false &&
+    [13,15,17,20,25,34].all fun t => [-3,0,3].all fun (d : Int) =>
+      both row high (trim+t) (x+d) ((eighthCone (planarRule high) short t (x+d)).eighth)
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -429,6 +490,12 @@ def main : IO Unit := do
     throw (IO.userError "the seventh-row indexed reader disagrees with its cone")
   unless checkHugeSeventhIndex do
     throw (IO.userError "a huge-period seventh-row phase, collision, or uniform read disagrees")
+  unless [0,3,6,11].all (fun width => [0,719,2047].all (checkEighthPiece width)) do
+    throw (IO.userError "the compiled eighth-row cut disagrees with direct window replay")
+  unless [4,11,28,29,30,31,44,62].all checkEighthIndex do
+    throw (IO.userError "the eighth-row indexed reader disagrees with its cone")
+  unless checkHugeEighthIndex do
+    throw (IO.userError "a huge-period eighth-row phase, collision, or uniform read disagrees")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -448,3 +515,4 @@ def main : IO Unit := do
   IO.println "7280 sixth-row plane reads matched direct window replay. Period 2^200 exercised phases, terminal reduction, and expiry."
   IO.println "192 seventh-row snapshots matched direct replay for both single and nested advances. Invalid guards were rejected."
   IO.println "9284 seventh-row plane reads matched direct window replay. Period 2^200 exercised all four phases, terminal reduction, and expiry."
+  IO.println "192 eighth-row snapshots matched single and nested advances. 10200 plane reads matched direct replay, with large-clock queries at period 2^200."

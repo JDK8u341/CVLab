@@ -1,21 +1,26 @@
 import CVLab.PeriodicSixthSeam
+import CVLab.Certificates.SeventhNeighbors
 
 namespace CVLab.PeriodicColumns
+
+theorem seventh_first (high : Bool) (row : Int → Bool) :
+    seventhReplay (planarRule high) row 1 =
+      ((((((rowErode row,rowErode row),rowErode row),fun _ => false),fun _ => false),fun _ => false),
+        fun _ => false) := by
+  let rule := planarRule high
+  apply Prod.ext
+  · exact (seventh_prefix rule row 1).trans (Prod.ext
+      ((sixth_prefix rule row 1).trans (Prod.ext
+        ((fifth_prefix rule row 1).trans (fourth_first rule (ruleChoice high) row))
+        (fifth_first rule (ruleChoice high) row))) (by cases high <;> rfl))
+  · cases high <;> rfl
 
 private theorem seventhAfterOne_exact (high : Bool) (row : Int → Bool) (t : Nat) (x : Int) :
     runColumnCone (SeventhColumn.next (planarRule high)) t
       (Vector.ofFn fun i => ⟨SixthColumn.eroded (rowErode row (x-t+i.val)),false⟩) =
       (seventhReplay (planarRule high) row (t+1)).column x := by
   let rule := planarRule high
-  have first : seventhReplay rule row 1 =
-      ((((((rowErode row,rowErode row),rowErode row),fun _ => false),fun _ => false),fun _ => false),
-        fun _ => false) := by
-    apply Prod.ext
-    · exact (seventh_prefix rule row 1).trans (Prod.ext
-        ((sixth_prefix rule row 1).trans (Prod.ext
-          ((fifth_prefix rule row 1).trans (fourth_first rule (ruleChoice high) row))
-          (fifth_first rule (ruleChoice high) row))) (by cases high <;> rfl))
-    · cases high <;> rfl
+  have first := seventh_first high row
   have step := runColumnCone_exact (seventhTick rule) SeventhRows.column (SeventhColumn.next rule)
     (seventhTick_column rule) t (seventhReplay rule row 1) x
   rw [first] at step
@@ -230,7 +235,7 @@ private theorem sixth_right_after_start (high : Bool) (row : Int → Bool) (z : 
       simp only [sixth_at_eleven_gap_check] at read
       simpa only [SeventhRows.column,SixthRows.column,seventh_prefix,seventhErosionStart,if_true] using read.symm
 
-private theorem sixth_near_after_start (high : Bool) (row : Int → Bool) (z : Int)
+theorem sixth_near_after_start (high : Bool) (row : Int → Bool) (z : Int)
     (hole : row z = false) (age : Nat) (late : seventhErosionStart high ≤ age)
     (x : Int) (lo : z-1 ≤ x) (hi : x ≤ z+1) : (sixthReplay (planarRule high) row age).2 x = false := by
   rcases (show x = z-1 ∨ x = z ∨ x = z+1 by omega) with atLeft | atHole | atRight
@@ -332,5 +337,57 @@ theorem seventh_hole_settled_sharp (high : Bool) :
     change _ = (seventhReplay (planarRule high) row age).2 0 at out
     rw [← out]
     cases high <;> decide +kernel
+
+/-- Both neighbors of a seed hole have ceased contributing on the
+seventh line by these clocks. -/
+def seventhNeighborsSettled (high : Bool) : Nat := if high then 13 else 11
+
+private theorem seventh_right_after_neighbors (high : Bool) (row : Int → Bool)
+    (z : Int) (hole : row z = false) (age : Nat) (late : seventhNeighborsSettled high ≤ age) :
+    (seventhReplay (planarRule high) row age).2 (z+1) = false := by
+  let rule := planarRule high
+  have mature : seventhErosionStart high ≤ seventhNeighborsSettled high := by cases high <;> decide
+  have settled : seventhHoleSettled high ≤ seventhNeighborsSettled high := by cases high <;> decide
+  have nine : 9 ≤ seventhNeighborsSettled high := by cases high <;> decide
+  apply right_zero_induct high (fun t => (fifthReplay rule row t).2) (fun t => (sixthReplay rule row t).2)
+    (fun t => (seventhReplay rule row t).2) (z+1) (seventhNeighborsSettled high) _ _ _ _ _ age late
+  · intro t
+    change innerStep rule (seventhReplay rule row t).1.1.2 (seventhReplay rule row t).1.2
+      (seventhReplay rule row t).2 (z+1) = _
+    rw [seventh_prefix,sixth_prefix]
+  · intro t past x lo hi
+    by_cases close : x ≤ z+1
+    · exact late_of_shift (p := fun n => (fifthReplay rule row n).2 x = false)
+        (fun n => fifth_near_after_six high row z hole n x (by omega) close) (by omega : 7 ≤ t)
+    · have position : x = z+2 := by omega
+      exact position.symm ▸ fifth_right_after_nine high row z hole t (by omega)
+  · intro t past
+    exact ⟨sixth_near_after_start high row z hole t (Nat.le_trans mature past) _ (by omega) (by omega),
+      sixth_near_after_start high row z hole t (Nat.le_trans mature past) _ (by omega) (by omega)⟩
+  · intro t past
+    rw [show z+1-1 = z by omega]
+    exact seventh_hole_settled high row z hole t (Nat.le_trans settled past)
+  · cases high
+    · have sample := congrArg SeventhColumn.seventh (gap_sample false row z hole 10 8 10 (z+1) rfl (by omega))
+      simp only [seventh_right_at_eleven_check] at sample
+      simpa only [SeventhRows.column,seventhNeighborsSettled,Bool.false_eq_true,if_false] using sample.symm
+    · have sample := congrArg SeventhColumn.seventh (gap_sample true row z hole 12 10 12 (z+1) rfl (by omega))
+      simp only [seventh_right_at_thirteen_check] at sample
+      simpa only [SeventhRows.column,seventhNeighborsSettled,if_true] using sample.symm
+
+theorem seventh_near_after_neighbors (high : Bool) (row : Int → Bool) (z : Int)
+    (hole : row z = false) (age : Nat) (late : seventhNeighborsSettled high ≤ age)
+    (x : Int) (lo : z-1 ≤ x) (hi : x ≤ z+1) : (seventhReplay (planarRule high) row age).2 x = false := by
+  rcases (show x = z-1 ∨ x = z ∨ x = z+1 by omega) with atLeft | atHole | atRight
+  · subst x
+    let mirror := fun y => row (-y)
+    have h : mirror (-z) = false := by simpa [mirror] using hole
+    rw [seventh_exact _ (ruleChoice high) _ 0,row_flip]
+    change evolve (planarRule high) age (rowSeed 0 mirror) (-(z-1),0-(age : Int)+6) = false
+    rw [show -(z-1) = -z+1 by omega,← seventh_exact _ (ruleChoice high)]
+    exact seventh_right_after_neighbors high mirror (-z) h age late
+  · have bound : seventhHoleSettled high ≤ seventhNeighborsSettled high := by cases high <;> decide
+    exact atHole.symm ▸ seventh_hole_settled high row z hole age (Nat.le_trans bound late)
+  · exact atRight.symm ▸ seventh_right_after_neighbors high row z hole age late
 
 end CVLab.PeriodicColumns

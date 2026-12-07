@@ -1,4 +1,5 @@
-import CVLab.PeriodicSeventhBand
+import CVLab.PeriodicEighthBand
+import CVLab.PeriodicErodedInput
 import CVLab.PackedPlanarReplay
 import CVLab.PackedRowParity
 
@@ -461,18 +462,19 @@ theorem seventh_at_nine_life_gap_check (l r : BitVec 7)
   have out := congrArg SeventhColumn.seventh (seventhGap_read false 8 7 7 rfl l r)
   exact out.symm.trans blank
 
-private def seventhEdgePacked (right : Bool) : Vector (PackedSeventh (2^10)) 33 :=
-  (packedEdge 11 right).map fun c => ⟨c,0⟩
+private def seventhEdgePacked (right : Bool) (clock : Nat := 11) :
+    Vector (PackedSeventh (2^(clock-1))) (clock+2*clock) :=
+  (packedEdge clock right).map fun c => ⟨c,0⟩
 
-private theorem seventhEdgePacked_at (right : Bool) (word : BitVec 10) :
-    (seventhEdgePacked right).map (PackedSeventh.read word.toNat) =
-      Vector.ofFn (fun i => ⟨⟨FifthColumn.seed (runEdgeSeed 11 right word i),false⟩,false⟩) := by
-  have outer := packedEdge_sample 11 right word
-  have zero : (0 : BitVec (2^10)).getLsbD word.toNat = false := BitVec.getLsbD_zero
+private theorem seventhEdgePacked_at (right : Bool) {clock : Nat} (word : BitVec (clock-1)) :
+    (seventhEdgePacked right clock).map (PackedSeventh.read word.toNat) =
+      Vector.ofFn (fun i => ⟨⟨FifthColumn.seed (runEdgeSeed clock right word i),false⟩,false⟩) := by
+  have outer := packedEdge_sample clock right word
+  have zero : (0 : BitVec (2^(clock-1))).getLsbD word.toNat = false := BitVec.getLsbD_zero
   apply Vector.ext
   intro i fits
   simp only [seventhEdgePacked,Vector.getElem_map,Vector.getElem_ofFn,PackedSeventh.read,zero]
-  have col := congrArg (fun v : Vector SixthColumn 33 => v[i]) outer
+  have col := congrArg (fun v : Vector SixthColumn (clock+2*clock) => v[i]) outer
   exact congrArg (fun x => SeventhColumn.mk x false)
     (by simpa only [Vector.getElem_map,Vector.getElem_ofFn] using col)
 
@@ -514,7 +516,7 @@ theorem seventhEdgeAfterEleven_exact (high right : Bool) (word : BitVec 10) :
         runColumnWindow (SeventhColumn.next (planarRule high)) 11 11
           (Vector.ofFn fun i => ⟨⟨FifthColumn.seed (runEdgeSeed 11 right w i),false⟩,false⟩) := by
     unfold seventhPackedAfterEleven
-    rw [runColumnWindow_map _ _ _ (PackedSeventh.next_read high _ w.isLt),seventhEdgePacked_at]
+    rw [runColumnWindow_map _ _ _ (PackedSeventh.next_read high _ w.isLt),seventhEdgePacked_at right (clock := 11) w]
   rw [← atWord,← atWord]
   apply Vector.ext
   intro j fits
@@ -525,5 +527,278 @@ theorem seventhEdgeAfterEleven_exact (high right : Bool) (word : BitVec 10) :
       (seventhPacked_constant high right)
     simpa only [Vector.getElem_map] using equal
   exact (congrArg (PackedSeventh.read word.toNat) constant).trans (broadcastSeventh_read _ _ word.isLt)
+
+def seventhRightLifeBlock : BitVec (2^18) := (seventhGapPacked false 10 8 10 rfl).seventh
+
+def seventhRightHighBlock : BitVec (2^22) := (seventhGapPacked true 12 10 12 rfl).seventh
+
+theorem seventh_right_at_eleven_of_block (checked : seventhRightLifeBlock = 0) (l : BitVec 8) (r : BitVec 10) :
+    (checkSeventhGap false 10 8 10 rfl l r).seventh = false := by
+  have read := congrArg SeventhColumn.seventh (seventhGap_read false 10 8 10 rfl l r)
+  change seventhRightLifeBlock.getLsbD (r ++ l).toNat = _ at read
+  rw [checked] at read
+  exact read.symm.trans BitVec.getLsbD_zero
+
+theorem seventh_right_at_thirteen_of_block (checked : seventhRightHighBlock = 0) (l : BitVec 10) (r : BitVec 12) :
+    (checkSeventhGap true 12 10 12 rfl l r).seventh = false := by
+  have read := congrArg SeventhColumn.seventh (seventhGap_read true 12 10 12 rfl l r)
+  change seventhRightHighBlock.getLsbD (r ++ l).toNat = _ at read
+  rw [checked] at read
+  exact read.symm.trans BitVec.getLsbD_zero
+
+private structure PackedEighth (w : Nat) where
+  outer : PackedSeventh w
+  eighth : BitVec w
+
+private def PackedEighth.read (i : Nat) (c : PackedEighth w) : EighthColumn :=
+  ⟨c.outer.read i,c.eighth.getLsbD i⟩
+
+private def PackedEighth.next (high : Bool) (l m r : PackedEighth w) : PackedEighth w :=
+  ⟨PackedSeventh.next high l.outer m.outer r.outer,
+    packedLifeLike high m.outer.seventh
+      [l.outer.outer.sixth,m.outer.outer.sixth,r.outer.outer.sixth,
+        l.outer.seventh,r.outer.seventh,l.eighth,m.eighth,r.eighth]⟩
+
+private theorem PackedEighth.next_read (high : Bool) (i : Nat) (bound : i < w)
+    (l m r : PackedEighth w) :
+    PackedEighth.read i (PackedEighth.next high l m r) =
+      EighthColumn.next (planarRule high) (PackedEighth.read i l) (PackedEighth.read i m)
+        (PackedEighth.read i r) := by
+  simp only [PackedEighth.next,PackedEighth.read,EighthColumn.next,PackedSeventh.next_read high i bound]
+  have read (center : BitVec w) (neighbors : List (BitVec w)) (short : neighbors.length ≤ 8) :=
+    packedLifeLike_bit high center neighbors short i bound
+  simp (disch := (simp only [List.length_cons,List.length_nil]; decide)) only
+    [read,PackedSeventh.read,PackedSixth.read,planarRule,List.map_cons,List.map_nil,countP_bits,List.sum_cons,
+      List.sum_nil,Nat.add_zero,Nat.add_assoc]
+
+def erodedGapEighth (left : BitVec l) (right : BitVec r) : Vector EighthColumn (l+3+r) :=
+  (erodedGapSeventh left right).map fun c => ⟨c,false⟩
+
+private def eighthGapWords (l r : Nat) : Vector (PackedEighth (2^(l+r))) (l+3+r) :=
+  (seventhGapWords l r).map fun c => ⟨c,0⟩
+
+private theorem eighthGapWords_at (left : BitVec l) (right : BitVec r) :
+    (eighthGapWords l r).map (PackedEighth.read (right ++ left).toNat) = erodedGapEighth left right := by
+  have zero : (0 : BitVec (2^(l+r))).getLsbD (right ++ left).toNat = false := BitVec.getLsbD_zero
+  have outer := seventhGapWords_at left right
+  apply Vector.ext
+  intro j fits
+  simp only [eighthGapWords,erodedGapEighth,Vector.getElem_map,PackedEighth.read,zero]
+  have col := congrArg (fun v : Vector SeventhColumn (l+3+r) => v[j]) outer
+  exact congrArg (fun c => EighthColumn.mk c false) (by simpa only [Vector.getElem_map] using col)
+
+private def eighthGapPacked (high : Bool) (t l r : Nat) (shape : l+3+r = 2*t+1) :
+    PackedEighth (2^(l+r)) :=
+  runColumnCone (PackedEighth.next high) t ((eighthGapWords l r).cast shape)
+
+def checkEighthGap (high : Bool) (t l r : Nat) (shape : l+3+r = 2*t+1)
+    (left : BitVec l) (right : BitVec r) : EighthColumn :=
+  runColumnCone (EighthColumn.next (planarRule high)) t ((erodedGapEighth left right).cast shape)
+
+private theorem eighthGap_read (high : Bool) (t l r : Nat) (shape : l+3+r = 2*t+1)
+    (left : BitVec l) (right : BitVec r) :
+    (eighthGapPacked high t l r shape).read (right ++ left).toNat =
+      checkEighthGap high t l r shape left right := by
+  have fits : (right ++ left).toNat < 2^(l+r) := by
+    simpa only [Nat.add_comm] using (right ++ left).isLt
+  have input : ((eighthGapWords l r).cast shape).map (PackedEighth.read (right ++ left).toNat) =
+      (erodedGapEighth left right).cast shape := by
+    apply Vector.ext
+    intro j fit
+    simp only [Vector.getElem_map,Vector.getElem_cast]
+    have same := congrArg (fun v : Vector EighthColumn (l+3+r) => v[j]'(by omega))
+      (eighthGapWords_at left right)
+    simpa only [Vector.getElem_map] using same
+  unfold eighthGapPacked checkEighthGap
+  rw [runColumnCone_map _ _ _ (PackedEighth.next_read high _ fits), input]
+
+private def lifeEightInput (slot : Nat) : BitVec (2^18) := BitVec.ofNat _ (inputWord 18 slot)
+
+private def packedSingleGap (i : Nat) : BitVec (2^18) :=
+  lifeEightInput i &&& ~~~(lifeEightInput (i+1)) &&& lifeEightInput (i+2)
+
+private def packedDoubleGap (i : Nat) : BitVec (2^18) :=
+  lifeEightInput i &&& ~~~(lifeEightInput (i+1)) &&& ~~~(lifeEightInput (i+2)) &&& lifeEightInput (i+3)
+
+private def eighthLifeInvalid : BitVec (2^18) :=
+  packedSingleGap 4 ||| packedSingleGap 11 ||| packedDoubleGap 1 ||| packedDoubleGap 13
+
+def eighthLifeCenterBlock : BitVec (2^18) :=
+  (eighthGapPacked false 10 9 9 rfl).eighth &&& ~~~eighthLifeInvalid
+
+theorem eighth_life_at_eleven_of_block (checked : eighthLifeCenterBlock = 0) (l r : BitVec 9)
+    (leftSingle : (l.getLsbD 4 && !(l.getLsbD 5) && l.getLsbD 6) = false)
+    (rightSingle : (r.getLsbD 2 && !(r.getLsbD 3) && r.getLsbD 4) = false)
+    (leftDouble : (l.getLsbD 1 && !(l.getLsbD 2) && !(l.getLsbD 3) && l.getLsbD 4) = false)
+    (rightDouble : (r.getLsbD 4 && !(r.getLsbD 5) && !(r.getLsbD 6) && r.getLsbD 7) = false) :
+    (checkEighthGap false 10 9 9 rfl l r).eighth = false := by
+  let word := r ++ l
+  let j := word.toNat
+  have fits : j < 2^18 := word.isLt
+  have read (i : Nat) (small : i < 18) :
+      (lifeEightInput i).getLsbD j = word.getLsbD i := by
+    simp only [lifeEightInput,BitVec.getLsbD_ofNat,decide_eq_true fits,Bool.true_and,
+      inputWord_bit _ _ _ small fits]
+    exact BitVec.testBit_toNat word
+  have single (i : Nat) (fitsI : i+2 < 18) :
+      (packedSingleGap i).getLsbD j =
+        (word.getLsbD i && !(word.getLsbD (i+1)) && word.getLsbD (i+2)) := by
+    simp only [packedSingleGap,BitVec.getLsbD_and,BitVec.getLsbD_not,decide_eq_true fits,Bool.true_and,
+      read i (by omega),read (i+1) (by omega),read (i+2) fitsI]
+  have double (i : Nat) (fitsI : i+3 < 18) :
+      (packedDoubleGap i).getLsbD j =
+        (word.getLsbD i && !(word.getLsbD (i+1)) && !(word.getLsbD (i+2)) && word.getLsbD (i+3)) := by
+    simp only [packedDoubleGap,BitVec.getLsbD_and,BitVec.getLsbD_not,decide_eq_true fits,Bool.true_and,
+      read i (by omega),read (i+1) (by omega),read (i+2) (by omega),read (i+3) fitsI]
+  have ls : (packedSingleGap 4).getLsbD j = false := (single 4 (by decide)).trans (by
+    change (word.getLsbD 4 && !(word.getLsbD 5) && word.getLsbD 6) = false
+    simpa only [word,BitVec.getLsbD_append,
+      if_pos (by decide : 4 < 9), if_pos (by decide : 5 < 9), if_pos (by decide : 6 < 9)] using leftSingle)
+  have rs : (packedSingleGap 11).getLsbD j = false := (single 11 (by decide)).trans (by
+    change (word.getLsbD 11 && !(word.getLsbD 12) && word.getLsbD 13) = false
+    simpa only [word,BitVec.getLsbD_append,
+      if_neg (by decide : ¬ 11 < 9), if_neg (by decide : ¬ 12 < 9), if_neg (by decide : ¬ 13 < 9)] using rightSingle)
+  have ld : (packedDoubleGap 1).getLsbD j = false := (double 1 (by decide)).trans (by
+    change (word.getLsbD 1 && !(word.getLsbD 2) && !(word.getLsbD 3) && word.getLsbD 4) = false
+    simpa only [word,BitVec.getLsbD_append,
+      if_pos (by decide : 1 < 9), if_pos (by decide : 2 < 9), if_pos (by decide : 3 < 9), if_pos (by decide : 4 < 9)] using leftDouble)
+  have rd : (packedDoubleGap 13).getLsbD j = false := (double 13 (by decide)).trans (by
+    change (word.getLsbD 13 && !(word.getLsbD 14) && !(word.getLsbD 15) && word.getLsbD 16) = false
+    simpa only [word,BitVec.getLsbD_append,
+      if_neg (by decide : ¬ 13 < 9), if_neg (by decide : ¬ 14 < 9), if_neg (by decide : ¬ 15 < 9), if_neg (by decide : ¬ 16 < 9)] using rightDouble)
+  have masked := (congrArg (fun bits : BitVec (2^18) => bits.getLsbD j) checked).trans
+    BitVec.getLsbD_zero
+  have blank : ((eighthGapPacked false 10 9 9 rfl).eighth).getLsbD j = false := by
+    simpa only [eighthLifeCenterBlock,eighthLifeInvalid,BitVec.getLsbD_and,BitVec.getLsbD_or,BitVec.getLsbD_not,
+      decide_eq_true fits,Bool.true_and,ls,rs,ld,rd,Bool.false_or,Bool.not_false,Bool.and_true] using masked
+  exact (congrArg EighthColumn.eighth (eighthGap_read false 10 9 9 rfl l r)).symm.trans blank
+
+private def eighthValidWords (upper : Bool) : Vector (PackedEighth (2^19)) 29 :=
+  Vector.ofFn fun i =>
+    let bit := if i.val < 13 then erodedInputLanes upper true i.val
+      else if 13+3 ≤ i.val then erodedInputLanes upper false (i.val-(13+3)) else 0
+    ⟨⟨PackedSixth.eroded bit,0⟩,0⟩
+
+private theorem eighthValidWords_read (upper : Bool) (j : Nat) (fits : j < 2^19) :
+    (eighthValidWords upper).map (PackedEighth.read j) =
+      erodedGapEighth (erodedInputAt ((if upper then 512 else 0)+j%512)) (erodedInputAt (j/512)) := by
+  apply Vector.ext
+  intro i inside
+  simp only [eighthValidWords,erodedGapEighth,erodedGapSeventh,erodedGapSixth,
+    Vector.getElem_map,Vector.getElem_ofFn,Fin.val_mk]
+  have zero : (0 : BitVec (2^19)).getLsbD j = false := BitVec.getLsbD_zero
+  simp only [PackedEighth.read,PackedSeventh.read,PackedSixth.read,PackedSixth.eroded,
+    SixthColumn.eroded,FifthColumn.eroded,zero]
+  split
+  · simp only [erodedInputLanes_read _ _ _ _ fits,if_true]
+  · split
+    · simp only [erodedInputLanes_read _ _ _ _ fits,Bool.false_eq_true,if_false]
+    · simp only [zero]
+
+/-- HighLife's central bit with the two halves of the filtered input
+table packed independently. Each input index pair occupies one lane. -/
+def eighthHighCenterFilteredBlock (upper : Bool) : BitVec (2^19) :=
+  (runColumnCone (PackedEighth.next true) 14 (eighthValidWords upper)).eighth
+
+theorem eighth_high_at_fifteen_of_filtered_blocks
+    (checked : ∀ upper, eighthHighCenterFilteredBlock upper = 0) (l r : BitVec 13)
+    (lValid : erodedInputValid l = true) (rValid : erodedInputValid r = true) :
+    (checkEighthGap true 14 13 13 rfl l r).eighth = false := by
+  obtain ⟨i,iBound,left⟩ := erodedInput_has_index l lValid
+  obtain ⟨k,kBound,right⟩ := erodedInput_has_index r rValid
+  let upper := decide (512 ≤ i)
+  let j := i%512+512*k
+  have fits : j < 2^19 := by
+    have small := Nat.mod_lt i (by decide : 0 < 512)
+    change j < 524288
+    dsimp only [j]
+    omega
+  have modIndex : j%512 = i%512 := by simp [j]
+  have divIndex : j/512 = k := by
+    have small := Nat.mod_lt i (by decide : 0 < 512)
+    dsimp only [j]
+    omega
+  have leftIndex : (if upper then 512 else 0)+j%512 = i := by
+    rw [modIndex]
+    by_cases lower : i < 512
+    · simp [upper,show ¬ 512 ≤ i by omega,Nat.mod_eq_of_lt lower]
+    · simp only [upper,decide_eq_true (by omega : 512 ≤ i),if_true]
+      omega
+  have window := runColumnCone_map (PackedEighth.next true) (EighthColumn.next (planarRule true))
+    (PackedEighth.read j) (PackedEighth.next_read true j fits) 14 (eighthValidWords upper)
+  rw [eighthValidWords_read upper j fits,leftIndex,divIndex,left,right] at window
+  have atBit := congrArg EighthColumn.eighth window
+  change (eighthHighCenterFilteredBlock upper).getLsbD j = _ at atBit
+  rw [checked] at atBit
+  have zero : (0 : BitVec (2^19)).getLsbD j = false := BitVec.getLsbD_zero
+  unfold checkEighthGap
+  simpa only [Vector.cast_rfl,zero] using atBit.symm
+
+private def eighthEdgePacked (right : Bool) : Vector (PackedEighth (2^14)) 45 :=
+  (seventhEdgePacked (clock := 15) right).map fun c => ⟨c,0⟩
+
+private theorem eighthEdgePacked_at (right : Bool) (word : BitVec 14) :
+    (eighthEdgePacked right).map (PackedEighth.read word.toNat) =
+      Vector.ofFn (fun i => ⟨⟨⟨FifthColumn.seed (runEdgeSeed 15 right word i),false⟩,false⟩,false⟩) := by
+  have outer := seventhEdgePacked_at right (clock := 15) word
+  have zero : (0 : BitVec (2^14)).getLsbD word.toNat = false := BitVec.getLsbD_zero
+  apply Vector.ext
+  intro i fits
+  simp only [eighthEdgePacked,Vector.getElem_map,Vector.getElem_ofFn,PackedEighth.read,zero]
+  have col := congrArg (fun v : Vector SeventhColumn 45 => v[i]) outer
+  exact congrArg (fun x => EighthColumn.mk x false)
+    (by simpa only [Vector.getElem_map,Vector.getElem_ofFn] using col)
+
+private def broadcastEighth (c : EighthColumn) : PackedEighth w :=
+  ⟨broadcastSeventh c.outer,if c.eighth then ~~~0 else 0⟩
+
+private theorem broadcastEighth_read (c : EighthColumn) (i : Nat) (fits : i < w) :
+    PackedEighth.read i (broadcastEighth (w := w) c) = c := by
+  have zero : (0 : BitVec w).getLsbD i = false := BitVec.getLsbD_zero
+  have last : ((if c.eighth then ~~~0 else 0) : BitVec w).getLsbD i = c.eighth := by
+    cases c.eighth <;> simp only [Bool.false_eq_true,if_false,if_true,BitVec.getLsbD_not,zero,
+      decide_eq_true fits,Bool.not_false,Bool.true_and]
+  change EighthColumn.mk (PackedSeventh.read i (broadcastSeventh c.outer))
+    (((if c.eighth then ~~~0 else 0) : BitVec w).getLsbD i) = c
+  rw [broadcastSeventh_read _ _ fits,last]
+
+private instance : DecidableEq (PackedEighth w) := fun a b =>
+  if all : a.outer = b.outer ∧ a.eighth = b.eighth then
+    isTrue (by cases a; cases b; simp_all)
+  else isFalse (fun h => all (by cases h; simp))
+
+private def eighthPackedAfterFifteen (high right : Bool) : Vector (PackedEighth (2^14)) 15 :=
+  runColumnWindow (PackedEighth.next high) 15 15 (eighthEdgePacked right)
+
+def eighthEdgeBlock (high right : Bool) : Prop :=
+  eighthPackedAfterFifteen high right =
+    (eighthPackedAfterFifteen high right).map (fun c => broadcastEighth (c.read 0))
+
+instance (high right : Bool) : Decidable (eighthEdgeBlock high right) := by
+  unfold eighthEdgeBlock
+  infer_instance
+
+theorem eighthEdgeAfterFifteen_of_block (high right : Bool)
+    (checked : eighthEdgeBlock high right) (word : BitVec 14) :
+    runColumnWindow (EighthColumn.next (planarRule high)) 15 15
+      (Vector.ofFn fun i => ⟨⟨⟨FifthColumn.seed (runEdgeSeed 15 right word i),false⟩,false⟩,false⟩) =
+    runColumnWindow (EighthColumn.next (planarRule high)) 15 15
+      (Vector.ofFn fun i => ⟨⟨⟨FifthColumn.seed (runEdgeSeed 15 right 0 i),false⟩,false⟩,false⟩) := by
+  have atWord (w : BitVec 14) :
+      (eighthPackedAfterFifteen high right).map (PackedEighth.read w.toNat) =
+        runColumnWindow (EighthColumn.next (planarRule high)) 15 15
+          (Vector.ofFn fun i => ⟨⟨⟨FifthColumn.seed (runEdgeSeed 15 right w i),false⟩,false⟩,false⟩) := by
+    unfold eighthPackedAfterFifteen
+    rw [runColumnWindow_map _ _ _ (PackedEighth.next_read high _ w.isLt),eighthEdgePacked_at]
+  rw [← atWord,← atWord]
+  apply Vector.ext
+  intro j fits
+  simp only [Vector.getElem_map]
+  let c := (eighthPackedAfterFifteen high right)[j]
+  have constant : c = broadcastEighth (c.read 0) := by
+    have equal := congrArg (fun v : Vector (PackedEighth (2^14)) 15 => v[j])
+      checked
+    simpa only [Vector.getElem_map] using equal
+  exact (congrArg (PackedEighth.read word.toNat) constant).trans (broadcastEighth_read _ _ word.isLt)
 
 end CVLab.PeriodicColumns

@@ -446,6 +446,20 @@ def check_wide_sixth_phases(rule: Rule) -> int:
     return count
 
 
+def check_eroded_input_language() -> int:
+    count = 0
+    for mask in range(1 << 13):
+        row = {i for i in range(13) if mask & (1 << i)}
+        dilation = {i + offset for i in row for offset in (-1, 0, 1)}
+        recovered = {i for i in dilation if i - 1 in dilation and i + 1 in dilation}
+        word = format(mask, "013b")
+        allowed = "101" not in word and "1001" not in word
+        assert (recovered == row) == allowed
+        count += allowed
+    assert count == 798
+    return count
+
+
 def check_eighth_highlife_witness() -> None:
     seed = {(x, 0) for x in (*range(-11, -6), *range(-4, 0), *range(2, 14))}
     assert (0, 0) not in seed
@@ -513,6 +527,42 @@ def check_wide_seventh_phases(rule: Rule) -> tuple[int, int, int]:
             assert {x for x, y in isolated if y == 6 - t} == table[phase]
             phases += 1
     return separated, phases, terminals
+
+
+def check_wide_eighth_phases(rule: Rule) -> tuple[int, int]:
+    rng = Random(714)
+    high = rule is highlife_rule
+    start = -19
+    isolated_reads = phase_reads = 0
+
+    def advance(state: set[Site], age: int) -> set[Site]:
+        return {(x, y) for x, y in step(state, rule=rule) if -age <= y <= 7 - age}
+
+    for width in (29, 30, 31, 46, 61, 95):
+        last = start + width - 1
+        isolated = {(x, 0) for x in range(start, last + 1)}
+        exterior = (*range(start - 15, start - 1), *range(last + 2, last + 16))
+        variants = [isolated | {(x, 0) for x in exterior if rng.getrandbits(1)} for _ in range(4)]
+        for t in range(1, width // 2 + 22):
+            isolated = advance(isolated, t)
+            variants = [advance(state, t) for state in variants]
+            if width >= 30 and t >= 15:
+                expected = {(x, y) for x, y in isolated if start <= x <= last}
+                assert all({(x, y) for x, y in state if start <= x <= last} == expected
+                           for state in variants)
+                isolated_reads += len(variants)
+            cycle, phase = divmod(t - 1, 4)
+            a, b = start + 1 + 4 * cycle, last - 1 - 4 * cycle
+            if b - a < 16 or cycle < 3:
+                continue
+            offsets = ((), (-1,), (-2, -1), ()) if high else (
+                (-5, -4), (-3,), (-4, -3, -2), (-2, 1)
+            )
+            assert {x for x, y in isolated if y == 7 - t} == {
+                x for d in offsets[phase] for x in (a + d, b - d)
+            }
+            phase_reads += 1
+    return isolated_reads, phase_reads
 
 
 def local_degree(period: int, rule: Rule) -> int:
@@ -623,6 +673,10 @@ if __name__ == "__main__":
         separated, phases, terminals = check_wide_seventh_phases(rule)
         print(f"{rule.__name__}: {separated} isolated seven-line snapshots, "
               f"{phases} direct phases and {terminals} terminal reductions matched planar replay")
+        isolated, phases = check_wide_eighth_phases(rule)
+        print(f"{rule.__name__}: {isolated} eight-line isolated windows and {phases} stable phases "
+              "matched planar replay")
+    print(f"{check_eroded_input_language()} valid 13-bit inputs matched erosion of their dilations")
     check_eighth_highlife_witness()
     print("HighLife: a seed hole was live on both eighth moving lines at generation fourteen")
     for period, life, highlife in (
