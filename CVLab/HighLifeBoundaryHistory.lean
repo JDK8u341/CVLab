@@ -160,13 +160,43 @@ private def replayFrom (edges : Fin m → Edge k) (stays : base.PreservesClasses
       update.next (reads+update.reads) (scheduled+update.scheduled)
       (by rw [update.growth,growth,Nat.add_assoc]) (Nat.add_le_add bounded update.bounded)
 
+/-- Resume an ordered replay from a certified initial portion of the same edge reader. -/
+def ClassDirectory.replayAfter {count : Nat} (edges : Fin m → Edge k)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base)
+    (prior : ClassDirectory base classify count) (within : count ≤ m)
+    (agrees : ∀ i : Fin count, prior.index.edges.get i = edges (i.castLE within)) :
+    ClassDirectory.Replay classify edges memo :=
+  replayFrom edges stays memo (m-count) count (Nat.add_sub_of_le within) prior
+    agrees memo 0 0 (by simp) (Nat.le_refl _)
+
+theorem ClassDirectory.replayAfter_complete {count : Nat} (edges : Fin m → Edge k)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base) (prior : ClassDirectory base classify count)
+    (within : count ≤ m)
+    (agrees : ∀ i : Fin count, prior.index.edges.get i = edges (i.castLE within)) (equal : count = m) :
+    let replay := ClassDirectory.replayAfter edges stays memo prior within agrees
+    replay.directory = cast (congrArg (ClassDirectory base classify) equal) prior ∧
+      replay.next = memo ∧ replay.reads = 0 ∧ replay.scheduled = 0 := by
+  subst count
+  simp [replayAfter,replayFrom]
+
+/-- With one missing edge, the resumed replay performs exactly that cached append. -/
+theorem ClassDirectory.replayAfter_one {count : Nat} (edges : Fin (count+1) → Edge k)
+    (stays : base.PreservesClasses classify) (memo : BridgeMemo base) (prior : ClassDirectory base classify count)
+    (agrees : ∀ i : Fin count, prior.index.edges.get i = edges i.castSucc) :
+    let replay := ClassDirectory.replayAfter edges stays memo prior (Nat.le_succ _) agrees
+    let update := prior.pushCached stays (edges (Fin.last count)) memo
+    replay.directory = update.directory ∧ replay.next = update.next ∧
+      replay.reads = update.reads ∧ replay.scheduled = update.scheduled := by
+  have one : count+1-count = 1 := by omega
+  simp [replayAfter,replayFrom,one]
+  exact ⟨rfl,rfl,rfl,rfl⟩
+
 /-- Rebuild a local interval in increasing ordinal order, threading a physical-pair cache. -/
 def ClassDirectory.replay (edges : Fin m → Edge k) (stays : base.PreservesClasses classify)
     (memo : BridgeMemo base) : ClassDirectory.Replay classify edges memo :=
-  replayFrom edges stays memo m 0 (Nat.zero_add _) (ClassDirectory.empty base classify)
-    (fun i => i.elim0) memo 0 0 (by simp) (Nat.le_refl _)
+  replayAfter edges stays memo (ClassDirectory.empty base classify) (Nat.zero_le _) (fun i => i.elim0)
 
-private def suffixEdges (whole : ClassDirectory base classify w) (cut : Fin (w+1)) :
+def ClassDirectory.History.suffixEdges (whole : ClassDirectory base classify w) (cut : Fin (w+1)) :
     Fin (w-cut.val) → Edge k :=
   fun i => whole.index.edges.get ⟨cut.val+i.val,by have bounded := i.isLt; omega⟩
 
@@ -174,14 +204,14 @@ private def suffixEdges (whole : ClassDirectory base classify w) (cut : Fin (w+1
 structure ClassDirectory.History.Cut (whole : ClassDirectory base classify w) (cut : Fin (w+1))
     (initial : BridgeMemo base) where
   left : ClassDirectory base classify cut.val
-  suffix : ClassDirectory.Replay classify (suffixEdges whole cut) initial
+  suffix : ClassDirectory.Replay classify (ClassDirectory.History.suffixEdges whole cut) initial
   leftEdges : ∀ (i : Fin cut.val) (valid : i.val < w),
     left.index.edges.get i = whole.index.edges.get ⟨i.val,valid⟩
 
 /-- Pick any cut, restore the saved prefix, and replay only the suffix. -/
 def ClassDirectory.History.cutAt (p : History base classify w) (cut : Fin (w+1))
     (stays : base.PreservesClasses classify) (memo : BridgeMemo base) : Cut p.current cut memo :=
-  ⟨p.atPrefix cut,ClassDirectory.replay (suffixEdges p.current cut) stays memo,fun i _ => p.prefix_edge cut i⟩
+  ⟨p.atPrefix cut,ClassDirectory.replay (ClassDirectory.History.suffixEdges p.current cut) stays memo,fun i _ => p.prefix_edge cut i⟩
 
 structure ClassDirectory.History.Cut.Connected {whole : ClassDirectory base classify w}
     {cut : Fin (w+1)} {initial : BridgeMemo base} (parts : Cut whole cut initial) where

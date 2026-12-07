@@ -1,5 +1,5 @@
 import CVLab.HighLifeCompactWitnessCache
-import CVLab.HighLifeBoundaryHistory
+import CVLab.HighLifeBoundaryIntervalCache
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1112,9 +1112,16 @@ private def checkIndexedHistory : IO Unit := do
   let cold : Index 8 9 := compile base [(0,1),(1,0),(0,1),(2,2),(1,0),(0,1),(1,0),(0,1),(1,0)]
   let memo : BridgeMemo base := SourceMemo.empty _
   let mut next := memo
+  let mut session := ClassDirectory.History.Session.empty full
   for cut in List.finRange 10 do
-    let parts := full.cutAt cut stays next
+    let access := session.cutAt cut stays next
+    let parts := access.parts
     let joined := parts.connect stays
+    let hit := access.next.cutAt cut stays memo
+    unless hit.appends == 0 && hit.parts.suffix.scheduled == 0 &&
+        (List.finRange (9-cut.val)).all (fun i => (List.finRange (9-cut.val)).all fun j =>
+          hit.parts.suffix.directory.index.link i j == parts.suffix.directory.index.link i j) do
+      throw (IO.userError "repeating one of the ten cuts changed the local suffix reader")
     unless (List.finRange cut.val).all (fun i =>
         parts.left.index.edges.get i == cold.edges.get ⟨i.val,by have h := i.isLt; have b := cut.isLt; omega⟩) &&
         (List.finRange (9-cut.val)).all (fun j =>
@@ -1129,6 +1136,9 @@ private def checkIndexedHistory : IO Unit := do
       unless parts.suffix.reads == 0 && joined.scan.reads == 0 do
         throw (IO.userError "a warm re-cut did not reuse all relevant physical keys")
     next := joined.scan.next
+    session := hit.next
+  unless session.size == 10 do
+    throw (IO.userError "the session should have one entry per distinct cut")
   let wide := identityPorts (2^129)
   let wideStays := identity_classes (2^129)
   let wideStart := ClassDirectory.History.empty wide Fin.val
@@ -1148,6 +1158,45 @@ private def checkIndexedHistory : IO Unit := do
         linked.read 0 267 && linked.read 267 0 && !linked.read 1 267 &&
         relinked.read 0 267 && relinked.read 267 0 && !relinked.read 1 267 do
       throw (IO.userError "late cuts replayed the wrong suffix or failed to share its physical reads")
+    let store := ClassDirectory.History.Session.empty full
+    let saved := store.cutAt 256 wideStays (SourceMemo.empty _)
+    let hit := saved.next.cutAt 256 wideStays (SourceMemo.empty _)
+    unless saved.appends == 12 && saved.parts.suffix.reads == 1 &&
+        hit.reused == 12 && hit.appends == 0 && hit.parts.suffix.scheduled == 0 &&
+        hit.parts.suffix.reads == 0 && hit.parts.suffix.next.size == 0 && hit.next.size == 1 do
+      throw (IO.userError "a complete interval cache hit replayed edges or required warm base reads")
+    let warm := saved.parts.suffix.next
+    let secondStart := hit.next.cutAt 262 wideStays warm
+    let trimmed := secondStart.next.drop 262
+    let rebuilt := trimmed.cutAt 262 wideStays warm
+    unless secondStart.reused == 0 && secondStart.appends == 6 &&
+        secondStart.next.size == 2 && secondStart.next.retainedWidth 256 == some 12 &&
+        secondStart.next.retainedWidth 262 == some 6 && trimmed.size == 1 &&
+        trimmed.retainedWidth 262 == none && rebuilt.appends == 6 &&
+        secondStart.next.retainedWidth 262 == some 6 do
+      throw (IO.userError "an independent cached start was overwritten or an eviction escaped its snapshot")
+    let leftBranch := secondStart.next.advance wideStays (0,0)
+    let rightBranch := secondStart.next.advance wideStays (1,0)
+    let afterLeft := leftBranch.cutAt 256 wideStays warm
+    let afterRight := rightBranch.cutAt 256 wideStays warm
+    let leftView := afterLeft.parts.connect wideStays
+    let rightView := afterRight.parts.connect wideStays
+    let oldView := hit.parts.connect wideStays
+    let caughtUp := (leftBranch.advance wideStays (0,0)).cutAt 256 wideStays warm
+    unless caughtUp.reused == 12 && caughtUp.appends == 2 &&
+        caughtUp.parts.suffix.scheduled == 50 && caughtUp.parts.suffix.reads == 0 do
+      throw (IO.userError "catch-up should replay only the two missing edges")
+    unless afterLeft.appends == 1 && afterRight.appends == 1 &&
+        afterLeft.parts.suffix.scheduled == 24 && afterRight.parts.suffix.scheduled == 12 &&
+        afterLeft.parts.suffix.reads == 0 && afterRight.parts.suffix.reads == 0 &&
+        leftView.scan.reads == 0 && rightView.scan.reads == 1 &&
+        afterLeft.next.retainedWidth 256 == some 13 && afterRight.next.retainedWidth 256 == some 13 &&
+        secondStart.next.retainedWidth 256 == some 12 &&
+        !oldView.read 1 267 && !leftView.read 1 268 && rightView.read 1 268 &&
+        leftView.read 268 0 && rightView.read 268 0 do
+      throw (IO.userError "sibling extensions failed to reuse the interval or confused their newest edges")
+    IO.println "A complete interval cache hit avoided all 12 appends and all 132 scheduled probes even with an empty physical memo."
+    IO.println "Two sibling histories each resumed the cached interval with one append. A delayed refresh replayed exactly two edges. The siblings kept their distinct paths and unchanged ancestor snapshot."
     IO.println "A 268-occurrence history restored its 256-occurrence prefix by index. The 12-occurrence replay served 132 scheduled probes with one cold read, and bridge compilation needed no further reads."
     IO.println "Moving this cut six steps reused every physical read from the first cut."
   else
