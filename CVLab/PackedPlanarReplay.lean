@@ -162,12 +162,43 @@ private theorem booleanPlanes_number (neighbor : List Bool) :
     simp only [List.countP_cons,bit,id_eq]
     split <;> omega
 
+/-- The Life-like truth table applied independently to each bit position. -/
+def packedLifeLike (sixBirth : Bool) (centers : BitVec w) (neighbors : List (BitVec w)) : BitVec w :=
+  let (low,mid,high) := countPlanes neighbors
+  let usual := (low ||| centers) &&& mid &&& ~~~high
+  if sixBirth then usual ||| (~~~centers &&& ~~~low &&& mid &&& high) else usual
+
+theorem packedLifeLike_bit (sixBirth : Bool) (centers : BitVec w) (neighbors : List (BitVec w))
+    (short : neighbors.length ≤ 8) (i : Nat) (inside : i < w) :
+    (packedLifeLike sixBirth centers neighbors).getLsbD i =
+      (if sixBirth then highLife else life) (centers.getLsbD i)
+        ((neighbors.map (·.getLsbD i)).countP id) := by
+  let bits := neighbors.map (·.getLsbD i)
+  let planes := countPlanes neighbors
+  have simple := countPlanes_read neighbors i
+  have number := congrArg planeNumber simple
+  change planeNumber (planes.1.getLsbD i,planes.2.1.getLsbD i,planes.2.2.getLsbD i) =
+    planeNumber (booleanPlanes bits) at number
+  rw [booleanPlanes_number] at number
+  have positive : bits.countP id ≤ bits.length := List.countP_le_length
+  have bound : bits.countP id < 9 := by
+    have length : bits.length = neighbors.length := List.length_map ..
+    omega
+  have truth : ∀ (flag alive low mid high : Bool) (count : Fin 9),
+      planeNumber (low,mid,high) = count.val%8 →
+      (if flag then ((low || alive) && mid && !high) || (!alive && !low && mid && high)
+       else (low || alive) && mid && !high) = (if flag then highLife else life) alive count.val := by
+    decide +kernel
+  have checked := truth sixBirth (centers.getLsbD i) (planes.1.getLsbD i) (planes.2.1.getLsbD i)
+    (planes.2.2.getLsbD i) ⟨_,bound⟩ number
+  cases sixBirth <;> simp only [packedLifeLike,planes,BitVec.getLsbD_and,BitVec.getLsbD_or,
+    BitVec.getLsbD_not,inside,decide_true,Bool.true_and,if_false,if_true,Bool.false_eq_true] at checked ⊢ <;>
+    exact checked
+
 /-- Three bit planes store the neighbor count modulo eight. Counts zero
     and eight have identical output in both supported rules. -/
 def stepWord (box : PlanarRaster) (sixBirth : Bool) (word : BitVec box.capacity) : BitVec box.capacity :=
-  let (low,mid,high) := countPlanes (moore.map fun delta => box.readOffset word (delta.1+(box.width : Int)*delta.2))
-  let usual := (low ||| word) &&& mid &&& ~~~high
-  if sixBirth then usual ||| (~~~word &&& ~~~low &&& mid &&& high) else usual
+  packedLifeLike sixBirth word (moore.map fun delta => box.readOffset word (delta.1+(box.width : Int)*delta.2))
 
 def rasterRule (sixBirth : Bool) : Rule := if sixBirth then highLife else life
 
@@ -176,31 +207,17 @@ theorem stepWord_inside (box : PlanarRaster) (sixBirth : Bool) (word : BitVec bo
     box.read (box.stepWord sixBirth word) site = step (rasterRule sixBirth) (box.read word) site := by
   let point := box.index site
   let readBits := moore.map fun delta => box.readOffset word (delta.1+(box.width : Int)*delta.2)
-  let counts := countPlanes readBits
   let localBits := moore.map fun delta => box.read word (add site delta)
   have coordinates : readBits.map (·.getLsbD point) = localBits := by
     simp only [readBits,localBits,List.map_map]
     apply List.map_congr_left
     intro d member
     exact readOffset_exact box word site d center (neighbors d member)
-  have planes := countPlanes_read readBits point
-  rw [coordinates] at planes
-  change (counts.1.getLsbD point,counts.2.1.getLsbD point,counts.2.2.getLsbD point) = booleanPlanes localBits at planes
-  have number := congrArg planeNumber planes
-  rw [booleanPlanes_number] at number
   have correctCount : localBits.countP id = neighborCount (box.read word) site := by
     simp [localBits,List.countP_map,neighborCount,List.countP_eq_length_filter,Function.comp_def,List.filter_map]
-  rw [correctCount] at number
-  have truth : ∀ (flag alive low mid high : Bool) (count : Fin 9),
-      planeNumber (low,mid,high) = count.val%8 →
-      (if flag then ((low || alive) && mid && !high) || (!alive && !low && mid && high)
-       else (low || alive) && mid && !high) = rasterRule flag alive count.val := by decide +kernel
-  have bounded := neighborCount_bound (box.read word) site
-  have limit := index_lt center
-  have value := truth sixBirth (word.getLsbD point) (counts.1.getLsbD point) (counts.2.1.getLsbD point)
-    (counts.2.2.getLsbD point) ⟨_,bounded⟩ number
-  cases sixBirth <;> simp only [stepWord,read,center,decide_true,Bool.true_and,if_false,if_true,
-    Bool.false_eq_true,BitVec.getLsbD_or,BitVec.getLsbD_and,BitVec.getLsbD_not,limit,step] <;> exact value
+  have value := packedLifeLike_bit sixBirth word readBits (by simp [readBits,moore]) point (index_lt center)
+  rw [coordinates,correctCount] at value
+  simpa only [read,center,decide_true,Bool.true_and,stepWord,step,rasterRule] using value
 
 def inset (box : PlanarRaster) (margin : Nat) (site : Point) : Prop :=
   box.origin.1+margin ≤ site.1 ∧ site.1+(margin : Int) < box.origin.1+box.width ∧

@@ -3,10 +3,10 @@ import CVLab.PeriodicSparseRow
 
 namespace CVLab.PeriodicColumns
 
-private def sampleWord (row : Int → Bool) (start : Int) (width : Nat) : BitVec width :=
+def sampleWord (row : Int → Bool) (start : Int) (width : Nat) : BitVec width :=
   (BitVec.ofBoolListLE (List.ofFn (fun i : Fin width => row (start+i.val)))).cast List.length_ofFn
 
-private theorem sampleWord_bit (row : Int → Bool) (start : Int) (i : Fin width) :
+theorem sampleWord_bit (row : Int → Bool) (start : Int) (i : Fin width) :
     (sampleWord row start width).getLsbD i.val = row (start+i.val) := by
   simp only [sampleWord,BitVec.getLsbD_cast,BitVec.getLsb_ofBoolListLE,List.getD_eq_getElem?_getD,
     List.getElem?_ofFn,dif_pos i.isLt,Option.getD_some]

@@ -1,6 +1,7 @@
 import CVLab.PeriodicTrailProgram
 import CVLab.PeriodicFifthFacts
 import CVLab.PeriodicFifthIndexed
+import CVLab.PeriodicSixthPiece
 
 open CVLab CVLab.PeriodicColumns
 
@@ -266,6 +267,17 @@ private def checkHugeFifthTerminal : Bool :=
         program.read high (x,program.origin-program.time+4) == expected &&
           program.read high (x,program.origin+program.time-4) == expected
 
+private def checkSixthPiece (width mask : Nat) : Bool :=
+  let a : Int := -8
+  let seed (x : Int) := (x ≠ a-1 && x ≠ a+width) &&
+    (x < a || a+width ≤ x || mask.testBit (x-a).toNat)
+  let trim (x : Int) := (a-10 ≤ x && x < a+width+10) && seed x
+  [false,true].all fun high =>
+    (List.range 9).all fun elapsed =>
+      let cut := replaySixthPiece high trim a width elapsed
+      (List.finRange width).all fun i =>
+        decide (cut[i.val] = sixthCone (planarRule high) seed (10+elapsed) (a+i.val))
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -301,6 +313,8 @@ def main : IO Unit := do
     throw (IO.userError "the fifth-line wide-run reader missed a long-time phase")
   unless checkHugeFifthTerminal do
     throw (IO.userError "the fifth-line terminal reader disagrees with a direct short-run replay")
+  unless [3,6,11].all (fun width => [0,719,2047].all (checkSixthPiece width)) do
+    throw (IO.userError "the six-row piece disagrees with the original unbounded seed")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -316,3 +330,4 @@ def main : IO Unit := do
   IO.println "328 synchronization checks matched shifted runs for all four pulse assignments, two rules, and widths zero through forty."
   IO.println "14520 planar fifth-line reads matched clipped cones with external pulses. The main decoder read both sides in four phases after 4*10^22 ticks at period 2^200."
   IO.println "3600 planar reads around the terminal collision at period 2^200 matched direct clipped cones. Both rules returned empty on both sides at age 10^100."
+  IO.println "1080 six-row piece columns matched the direct cone with the original exterior intact."

@@ -2,14 +2,14 @@ import CVLab.PeriodicFifthFacts
 
 namespace CVLab.PeriodicColumns
 
-private theorem ruleChoice (high : Bool) : planarRule high = life ∨ planarRule high = highLife := by
+theorem ruleChoice (high : Bool) : planarRule high = life ∨ planarRule high = highLife := by
   cases high
   · exact .inl rfl
   · exact .inr rfl
 
 private def flipX (site : Point) : Point := (-site.1,site.2)
 
-private theorem row_flip (rule : Rule) (row : Int → Bool) (origin : Int) (t : Nat) (site : Point) :
+theorem row_flip (rule : Rule) (row : Int → Bool) (origin : Int) (t : Nat) (site : Point) :
     evolve rule t (rowSeed origin row) site =
       evolve rule t (rowSeed origin (fun z => row (-z))) (flipX site) := by
   have reflected : rowSeed origin (fun z => row (-z)) ∘ flipX = rowSeed origin row := by
@@ -36,7 +36,7 @@ private theorem neighbor_check (high : Bool) : ∀ (l₃ l₂ r₂ r₃ r₄ r�
     output.fourth = false ∧ output.fifth = (r₂ && r₄) := by
   cases high <;> decide +kernel
 
-private theorem eroded_ring (row : Int → Bool) (z : Int) (hole : row z = false) :
+theorem eroded_ring (row : Int → Bool) (z : Int) (hole : row z = false) :
     rowErode row (z-1) = false ∧ rowErode row z = false ∧ rowErode row (z+1) = false := by
   simp [rowErode,hole,show z-1+1 = z by omega,show z+1-1 = z by omega]
 

@@ -351,6 +351,33 @@ def check_sixth_seam_inputs(rule: Rule) -> None:
     assert (0, 5 - late_age) in asymmetric
 
 
+def check_sixth_separator(rule: Rule) -> int:
+    rng = Random(9171)
+    first_blank = 10 if rule is highlife_rule else 9
+    count = 0
+    for trial in range(60):
+        width = 1 + trial % 23
+        start = -13
+        end = start + width - 1
+        boundaries = (start - 1, end + 1)
+        state = {(x, 0) for x in range(start - 17, end + 18)
+                 if x not in boundaries and rng.randrange(7) < 1 + trial % 7}
+        cropped = {(x, y) for x, y in state if start - 10 <= x <= end + 10}
+        for t in range(21):
+            if t >= first_blank:
+                for x in boundaries:
+                    assert (x, 5 - t) not in state
+            if t >= 10:
+                region = {(x, y) for x, y in state if start <= x <= end and -t <= y <= 5 - t}
+                local = {(x, y) for x, y in cropped if start <= x <= end and -t <= y <= 5 - t}
+                assert region == local
+                cropped = local
+                count += 6 * width
+            state = step(state, rule=rule)
+            cropped = step(cropped, rule=rule)
+    return count
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -450,6 +477,8 @@ if __name__ == "__main__":
         check_sixth_seam_inputs(rule)
         print(f"{rule.__name__}: 1300 five-line cells matched the isolated run, and sixth-line endpoints "
               "distinguished all four exterior choices on both sides")
+        separator = check_sixth_separator(rule)
+        print(f"{rule.__name__}: {separator} six-line cells matched the generation-ten cut with clipped input")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),
