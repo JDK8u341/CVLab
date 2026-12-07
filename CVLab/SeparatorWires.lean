@@ -2,6 +2,8 @@ import CVLab.SeparatorBoundaryOrder
 
 namespace CVLab.SeparatorTree
 
+open Std
+
 /-- Each open occurrence retains its destination offset, including repeated
 occurrences of the same address. Fixed slots need no wire entries. -/
 structure PortWires (parent keys : List Point) where
@@ -89,5 +91,135 @@ theorem PortWires.complete_eq (wires : PortWires parent keys) (pin row : Config)
       List.getElem?_eq_getElem within,Option.getD_some]
     by_cases fixed : keys[i] ∈ parent <;> simp [pasteRegion,fixed,List.contains_iff_mem]
   · simp [encodeSites,testBit_packBits,within]
+
+
+theorem PortWires.complete_zero (wires : PortWires parent keys) (row : Config) :
+    wires.complete ⟨0,Nat.two_pow_pos _⟩ row = encodeSites keys (fun p => !parent.contains p && row p) := by
+  apply Fin.ext
+  exact scatter_openSlots wires row
+
+theorem PortWires.complete_empty (wires : PortWires parent keys) (base : SiteBits keys) :
+    wires.complete base (fun _ => false) = base := by
+  apply Fin.ext
+  apply Nat.eq_of_testBit_eq
+  intro i
+  simp [PortWires.complete,testBit_scatter]
+
+/-- Combine two components of the same bounded key. -/
+def mergePortKey (fixed openKey : SiteBits keys) : SiteBits keys :=
+  ⟨fixed.val ||| openKey.val,Nat.or_lt_two_pow fixed.isLt openKey.isLt⟩
+
+theorem PortWires.merge_open_eq (wires : PortWires parent keys) (pin row : Config) :
+    mergePortKey (encodeSites keys (pasteRegion parent pin (fun _ => false)))
+        (wires.complete ⟨0,Nat.two_pow_pos _⟩ row) =
+      encodeSites keys (pasteRegion parent pin row) := by
+  rw [← wires.complete_eq pin row]
+  apply Fin.ext
+  apply Nat.eq_of_testBit_eq
+  intro i
+  simp only [mergePortKey,PortWires.complete,Nat.testBit_or,testBit_scatter,Nat.zero_testBit,Bool.false_or]
+
+private abbrev EditTable := TreeMap Point (List Nat)
+
+private def offsetsAt (table : EditTable) (site : Point) : List Nat := (table[site]?).getD []
+
+private def addOffset (table : EditTable) (slot : Point × Nat) : EditTable :=
+  table.insert slot.1 (slot.2 :: offsetsAt table slot.1)
+
+private theorem mem_offsets_add (table : EditTable) (slot : Point × Nat) (p : Point) (i : Nat) :
+    i ∈ offsetsAt (addOffset table slot) p ↔ (p,i) = slot ∨ i ∈ offsetsAt table p := by
+  by_cases same : slot.1 = p
+  · have sameSlot : (p,i) = slot ↔ i = slot.2 := by simp [Prod.ext_iff,same]
+    simp [addOffset,offsetsAt,same,sameSlot]
+  · have different : compare slot.1 p ≠ .eq := fun eq => same (compare_eq_iff_eq.mp eq)
+    have differentSlot : (p,i) ≠ slot := fun eq => same (congrArg Prod.fst eq).symm
+    simp [addOffset,offsetsAt,TreeMap.getElem?_insert,different,differentSlot]
+
+private theorem mem_offsets_fold (slots : List (Point × Nat)) (table : EditTable) (p : Point) (i : Nat) :
+    i ∈ offsetsAt (slots.foldl addOffset table) p ↔ (p,i) ∈ slots ∨ i ∈ offsetsAt table p := by
+  induction slots generalizing table with
+  | nil => simp
+  | cons head tail ih =>
+    rw [List.foldl_cons,ih,mem_offsets_add,List.mem_cons]
+    simp only [or_left_comm,or_assoc]
+
+/-- The positions affected by an address assignment. Repeated slots of that
+address remain in the same edit, while pinned slots are excluded. -/
+structure PortEdit (parent keys : List Point) (point : Point) where
+  private mk ::
+  offsets : List Nat
+  private offsets_eq : ∀ i, i ∈ offsets ↔
+    (point,i) ∈ keys.zipIdx.filter (fun slot => !parent.contains slot.1)
+
+/-- Index the open slots once, so each search step can carry its two sparse edits. -/
+structure PortEdits (parent keys : List Point) where
+  private mk ::
+  private table : EditTable
+  private table_eq : ∀ p i, i ∈ offsetsAt table p ↔
+    (p,i) ∈ keys.zipIdx.filter (fun slot => !parent.contains slot.1)
+
+def PortWires.edits (wires : PortWires parent keys) : PortEdits parent keys :=
+  ⟨wires.openSlots.foldl addOffset ∅,by
+    intro p i
+    rw [mem_offsets_fold,wires.slots_eq]
+    simp [offsetsAt]⟩
+
+@[macro_inline] def PortEdits.at (edits : PortEdits parent keys) (point : Point) : PortEdit parent keys point :=
+  ⟨offsetsAt edits.table point,edits.table_eq point⟩
+
+private def assignBit (value : Bool) (code i : Nat) : Nat :=
+  if code.testBit i = value then code else code ^^^ (1 <<< i)
+
+private theorem testBit_assignBit (value : Bool) (code offset i : Nat) :
+    (assignBit value code offset).testBit i = if i = offset then value else code.testBit i := by
+  by_cases fixed : code.testBit offset = value
+  · by_cases same : i = offset <;> simp [assignBit,fixed,same]
+  · by_cases same : i = offset
+    · subst i
+      cases value <;> cases old : code.testBit offset <;>
+        simp_all [assignBit,Nat.testBit_xor,Nat.shiftLeft_eq]
+    · simp [assignBit,fixed,same,Ne.symm same,Nat.testBit_xor,Nat.shiftLeft_eq,Nat.testBit_two_pow]
+
+private theorem testBit_assignOffsets (offsets : List Nat) (value : Bool) (code i : Nat) :
+    (offsets.foldl (assignBit value) code).testBit i = if i ∈ offsets then value else code.testBit i := by
+  induction offsets generalizing code with
+  | nil => simp
+  | cons first rest ih =>
+    rw [List.foldl_cons,ih,testBit_assignBit]
+    by_cases inRest : i ∈ rest <;> by_cases firstEq : i = first <;> simp [inRest,firstEq]
+
+/-- Set or clear exactly the listed positions, including when an address is
+assigned repeatedly along one search path. -/
+def PortEdit.assign (edit : PortEdit parent keys point) (code : SiteBits keys) (value : Bool) :
+    SiteBits keys :=
+  ⟨edit.offsets.foldl (assignBit value) code.val,by
+    apply Nat.lt_pow_two_of_testBit
+    intro i above
+    have absent : i ∉ edit.offsets := by
+      intro present
+      have wanted := (List.mem_filter.mp ((edit.offsets_eq i).mp present)).1
+      have within := List.snd_lt_of_mem_zipIdx wanted
+      simp at within
+      omega
+    rw [testBit_assignOffsets,if_neg absent]
+    exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le code.isLt (Nat.pow_le_pow_right (by decide) above))⟩
+
+theorem PortEdit.assign_eq (edit : PortEdit parent keys point) (row : Config) (value : Bool) :
+    edit.assign (encodeSites keys (fun p => !parent.contains p && row p)) value =
+      encodeSites keys (fun p => !parent.contains p && (if p = point then value else row p)) := by
+  apply Fin.ext
+  apply Nat.eq_of_testBit_eq
+  intro i
+  change (edit.offsets.foldl (assignBit value) _).testBit i = _
+  rw [testBit_assignOffsets]
+  simp only [edit.offsets_eq,List.mem_filter,List.mem_zipIdx_iff_getElem?]
+  by_cases within : i < keys.length
+  · simp only [encodeSites,testBit_packBits,Nat.zero_le,Nat.zero_add,true_and,if_pos within,
+      List.getElem?_eq_getElem within,Option.getD_some,Option.some.injEq]
+    by_cases same : keys[i] = point
+    · rw [same]
+      cases fixed : parent.contains point <;> simp [fixed]
+    · simp [same]
+  · simp [encodeSites,testBit_packBits,within,List.getElem?_eq_none (Nat.le_of_not_lt within)]
 
 end CVLab.SeparatorTree

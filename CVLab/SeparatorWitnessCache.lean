@@ -448,15 +448,30 @@ private def update (base : Config) (site : Point) (value : Bool) : Config :=
 
 /-- Visit assignments depth first, keeping the latest child snapshots even
 when a candidate fails. No list of potential assignments is constructed. -/
-private def search (test : Config → σ → Trial σ) : List Point → Config → σ → Trial σ
+private def visitAssignments (write : κ → Bool → ρ → ρ) (test : ρ → σ → Trial σ) :
+    List κ → ρ → σ → Trial σ
   | [], base, state =>
     let result := test base state
     { result with work := {result.work with attempts := result.work.attempts+1} }
   | site::rest, base, state =>
-    let first := search test rest (update base site false) state
+    let first := visitAssignments write test rest (write site false base) state
     if first.answer.isSome then first else
-      let second := search test rest (update base site true) first.next
+      let second := visitAssignments write test rest (write site true base) first.next
       { second with work := first.work.plus second.work }
+
+private abbrev search (test : Config → σ → Trial σ) : List Point → Config → σ → Trial σ :=
+  visitAssignments (fun site value base => update base site value) test
+
+private theorem visitAssignments_map (write : κ → Bool → ρ → ρ) (use : κ' → Bool → γ → γ)
+    (test : ρ → σ → Trial σ) (observe : γ → σ → Trial σ) (label : κ' → κ) (represent : ρ → γ)
+    (steps : ∀ step value prior, use step value (represent prior) = represent (write (label step) value prior))
+    (trials : ∀ row current, observe (represent row) current = test row current)
+    (sites : List κ') (base : ρ) (state : σ) :
+    visitAssignments use observe sites (represent base) state =
+      visitAssignments write test (sites.map label) base state := by
+  induction sites generalizing base state with
+  | nil => simp only [List.map_nil,visitAssignments,trials]
+  | cons first rest ih => simp only [List.map_cons,visitAssignments,steps,ih]
 
 private theorem search_sound {property : Witness → Prop} (test : Config → σ → Trial σ) (sites : List Point) (base : Config) (state : σ)
     (valid : ∀ pin cache seed, (test pin cache).answer = some seed → property seed)
@@ -464,7 +479,7 @@ private theorem search_sound {property : Witness → Prop} (test : Config → σ
   induction sites generalizing base state with
   | nil => exact valid base state seed found
   | cons site rest ih =>
-    rw [search] at found
+    rw [search,visitAssignments] at found
     split at found
     · exact ih _ _ found
     · exact ih _ _ found
@@ -481,7 +496,7 @@ private theorem search_complete (test : Config → σ → Trial σ) (sites scope
       by_cases same : point = site
       · simp [update,same]
       · exact (if_neg same).trans (outside point listed (by simp [same,later]))
-    rw [search]
+    rw [search,visitAssignments]
     split
     · assumption
     · rename_i missing
@@ -1235,6 +1250,15 @@ private structure JoinSearch (geometry : WitnessScope) (boundary unknowns : List
 @[noinline] private def delayedPortBase (keys : List Point) (fixed : Config) : Thunk (SiteBits keys) :=
   Thunk.mk (fun _ => encodeSites keys fixed)
 
+private structure JointPortEdit (parent lo hi : List Point) where
+  site : Point
+  left : PortEdit parent lo site
+  right : PortEdit parent hi site
+
+private def JointPortEdit.assign (step : JointPortEdit parent lo hi) (value : Bool)
+    (keys : SiteBits lo × SiteBits hi) : SiteBits lo × SiteBits hi :=
+  (step.left.assign keys.1 value,step.right.assign keys.2 value)
+
 private def JoinSearch.prepare (geometry : WitnessScope) (boundary unknowns : List Point)
     (lo : PortSolver left loBoundary σ) (hi : PortSolver right hiBoundary τ)
     (order : Option (BoundaryOrder boundary)) : JoinSearch geometry boundary unknowns lo hi :=
@@ -1248,20 +1272,37 @@ private def JoinSearch.prepare (geometry : WitnessScope) (boundary unknowns : Li
     if boundary.isEmpty || unknowns.isEmpty then ordinary else
       let loWires := PortWires.compile indexed lo.keys
       let hiWires := PortWires.compile indexed hi.keys
-      ⟨fun code state =>
+      let loEdits := loWires.edits
+      let hiEdits := hiWires.edits
+      let steps := unknowns.map fun site => JointPortEdit.mk site (loEdits.at site) (hiEdits.at site)
+      let zero : SiteBits lo.keys × SiteBits hi.keys := (⟨0,Nat.two_pow_pos _⟩,⟨0,Nat.two_pow_pos _⟩)
+      let run (code : SiteBits boundary) (state : σ × τ) : { result : Trial (σ × τ) //
+          result = search (joinTrial geometry boundary lo hi (decodeSites boundary code)) unknowns emptySeed state } :=
         let fixed := indexed.paste code emptySeed
         let loBase := encodeSites lo.keys fixed
         let hiBase := delayedPortBase hi.keys fixed
-        let test row := joinResponses geometry
-          (fun saved => lo.byKey (loWires.complete loBase row) saved)
-          (fun saved => hi.byKey (hiWires.complete hiBase.get row) saved)
-        search test unknowns emptySeed state,by
-        intro code state
-        dsimp only
-        congr 1
-        funext row current
-        simp only [indexed.paste_eq,delayedPortBase,Thunk.get,joinTrial,joinTrialVia,PortSolver.pull]
-        congr 1 <;> funext saved <;> congr 1 <;> exact PortWires.complete_eq _ _ _⟩
+        let test (openKeys : SiteBits lo.keys × SiteBits hi.keys) := joinResponses geometry
+          (fun saved => lo.byKey (mergePortKey loBase openKeys.1) saved)
+          (fun saved => hi.byKey (mergePortKey hiBase.get openKeys.2) saved)
+        ⟨visitAssignments JointPortEdit.assign test steps zero state,by
+          let represent (row : Config) := (loWires.complete zero.1 row,hiWires.complete zero.2 row)
+          have initial : represent emptySeed = zero := by
+            exact Prod.ext (loWires.complete_empty zero.1) (hiWires.complete_empty zero.2)
+          have step_ok (edit : JointPortEdit boundary lo.keys hi.keys) (value : Bool) (row : Config) :
+              edit.assign value (represent row) = represent (update row edit.site value) := by
+            simp only [JointPortEdit.assign,represent,zero,PortWires.complete_zero,PortEdit.assign_eq,update]
+          have trial_ok (row : Config) (saved : σ × τ) :
+              test (represent row) saved = joinTrial geometry boundary lo hi (decodeSites boundary code) row saved := by
+            simp only [test,represent,zero,loBase,hiBase,fixed,indexed.paste_eq,delayedPortBase,Thunk.get,
+              joinTrial,joinTrialVia,PortSolver.pull]
+            congr 1 <;> funext current <;> congr 1 <;> exact PortWires.merge_open_eq _ _ _
+          rw [← initial,visitAssignments_map (fun site value row => update row site value)
+            JointPortEdit.assign _ test JointPortEdit.site represent step_ok trial_ok]
+          have same : steps.map JointPortEdit.site = unknowns := by
+            simp only [steps,List.map_map]
+            exact congrFun List.map_id_fun unknowns
+          rw [same]⟩
+      ⟨fun code state => (run code state).val,fun code state => (run code state).property⟩
 
 private def joinCore (left right : SeparatorTree Point) (geometry : WitnessScope) (boundary unknowns : List Point)
     (leftAt : geometry.sites = left.scope) (correct : unknowns = freeSites (restrict left.scope right.scope) boundary)
@@ -1415,7 +1456,7 @@ theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : L
   have unknownEmpty : freeSites (restrict lo.geometry.sites hi.geometry.sites) boundary = [] := by
     simpa only [lo.geometry_eq,hi.geometry_eq] using noUnknown
   simp only [Demand.query,Demand.queryWitness,Demand.queryEncodedWitness,Demand.join,Demand.joinWith,Demand.joinKnown,memoize,Entries.empty,TreeMap.getElem?_emptyc,
-    joinCore,JoinSearch.agree,InterfaceSnapshot.plan,Demand.interface,unknownEmpty,search]
+    joinCore,JoinSearch.agree,InterfaceSnapshot.plan,Demand.interface,unknownEmpty,search,visitAssignments]
   change trial.answer.map Witness.read = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
     {hits := 1,misses := 1,attempts := 1}
   rw [tried.1,tried.2]

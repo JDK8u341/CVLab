@@ -224,6 +224,17 @@ private def repeatedWireSlots : IO Unit := do
   unless plan.openSlots == [(b,1),(b,3),(d,5)] &&
       read a == 4 && read b == 14 && read c == 4 && read d == 36 do
     throw (IO.userError "a wire changed duplicate output slots or ignored a fixed first occurrence")
+  let edits := plan.edits
+  let zero : SiteBits child := ⟨0,by decide⟩
+  let afterBoth := (edits.at d).assign ((edits.at b).assign zero true) true
+  let afterClear := (edits.at b).assign afterBoth false
+  let afterRepeat := (edits.at b).assign afterClear false
+  let afterPinned := (edits.at c).assign afterRepeat false
+  unless (edits.at b).offsets == [3,1] &&
+      (SeparatorTree.mergePortKey known afterBoth).val == 46 &&
+      (SeparatorTree.mergePortKey known afterClear).val == 36 &&
+      (SeparatorTree.mergePortKey known afterPinned).val == 36 do
+    throw (IO.userError "a repeated assignment flipped an unchanged value or cleared a fixed port")
 
 private def internalInterface : IO Unit := do
   let plan := tree 7
@@ -519,8 +530,48 @@ private def wireBenchmark (width rounds : Nat) (sparseFirst : Bool) : IO Unit :=
     throw (IO.userError "split child keys differed from full re-encoding")
   IO.println s!"{rounds} candidates at width {width+16}, 16 open slots. Compile {compileTime} μs, prepack {prepackTime} μs, full {listTime} μs, sparse {sparseTime} μs."
 
-private def wireJoinRegression : IO Unit := do
-  let hidden : List Point := (List.range 5).map (fun i => (-1-Int.ofNat i,0))
+@[noinline] private def sumCandidateKeys (assign : κ → Bool → ρ → ρ) (read : ρ → Nat) :
+    List κ → ρ → Nat
+  | [], base => read base
+  | site::rest, base =>
+    sumCandidateKeys assign read rest (assign site false base) +
+      sumCandidateKeys assign read rest (assign site true base)
+
+private def editBenchmark (width : Nat) (editsFirst : Bool) : IO Unit := do
+  let fixed : List Point := (List.range width).map (fun i => (Int.ofNat i,3))
+  let openSites : List Point := (List.range 10).map (fun i => (-1-Int.ofNat i,3))
+  let child := fixed ++ openSites ++ openSites
+  let schedule := openSites ++ [(-1,3)]
+  let parent := SeparatorTree.BoundaryOrder.ofList fixed
+  let given := encodeSites fixed (fun point => point.1 % 3 == 0)
+  let plan := SeparatorTree.PortWires.compile parent child
+  let known := encodeSites child (parent.paste given (fun _ => false))
+  let (setup,steps) ← timeProjection (fun _ =>
+    let edits := plan.edits
+    schedule.map fun p => (⟨p,edits.at p⟩ : Σ point, SeparatorTree.PortEdit fixed child point))
+  let zero : SiteBits child := ⟨0,Nat.two_pow_pos _⟩
+  let rebuild := timeProjection (fun _ => sumCandidateKeys
+    (fun p value (prev : Config) => fun q => if q = p then value else prev q)
+    (fun row => (plan.complete known row).val) schedule (fun _ => false))
+  let incremental := timeProjection (fun _ => sumCandidateKeys
+    (fun step value openKey => step.2.assign openKey value)
+    (fun openKey => (SeparatorTree.mergePortKey known openKey).val) steps zero)
+  let ((oldTime,a),(newTime,b)) ←
+    if editsFirst then do
+      let newResult ← incremental
+      let oldResult ← rebuild
+      pure (oldResult,newResult)
+    else do
+      let oldResult ← rebuild
+      let newResult ← incremental
+      pure (oldResult,newResult)
+  unless a == b && plan.openSlots.length == 20 && steps.length == 11 do
+    throw (IO.userError "the incremental branch trace disagreed with sparse reconstruction")
+  IO.println s!"2048 candidates at width {width+20}: edit setup {setup} μs, sparse {oldTime} μs, incremental {newTime} μs."
+
+private def wireJoinRegression (repeatAddress : Bool) : IO Unit := do
+  let originalHidden : List Point := (List.range 5).map (fun i => (-1-Int.ofNat i,0))
+  let hidden := if repeatAddress then originalHidden ++ [(-1,0)] else originalHidden
   let leftSlots : List Point := (List.range 64).map (fun i => (Int.ofNat i,1))
   let rightSlots : List Point := (List.range 64).map (fun i => (Int.ofNat i,2))
   let clause (external : List Point) (value : Bool) : LocalClause Point :=
@@ -558,7 +609,7 @@ private def wireJoinRegression : IO Unit := do
     if let some witness := answer then
       unless hidden.all witness && boundary.all (fun p => witness p == pins p) do
         throw (IO.userError "the wired join lost the common assignment")
-    IO.println s!"Wide join with right phase {want}: {work.attempts} attempts and a warm replay without search."
+    IO.println s!"Wide join with {hidden.length} writes and right phase {want}: {work.attempts} attempts and a warm replay without search."
 
 set_option exponentiation.threshold 1024 in
 private def geometryBenchmark (n : Nat) (indexFirst : Bool) : IO Unit := do
@@ -732,6 +783,12 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args.head? == some "edits" then
+    let first := args == ["edits","incremental-first"]
+    editBenchmark 256 first
+    editBenchmark 1024 first
+    editBenchmark 4096 first
+    return
   if args.head? == some "wires" then
     let first := args == ["wires","sparse-first"]
     wireBenchmark 256 32 first
@@ -761,7 +818,8 @@ def main (args : List String) : IO Unit := do
   sharedKeyViews
   repeatedWireSlots
   internalInterface
-  wireJoinRegression
+  wireJoinRegression false
+  wireJoinRegression true
   migration lifeLocalPolynomial
   migration highLifeLocalPolynomial
   orderChange
