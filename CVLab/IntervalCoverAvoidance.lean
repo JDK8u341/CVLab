@@ -13,17 +13,30 @@ theorem Minimum.avoids_of_chosen (minimum : Minimum allowed price start length)
     (absent : minimum.tree.usesCache erasedStart erasedWidth = false) : minimum.Avoids erasedStart erasedWidth :=
   ⟨minimum.tree,minimum.exactCost.symm,absent⟩
 
-private theorem usesCache_join_false (left : IntervalCover allowed start l)
-    (right : IntervalCover allowed (start+l) r) (s w : Nat) :
-    (.join left right : IntervalCover allowed start (l+r)).usesCache s w = false ↔
-      left.usesCache s w = false ∧ right.usesCache s w = false := by
-  simp only [Bool.eq_false_iff,ne_eq,usesCache_iff,cacheLeaves,List.mem_append,not_or]
+/-- Every cached leaf in this tree passes the same rejection test. -/
+def Admits (tree : IntervalCover allowed start length) (reject : Nat → Nat → Bool) : Prop :=
+  ∀ s w, (s,w) ∈ tree.cacheLeaves → reject s w = false
+
+def Minimum.AvoidsWhere (minimum : Minimum allowed price start length) (reject : Nat → Nat → Bool) : Prop :=
+  ∃ tree : IntervalCover allowed start length, tree.cost price = minimum.value ∧ tree.Admits reject
+
+private theorem admits_join (left : IntervalCover allowed start l)
+    (right : IntervalCover allowed (start+l) r) (reject : Nat → Nat → Bool) :
+    (.join left right : IntervalCover allowed start (l+r)).Admits reject ↔
+      left.Admits reject ∧ right.Admits reject := by
+  simp only [Admits,cacheLeaves,List.mem_append,or_imp,forall_and]
+
+private theorem admits_cached (positive : 0 < length) (hit : allowed start length)
+    (reject : Nat → Nat → Bool) :
+    (.cached positive hit : IntervalCover allowed start length).Admits reject ↔ reject start length = false := by
+  simp only [Admits,cacheLeaves,List.mem_singleton,Prod.mk.injEq]
+  exact ⟨fun admits => admits start length ⟨rfl,rfl⟩,fun safe _ _ ⟨rfl,rfl⟩ => safe⟩
 
 private theorem cost_castWidth (tree : IntervalCover allowed start length) (same : length = other) :
     (same ▸ tree).cost price = tree.cost price := by cases same; rfl
 
-private theorem usesCache_castWidth (tree : IntervalCover allowed start length) (same : length = other)
-    (x y : Nat) : (same ▸ tree).usesCache x y = tree.usesCache x y := by cases same; rfl
+private theorem admits_castWidth (tree : IntervalCover allowed start length) (same : length = other)
+    (reject : Nat → Nat → Bool) : (same ▸ tree).Admits reject ↔ tree.Admits reject := by cases same; rfl
 
 def Chart.spanMinimum (chart : Chart allowed price slots) (s w : Nat)
     (positive : 0 < w) (fits : s+w ≤ slots) : Minimum allowed price s w :=
@@ -34,7 +47,7 @@ def Chart.spanMinimum (chart : Chart allowed price slots) (s w : Nat)
     chart.spanMinimum 0 (slots+1) positive fits = chart.root := by
   simp [spanMinimum,Chart.root]
 
-private theorem span_field_eq (chart : Chart allowed price slots)
+theorem Chart.spanMinimum_congr (chart : Chart allowed price slots)
     (field : ∀ {s w}, Minimum allowed price s w → α)
     {s w t v : Nat} (ps : 0 < w) (fs : s+w ≤ slots) (pt : 0 < v) (ft : t+v ≤ slots)
     (sameStart : s = t) (sameWidth : w = v) :
@@ -60,39 +73,35 @@ private def knownPrice (chart : Chart allowed price slots) (s w : Nat) (positive
   (chart.spanMinimum s l (by omega) (by omega)).value +
     (chart.spanMinimum (s+l) r (by omega) (by omega)).value + price s l r
 
-private def alternatives (chart : Chart allowed price slots) (available : (s w : Nat) → Decidable (allowed s w))
-    (x y s w : Nat) (positive : 0 < w) (fits : s+w ≤ slots)
-    (earlier : ∀ s' w', 0 < w' → w' < w → s'+w' ≤ slots → Bool) : Bool :=
+def Chart.tiedAlternatives (chart : Chart allowed price slots) (available : (s w : Nat) → Decidable (allowed s w))
+    (reject : Nat → Nat → Bool) (s w : Nat) (positive : 0 < w) (fits : s+w ≤ slots)
+    (earlier : ∀ s' w', 0 < w' → w' < w → s ≤ s' → s'+w' ≤ slots → Bool) : Bool :=
   let old := (chart.spanMinimum s w positive fits).value
   w == 1 ||
-    (old == 0 && ((s,w) != (x,y)) && @decide (allowed s w) (available s w)) ||
+    (old == 0 && !reject s w && @decide (allowed s w) (available s w)) ||
     (List.finRange (w-1)).any (fun cut =>
       let l := cut.val+1
       let r := w-l
       have bound := cut.isLt
       knownPrice chart s w positive fits cut == old &&
-        earlier s l (by omega) (by omega) (by omega) &&
-          earlier (s+l) r (by omega) (by omega) (by omega))
+        earlier s l (by omega) (by omega) (by omega) (by omega) &&
+          earlier (s+l) r (by omega) (by omega) (by omega) (by omega))
 
-private theorem alternatives_iff (chart : Chart allowed price slots)
-    (available : (s w : Nat) → Decidable (allowed s w)) (x y s w : Nat)
+theorem Chart.tiedAlternatives_iff (chart : Chart allowed price slots)
+    (available : (s w : Nat) → Decidable (allowed s w)) (reject : Nat → Nat → Bool) (s w : Nat)
     (positive : 0 < w) (fits : s+w ≤ slots)
-    (earlier : ∀ s' w', 0 < w' → w' < w → s'+w' ≤ slots → Bool)
-    (exact : ∀ s' w' p h f, earlier s' w' p h f = true ↔ (chart.spanMinimum s' w' p f).Avoids x y) :
-    alternatives chart available x y s w positive fits earlier = true ↔
-      (chart.spanMinimum s w positive fits).Avoids x y := by
-  simp only [alternatives,Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,bne_iff_ne,
+    (earlier : ∀ s' w', 0 < w' → w' < w → s ≤ s' → s'+w' ≤ slots → Bool)
+    (exact : ∀ s' w' p h lo f, earlier s' w' p h lo f = true ↔ (chart.spanMinimum s' w' p f).AvoidsWhere reject) :
+    chart.tiedAlternatives available reject s w positive fits earlier = true ↔
+      (chart.spanMinimum s w positive fits).AvoidsWhere reject := by
+  simp only [tiedAlternatives,Bool.or_eq_true,Bool.and_eq_true,beq_iff_eq,Bool.not_eq_true',
     decide_eq_true_eq,List.any_eq_true,List.finRange,List.mem_ofFn,exists_eq,true_and,exact]
   constructor
   · rintro ((one | ⟨⟨zero,other⟩,hit⟩) | ⟨cut,⟨⟨tied,left⟩,right⟩⟩)
     · subst w
       have zero := (chart.spanMinimum s 1 positive fits).minimal (.leaf s)
-      exact ⟨.leaf s,by simp only [cost] at zero ⊢; omega,rfl⟩
-    · refine ⟨.cached positive hit,zero.symm,?_⟩
-      simp only [usesCache,Bool.and_eq_false_iff,beq_eq_false_iff_ne]
-      by_cases same : x = s
-      · exact .inr (fun width => other (Prod.ext same.symm width.symm))
-      · exact .inl same
+      exact ⟨.leaf s,by simp only [cost] at zero ⊢; omega,by simp [Admits,cacheLeaves]⟩
+    · exact ⟨.cached positive hit,zero.symm,(admits_cached positive hit reject).mpr other⟩
     · let l := cut.val+1
       let r := w-l
       have bound := cut.isLt
@@ -104,29 +113,26 @@ private theorem alternatives_iff (chart : Chart allowed price slots)
         change a.cost price+b.cost price+price s l r = _
         rw [pa,pb]
         exact tied
-      have absent : plan.usesCache x y = false := (usesCache_join_false a b x y).mpr ⟨ha,hb⟩
+      have absent : plan.Admits reject := (admits_join a b reject).mpr ⟨ha,hb⟩
       exact ⟨sizes ▸ plan,(cost_castWidth plan sizes).trans planPrice,
-        (usesCache_castWidth plan sizes x y).trans absent⟩
+        (admits_castWidth plan sizes reject).mpr absent⟩
   · rintro ⟨plan,tied,absent⟩
     have complete {n : Nat} (plan : IntervalCover allowed s n) (width : n = w)
         (tied : plan.cost price = (chart.spanMinimum s w positive fits).value)
-        (absent : plan.usesCache x y = false) :
-        (w = 1 ∨ ((chart.spanMinimum s w positive fits).value = 0 ∧ (s,w) ≠ (x,y)) ∧ allowed s w) ∨
+        (absent : plan.Admits reject) :
+        (w = 1 ∨ ((chart.spanMinimum s w positive fits).value = 0 ∧ reject s w = false) ∧ allowed s w) ∨
           ∃ cut : Fin (w-1),
             (knownPrice chart s w positive fits cut = (chart.spanMinimum s w positive fits).value ∧
-              (chart.spanMinimum s (cut.val+1) (by omega) (by have bound := cut.isLt; omega)).Avoids x y) ∧
+              (chart.spanMinimum s (cut.val+1) (by omega) (by have bound := cut.isLt; omega)).AvoidsWhere reject) ∧
                 (chart.spanMinimum (s+(cut.val+1)) (w-(cut.val+1))
-                  (by have bound := cut.isLt; omega) (by have bound := cut.isLt; omega)).Avoids x y := by
+                  (by have bound := cut.isLt; omega) (by have bound := cut.isLt; omega)).AvoidsWhere reject := by
       cases plan with
       | leaf => exact .inl (.inl width.symm)
-      | cached _ hit =>
+      | cached positiveLeaf hit =>
         apply Or.inl
         apply Or.inr
-        have neq : (s,w) ≠ (x,y) := by
-          intro same
-          obtain ⟨rfl,rfl⟩ := Prod.mk.inj same
-          simp [usesCache,width] at absent
-        exact ⟨⟨tied.symm,neq⟩,width ▸ hit⟩
+        have safe := (admits_cached positiveLeaf hit reject).mp absent
+        exact ⟨⟨tied.symm,width ▸ safe⟩,width ▸ hit⟩
       | @join _ l r a b =>
         apply Or.inr
         have lp := a.positive
@@ -135,7 +141,7 @@ private theorem alternatives_iff (chart : Chart allowed price slots)
         have splitL : cut.val+1 = l := by dsimp [cut]; omega
         have splitR : w-(cut.val+1) = r := by omega
         refine ⟨cut,?_⟩
-        have good := (usesCache_join_false a b x y).mp absent
+        have good := (admits_join a b reject).mp absent
         have sum := tied
         change a.cost price+b.cost price+price s l r = _ at sum
         let ml := chart.spanMinimum s l lp (by omega)
@@ -155,18 +161,38 @@ private theorem alternatives_iff (chart : Chart allowed price slots)
         have startR : s+(cut.val+1) = s+l := by omega
         have eqPrice : knownPrice chart s w positive fits cut =
             (chart.spanMinimum s w positive fits).value := by
-          have leftValue := span_field_eq chart (fun m => m.value) (by omega) leftFits lp (by omega) rfl splitL
-          have rightValue := span_field_eq chart (fun m => m.value) (by omega) rightFits rp (by omega) startR splitR
+          have leftValue := chart.spanMinimum_congr (fun m => m.value) (by omega) leftFits lp (by omega) rfl splitL
+          have rightValue := chart.spanMinimum_congr (fun m => m.value) (by omega) rightFits rp (by omega) startR splitR
           unfold knownPrice
           dsimp only
           dsimp only at leftValue rightValue
           rw [leftValue,rightValue,congr (congrArg (price s) splitL) splitR]
           change ml.value+mr.value+price s l r = _
           omega
-        have leftAvoids := span_field_eq chart (fun m => m.Avoids x y) (by omega) leftFits lp (by omega) rfl splitL
-        have rightAvoids := span_field_eq chart (fun m => m.Avoids x y) (by omega) rightFits rp (by omega) startR splitR
+        have leftAvoids := chart.spanMinimum_congr (fun m => m.AvoidsWhere reject) (by omega) leftFits lp (by omega) rfl splitL
+        have rightAvoids := chart.spanMinimum_congr (fun m => m.AvoidsWhere reject) (by omega) rightFits rp (by omega) startR splitR
         exact ⟨⟨eqPrice,leftAvoids.mpr ⟨a,optL,good.1⟩⟩,rightAvoids.mpr ⟨b,optR,good.2⟩⟩
     exact complete plan rfl tied absent
+
+private def rejectOne (x y s w : Nat) : Bool := (s,w) == (x,y)
+
+private theorem avoidsWhere_one (minimum : Minimum allowed price start length) (x y : Nat) :
+    minimum.AvoidsWhere (rejectOne x y) ↔ minimum.Avoids x y := by
+  have one (tree : IntervalCover allowed start length) :
+      tree.Admits (rejectOne x y) ↔ tree.usesCache x y = false := by
+    constructor
+    · intro every
+      apply Bool.eq_false_iff.mpr
+      intro hit
+      have impossible := every x y ((tree.usesCache_iff _ _).mp hit)
+      simp [rejectOne] at impossible
+    · intro safe a b member
+      apply Bool.eq_false_iff.mpr
+      intro hit
+      have same : (a,b) = (x,y) := beq_iff_eq.mp hit
+      rw [same] at member
+      exact (Bool.eq_false_iff.mp safe) ((tree.usesCache_iff _ _).mpr member)
+  simp only [Minimum.AvoidsWhere,Minimum.Avoids,one]
 
 private def firstStart (x y w : Nat) : Nat := x+y-w
 
@@ -202,7 +228,7 @@ private theorem Prefix.read_iff {chart : Chart allowed price slots} (state : Pre
   let d : Fin filled := ⟨w-1,by omega⟩
   have width : d.val+1 = w := by dsimp [d]; omega
   have prior := state.exact d s (by omega)
-  have same := span_field_eq chart (fun m => m.Avoids x y) (by omega) (by omega) positive fits rfl width
+  have same := chart.spanMinimum_congr (fun m => m.Avoids x y) (by omega) (by omega) positive fits rfl width
   change readRow (state.rows.get d) x y s w = true ↔ _
   dsimp only at same
   rw [← same]
@@ -211,8 +237,8 @@ private theorem Prefix.read_iff {chart : Chart allowed price slots} (state : Pre
 private def Prefix.push {chart : Chart allowed price slots} (state : Prefix chart x y filled)
     (available : (s w : Nat) → Decidable (allowed s w)) : Prefix chart x y (filled+1) :=
   let choose (i : Fin (starts slots x y (filled+1))) :=
-    alternatives chart available x y (firstStart x y (filled+1)+i.val) (filled+1)
-      (by omega) (span_fits i) (fun s w positive below _ => state.read s w positive (by omega))
+    chart.tiedAlternatives available (rejectOne x y) (firstStart x y (filled+1)+i.val) (filled+1)
+      (by omega) (span_fits i) (fun s w positive below _ _ => state.read s w positive (by omega))
   let row := Array.ofFn choose
   ⟨state.rows.push row,state.cells+row.size,fun d s fits => by
     by_cases previous : d.val < filled
@@ -233,14 +259,15 @@ private def Prefix.push {chart : Chart allowed price slots} (state : Prefix char
           omega
         have offset : firstStart x y (filled+1)+(s-firstStart x y (filled+1)) = s := by omega
         simp only [readRow,contains,if_true,row,Array.getElem?_ofFn,inRow,dif_pos,Option.getD_some,choose]
-        have exactAt := alternatives_iff chart available x y
+        have exactAt := chart.tiedAlternatives_iff available (rejectOne x y)
           (firstStart x y (filled+1)+(s-firstStart x y (filled+1))) (filled+1)
-          (by omega) (span_fits ⟨_,inRow⟩) _ (fun s w p h f => state.read_iff s w p (by omega) f)
-        have same := span_field_eq chart (fun m => m.Avoids x y) (by omega) (span_fits ⟨_,inRow⟩)
+          (by omega) (span_fits ⟨_,inRow⟩) _
+          (fun s w p h _ f => (state.read_iff s w p (by omega) f).trans (avoidsWhere_one _ x y).symm)
+        have same := chart.spanMinimum_congr (fun m => m.Avoids x y) (by omega) (span_fits ⟨_,inRow⟩)
           (by omega) fits offset rfl
         dsimp only at same
         rw [← same]
-        exact exactAt
+        exact exactAt.trans (avoidsWhere_one _ x y)
       · have safe := avoids_outside (chart.spanMinimum s (filled+1) (by omega) fits) contains
         simp [readRow,contains,safe]⟩
 

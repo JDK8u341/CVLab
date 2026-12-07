@@ -2137,7 +2137,25 @@ private def checkCoverErasure : IO Unit := do
             work.chosenReused == !selected && work.checkedCells == (if selected then corridor else 0) &&
             work.rebuilt == !(enumerated.contains before.value) do
           throw (IO.userError s!"erasure certificate disagreed with direct minimization at ({s},{w}) in mask {mask}")
+      for erasedMask in List.range 64 do
+        let erased := indexed.filterMap fun (key,i) => if erasedMask.testBit i then some key else none
+        let batch := IntervalCover.ErasureBatch.build erased 4
+        let rule (i j : Nat) : (hasOffer i j = true ∧ batch.reject i j = false) ↔
+            hasOffer i j = true ∧ batch.reject i j = false := Iff.rfl
+        let rebuild := fun _ : Unit => IntervalCover.minimize price
+          (fun i j => inferInstanceAs (Decidable (hasOffer i j = true ∧ batch.reject i j = false))) 3
+        let (minimum,work) := chart.valueAfterErasingBatch available batch rule rebuild
+        let enumerated := coverPrices (fun i j => hasOffer i j && !(erased.contains (i,j))) price 0 4
+        let selected := before.tree.cacheLeaves.any erased.contains
+        let covered := (List.range 4).foldl (fun count i =>
+          count+((List.range (4-i)).filter fun d =>
+            erased.any fun (x,y) => i ≤ x && x+y ≤ i+(d+1)).length) 0
+        unless enumerated.contains minimum.value && enumerated.all (fun value => minimum.value ≤ value) &&
+            work.chosenReused == !selected && work.checkedCells == (if selected then covered else 0) &&
+            work.rebuilt == !(enumerated.contains before.value) do
+          throw (IO.userError s!"joint erasure or its cost disagreed with enumeration in masks {mask} and {erasedMask}")
   IO.println "1152 candidate erasures agreed with direct minimization and explicit cover enumeration. The rebuild flag matched strict increases, and the visited cells matched independent containment counts."
+  IO.println "12288 batch erasures agreed with explicit cover enumeration. The flags matched the existence of a common witness and the cell counts matched the union of affected intervals."
 
   let wideAvailable (s w : Nat) := inferInstanceAs (Decidable (s = 0 ∧ w = 64))
   let wide := IntervalCover.Chart.build (fun _ _ _ => 0) wideAvailable 63
@@ -2145,6 +2163,16 @@ private def checkCoverErasure : IO Unit := do
   unless !wideCheck.chosenAvoids && wideCheck.avoids && wideCheck.cells == 1 do
     throw (IO.userError "the full-width erasure should only need the root interval to find a tied split")
   IO.println "Erasing the 64-slot root cache found a tied split by checking one cell of the 2080-cell chart."
+
+  let separatedAvailable (s w : Nat) := inferInstanceAs (Decidable ((s = 0 ∨ s = 4) ∧ w = 2))
+  let separated := IntervalCover.Chart.build (fun _ _ _ => 1) separatedAvailable 5
+  let erased : List (Nat × Nat) := [(4,2),(0,2),(4,2),(99,2),(0,0)]
+  let separatedCheck := separated.checkErasingBatch separatedAvailable (IntervalCover.ErasureBatch.build erased 6)
+  let reversed := separated.checkErasingBatch separatedAvailable (IntervalCover.ErasureBatch.build erased.reverse 6)
+  unless !separatedCheck.chosenAvoids && !separatedCheck.avoids && separatedCheck.cells == 9 &&
+      separatedCheck.avoids == reversed.avoids && separatedCheck.cells == reversed.cells do
+    throw (IO.userError "the two separated erasures should share exactly one affected interval")
+  IO.println "Two separated erasures checked nine of 21 cells. Their common ancestor was counted once, with identical results after reversing the repeated and out-of-range keys."
 
   let base := identityPorts 2
   let stays := identity_classes 2
@@ -2167,6 +2195,28 @@ private def checkCoverErasure : IO Unit := do
       charts.upper.root.value == 8 && result.upper.value == 8 do
     throw (IO.userError "the tied lower optimum and the chosen upper optimum should both survive erasure")
   IO.println "A three-slot cold HighLife cover checked two cells to certify the tied lower bound of zero. The upper bound of eight reused its chosen bracketing. Neither table was rebuilt."
+
+  let repeatZero := zero.push stays (0,0)
+  let leaf : JoinPlan.Leaf base := ⟨1,zero.occurrenceBlock⟩
+  let leaves : Vector (JoinPlan.Leaf base) 3 := #v[leaf,leaf,leaf]
+  let first : JoinPlan.CacheOffer leaves 0 2 := ⟨2,repeatZero.occurrenceBlock,rfl⟩
+  let last : JoinPlan.CacheOffer leaves 1 2 := ⟨2,repeatZero.occurrenceBlock,rfl⟩
+  let offers := ((JoinPlan.CacheOffers.empty leaves).withEntry 0 2 (some first)).withEntry 1 2 (some last)
+  let table := JoinPlan.spanProbeTable leaves Fin.val
+  let known := (cold.batch ([(0,0)] : List (Edge 2))).next
+  let charts := JoinPlan.BoundCharts.build table offers known
+  let omitFirst := charts.rootValuesAfterEraseMany [(0,2)]
+  let omitLast := charts.rootValuesAfterEraseMany [(1,2)]
+  let joint := charts.rootValuesAfterEraseMany [(0,2),(1,2)]
+  let rebuilt := JoinPlan.BoundCharts.buildDirect table (offers.withoutEntries [(0,2),(1,2)]) known
+  unless charts.lower.root.value == 4 && omitFirst.lower.value == 4 && omitLast.lower.value == 4 &&
+      !omitFirst.lowerWork.rebuilt && !omitLast.lowerWork.rebuilt &&
+      joint.lowerWork.rebuilt && joint.upperWork.rebuilt && joint.lowerWork.checkedCells == 3 &&
+      joint.lower.value == 8 && joint.upper.value == 8 && joint.lower.value == rebuilt.lower.root.value &&
+      joint.upper.value == rebuilt.upper.root.value &&
+      (offers.lookup 0 2).isSome && (offers.lookup 1 2).isSome do
+    throw (IO.userError "two individually avoidable HighLife caches incorrectly shared a minimum")
+  IO.println "The three-slot HighLife overlap held the minimum at four under either single erasure. The joint erasure visited three cells and correctly required cost eight."
 
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
