@@ -22,6 +22,22 @@ theorem localClauses_join (left right : SeparatorTree Point) :
     | join lo hi ihLo ihHi => simp only [leavesInto,ihHi,ihLo]
   exact append left [] right.localClauses
 
+theorem mem_scope_localClauses (tree : SeparatorTree Point) (p : Point) :
+    p ∈ tree.scope ↔ ∃ guard ∈ tree.localClauses, p ∈ guard.sites := by
+  induction tree with
+  | leaf guard =>
+    change p ∈ guard.sites ↔ ∃ q ∈ [guard], p ∈ q.sites
+    simp
+  | join left right ihLeft ihRight =>
+    simp only [mem_join_scope,ihLeft,ihRight,localClauses_join,List.mem_append]
+    constructor
+    · rintro (⟨guard,found,uses⟩ | ⟨guard,found,uses⟩)
+      · exact ⟨guard,.inl found,uses⟩
+      · exact ⟨guard,.inr found,uses⟩
+    · rintro ⟨guard,found|found,uses⟩
+      · exact .inl ⟨guard,found,uses⟩
+      · exact .inr ⟨guard,found,uses⟩
+
 private theorem accepts_leaves (tree : SeparatorTree Point) (tail : List (LocalClause Point)) (row : Config) :
     (∀ q ∈ leavesInto tail tree, q.accepts row = true) ↔
       tree.accepts row = true ∧ ∀ q ∈ tail, q.accepts row = true := by
@@ -30,6 +46,10 @@ private theorem accepts_leaves (tree : SeparatorTree Point) (tail : List (LocalC
   | join lo hi ihLo ihHi =>
     simp only [leavesInto,ihLo,ihHi,accepts,Bool.and_eq_true]
     exact and_assoc.symm
+
+theorem accepts_localClauses (tree : SeparatorTree Point) (row : Config) :
+    tree.accepts row = true ↔ ∀ q ∈ tree.localClauses, q.accepts row = true := by
+  simpa [localClauses] using (accepts_leaves tree [] row).symm
 
 private def lastWrites : List Point → Nat → TreeMap Point Nat
   | [], _ => ∅
@@ -77,12 +97,15 @@ private theorem lastWrites_le (schedule : List Point) (start depth : Nat) (point
     · have different : compare selected point ≠ .eq := fun eq => same (compare_eq_iff_eq.mp eq)
       simpa only [different,if_neg] using tail
 
-private def readyAt (last : TreeMap Point Nat) (q : LocalClause Point) : Nat :=
-  q.sites.foldl (fun time p => max time ((last[p]?).getD 0)) 0
+private def readySites (last : TreeMap Point Nat) (sites : List Point) : Nat :=
+  sites.foldl (fun time p => max time ((last[p]?).getD 0)) 0
+
+private abbrev readyAt (last : TreeMap Point Nat) (q : LocalClause Point) : Nat :=
+  readySites last q.sites
 
 private theorem readyAt_ge (last : TreeMap Point Nat) (q : LocalClause Point) {p : Point} (found : p ∈ q.sites) :
     ((last[p]?).getD 0) ≤ readyAt last q := by
-  unfold readyAt
+  unfold readyAt readySites
   have bounds (sites : List Point) (init : Nat) :
       init ≤ sites.foldl (fun time p => max time ((last[p]?).getD 0)) init ∧
       ∀ p ∈ sites, ((last[p]?).getD 0) ≤ sites.foldl (fun time p => max time ((last[p]?).getD 0)) init := by
@@ -1240,6 +1263,109 @@ private theorem runWith_charge (probe : CheckAt σ) (size : σ → Nat)
         omega
     · exact first
 
+/-- A search layout depends on ordered guard identities and their supports.
+Each layout can be shared by different interpretations of these guards. -/
+structure GuardLayout (schedule : List Point) (keys : List κ) (support : κ → List Point) where
+  private mk ::
+  private buckets : TreeMap Nat (List κ)
+  private exactAt : ∀ depth, atDepth buckets depth =
+    keys.filter (fun key => decide (readySites (lastWrites schedule 0) (support key) = depth))
+
+def GuardLayout.prepare (schedule : List Point) (keys : List κ) (support : κ → List Point) :
+    GuardLayout schedule keys support :=
+  let last := lastWrites schedule 0
+  ⟨keys.foldr (bucketBy (fun key => readySites last (support key))) ∅,by
+    intro depth
+    rw [atDepth_bucketBy]
+    simp [atDepth,last]⟩
+
+/-- Keep all runtime data when translating the support invariant. -/
+@[inline] def GuardLayout.retarget {before after : κ → List Point} (layout : GuardLayout schedule keys before)
+    (same : ∀ key, before key = after key) : GuardLayout schedule keys after :=
+  ⟨layout.buckets,by intro depth; rw [← funext same,layout.exactAt]⟩
+
+private abbrev GuardProbe (κ σ : Type) := κ → Config → σ → Bool × Bool × σ
+
+private def checkNamed (probe : GuardProbe κ σ) (row : Config) : List κ → σ → Bool × PrefixWork × σ
+  | [], state => (true,{},state)
+  | key::rest, state =>
+    let (passed,hit,next) := probe key row state
+    let hits := if hit then 1 else 0
+    if passed then
+      let (result,work,final) := checkNamed probe row rest next
+      (result,{work with guardChecks := work.guardChecks+1, cacheHits := work.cacheHits+hits},final)
+    else (false,{guardChecks := 1,cacheHits := hits},next)
+
+private theorem checkNamed_exact (probe : GuardProbe κ σ) (denote : κ → LocalClause Point)
+    (exactProbe : ∀ key row state, (probe key row state).1 = (denote key).accepts row)
+    (row : Config) (keys : List κ) (state : σ) :
+    let found := checkNamed probe row keys state
+    let direct := checkGuards row (keys.map denote)
+    found.1 = direct.1 ∧ found.2.1.guardChecks = direct.2 ∧
+      found.2.1.rejectedPrefixes = 0 ∧ found.2.1.leafChecks = 0 := by
+  induction keys generalizing state with
+  | nil => simp [checkNamed,checkGuards]
+  | cons key rest ih =>
+    obtain ⟨answer,checks,rejected,leaves⟩ := ih (probe key row state).2.2
+    simp only [checkNamed,List.map_cons,checkGuards,← exactProbe key row state]
+    split <;> simp [answer,checks,rejected,leaves]
+
+private theorem checkNamed_charge (probe : GuardProbe κ σ) (size : σ → Nat)
+    (charge : ∀ key row state, let result := probe key row state
+      size result.2.2 = size state + (if result.2.1 then 0 else 1))
+    (row : Config) (keys : List κ) (state : σ) :
+    let found := checkNamed probe row keys state
+    size found.2.2 + found.2.1.cacheHits = size state + found.2.1.guardChecks := by
+  induction keys generalizing state with
+  | nil => simp [checkNamed]
+  | cons key rest ih =>
+    let current := probe key row state
+    let next := checkNamed probe row rest current.2.2
+    have paid : size current.2.2 = size state + (if current.2.1 then 0 else 1) := charge key row state
+    have later : size next.2.2 + next.2.1.cacheHits = size current.2.2 + next.2.1.guardChecks := ih current.2.2
+    simp only [checkNamed]
+    split
+    · change size next.2.2 + (next.2.1.cacheHits + if current.2.1 then 1 else 0) =
+        size state + (next.2.1.guardChecks+1)
+      cases hit : current.2.1 <;> simp [hit] at paid ⊢ <;> omega
+    · change size current.2.2 + (if current.2.1 then 1 else 0) = size state + 1
+      cases hit : current.2.1 <;> simp [hit] at paid ⊢ <;> omega
+
+@[inline] def GuardLayout.query {schedule : List Point} {keys : List κ} {support : κ → List Point}
+    (layout : GuardLayout schedule keys support) (probe : GuardProbe κ σ) (row : Config) (state : σ) :
+    Option Config × σ × PrefixWork :=
+  let (answer,work,next) := runWith (fun depth config => checkNamed probe config (atDepth layout.buckets depth))
+    schedule 0 row state
+  (answer,next,work)
+
+theorem GuardLayout.query_exact {schedule : List Point} {keys : List κ} {support : κ → List Point}
+    (layout : GuardLayout schedule keys support) (probe : GuardProbe κ σ) (tree : SeparatorTree Point)
+    (denote : κ → LocalClause Point) (ordered : tree.localClauses = keys.map denote)
+    (sites : ∀ key, support key = (denote key).sites)
+    (exactProbe : ∀ key row state, (probe key row state).1 = (denote key).accepts row)
+    (row : Config) (state : σ) :
+    let found := layout.query probe row state
+    let direct := (PrefixPlan.compile tree schedule).search row
+    found.1 = direct.1 ∧ found.2.2.trace = direct.2.trace := by
+  apply runWith_exact
+  intro depth config state
+  have same : (atDepth layout.buckets depth).map denote = (PrefixPlan.compile tree schedule).guardsAt depth := by
+    rw [layout.exactAt,PrefixPlan.guardsAt_compile,ordered,List.filter_map]
+    simp only [guardDepth,Function.comp_def,sites]
+  change _ = (checkGuards config ((PrefixPlan.compile tree schedule).guardsAt depth)).1 ∧
+    _ = (checkGuards config ((PrefixPlan.compile tree schedule).guardsAt depth)).2 ∧ _
+  rw [← same]
+  exact checkNamed_exact probe denote exactProbe config _ state
+
+theorem GuardLayout.query_entries {schedule : List Point} {keys : List κ} {support : κ → List Point}
+    (layout : GuardLayout schedule keys support) (probe : GuardProbe κ σ) (size : σ → Nat)
+    (charge : ∀ key row state, let result := probe key row state
+      size result.2.2 = size state + (if result.2.1 then 0 else 1)) (row : Config) (state : σ) :
+    let found := layout.query probe row state
+    size found.2.1 + found.2.2.cacheHits = size state + found.2.2.guardChecks :=
+  runWith_charge _ size (fun depth config state => checkNamed_charge probe size charge config
+    (atDepth layout.buckets depth) state) schedule 0 row state
+
 /-- On a cache miss exactly one guard key is added. A hit leaves the size
 unchanged, including hits encountered during a failed search. -/
 theorem PrefixMemo.query_entries {plan : PrefixPlan tree} (memo : PrefixMemo plan) (row : Config) :
@@ -1249,7 +1375,7 @@ theorem PrefixMemo.query_entries {plan : PrefixPlan tree} (memo : PrefixMemo pla
     (fun depth config state => (check_spec plan depth config _ 0 List.drop_zero.symm state).2.2.2.2)
     plan.schedule 0 row memo
 
-private def freeWrites (tree : SeparatorTree Point) (boundary : List Point) : List Point :=
+def freeWrites (tree : SeparatorTree Point) (boundary : List Point) : List Point :=
   let pinned := TreeSet.ofList boundary
   tree.scope.filter fun point => !pinned.contains point
 

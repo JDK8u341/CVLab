@@ -1225,6 +1225,249 @@ private theorem ReadingTree.scope_exact (rule : LocalPolynomialRule r) (pins : P
 private def exposedSites (raw : SeparatorTree Point) (expose : List Point) : List Point :=
   (Std.TreeSet.ofList (SeparatorTree.restrict expose raw.scope)).toList
 
+private def PinKeySnapshot.support {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (i : Fin n) : List Point :=
+  (coneSites (requests.get i)).filter fun point => (snapshot.readPin point).isNone
+
+private theorem PinKeySnapshot.support_guard {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (rule : LocalPolynomialRule r) (i : Fin n) :
+    snapshot.support i = (readingGuard rule (snapshot.key i)).sites := by
+  rw [snapshot.key_exact]
+  change _ = (coneSites (requests.get i)).filter fun point =>
+    (pinned (pinsOn (coneSites (requests.get i)) snapshot.fixed) point).isNone
+  exact List.filter_congr fun point listed => by
+    rw [pinned_pinsOn,if_pos listed]
+    rfl
+
+private theorem PinKeySnapshot.support_setFixed {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (point : Point) (value : Bool) (present : (snapshot.readPin point).isSome = true) (i : Fin n) :
+    snapshot.support i = (snapshot.setPin point (some value)).support i := by
+  apply List.filter_congr
+  intro other _
+  rw [snapshot.setPin_read]
+  split
+  · rename_i eq
+    subst other
+    cases old : snapshot.readPin point <;> simp [old] at present ⊢
+  · rfl
+
+private def catalogTree (guard : Fin (n+1) → LocalClause Point) : SeparatorTree Point :=
+  ((List.finRange n).map (guard ∘ Fin.succ)).foldl
+    (fun tree q => tree.join (.leaf q)) (.leaf (guard 0))
+
+private theorem catalogTree_clauses (guard : Fin (n+1) → LocalClause Point) :
+    (catalogTree guard).localClauses = (List.finRange (n+1)).map guard := by
+  have append (rest : List (LocalClause Point)) (base : SeparatorTree Point) :
+      (rest.foldl (fun tree q => tree.join (.leaf q)) base).localClauses = base.localClauses ++ rest := by
+    induction rest generalizing base with
+    | nil => simp
+    | cons q rest ih =>
+      rw [List.foldl_cons,ih,SeparatorTree.localClauses_join,List.append_assoc]
+      rfl
+  rw [catalogTree,append,List.finRange_succ,List.map_cons,List.map_map]
+  rfl
+
+private theorem catalogTree_scope {a b : Fin (n+1) → LocalClause Point}
+    (same : ∀ i, (a i).sites = (b i).sites) : (catalogTree a).scope = (catalogTree b).scope := by
+  have merge (ids : List (Fin n)) (left right : SeparatorTree Point) (start : left.scope = right.scope) :
+      ((ids.map (a ∘ Fin.succ)).foldl (fun tree q => tree.join (.leaf q)) left).scope =
+      ((ids.map (b ∘ Fin.succ)).foldl (fun tree q => tree.join (.leaf q)) right).scope := by
+    induction ids generalizing left right with
+    | nil => exact start
+    | cons i rest ih =>
+      simp only [List.map_cons,List.foldl_cons]
+      apply ih
+      simp only [SeparatorTree.scope,Function.comp_def,start,same]
+  exact merge _ _ _ (same 0)
+
+private def PinKeySnapshot.tree {requests : Vector (Reading p) (n+1)} (snapshot : PinKeySnapshot requests)
+    (rule : LocalPolynomialRule r) : SeparatorTree Point :=
+  catalogTree (fun i => readingGuard rule (snapshot.key i))
+
+private theorem PinKeySnapshot.scope_setFixed {requests : Vector (Reading p) (n+1)}
+    (snapshot : PinKeySnapshot requests) (rule : LocalPolynomialRule r)
+    (point : Point) (value : Bool) (present : (snapshot.readPin point).isSome = true) :
+    (snapshot.tree rule).scope = ((snapshot.setPin point (some value)).tree rule).scope := by
+  apply catalogTree_scope
+  intro i
+  exact (snapshot.support_guard rule i).symm.trans
+    ((snapshot.support_setFixed point value present i).trans
+      ((snapshot.setPin point (some value)).support_guard rule i))
+
+private def PinKeySnapshot.decode {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
+    (seed : Config) : Config :=
+  place (p := p) (fun y lane => (snapshot.readPin (lane.val,y)).getD (seed (lane.val,y)))
+
+private theorem PinKeySnapshot.accepts_tree {requests : Vector (Reading p) (n+1)} (snapshot : PinKeySnapshot requests)
+    (rule : LocalPolynomialRule r) (seed : Config) :
+    (snapshot.tree rule).accepts seed = true ↔
+      ∀ i, evolve r (requests.get i).age (snapshot.decode seed) (requests.get i).site = (requests.get i).value := by
+  rw [SeparatorTree.accepts_localClauses,tree,catalogTree_clauses]
+  constructor
+  · intro accepted i
+    have good : snapshot.check rule i seed = true := accepted _ (List.mem_map.mpr ⟨i,mem_allIndices i,rfl⟩)
+    rw [snapshot.check_exact] at good
+    exact beq_iff_eq.mp good
+  · intro accepted q listed
+    obtain ⟨i,_,rfl⟩ := List.mem_map.mp listed
+    change snapshot.check rule i seed = true
+    rw [snapshot.check_exact]
+    exact beq_iff_eq.mpr (accepted i)
+
+/-- A compiled prefix schedule for a fixed set of pinned representatives.
+Observations have persistent indices and the initial pins are separate inputs. -/
+structure PinPrefix (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
+    (expose : List Point) where
+  private mk ::
+  snapshot : PinKeySnapshot requests
+  boundary : List Point
+  private schedule : List Point
+  private layout : SeparatorTree.GuardLayout schedule (List.finRange (n+1)) snapshot.support
+  private boundary_eq : boundary = exposedSites (snapshot.tree rule) expose
+  private schedule_eq : schedule = (snapshot.tree rule).freeWrites boundary
+
+def PinPrefix.prepare (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
+    (pins : List (Point × Bool)) (expose : List Point) : PinPrefix requests rule expose :=
+  let snapshot := (PinGeometry.prepare requests).snapshot pins
+  let tree := snapshot.tree rule
+  let boundary := exposedSites tree expose
+  let schedule := tree.freeWrites boundary
+  ⟨snapshot,boundary,schedule,SeparatorTree.GuardLayout.prepare schedule (List.finRange _) snapshot.support,rfl,rfl⟩
+
+def PinPrefix.choices (plan : PinPrefix requests rule expose) : Nat :=
+  plan.schedule.length
+
+/-- Changing the value of an existing pin preserves every read support,
+the external interface and the whole compiled prefix layout. -/
+def PinPrefix.setFixed (plan : PinPrefix requests rule expose) (point : Point) (value : Bool) :
+    Option (PinPrefix requests rule expose) :=
+  if present : (plan.snapshot.readPin point).isSome = true then
+    let next := plan.snapshot.setPin point (some value)
+    have scope := plan.snapshot.scope_setFixed rule point value present
+    some ⟨next,plan.boundary,plan.schedule,
+      plan.layout.retarget (plan.snapshot.support_setFixed point value present),by
+        simp only [plan.boundary_eq,exposedSites,← scope,next],by
+        simp only [plan.schedule_eq,SeparatorTree.freeWrites,← scope,next]⟩
+  else none
+
+theorem PinPrefix.setFixed_exact (plan : PinPrefix requests rule expose) (point : Point) (value : Bool) :
+    (plan.setFixed point value).isSome = (plan.snapshot.readPin point).isSome := by
+  unfold setFixed
+  split
+  · rename_i present
+    exact present.symm
+  · rename_i absent
+    exact (Bool.eq_false_iff.mpr absent).symm
+
+theorem PinPrefix.setFixed_layout (plan : PinPrefix requests rule expose) (point : Point) (value : Bool)
+    {updated : PinPrefix requests rule expose} (found : plan.setFixed point value = some updated) :
+    updated.snapshot = plan.snapshot.setPin point (some value) ∧
+      updated.boundary = plan.boundary ∧ updated.choices = plan.choices := by
+  unfold setFixed at found
+  split at found
+  · cases Option.some.inj found
+    exact ⟨rfl,rfl,rfl⟩
+  · contradiction
+
+def PinPrefix.reference (plan : PinPrefix requests rule expose) (pin : Config) :
+    Option Config × SeparatorTree.PrefixWork :=
+  let result := (SeparatorTree.PrefixPlan.withBoundary (plan.snapshot.tree rule) plan.boundary).search
+    (pasteRegion plan.boundary pin (fun _ => false))
+  (result.1.map plan.snapshot.decode,result.2)
+
+@[nospecialize] def PinPrefix.query {rule : LocalPolynomialRule r}
+    (plan : PinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
+    Option Config × PinCheckCache p rule × SeparatorTree.PrefixWork :=
+  let (answer,next,work) := plan.layout.query (fun i row memo => memo.query plan.snapshot i row)
+    (pasteRegion plan.boundary pin (fun _ => false)) memo
+  (answer.map plan.snapshot.decode,next,work)
+
+theorem PinPrefix.query_reference {rule : LocalPolynomialRule r}
+    (plan : PinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
+    (plan.query memo pin).1 = (plan.reference pin).1 ∧
+      (plan.query memo pin).2.2.trace = (plan.reference pin).2.trace := by
+  obtain ⟨answer,work⟩ := plan.layout.query_exact (fun i row memo => memo.query plan.snapshot i row)
+    (plan.snapshot.tree rule) (fun i => readingGuard rule (plan.snapshot.key i)) (catalogTree_clauses _)
+    (plan.snapshot.support_guard rule) (fun i row memo => memo.query_exact plan.snapshot i row)
+    (pasteRegion plan.boundary pin (fun _ => false)) memo
+  unfold query reference SeparatorTree.PrefixPlan.withBoundary
+  rw [← plan.schedule_eq]
+  exact ⟨congrArg (Option.map plan.snapshot.decode) answer,work⟩
+
+theorem PinPrefix.query_entries {rule : LocalPolynomialRule r}
+    (plan : PinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
+    let result := plan.query memo pin
+    result.2.1.entries + result.2.2.cacheHits = memo.entries + result.2.2.guardChecks :=
+  plan.layout.query_entries _ PinCheckCache.entries (fun i row memo => memo.query_entries plan.snapshot i row) _ _
+
+private theorem PinKeySnapshot.decode_scope {requests : Vector (Reading p) (n+1)}
+    (snapshot : PinKeySnapshot requests) (rule : LocalPolynomialRule r) (seed : Config) {point : Point}
+    (used : point ∈ (snapshot.tree rule).scope) : snapshot.decode seed point = seed point := by
+  obtain ⟨q,listed,reads⟩ := (SeparatorTree.mem_scope_localClauses _ _).mp used
+  rw [tree,catalogTree_clauses] at listed
+  obtain ⟨i,_,rfl⟩ := List.mem_map.mp listed
+  rw [← snapshot.support_guard rule i] at reads
+  obtain ⟨inCone,free⟩ := List.mem_filter.mp reads
+  obtain ⟨_,_,representative⟩ := (coneSites_exact (requests.get i) point).mp inCone
+  have normalized : (((residue p point.1).val : Int),point.2) = point := by
+    rw [← representative]
+    simp only [Prod.fst,Prod.snd,residue_repr]
+  change (snapshot.readPin (((residue p point.1).val : Int),point.2)).getD
+    (seed (((residue p point.1).val : Int),point.2)) = _
+  rw [normalized,Option.isNone_iff_eq_none.mp free]
+  rfl
+
+private theorem PinPrefix.boundary_scope {rule : LocalPolynomialRule r}
+    (plan : PinPrefix (p := p) requests rule expose) {point : Point} (listed : point ∈ plan.boundary) :
+    point ∈ (plan.snapshot.tree rule).scope := by
+  rw [plan.boundary_eq] at listed
+  simp only [exposedSites,Std.TreeSet.mem_toList,Std.TreeSet.mem_iff_contains,Std.TreeSet.contains_ofList,
+    List.contains_iff_mem,SeparatorTree.mem_restrict] at listed
+  exact listed.2
+
+/-- The same periodic configuration respects every fixed representative,
+the requested boundary values and all readings at once. -/
+def PinPrefix.Satisfies {rule : LocalPolynomialRule r} (plan : PinPrefix (p := p) requests rule expose)
+    (pin grid : Config) : Prop :=
+  Periodic p grid ∧
+    (∀ (row : Int) (lane : Fin (p+1)) (value : Bool), plan.snapshot.readPin (lane.val,row) = some value →
+      grid (lane.val,row) = value) ∧
+    (∀ i, evolve r (requests.get i).age grid (requests.get i).site = (requests.get i).value) ∧
+    ∀ point ∈ plan.boundary, grid point = pin point
+
+theorem PinPrefix.query_sound {rule : LocalPolynomialRule r}
+    (plan : PinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin grid : Config)
+    (found : (plan.query memo pin).1 = some grid) : plan.Satisfies pin grid := by
+  rw [(plan.query_reference memo pin).1] at found
+  obtain ⟨seed,accepted,decoded⟩ := Option.map_eq_some'.mp found
+  obtain ⟨good,kept⟩ := SeparatorTree.PrefixPlan.withBoundary_sound _ _ _ _ accepted
+  rw [← decoded]
+  refine ⟨place_periodic _,?_,(plan.snapshot.accepts_tree rule seed).mp good,?_⟩
+  · intro row lane value fixed
+    simp [PinKeySnapshot.decode,place,residue_repr,fixed]
+  · intro point listed
+    exact (plan.snapshot.decode_scope rule seed (plan.boundary_scope listed)).trans (kept point listed)
+
+theorem PinPrefix.query_exists {rule : LocalPolynomialRule r}
+    (plan : PinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
+    (plan.query memo pin).1.isSome = true ↔ ∃ grid, plan.Satisfies pin grid := by
+  constructor
+  · intro existsGrid
+    obtain ⟨grid,hit⟩ := Option.isSome_iff_exists.mp existsGrid
+    exact ⟨grid,plan.query_sound memo pin grid hit⟩
+  · rintro ⟨grid,period,respects,observes,outer⟩
+    have same : plan.snapshot.decode grid = grid := by
+      refine Eq.trans (congrArg place ?_) (place_sample grid period)
+      funext row lane
+      change (plan.snapshot.readPin (lane.val,row)).getD (grid (lane.val,row)) = grid (lane.val,row)
+      cases fixed : plan.snapshot.readPin (lane.val,row) with
+      | none => rfl
+      | some value => exact (respects row lane value fixed).symm
+    rw [(plan.query_reference memo pin).1]
+    change (Option.map _ ((SeparatorTree.PrefixPlan.withBoundary _ _).search _).1).isSome = true
+    rw [Option.isSome_map',SeparatorTree.PrefixPlan.withBoundary_exact]
+    exact ⟨grid,(plan.snapshot.accepts_tree rule grid).mpr (same.symm ▸ observes),outer⟩
+
 /-- Only free representatives used by the tree are part of its external interface. -/
 def ReadingTree.boundary (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) : List Point :=
   exposedSites (tree.clauses rule) expose

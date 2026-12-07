@@ -422,6 +422,75 @@ private def indexedPinBenchmark : IO Unit := do
   IO.println s!"64 observations, {edits} edits. Each edit indexed {affected.length} observation."
   IO.println s!"Preparation {(prepared-start)/1000} μs. Incremental {(endIncremental-prepared)/1000} μs. Rebuilt {(endRebuild-endIncremental)/1000} μs."
 
+private def pinnedPrefixEdit (rule : LocalPolynomialRule r) : IO Unit := do
+  let a : Reading 15 := ⟨10,7,1,true⟩
+  let b : Reading 15 := ⟨9,7,0,false⟩
+  let far : Reading 15 := ⟨30,7,1,false⟩
+  let shared := b.site
+  let edited : Point := (6,10)
+  let expose := ([a,b,far].flatMap coneSites).filter (· != shared)
+  let fixed : List (Point × Bool) := [((6,9),true),((8,9),true),(edited,false)]
+  let catalog := #v[far,a,b]
+  let plan := PinPrefix.prepare catalog rule fixed expose
+  let one := PinPrefix.prepare #v[a] rule fixed expose
+  let two := PinPrefix.prepare #v[b] rule fixed expose
+  let pin : Config := fun _ => false
+  let empty := PinCheckCache.empty 15 rule
+  let (first,warm,cold) := plan.query empty pin
+  let some updated := plan.setFixed edited true
+    | throw (IO.userError "the original fixed cell was unavailable for editing")
+  let (second,next,reuse) := updated.query warm pin
+  let (repeated,reread,hot) := updated.query next pin
+  let (oldAgain,_,restored) := plan.query reread pin
+  let ref := updated.reference pin
+  let project (answer : Option Config) :=
+    answer.map fun grid => ([shared,edited,(6,9),(8,9)].map grid,agrees r [far,a,b] grid)
+  unless (one.reference pin).1.map (fun grid => grid shared) == some true do
+    throw (IO.userError "the future observation alone should be satisfiable")
+  unless (two.reference pin).1.map (fun grid => grid shared) == some false do
+    throw (IO.userError "the time-zero observation alone should be satisfiable")
+  unless plan.choices == 1 && updated.choices == 1 && plan.boundary == updated.boundary &&
+      (plan.setFixed shared true).isNone && first.isNone && (plan.reference pin).1.isNone && oldAgain.isNone &&
+      project second == some ([false,true,true,true],true) &&
+      project second == project ref.1 && project repeated == project second &&
+      reuse.trace == ref.2.trace && cold.guardChecks == 4 && cold.cacheHits == 0 &&
+      reuse.guardChecks == 3 && reuse.cacheHits == 1 && hot.cacheHits == 3 &&
+      restored.cacheHits == 4 && restored.trace == cold.trace &&
+      warm.entries == 4 && next.entries == 6 && reread.entries == 6 do
+    throw (IO.userError "an edited prefix conflated distinct shared assignments or lost an older result")
+  IO.println "A fixed bit edit made two separately satisfiable but jointly conflicting observations compatible."
+
+private def pinnedPrefixBenchmark (rule : LocalPolynomialRule r) : IO Unit := do
+  let catalog : Vector (Reading 15) 24 := Vector.ofFn fun i => ⟨11*Int.ofNat i.val,7,4,false⟩
+  let point : Point := (7,0)
+  let expose := ((List.finRange 24).flatMap fun i => coneSites (catalog.get i)).filter (· != (7,11))
+  let pin : Config := fun _ => false
+  let empty := PinCheckCache.empty 15 rule
+  let startPrepare ← IO.monoNanosNow
+  let plan := PinPrefix.prepare catalog rule [(point,false)] expose
+  let endPrepare ← IO.monoNanosNow
+  let (before,warm,initial) := plan.query empty pin
+  unless before.isSome && initial.guardChecks == 24 && warm.entries == 24 do
+    throw (IO.userError "search did not warm all source guard checks")
+  let startEdit ← IO.monoNanosNow
+  let some next := plan.setFixed point true
+    | throw (IO.userError "the benchmark point was not fixed")
+  let endEdit ← IO.monoNanosNow
+  let (answer,reused,warmWork) := next.query warm pin
+  let endWarm ← IO.monoNanosNow
+  let (ref,cold,coldWork) := next.query empty pin
+  let endCold ← IO.monoNanosNow
+  let (direct,trace) := next.reference pin
+  let endDirect ← IO.monoNanosNow
+  let sample (x : Option Config) := x.map fun grid => [point,(7,11)].map grid
+  unless plan.choices == 1 && warmWork.cacheHits == 23 && coldWork.cacheHits == 0 &&
+      warmWork.trace == coldWork.trace && warmWork.trace == trace.trace &&
+      reused.entries == 25 && cold.entries == 24 && sample answer == some [true,false] &&
+      sample answer == sample ref && sample answer == sample direct do
+    throw (IO.userError "the edited plan disagreed with fresh search on the witness or trace")
+  IO.println s!"Fixed edit reused {warmWork.cacheHits} of {warmWork.guardChecks} checks with {plan.choices} hidden bit."
+  IO.println s!"Preparation {(endPrepare-startPrepare)/1000} μs. Edit {(endEdit-startEdit)/1000} μs. Warm {(endWarm-endEdit)/1000} μs. Cold {(endCold-endWarm)/1000} μs. Reference with compilation {(endDirect-endCold)/1000} μs."
+
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
   let pins : List (Reading 15) :=
@@ -1162,6 +1231,12 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args == ["prefix-pinned-search"] then
+    pinnedPrefixEdit lifeLocalPolynomial
+    pinnedPrefixEdit highLifeLocalPolynomial
+    pinnedPrefixBenchmark lifeLocalPolynomial
+    pinnedPrefixBenchmark highLifeLocalPolynomial
+    return
   if args == ["prefix-pin-index"] then
     indexedPinEdit lifeLocalPolynomial
     indexedPinEdit highLifeLocalPolynomial
@@ -1227,6 +1302,8 @@ def main (args : List String) : IO Unit := do
   prefixCacheAutoReindex highLifeLocalPolynomial
   indexedPinEdit lifeLocalPolynomial
   indexedPinEdit highLifeLocalPolynomial
+  pinnedPrefixEdit lifeLocalPolynomial
+  pinnedPrefixEdit highLifeLocalPolynomial
   prefixPhysical lifeLocalPolynomial 1
   prefixPhysical highLifeLocalPolynomial 1
   sharedKeyViews
