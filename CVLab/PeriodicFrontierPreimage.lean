@@ -952,6 +952,8 @@ structure IndexedSeed (p : Nat) where
   private index : SeparatorTree.Witness.PointIndex
   writes : Nat
   prefixChecks : Nat
+  preparedChecks : Nat
+  preparedHits : Nat
 
 def IndexedSeed.read (seed : IndexedSeed p) : Config :=
   place (p := p) fun y column => seed.index.read (column.val,y)
@@ -960,7 +962,7 @@ def IndexedSeed.entries (seed : IndexedSeed p) : Nat := seed.index.entries
 
 private def IndexedSeed.ofWitness (p : Nat) (pins : Pins) (witness : SeparatorTree.Witness) : IndexedSeed p :=
   let build := witness.indexShared
-  ⟨build.index.overlay pins,build.writes + pins.length,build.prefixChecks⟩
+  ⟨build.index.overlay pins,build.writes + pins.length,build.prefixChecks,build.preparedChecks,build.preparedHits⟩
 
 private theorem IndexedSeed.ofWitness_read (p : Nat) (pins : Pins) (witness : SeparatorTree.Witness) :
     (ofWitness p pins witness).read = place (rows p pins witness.read) := by

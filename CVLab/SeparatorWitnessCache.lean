@@ -11,36 +11,63 @@ private def freeSites (sites boundary : List Point) : List Point :=
 private theorem mem_freeSites {sites boundary : List Point} {point : Point} :
     point ∈ freeSites sites boundary ↔ point ∈ sites ∧ point ∉ boundary := by simp [freeSites]
 
+/-- Keep the ordered scope alongside the way it was extended during
+preparation. Hand-built witnesses can specify just the scope. -/
+inductive WitnessScope where
+  | plain (sites : List Point)
+  | grown (before added sites : List Point) (exact : sites = before ++ added)
+
+def WitnessScope.sites : WitnessScope → List Point
+  | .plain sites => sites
+  | .grown _ _ sites _ => sites
+
+private def WitnessScope.leaf (sites : List Point) : WitnessScope :=
+  .grown [] sites sites rfl
+
+private def WitnessScope.extend (left right : WitnessScope) : WitnessScope :=
+  let added := right.sites.filter fun point => !left.sites.contains point
+  .grown left.sites added (left.sites ++ added) rfl
+
+private theorem WitnessScope.extend_sites (left right : WitnessScope) :
+    (left.extend right).sites = regionUnion left.sites right.sites := rfl
+
 /-- A witness retains the two shared children selected at each join. -/
 inductive Witness where
   | leaf (seed : Config)
-  | join (leftScope : List Point) (left right : Witness)
+  | merge (scope : WitnessScope) (left right : Witness)
+
+def Witness.join (leftScope : List Point) (left right : Witness) : Witness :=
+  .merge (.plain leftScope) left right
 
 @[nospecialize] def Witness.read : Witness → Config
   | .leaf seed => seed
-  | .join sites left right => fun point =>
-    if point ∈ sites then left.read point else right.read point
+  | .merge scope left right => fun point =>
+    if point ∈ scope.sites then left.read point else right.read point
+
+theorem Witness.read_merge (scope : WitnessScope) (left right : Witness) :
+    (Witness.merge scope left right).read = pasteRegion scope.sites left.read right.read := by
+  funext point
+  by_cases inside : point ∈ scope.sites <;> simp [read,pasteRegion,inside]
 
 theorem Witness.read_join (sites : List Point) (left right : Witness) :
-    (Witness.join sites left right).read = pasteRegion sites left.read right.read := by
-  funext point
-  by_cases inside : point ∈ sites <;> simp [read,pasteRegion,inside]
+    (Witness.join sites left right).read = pasteRegion sites left.read right.read :=
+  read_merge (.plain sites) left right
 
 /-- Counts joins traversed by a point read. A leaf can have its own local
 read cost, and a join can scan more than one address. -/
 @[nospecialize] def Witness.readDepth : Witness → Point → Nat
   | .leaf _, _ => 0
-  | .join sites left right, point =>
-    1 + if point ∈ sites then left.readDepth point else right.readDepth point
+  | .merge scope left right, point =>
+    1 + if point ∈ scope.sites then left.readDepth point else right.readDepth point
 
 def Witness.height : Witness → Nat
   | .leaf _ => 0
-  | .join _ left right => 1 + max left.height right.height
+  | .merge _ left right => 1 + max left.height right.height
 
 theorem Witness.readDepth_le (witness : Witness) (point : Point) : witness.readDepth point ≤ witness.height := by
   induction witness with
   | leaf _ => exact Nat.le_refl _
-  | join sites left right hl hr =>
+  | merge scope left right hl hr =>
     rw [readDepth,height]
     split
     · exact Nat.add_le_add_left (Nat.le_trans hl (Nat.le_max_left ..)) _
@@ -138,20 +165,20 @@ private theorem Witness.install_size (sites : List Point) (value : Config) (prio
 index. A miss invokes the rightmost leaf reader. -/
 @[nospecialize] def Witness.index : Witness → Witness.PointIndex
   | .leaf seed => ⟨∅,seed⟩
-  | .join sites left right =>
+  | .merge scope left right =>
     let lhs := left.index
     let rhs := right.index
-    ⟨install sites lhs.read rhs.overrides,rhs.fallback⟩
+    ⟨install scope.sites lhs.read rhs.overrides,rhs.fallback⟩
 
 theorem Witness.index_read (witness : Witness) : witness.index.read = witness.read := by
   induction witness with
   | leaf seed =>
     funext point
     simp only [index,PointIndex.read,TreeMap.getElem?_emptyc,read]
-  | join sites left right hl hr =>
+  | merge scope left right hl hr =>
     funext point
     simp only [index,PointIndex.read,install_get,read]
-    by_cases inside : point ∈ sites
+    by_cases inside : point ∈ scope.sites
     · simpa only [if_pos inside] using congrFun hl point
     · simpa only [if_neg inside,PointIndex.read] using congrFun hr point
 
@@ -159,29 +186,29 @@ theorem Witness.index_read (witness : Witness) : witness.index.read = witness.re
 insertion and reads its value from the prepared left index. -/
 def Witness.indexWrites : Witness → Nat
   | .leaf _ => 0
-  | .join sites left right => left.indexWrites + right.indexWrites + sites.length
+  | .merge scope left right => left.indexWrites + right.indexWrites + scope.sites.length
 
 theorem Witness.index_entries_le (witness : Witness) : witness.index.entries ≤ witness.indexWrites := by
   induction witness with
   | leaf _ => exact Nat.le_refl _
-  | join sites left right _ ih =>
-    have writes := install_size sites left.index.read right.index.overrides
+  | merge scope left right _ ih =>
+    have writes := install_size scope.sites left.index.read right.index.overrides
     change right.index.overrides.size ≤ right.indexWrites at ih
-    change (install sites left.index.read right.index.overrides).size ≤ _
+    change (install scope.sites left.index.read right.index.overrides).size ≤ _
     rw [indexWrites]
     omega
 
 def Witness.overrideSites : Witness → List Point
   | .leaf _ => []
-  | .join sites _ right => regionUnion sites right.overrideSites
+  | .merge scope _ right => regionUnion scope.sites right.overrideSites
 
 theorem Witness.index_hasOverride (witness : Witness) (point : Point) :
     witness.index.hasOverride point = true ↔ point ∈ witness.overrideSites := by
   induction witness with
   | leaf _ => simp [index,PointIndex.hasOverride,TreeMap.getElem?_emptyc,overrideSites]
-  | join sites left right _ ih =>
+  | merge scope left right _ ih =>
     simp only [index,PointIndex.hasOverride,install_get,overrideSites,mem_regionUnion]
-    by_cases inside : point ∈ sites
+    by_cases inside : point ∈ scope.sites
     · simp [inside]
     · simpa only [if_neg inside,false_or,inside] using ih
 
@@ -220,6 +247,33 @@ private theorem prefixTail_checks (first whole : List Point) (checked : Nat) :
       · dsimp only
         omega
 
+private structure PrefixCheck (before sites : List Point) where
+  suffix : Option (List Point)
+  comparisons : Nat
+  preparedChecks : Nat
+  preparedHits : Nat
+  exact : ∀ rest, suffix = some rest → sites = before ++ rest
+  comparisons_le : comparisons ≤ sites.length
+
+private def PrefixCheck.scan (before sites : List Point) : PrefixCheck before sites :=
+  let result := prefixTail before sites 0
+  ⟨result.1,result.2,0,0,fun suffix hit => prefixTail_split before sites suffix 0 hit,
+    by simpa only [Nat.zero_add] using prefixTail_checks before sites 0⟩
+
+private def WitnessScope.checkPrefix (scope : WitnessScope) (before : List Point) : PrefixCheck before scope.sites :=
+  if empty : before = [] then
+    ⟨some scope.sites,0,0,0,fun _ hit => by simpa only [empty,List.nil_append] using Option.some.inj hit,Nat.zero_le _⟩
+  else
+    match scope with
+    | .plain sites => PrefixCheck.scan before sites
+    | .grown expected suffix sites exact =>
+      letI := withPtrEqDecEq before expected (fun _ => inferInstance)
+      if same : before = expected then
+        ⟨some suffix,0,1,1,fun _ hit => (exact.trans (congrArg (· ++ suffix) same.symm)).trans
+          (congrArg (before ++ ·) (Option.some.inj hit)),Nat.zero_le _⟩
+      else
+        { PrefixCheck.scan before sites with preparedChecks := 1 }
+
 /-- A prepared point index with the number of calls to map insertion.
 An optional address list records the whole domain when it is already
 available from a join or leaf. -/
@@ -228,6 +282,8 @@ structure Witness.IndexBuild where
   index : Witness.PointIndex
   writes : Nat
   prefixChecks : Nat
+  preparedChecks : Nat
+  preparedHits : Nat
   private layout : Option (List Point)
   private layout_exact : ∀ list, layout = some list →
     ∀ point, index.overrides[point]?.isSome = true ↔ point ∈ list
@@ -235,6 +291,7 @@ structure Witness.IndexBuild where
 private def Witness.IndexBuild.rebuild (left right : Witness.IndexBuild) (sites : List Point) : Witness.IndexBuild :=
   let result : Witness.PointIndex := ⟨install sites left.index.read right.index.overrides,right.index.fallback⟩
   ⟨result,left.writes+right.writes+sites.length,left.prefixChecks+right.prefixChecks,
+    left.preparedChecks+right.preparedChecks,left.preparedHits+right.preparedHits,
     if right.index.overrides.isEmpty then some sites else none,by
     intro list listed point
     split at listed
@@ -248,7 +305,8 @@ private def Witness.IndexBuild.rebuild (left right : Witness.IndexBuild) (sites 
 private def Witness.IndexBuild.extend (left right : Witness.IndexBuild) (sites before suffix : List Point)
     (layout : left.layout = some before) (whole : sites = before ++ suffix) : Witness.IndexBuild :=
   let result : Witness.PointIndex := ⟨install suffix left.index.read left.index.overrides,right.index.fallback⟩
-  ⟨result,left.writes+right.writes+suffix.length,left.prefixChecks+right.prefixChecks,some sites,by
+  ⟨result,left.writes+right.writes+suffix.length,left.prefixChecks+right.prefixChecks,
+    left.preparedChecks+right.preparedChecks,left.preparedHits+right.preparedHits,some sites,by
     intro list listed point
     cases listed
     change (install suffix left.index.read left.index.overrides)[point]?.isSome = true ↔ point ∈ sites
@@ -282,21 +340,25 @@ private theorem Witness.IndexBuild.extend_read (left right : Witness.IndexBuild)
       have present : point ∈ before := (left.layout_exact before layout point).mp (by simp [hit])
       simp [appended,present,hit]
 
-private def Witness.IndexBuild.combine (left right : Witness.IndexBuild) (sites : List Point) : Witness.IndexBuild :=
+private def Witness.IndexBuild.combine (left right : Witness.IndexBuild) (scope : WitnessScope) : Witness.IndexBuild :=
+  let sites := scope.sites
   if right.index.overrides.isEmpty then
     match layout : left.layout with
     | some before =>
-      let checked := prefixTail before sites 0
-      let result := match split : checked.1 with
-        | some suffix => left.extend right sites before suffix layout (prefixTail_split _ _ _ _ split)
+      let checked := scope.checkPrefix before
+      let result := match split : checked.suffix with
+        | some suffix => left.extend right sites before suffix layout (checked.exact suffix split)
         | none => left.rebuild right sites
-      { result with prefixChecks := result.prefixChecks + checked.2 }
+      { result with prefixChecks := result.prefixChecks + checked.comparisons
+                    preparedChecks := result.preparedChecks + checked.preparedChecks
+                    preparedHits := result.preparedHits + checked.preparedHits }
     | none => left.rebuild right sites
   else left.rebuild right sites
 
-private theorem Witness.IndexBuild.combine_read (left right : Witness.IndexBuild) (sites : List Point) :
-    (left.combine right sites).index.read = pasteRegion sites left.index.read right.index.read := by
+private theorem Witness.IndexBuild.combine_read (left right : Witness.IndexBuild) (scope : WitnessScope) :
+    (left.combine right scope).index.read = pasteRegion scope.sites left.index.read right.index.read := by
   unfold combine
+  dsimp only
   split
   · rename_i empty
     split
@@ -310,31 +372,32 @@ private theorem Witness.IndexBuild.combine_read (left right : Witness.IndexBuild
 /-- Use the left map directly when it accounts for a prefix and there
 are no right overrides. Other joins use the general overlay. -/
 @[nospecialize] def Witness.indexShared : Witness → Witness.IndexBuild
-  | .leaf seed => ⟨⟨∅,seed⟩,0,0,some [],by simp [TreeMap.getElem?_emptyc]⟩
-  | .join sites left right => left.indexShared.combine right.indexShared sites
+  | .leaf seed => ⟨⟨∅,seed⟩,0,0,0,0,some [],by simp [TreeMap.getElem?_emptyc]⟩
+  | .merge scope left right => left.indexShared.combine right.indexShared scope
 
 theorem Witness.indexShared_read (witness : Witness) : witness.indexShared.index.read = witness.read := by
   induction witness with
   | leaf _ =>
     funext point
     simp only [indexShared,PointIndex.read,TreeMap.getElem?_emptyc,read]
-  | join sites left right hl hr =>
-    simp only [indexShared,IndexBuild.combine_read,hl,hr,read_join]
+  | merge scope left right hl hr =>
+    simp only [indexShared,IndexBuild.combine_read,hl,hr,read_merge]
 
-private theorem Witness.IndexBuild.combine_cost (left right : Witness.IndexBuild) (sites : List Point)
+private theorem Witness.IndexBuild.combine_cost (left right : Witness.IndexBuild) (scope : WitnessScope)
     (hl : left.index.entries ≤ left.writes) (hr : right.index.entries ≤ right.writes) :
-    (left.combine right sites).index.entries ≤ (left.combine right sites).writes ∧
-      (left.combine right sites).writes ≤ left.writes + right.writes + sites.length := by
-  have rebuild : (left.rebuild right sites).index.entries ≤ right.index.entries + sites.length :=
-    install_size sites left.index.read right.index.overrides
+    (left.combine right scope).index.entries ≤ (left.combine right scope).writes ∧
+      (left.combine right scope).writes ≤ left.writes + right.writes + scope.sites.length := by
+  have rebuild : (left.rebuild right scope.sites).index.entries ≤ right.index.entries + scope.sites.length :=
+    install_size scope.sites left.index.read right.index.overrides
   unfold combine
+  dsimp only
   split
   · split
     · dsimp only
       split
       · rename_i before _ suffix located
-        have whole := prefixTail_split before sites suffix 0 located
-        have len : sites.length = before.length + suffix.length := by rw [whole,List.length_append]
+        have whole := (scope.checkPrefix before).exact suffix located
+        have len : scope.sites.length = before.length + suffix.length := by rw [whole,List.length_append]
         have reused := install_size suffix left.index.read left.index.overrides
         change (install suffix left.index.read left.index.overrides).size ≤ left.index.entries + suffix.length at reused
         simp only [extend,PointIndex.entries]
@@ -351,9 +414,9 @@ theorem Witness.indexShared_cost (witness : Witness) :
       witness.indexShared.writes ≤ witness.indexWrites := by
   induction witness with
   | leaf _ => exact ⟨Nat.le_refl _,Nat.le_refl _⟩
-  | join sites left right hl hr =>
+  | merge scope left right hl hr =>
     simp only [indexShared,indexWrites]
-    obtain ⟨cap,writes⟩ := IndexBuild.combine_cost left.indexShared right.indexShared sites hl.1 hr.1
+    obtain ⟨cap,writes⟩ := IndexBuild.combine_cost left.indexShared right.indexShared scope hl.1 hr.1
     have leftBound := hl.2
     have rightBound := hr.2
     exact ⟨cap,by omega⟩
@@ -362,13 +425,14 @@ theorem Witness.indexShared_prefixChecks_le (witness : Witness) :
     witness.indexShared.prefixChecks ≤ witness.indexWrites := by
   induction witness with
   | leaf _ => exact Nat.le_refl _
-  | join sites left right hl hr =>
+  | merge scope left right hl hr =>
     rw [indexWrites]
     unfold indexShared IndexBuild.combine
+    dsimp only
     split
     · split
       · rename_i before _
-        have bound := prefixTail_checks before sites 0
+        have bound := (scope.checkPrefix before).comparisons_le
         dsimp only
         split <;> simp only [IndexBuild.extend,IndexBuild.rebuild]
         all_goals omega
@@ -627,6 +691,8 @@ private structure NodePlan (tree : SeparatorTree Point) (boundary : List Point) 
   keys : List Point
   keys_match : SameSites keys boundary
   evaluate : (code : SiteBits keys) → State → Answered tree keys code State
+  geometry : WitnessScope
+  geometry_eq : geometry.sites = tree.scope
 
 /-- Each child plan describes how to resume the current state stored in
 the parent snapshot. -/
@@ -650,6 +716,8 @@ structure Demand (tree : SeparatorTree Point) (boundary : List Point) where
   private entries : Entries tree keys
   private evaluate : (code : SiteBits keys) → State → Answered tree keys code State
   private children : ChildPlans tree boundary State
+  private geometry : WitnessScope
+  private geometry_eq : geometry.sites = tree.scope
 
 /-- A child snapshot with its original key encoding and the addresses
 required at its current position. -/
@@ -669,11 +737,12 @@ def Demand.interface (cache : Demand tree boundary) : InterfaceSnapshot tree bou
 
 @[macro_inline] private def InterfaceSnapshot.plan (cache : InterfaceSnapshot tree boundary) : NodePlan tree boundary :=
   let inner := cache.inner
-  ⟨inner.State,inner.keys,inner.keys_eq.symm ▸ cache.addresses,inner.evaluate⟩
+  ⟨inner.State,inner.keys,inner.keys_eq.symm ▸ cache.addresses,inner.evaluate,inner.geometry,inner.geometry_eq⟩
 
 @[macro_inline] private def NodePlan.snapshot (plan : NodePlan tree boundary) (children : ChildPlans tree plan.keys plan.State)
     (saved : Entries tree plan.keys × plan.State) : InterfaceSnapshot tree boundary :=
-  ⟨plan.keys,⟨plan.State,saved.2,plan.keys,rfl,saved.1,plan.evaluate,children⟩,plan.keys_match⟩
+  ⟨plan.keys,⟨plan.State,saved.2,plan.keys,rfl,saved.1,plan.evaluate,children,plan.geometry,plan.geometry_eq⟩,
+    plan.keys_match⟩
 
 @[macro_inline] private def ChildPlans.snapshots (children : ChildPlans (.join left right) boundary σ) :
     σ → InterfaceSnapshot left (childBoundary boundary left.scope right.scope) ×
@@ -1010,7 +1079,7 @@ private def NodePlan.port (cache : NodePlan tree boundary) : PortSolver tree bou
 private abbrev Demand.port (cache : Demand tree boundary) : PortSolver tree boundary (Entries tree cache.keys × cache.State) :=
   cache.interface.plan.port
 
-private def joinTrial (leftScope boundary : List Point) (lo : PortSolver left loBoundary σ)
+private def joinTrial (geometry : WitnessScope) (boundary : List Point) (lo : PortSolver left loBoundary σ)
     (hi : PortSolver right hiBoundary τ) (pin row : Config) (prior : σ × τ) : Trial (σ × τ) :=
   let ports := pasteRegion boundary pin row
   let a := lo.pull ports prior.1
@@ -1018,13 +1087,14 @@ private def joinTrial (leftScope boundary : List Point) (lo : PortSolver left lo
   | none => ⟨none,(a.next,prior.2),a.work⟩
   | some seedA =>
     let b := hi.pull ports prior.2
-    ⟨b.answer.map (Witness.join leftScope seedA),(a.next,b.next),a.work.plus b.work⟩
+    ⟨b.answer.map (Witness.merge geometry seedA),(a.next,b.next),a.work.plus b.work⟩
 
-private theorem joinTrial_sound (left right : SeparatorTree Point) (boundary : List Point)
+private theorem joinTrial_sound (left right : SeparatorTree Point) (geometry : WitnessScope) (boundary : List Point)
+    (leftAt : geometry.sites = left.scope)
     (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
     (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
     (within : ∀ point ∈ boundary, point ∈ (join left right).scope) (pin row : Config) (state : σ × τ)
-    {seed : Witness} (found : (joinTrial left.scope boundary lo hi pin row state).answer = some seed) :
+    {seed : Witness} (found : (joinTrial geometry boundary lo hi pin row state).answer = some seed) :
     ValidAnswer (.join left right) boundary pin (some seed) := by
   let ports := pasteRegion boundary pin row
   have checkedA := lo.correct ports state.1
@@ -1038,7 +1108,7 @@ private theorem joinTrial_sound (left right : SeparatorTree Point) (boundary : L
     cases atB : (hi.pull ports state.2).answer with
     | none => simp [atA,atB] at found
     | some b =>
-      have eq : Witness.join left.scope a b = seed := by simpa [atA,atB] using found
+      have eq : Witness.merge geometry a b = seed := by simpa [atA,atB] using found
       subst seed
       rw [atA] at checkedA
       rw [atB] at checkedB
@@ -1047,9 +1117,9 @@ private theorem joinTrial_sound (left right : SeparatorTree Point) (boundary : L
       have same : compatibleRegions left.scope right.scope a.read b.read := fun point ha hb =>
         (pinA point (mem_childBoundary.mpr ⟨ha,.inr hb⟩)).trans
           (pinB point (mem_childBoundary.mpr ⟨hb,.inr ha⟩)).symm
-      change (join left right).accepts (Witness.join left.scope a b).read = true ∧
-        ∀ point ∈ boundary, (Witness.join left.scope a b).read point = pin point
-      rw [Witness.read_join]
+      change (join left right).accepts (Witness.merge geometry a b).read = true ∧
+        ∀ point ∈ boundary, (Witness.merge geometry a b).read point = pin point
+      rw [Witness.read_merge,leftAt]
       refine ⟨pasteRegion_accepts left.localCongr right.localCongr acceptA acceptB same,?_⟩
       intro point fixed
       have value : ports point = pin point := pasteRegion_left _ _ _ _ fixed
@@ -1057,13 +1127,13 @@ private theorem joinTrial_sound (left right : SeparatorTree Point) (boundary : L
       · exact (pasteRegion_left _ _ _ _ ha).trans ((pinA point (mem_childBoundary.mpr ⟨ha,.inl fixed⟩)).trans value)
       · exact (pasteRegion_right same point hb).trans ((pinB point (mem_childBoundary.mpr ⟨hb,.inl fixed⟩)).trans value)
 
-private theorem joinTrial_complete (left right : SeparatorTree Point) (boundary : List Point)
+private theorem joinTrial_complete (left right : SeparatorTree Point) (geometry : WitnessScope) (boundary : List Point)
     (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
     (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
     (pin row seed : Config) (state : σ × τ) (good : (join left right).accepts seed = true)
     (fixed : ∀ point ∈ boundary, seed point = pin point)
     (shared : ∀ point ∈ freeSites (restrict left.scope right.scope) boundary, row point = seed point) :
-    (joinTrial left.scope boundary lo hi pin row state).answer.isSome = true := by
+    (joinTrial geometry boundary lo hi pin row state).answer.isSome = true := by
   let ports := pasteRegion boundary pin row
   have agrees (point : Point) (used : point ∈ boundary ∨ point ∈ left.scope ∧ point ∈ right.scope) :
       seed point = ports point := by
@@ -1097,30 +1167,29 @@ private theorem joinTrial_complete (left right : SeparatorTree Point) (boundary 
       exact (no feasibleB).elim
     | some b => simp [ports,atA,atB]
 
-private def joinCore (left right : SeparatorTree Point) (leftScope boundary unknowns : List Point)
-    (leftAt : leftScope = left.scope) (correct : unknowns = freeSites (restrict left.scope right.scope) boundary)
+private def joinCore (left right : SeparatorTree Point) (geometry : WitnessScope) (boundary unknowns : List Point)
+    (leftAt : geometry.sites = left.scope) (correct : unknowns = freeSites (restrict left.scope right.scope) boundary)
     (within : ∀ point ∈ boundary, point ∈ (join left right).scope)
     (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
     (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
     (code : SiteBits boundary) (state : σ × τ) : Answered (.join left right) boundary code (σ × τ) :=
   let pin := decodeSites boundary code
-  let tested := search (joinTrial leftScope boundary lo hi pin) unknowns emptySeed state
+  let tested := search (joinTrial geometry boundary lo hi pin) unknowns emptySeed state
   ⟨⟨tested.answer,by
     cases found : tested.answer with
     | none =>
       intro ⟨seed,good,fixed⟩
-      have accepted := search_complete (joinTrial leftScope boundary lo hi pin) unknowns unknowns seed emptySeed state
+      have accepted := search_complete (joinTrial geometry boundary lo hi pin) unknowns unknowns seed emptySeed state
         (fun _ present absent => (absent present).elim) (by
           intro row cache agrees
-          rw [leftAt]
-          exact joinTrial_complete left right boundary lo hi pin row seed cache good fixed (fun point listed => agrees point (correct.symm ▸ listed)))
+          exact joinTrial_complete left right geometry boundary lo hi pin row seed cache good fixed
+            (fun point listed => agrees point (correct.symm ▸ listed)))
       change tested.answer.isSome = true at accepted
       simp [found] at accepted
     | some seed =>
-      apply search_sound (joinTrial leftScope boundary lo hi pin) unknowns emptySeed state _ found
+      apply search_sound (joinTrial geometry boundary lo hi pin) unknowns emptySeed state _ found
       intro row cache candidate hit
-      rw [leftAt] at hit
-      exact joinTrial_sound left right boundary lo hi within pin row cache hit⟩,tested.next,tested.work⟩
+      exact joinTrial_sound left right geometry boundary leftAt lo hi within pin row cache hit⟩,tested.next,tested.work⟩
 
 /-- Prepare a new parent using the supplied child snapshots, which may
 already contain solved keys. The parent starts with its own empty map. -/
@@ -1129,10 +1198,21 @@ already contain solved keys. The parent starts with its own empty map. -/
     (lo : InterfaceSnapshot left (childBoundary boundary left.scope right.scope))
     (hi : InterfaceSnapshot right (childBoundary boundary right.scope left.scope)) :
     Demand (SeparatorTree.join left right) boundary :=
-  let leftScope := left.scope
-  let unknowns := freeSites (restrict leftScope right.scope) boundary
   let loPlan := lo.plan
   let hiPlan := hi.plan
+  let geometry := loPlan.geometry.extend hiPlan.geometry
+  have geometryEq : geometry.sites = (SeparatorTree.join left right).scope := by
+    rw [WitnessScope.extend_sites,loPlan.geometry_eq,hiPlan.geometry_eq]
+    simp only [SeparatorTree.scope,regionUnion]
+    congr 1
+    apply List.filter_congr
+    intro point _
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.not_eq_true',List.contains_iff_mem]
+    by_cases listed : point ∈ left.scope <;> simp [listed]
+  let unknowns := freeSites (restrict loPlan.geometry.sites hiPlan.geometry.sites) boundary
+  have unknownsEq : unknowns = freeSites (restrict left.scope right.scope) boundary := by
+    simp only [unknowns,loPlan.geometry_eq,hiPlan.geometry_eq]
   let loPort := loPlan.port
   let hiPort := hiPlan.port
   let loChildren := Eq.mp (congrArg (fun layout => ChildPlans left layout lo.inner.State) lo.inner.keys_eq.symm)
@@ -1141,8 +1221,8 @@ already contain solved keys. The parent starts with its own empty map. -/
     hi.inner.children
   ⟨(Entries left loPlan.keys × loPlan.State) × (Entries right hiPlan.keys × hiPlan.State),
     ((lo.inner.entries,lo.inner.state),(hi.inner.entries,hi.inner.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
-      joinCore left right leftScope boundary unknowns rfl rfl within loPort hiPort code saved,
-    .join loPlan hiPlan loChildren hiChildren⟩
+      joinCore left right loPlan.geometry boundary unknowns loPlan.geometry_eq unknownsEq within loPort hiPort code saved,
+    .join loPlan hiPlan loChildren hiChildren,geometry,geometryEq⟩
 
 theorem Demand.joinWith_branches (left right : SeparatorTree Point) (boundary : List Point)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join left right).scope)
@@ -1152,12 +1232,12 @@ theorem Demand.joinWith_branches (left right : SeparatorTree Point) (boundary : 
   cases lo
   rename_i inner _
   cases inner
-  rename_i eq _ _ _
+  rename_i eq _ _ _ _ _
   cases eq
   cases hi
   rename_i inner _
   cases inner
-  rename_i eq _ _ _
+  rename_i eq _ _ _ _ _
   cases eq
   rfl
 
@@ -1207,11 +1287,14 @@ theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : L
     obtain ⟨shared,absent⟩ := mem_freeSites.mp occurs
     obtain ⟨onLeft,onRight⟩ := (mem_restrict ..).mp shared
     exact absent (fixed point onLeft onRight)
-  let trial := joinTrial left.scope boundary lo.port hi.port trialPin emptySeed
+  let trial := joinTrial lo.geometry boundary lo.port hi.port trialPin emptySeed
     ((lo.entries,lo.state),(hi.entries,hi.state))
   have tried : trial.answer = none ∧ trial.work = {hits := 1} := by
     simp only [trial,joinTrial,← show ports = pasteRegion boundary trialPin emptySeed from rfl,hit.1,hit.2,and_self]
-  simp only [Demand.query,Demand.queryWitness,Demand.join,Demand.joinWith,memoize,Entries.empty,TreeMap.getElem?_emptyc,joinCore,noUnknown,search]
+  have unknownEmpty : freeSites (restrict lo.geometry.sites hi.geometry.sites) boundary = [] := by
+    simpa only [lo.geometry_eq,hi.geometry_eq] using noUnknown
+  simp only [Demand.query,Demand.queryWitness,Demand.join,Demand.joinWith,memoize,Entries.empty,TreeMap.getElem?_emptyc,
+    joinCore,InterfaceSnapshot.plan,Demand.interface,unknownEmpty,search]
   change trial.answer.map Witness.read = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
     {hits := 1,misses := 1,attempts := 1}
   rw [tried.1,tried.2]
@@ -1223,7 +1306,8 @@ only child keys reached while searching that key's shared assignments. -/
     (∀ point ∈ boundary, point ∈ tree.scope) → Demand tree boundary
   | .leaf clause, boundary, _ =>
     let unknowns := freeSites clause.sites boundary
-    ⟨Unit,(),boundary,rfl,Entries.empty _ _,(fun code _ => leafCore clause boundary unknowns rfl code),.leaf⟩
+    ⟨Unit,(),boundary,rfl,Entries.empty _ _,(fun code _ => leafCore clause boundary unknowns rfl code),
+      .leaf,WitnessScope.leaf clause.sites,rfl⟩
   | .join left right, boundary, within =>
     let leftScope := left.scope
     let rightScope := right.scope

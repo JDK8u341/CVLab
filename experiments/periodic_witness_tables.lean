@@ -250,9 +250,18 @@ private def indexedPriority : IO Unit := do
   let fast := compatible.indexShared
   let mismatched := SeparatorTree.Witness.join [x] left (.leaf (fun _ => true))
   let rebuilt := mismatched.indexShared
+  let prepared := SeparatorTree.Witness.merge (.grown [z] [x,x] [z,x,x] rfl) left (.leaf (fun _ => false))
+  let recorded := prepared.indexShared
+  let stale := SeparatorTree.Witness.merge (.grown [x] [] [x] rfl) left (.leaf (fun _ => true))
+  let fallback := stale.indexShared
   unless fast.writes == 3 && fast.prefixChecks == 1 && fast.index.entries == 2 &&
       !fast.index.read z && fast.index.read x && !fast.index.read outside &&
-      rebuilt.writes == 2 && rebuilt.prefixChecks == 1 && !rebuilt.index.hasOverride z && rebuilt.index.read z do
+      rebuilt.writes == 2 && rebuilt.prefixChecks == 1 && !rebuilt.index.hasOverride z && rebuilt.index.read z &&
+      recorded.writes == fast.writes && recorded.prefixChecks == 0 &&
+      recorded.preparedHits == 1 && recorded.preparedChecks == 1 &&
+      ([x,y,z,outside].all fun pt => recorded.index.read pt == fast.index.read pt) &&
+      fallback.preparedChecks == 1 && fallback.preparedHits == 0 && fallback.prefixChecks == 1 &&
+      ([x,y,z,outside].all fun pt => fallback.index.read pt == rebuilt.index.read pt) do
     throw (IO.userError "sharing a prefix did not preserve the left table and the new right fallback")
   IO.println "Duplicate and overlapping scopes gave two overrides after five insertion calls. A hidden left decision and points outside the index use the original fallback."
 
@@ -348,14 +357,15 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
     ([-2,-1,0,1,2] : List Int).map fun row => ((column : Int)-2,y+row)
   let writes := n*(n+3)/2 + 5*n+2
   unless indexed.entries == 6*n+3 && indexed.read headSite && indexed.read tailSite &&
-      indexed.writes == 6*n+3 && indexed.prefixChecks == n*(n+3)/2-(n+1) &&
+      indexed.writes == 6*n+3 && indexed.prefixChecks == 0 &&
+      indexed.preparedChecks == n-1 && indexed.preparedHits == n-1 &&
       rotated.cachedUnsharedIndexWrites full == some writes &&
       agrees r rotatedPlan.requests indexed.read &&
       (points.all fun point => indexed.read point == original point) &&
       indexed.read ((2^128 : Int)-1,y) == original headSite &&
       (rotated.indexCached altered).any Option.isNone && (rotated.indexCached lateEdit).isNone do
-    throw (IO.userError s!"indexed periodic witness failed to preserve the planar reads ({indexed.entries} overrides)")
-  IO.println s!"Indexed the retained witness with {indexed.entries} entries using {indexed.writes} insertion calls (reference {writes}) and {indexed.prefixChecks} prefix comparisons. Both endpoints still use one indexed lookup."
+    throw (IO.userError s!"indexed periodic witness failed ({indexed.entries} entries, {indexed.writes} writes, {indexed.prefixChecks} prefix comparisons, {indexed.preparedHits}/{indexed.preparedChecks} prepared matches)")
+  IO.println s!"Indexed the retained witness with {indexed.entries} entries using {indexed.writes} insertion calls (reference {writes}) and {indexed.prefixChecks} generic prefix comparisons. {indexed.preparedHits}/{indexed.preparedChecks} prepared splits matched."
   let followup : Reading p := ⟨y+8,residue p 0,1,true⟩
   let edited := plan.join (.leaf followup)
   let attached := mixed.addReading followup (by decide)
