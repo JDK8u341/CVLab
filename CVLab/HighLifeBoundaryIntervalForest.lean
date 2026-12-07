@@ -505,22 +505,129 @@ private theorem cachedJoin_work {anchor : Nat} (embed : InventoryOffset (whole (
     {anchor : Nat} (embed : InventoryOffset (whole ()) original anchor) : ForestWindow base whole original offset count :=
   { window with saved := window.saved.map fun cache => cache.record (window.aligned.place embed) }
 
+@[simp] private theorem retag_saved (window : ForestWindow base whole original offset count)
+    (same : original = nextOriginal) (sameOffset : offset = start) (sameWidth : count = length) :
+    (window.retag same sameOffset sameWidth).saved = window.saved := by
+  cases same
+  cases sameOffset
+  cases sameWidth
+  rfl
+
+@[simp] private theorem withLater_saved (window : ForestWindow base whole original offset count)
+    {later : List (Edge k)} (within : offset+count ≤ original.length) :
+    (window.withLater (later := later) within).saved = window.saved := rfl
+
+@[simp] private theorem withEarlier_saved (window : ForestWindow base whole original offset count)
+    {earlier : List (Edge k)} (size : earlier.length = width) :
+    (window.withEarlier size).saved = window.saved := rfl
+
+@[simp] private theorem saveJoin_work (window : ForestWindow base whole original offset count)
+    {anchor : Nat} (embed : InventoryOffset (whole ()) original anchor) :
+    (window.saveJoin embed).work = window.work := rfl
+
+@[simp] private theorem saveJoin_saved (window : ForestWindow base whole original offset count)
+    {anchor : Nat} (embed : InventoryOffset (whole ()) original anchor) :
+    (window.saveJoin embed).saved = window.saved.map (fun cache => cache.record (window.aligned.place embed)) := rfl
+
+@[simp] private theorem visitTree_saved (window : ForestWindow base whole original offset count) :
+    window.visitTree.saved = window.saved := rfl
+
+@[simp] private theorem visitRoot_saved (window : ForestWindow base whole original offset count) :
+    window.visitRoot.saved = window.saved := rfl
+
+@[simp] private theorem glue_saved (left : ForestWindow base whole original offset count)
+    (right : ForestWindow base whole original (offset+count) length) (a : 0 < count) (b : 0 < length)
+    (stays : base.PreservesClasses classify) : (left.glue right a b stays).saved = right.saved := rfl
+
 end ForestWindow
 
-private structure RankedSelection (whole : Unit → List (Edge k)) (block : OccurrenceBlock base (2^n)) (offset count : Nat) where
+/-- Selector work determined by interval coordinates and shape with the stitched-window cache disabled. -/
+structure WindowGeometry where
+  rootVisits : Nat := 0
+  treeVisits : Nat := 0
+  joins : Nat := 0
+  deriving DecidableEq, Repr
+
+def ForestWindowWork.geometry (work : ForestWindowWork) : WindowGeometry :=
+  ⟨work.rootVisits,work.treeVisits,work.joins⟩
+
+def WindowGeometry.add (a b : WindowGeometry) : WindowGeometry :=
+  ⟨a.rootVisits+b.rootVisits,a.treeVisits+b.treeVisits,a.joins+b.joins⟩
+
+private def WindowGeometry.visitTree (work : WindowGeometry) : WindowGeometry :=
+  {work with treeVisits := work.treeVisits+1}
+
+private def WindowGeometry.visitRoot (work : WindowGeometry) : WindowGeometry :=
+  {work with rootVisits := work.rootVisits+1}
+
+private def WindowGeometry.join (a b : WindowGeometry) : WindowGeometry :=
+  let work := a.add b
+  {work with joins := work.joins+1}
+
+private def rankedGeometry (rank offset count : Nat) : WindowGeometry :=
+  if offset = 0 ∧ count = 2^rank then {treeVisits := 1}
+  else
+    match rank with
+    | 0 => {treeVisits := 1}
+    | r+1 =>
+      let cut := 2^r
+      if offset+count ≤ cut then (rankedGeometry r offset count).visitTree
+      else if cut ≤ offset then (rankedGeometry r (offset-cut) count).visitTree
+      else
+        let left := cut-offset
+        ((rankedGeometry r offset left).join (rankedGeometry r 0 (count-left))).visitTree
+
+private def rootGeometry : List Nat → Nat → Nat → Nat → WindowGeometry
+  | [], _, _, _ => {}
+  | rank :: older, width, offset, count =>
+    let cut := width-2^rank
+    if offset+count ≤ cut then (rootGeometry older cut offset count).visitRoot
+    else if cut ≤ offset then (rankedGeometry rank (offset-cut) count).visitRoot
+    else
+      let left := cut-offset
+      ((rootGeometry older cut offset left).join (rankedGeometry rank 0 (count-left))).visitRoot
+
+/-- Dry-run the structural portion using only the occupied ranks. No endpoint readers,
+bridges or compiled path matrices are used by this calculation. -/
+def OccurrenceForest.windowGeometry (forest : OccurrenceForest base n) (offset count : Nat) :
+    WindowGeometry :=
+  if count = 0 then {} else rootGeometry forest.ranks n offset count
+
+@[simp] theorem OccurrenceForest.windowGeometry_empty (forest : OccurrenceForest base n) (offset : Nat) :
+    forest.windowGeometry offset 0 = {} := rfl
+
+private theorem geometry_visitRoot {whole : Unit → List (Edge k)} {original : List (Edge k)}
+    {offset count : Nat} (window : ForestWindow base whole original offset count) :
+    window.visitRoot.work.geometry = window.work.geometry.visitRoot := rfl
+
+private theorem geometry_visitTree {whole : Unit → List (Edge k)} {original : List (Edge k)}
+    {offset count : Nat} (window : ForestWindow base whole original offset count) :
+    window.visitTree.work.geometry = window.work.geometry.visitTree := rfl
+
+private theorem geometry_glue {whole : Unit → List (Edge k)} {original : List (Edge k)} {offset : Nat}
+    (left : ForestWindow base whole original offset n) (right : ForestWindow base whole original (offset+n) m)
+    (a : 0 < n) (b : 0 < m) (stays : base.PreservesClasses classify) :
+    (left.glue right a b stays).work.geometry = left.work.geometry.join right.work.geometry := rfl
+
+private structure RankedSelection (whole : Unit → List (Edge k)) (block : OccurrenceBlock base (2^n))
+    (offset count : Nat) (saved : Option (WindowJoinCache base (whole ()))) where
   result : ForestWindow base whole block.edgeList offset count
   rootsFree : result.work.rootVisits = 0
   bounded : result.work.treeVisits ≤ 1+2*n*fringes (2^n) offset count
+  uncached : saved = none → result.saved = none ∧ result.work.geometry = rankedGeometry n offset count
 
 private def selectRanked (stays : base.PreservesClasses classify) {whole : Unit → List (Edge k)} :
     {rank : Nat} → {block : OccurrenceBlock base (2^rank)} →
     (tree : RankedInterval base rank block) → (anchor offset count : Nat) →
     InventoryOffset (whole ()) block.edgeList anchor → offset+count ≤ 2^rank → 0 < count →
-    BridgeMemo base → Option (WindowJoinCache base (whole ())) → RankedSelection whole block offset count
+    BridgeMemo base → (saved : Option (WindowJoinCache base (whole ()))) → RankedSelection whole block offset count saved
   | rank, block, tree, anchor, offset, count, embed, within, positive, memo, saved =>
     if full : offset = 0 ∧ count = 2^rank then
       ⟨(ForestWindow.hit block (by omega) memo saved).retag rfl full.1.symm full.2.symm,
-        by simp [ForestWindow.hit],by simp [ForestWindow.hit]⟩
+        by simp [ForestWindow.hit],by simp [ForestWindow.hit],by
+          intro absent
+          rw [rankedGeometry.eq_def,if_pos full]
+          simp [ForestWindow.hit,ForestWindowWork.geometry,absent]⟩
     else
       match tree with
       | .leaf _ => by
@@ -537,7 +644,13 @@ private def selectRanked (stays : base.PreservesClasses classify) {whole : Unit 
           ⟨found.visitTree,by simpa [found,ForestWindow.visitTree] using child.rootsFree,by
             have routed := fringes_left (r := 2^r) fitsLeft
             rw [total] at routed
-            simpa [found,ForestWindow.visitTree] using visits_one_child (Nat.le_refl r) routed boundary child.bounded⟩
+            simpa [found,ForestWindow.visitTree] using visits_one_child (Nat.le_refl r) routed boundary child.bounded,by
+            intro absent
+            have exactWork := child.uncached absent
+            rw [rankedGeometry,if_neg full,if_pos fitsLeft]
+            simpa only [found,ForestWindow.visitTree_saved,ForestWindow.retag_saved,ForestWindow.withLater_saved,
+              geometry_visitTree,ForestWindow.retag_work,ForestWindow.withLater_work] using
+              And.intro exactWork.1 (congrArg WindowGeometry.visitTree exactWork.2)⟩
         else if fitsRight : 2^r ≤ offset then
           have localFit : offset-2^r+count ≤ 2^r := by omega
           let child := selectRanked stays newer (anchor+2^r) (offset-2^r) count rightEmbed localFit positive memo saved
@@ -545,13 +658,22 @@ private def selectRanked (stays : base.PreservesClasses classify) {whole : Unit 
           ⟨found.visitTree,by simpa [found,ForestWindow.visitTree] using child.rootsFree,by
             have routed := fringes_right (r := 2^r) (count := count) fitsRight
             rw [total] at routed
-            simpa [found,ForestWindow.visitTree] using visits_one_child (Nat.le_refl r) routed boundary child.bounded⟩
+            simpa [found,ForestWindow.visitTree] using visits_one_child (Nat.le_refl r) routed boundary child.bounded,by
+            intro absent
+            have exactWork := child.uncached absent
+            rw [rankedGeometry,if_neg full,if_neg fitsLeft,if_pos fitsRight]
+            simpa only [found,ForestWindow.visitTree_saved,ForestWindow.retag_saved,ForestWindow.withEarlier_saved,
+              geometry_visitTree,ForestWindow.retag_work,ForestWindow.withEarlier_work] using
+              And.intro exactWork.1 (congrArg WindowGeometry.visitTree exactWork.2)⟩
         else
           match kept : ForestWindow.cachedJoin embed (by simpa using within) positive memo saved with
           | some found =>
             have work := ForestWindow.cachedJoin_work _ _ _ _ _ _ kept
             ⟨found.visitTree,by simp [ForestWindow.visitTree,work],
-              by simp [ForestWindow.visitTree,work]⟩
+              by simp [ForestWindow.visitTree,work],by
+                intro absent
+                rw [absent] at kept
+                cases kept⟩
           | none =>
             let a := 2^r-offset
             let b := count-a
@@ -573,13 +695,25 @@ private def selectRanked (stays : base.PreservesClasses classify) {whole : Unit 
               have nonempty : 0 < fringes (2^r) offset a + fringes (2^r) 0 b := same.symm ▸ boundary
               have steps := visits_two_children first.bounded last.bounded nonempty
               simpa [found,firstPart,lastPart,ForestWindow.glue,ForestWindowWork.combine,
-                ForestWindow.visitTree,ForestWindow.saveJoin,same] using steps⟩
+                ForestWindow.visitTree,ForestWindow.saveJoin,same] using steps,by
+              intro absent
+              have leftDone := first.uncached absent
+              have rightDone := last.uncached leftDone.1
+              rw [rankedGeometry,if_neg full,if_neg fitsLeft,if_neg fitsRight]
+              simp only [found,firstPart,lastPart,ForestWindow.visitTree_saved,ForestWindow.saveJoin_saved,
+                ForestWindow.retag_saved,ForestWindow.glue_saved,ForestWindow.withEarlier_saved,rightDone.1,
+                Option.map_none,true_and,geometry_visitTree,ForestWindow.saveJoin_work,ForestWindow.retag_work,
+                geometry_glue,ForestWindow.withLater_work,ForestWindow.withEarlier_work,leftDone.2,rightDone.2]
+              exact ⟨rfl,rfl⟩⟩
 termination_by structural _ _ tree => tree
 
-private structure RootSelection (whole : Unit → List (Edge k)) (blocks : List (RankedBlock base)) (width rankBound offset count : Nat) where
+private structure RootSelection (whole : Unit → List (Edge k)) (blocks : List (RankedBlock base))
+    (width rankBound offset count : Nat) (saved : Option (WindowJoinCache base (whole ()))) where
   result : ForestWindow base whole (forestEdges blocks) offset count
   rootsBounded : result.work.rootVisits ≤ blocks.length
   treesBounded : result.work.treeVisits ≤ blocks.length+2*rankBound*fringes width offset count
+  uncached : saved = none → result.saved = none ∧
+    result.work.geometry = rootGeometry (blocks.map RankedBlock.rank) width offset count
 
 private theorem fringe_cost_mono {r s a b : Nat} (rank : r ≤ s) (fringe : a ≤ b) :
     2*r*a ≤ 2*s*b :=
@@ -591,7 +725,8 @@ private def selectRoots (stays : base.PreservesClasses classify) (rankBound : Na
     (∀ root ∈ blocks, root.rank ≤ rankBound) →
     (anchor offset count : Nat) → InventoryOffset (whole ()) (forestEdges blocks) anchor →
     offset+count ≤ width → 0 < count →
-    BridgeMemo base → Option (WindowJoinCache base (whole ())) → RootSelection whole blocks width rankBound offset count
+    BridgeMemo base → (saved : Option (WindowJoinCache base (whole ()))) →
+    RootSelection whole blocks width rankBound offset count saved
   | [], width, size, _, _, _, _, _, within, positive, _, _ => by simp [forestEdges] at size; omega
   | newest :: older, width, size, rankFits, anchor, offset, count, embed, within, positive, memo, saved =>
     let newestWidth := 2^newest.rank
@@ -618,7 +753,13 @@ private def selectRoots (stays : base.PreservesClasses classify) (rankBound : Na
         have bound := Nat.le_trans child.treesBounded
           (Nat.add_le_add_left (fringe_cost_mono (Nat.le_refl rankBound) routed) older.length)
         simp only [found,ForestWindow.visitRoot,ForestWindow.withLater_work,List.length_cons]
-        omega⟩
+        omega,by
+        intro absent
+        have exactWork := child.uncached absent
+        dsimp only [cut,newestWidth] at fitsLeft
+        simp only [List.map_cons,rootGeometry,if_pos fitsLeft,found,
+          ForestWindow.visitRoot_saved,ForestWindow.withLater_saved,geometry_visitRoot,ForestWindow.withLater_work]
+        exact ⟨exactWork.1,congrArg WindowGeometry.visitRoot exactWork.2⟩⟩
     else if fitsRight : cut ≤ offset then
       let child := selectRanked stays newest.tree (anchor+cut) (offset-cut) count rightEmbed (by omega) positive memo saved
       let found := (child.result.withEarlier olderWidth).retag rfl (by omega) rfl
@@ -627,12 +768,22 @@ private def selectRoots (stays : base.PreservesClasses classify) (rankBound : Na
         rw [sum] at routed
         have bound := Nat.le_trans child.bounded (Nat.add_le_add_left (fringe_cost_mono newestRank routed) 1)
         simp only [found,ForestWindow.visitRoot,ForestWindow.retag_work,ForestWindow.withEarlier_work,List.length_cons]
-        omega⟩
+        omega,by
+        intro absent
+        have exactWork := child.uncached absent
+        dsimp only [cut,newestWidth] at fitsLeft fitsRight
+        simp only [List.map_cons,rootGeometry,if_neg fitsLeft,if_pos fitsRight,found,
+          ForestWindow.visitRoot_saved,ForestWindow.retag_saved,ForestWindow.withEarlier_saved,geometry_visitRoot,
+          ForestWindow.retag_work,ForestWindow.withEarlier_work]
+        exact ⟨exactWork.1,congrArg WindowGeometry.visitRoot exactWork.2⟩⟩
     else
       match kept : ForestWindow.cachedJoin embed (size.symm ▸ within) positive memo saved with
       | some found =>
         have work := ForestWindow.cachedJoin_work _ _ _ _ _ _ kept
-        ⟨found.visitRoot,by simp [ForestWindow.visitRoot,work],by simp [ForestWindow.visitRoot,work]⟩
+        ⟨found.visitRoot,by simp [ForestWindow.visitRoot,work],by simp [ForestWindow.visitRoot,work],by
+          intro absent
+          rw [absent] at kept
+          cases kept⟩
       | none =>
         let a := cut-offset
         let b := count-a
@@ -660,7 +811,17 @@ private def selectRoots (stays : base.PreservesClasses classify) (rankBound : Na
             rw [← same,Nat.mul_add]
           simp only [found,firstPart,lastPart,ForestWindow.glue,ForestWindowWork.combine,ForestWindow.visitRoot,
             ForestWindow.saveJoin,ForestWindow.retag_work,ForestWindow.withLater_work,ForestWindow.withEarlier_work,List.length_cons]
-          omega⟩
+          omega,by
+          intro absent
+          have leftDone := first.uncached absent
+          have rightDone := last.uncached leftDone.1
+          dsimp only [cut,newestWidth] at fitsLeft fitsRight
+          simp only [List.map_cons,rootGeometry,if_neg fitsLeft,if_neg fitsRight,
+            found,firstPart,lastPart,ForestWindow.visitRoot_saved,ForestWindow.saveJoin_saved,
+            ForestWindow.retag_saved,ForestWindow.glue_saved,ForestWindow.withEarlier_saved,rightDone.1,
+            Option.map_none,true_and,geometry_visitRoot,ForestWindow.saveJoin_work,ForestWindow.retag_work,
+            geometry_glue,ForestWindow.withLater_work,ForestWindow.withEarlier_work,leftDone.2,rightDone.2]
+          exact ⟨rfl,rfl⟩⟩
 
 structure OccurrenceForest.Window (forest : OccurrenceForest base n) (offset count : Nat) where
   result : ForestWindow base (fun _ => forest.edges) forest.edges offset count
@@ -743,6 +904,18 @@ theorem OccurrenceForest.compileWindow_empty (forest : OccurrenceForest base n) 
     let empty := forest.compileWindow offset 0 (by simpa using within) stays memo
     empty.result.work = {} ∧ empty.result.next = memo := by
   simp [compileWindow,compileWindowWith]
+
+/-- The dry run predicts the structural counters exactly when there is no stitched-window cache.
+The contents of the physical bridge memo do not change these counters. -/
+theorem OccurrenceForest.compileWindow_geometry (forest : OccurrenceForest base n) (offset count : Nat)
+    (within : offset+count ≤ n) (stays : base.PreservesClasses classify) (memo : BridgeMemo base) :
+    (forest.compileWindow offset count within stays memo).result.work.geometry = forest.windowGeometry offset count := by
+  by_cases empty : count = 0
+  · subst count
+    rw [(forest.compileWindow_empty offset (by simpa using within) stays memo).1]
+    rfl
+  simp only [compileWindow,compileWindowWith,empty,dif_neg,windowGeometry,if_false]
+  exact (RootSelection.uncached _ rfl).2
 
 /-- The new window reader agrees with a cold index for its slice of the original inventory. -/
 theorem ForestWindow.read_exact {original : List (Edge k)} {offset count : Nat}

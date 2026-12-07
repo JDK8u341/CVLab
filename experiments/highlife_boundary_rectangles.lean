@@ -1,6 +1,6 @@
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
-import CVLab.HighLifeBoundarySlidingWindows
+import CVLab.HighLifeBoundarySlidingSchedule
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1327,7 +1327,8 @@ private def checkForestWindows {k n : Nat} {base : ClosedView k} (forest : Occur
         reference.get ⟨offset.val+j.val,by have slot := j.isLt; omega⟩)
       let coldIndex : Index k count.val := cast (congrArg (Index k) (by simp [raw])) (compile base raw)
       let window := selected.result.aligned.block
-      unless selected.result.work.rootVisits ≤ forest.rootCount &&
+      unless decide (selected.result.work.geometry = forest.windowGeometry offset.val count.val) &&
+          selected.result.work.rootVisits ≤ forest.rootCount &&
           selected.result.work.treeVisits ≤ forest.rootCount+4*n.log2 &&
           selected.result.work.joins+(if count.val == 0 then 0 else 1) == selected.result.work.reusedBlocks &&
           (List.finRange count.val).all (fun i =>
@@ -1442,6 +1443,7 @@ private def checkWindowJoinCache : IO Unit := do
     let sliding := forest.compileWindowCached 2 5 (by decide) stays warm.window.result.next warm.cache
     let paths := warm.window.result.aligned.block.closure.reaches
     unless first.cache.size == 2 && first.cache.contains 1 5 &&
+        (forest.windowGeometry 1 6).joins == 3 &&
         cold.result.work.joins == 3 && cold.result.work.bridgeBits == 12 &&
         warm.window.result.work.joins == 1 && warm.window.result.work.bridgeBits == 4 &&
         warm.window.result.work.joinCacheHits == 1 && warm.window.result.work.baseReads == 0 &&
@@ -1498,6 +1500,26 @@ private def compareSlidingRun {k n : Nat} {base : ClosedView k} (forest : Occurr
     directCache := independent.cache
   pure (directCost,sharedCost)
 
+private def checkScheduledRun {k n : Nat} {base : ClosedView k} (forest : OccurrenceForest base n)
+    {tag : Fin k → Nat} (stays : base.PreservesClasses tag) (memo : BridgeMemo base)
+    (start width moves : Nat) (fits : start+width+moves ≤ n) (common : moves < width)
+    (prices : WindowPrices) (expectedShared : Bool) : IO Unit := do
+  let prepared := forest.prepareSliding start width moves fits common prices stays memo forest.emptyWindowCache
+  unless prepared.plan.overlap.isSome == expectedShared do
+    throw (IO.userError s!"unexpected sliding strategy at join price {prices.join}")
+  let mut next := prepared.next
+  let mut cache := prepared.cache
+  for shift in List.finRange (moves+1) do
+    let bound : start+shift.val+width ≤ n := by have slot := shift.isLt; omega
+    let scheduled := prepared.plan.windowAt shift stays next cache
+    let reference := (forest.compileWindow (start+shift.val) width bound stays memo).result.aligned.block
+    let actual := scheduled.aligned.block
+    unless (List.finRange width).all (fun i => actual.ports.edge i == reference.ports.edge i &&
+        (List.finRange width).all fun j => actual.closure.reaches i j == reference.closure.reaches i j) do
+      throw (IO.userError s!"the selected schedule changed a path or edge at shift {shift.val}")
+    next := scheduled.next
+    cache := scheduled.cache
+
 private def checkSlidingOverlap : IO Unit := do
   let base := identityPorts 8
   let stays := identity_classes 8
@@ -1531,6 +1553,16 @@ private def checkSlidingOverlap : IO Unit := do
         shared.reads == 0 && direct.reads == 0 do
       throw (IO.userError s!"the shared-core fixture did not save bridge work: {direct.joins}, {shared.joins}")
     IO.println s!"A shared 24-occurrence core matched 10890 reads across ten sliding windows. Including preparation, joins fell from {direct.joins} to {shared.joins}, bridge entries from {direct.bridgeBits} to {shared.bridgeBits} and selector visits were {direct.visits} and {shared.visits}."
+    let estimate := forest.slidingEstimate 3 33 9
+    unless estimate.direct.joins == direct.joins && estimate.shared.joins == shared.joins &&
+        estimate.direct.rootVisits+estimate.direct.treeVisits == direct.visits &&
+        estimate.shared.rootVisits+estimate.shared.treeVisits == shared.visits &&
+        estimate.direct.cost ⟨1,1,7⟩ == estimate.shared.cost ⟨1,1,7⟩ &&
+        !estimate.preferShared ⟨1,1,7⟩ do
+      throw (IO.userError "the repeated-endpoint estimates did not predict the observed structural work")
+    checkScheduledRun forest repeatedStays repeated.memo 3 33 9 (by decide) (by decide) ⟨1,1,1⟩ false
+    checkScheduledRun forest repeatedStays repeated.memo 3 33 9 (by decide) (by decide) ⟨1,1,10⟩ true
+    IO.println s!"The rank-only scheduler computed model costs {estimate.direct.cost ⟨1,1,10⟩} and {estimate.shared.cost ⟨1,1,10⟩} at join price ten. It used the direct plan at join prices one and seven, including the tie. Both executed plans matched every edge and path."
   else
     throw (IO.userError "the repeated sliding history has the wrong width")
   let variedBase := identityPorts 32
@@ -1541,6 +1573,7 @@ private def checkSlidingOverlap : IO Unit := do
     let (direct,shared) ← compareSlidingRun forest variedStays varied.memo 1 17 7 (by decide) (by decide)
     unless direct.bridgeBits == 0 && shared.bridgeBits == 0 && shared.joins ≥ direct.joins do
       throw (IO.userError "the sparse control should show that overlap reuse need not save joins")
+    checkScheduledRun forest variedStays varied.memo 1 17 7 (by decide) (by decide) ⟨1,1,10⟩ false
     IO.println s!"On eight disjoint-port windows, joins were {direct.joins} independently and {shared.joins} with shared preparation. Both built zero bridge entries."
   else
     throw (IO.userError "the sparse sliding history has the wrong width")
