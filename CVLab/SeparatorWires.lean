@@ -222,4 +222,43 @@ theorem PortEdit.assign_eq (edit : PortEdit parent keys point) (row : Config) (v
     · simp [same]
   · simp [encodeSites,testBit_packBits,within,List.getElem?_eq_none (Nat.le_of_not_lt within)]
 
+theorem PortEdit.assign_overwrite (edit : PortEdit parent keys point) (key : SiteBits keys)
+    (first second : Bool) : edit.assign (edit.assign key first) second = edit.assign key second := by
+  apply Fin.ext
+  apply Nat.eq_of_testBit_eq
+  intro i
+  simp only [PortEdit.assign,testBit_assignOffsets]
+  by_cases touched : i ∈ edit.offsets <;> simp [touched]
+
+/-- Remember one bit for an address. All its open occurrences agree in
+keys encoded from a configuration, so undo only needs this representative. -/
+def PortEdit.remember (edit : PortEdit parent keys point) (key : SiteBits keys) : Bool :=
+  match edit.offsets with
+  | [] => false
+  | first::_ => key.val.testBit first
+
+theorem PortEdit.restore_encoded (edit : PortEdit parent keys point) (row : Config) (value : Bool) :
+    let key := encodeSites keys (fun p => !parent.contains p && row p)
+    edit.assign (edit.assign key value) (edit.remember key) = key := by
+  dsimp only
+  cases offsets : edit.offsets with
+  | nil =>
+    apply Fin.ext
+    simp [PortEdit.assign,offsets]
+  | cons first rest =>
+    have listed : first ∈ edit.offsets := by simp [offsets]
+    obtain ⟨atSlot,free⟩ := List.mem_filter.mp ((edit.offsets_eq first).mp listed)
+    have inside : first < keys.length := by simpa using List.snd_lt_of_mem_zipIdx atSlot
+    have atPoint := List.mem_zipIdx_iff_getElem?.mp atSlot
+    have remembered : edit.remember (encodeSites keys (fun p => !parent.contains p && row p)) = row point := by
+      simp only [PortEdit.remember,offsets,encodeSites,testBit_packBits,Nat.zero_add,Nat.zero_le,true_and,
+        if_pos inside,atPoint,Option.getD_some]
+      change (!parent.contains point && row point) = row point
+      change (!parent.contains point) = true at free
+      rw [free,Bool.true_and]
+    rw [remembered,edit.assign_eq,edit.assign_eq]
+    apply encodeSites_congr
+    intro p _
+    by_cases same : p = point <;> simp [same]
+
 end CVLab.SeparatorTree

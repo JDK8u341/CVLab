@@ -1,4 +1,5 @@
 import CVLab.PeriodicInterfacePreimage
+import CVLab.SeparatorBranchCost
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FrontierPreimage
 
@@ -233,7 +234,9 @@ private def repeatedWireSlots : IO Unit := do
   unless (edits.at b).offsets == [3,1] &&
       (SeparatorTree.mergePortKey known afterBoth).val == 46 &&
       (SeparatorTree.mergePortKey known afterClear).val == 36 &&
-      (SeparatorTree.mergePortKey known afterPinned).val == 36 do
+      (SeparatorTree.mergePortKey known afterPinned).val == 36 &&
+      ((edits.at b).assign afterClear ((edits.at b).remember afterBoth)).val == afterBoth.val &&
+      ((edits.at c).assign afterBoth ((edits.at c).remember afterBoth)).val == afterBoth.val do
     throw (IO.userError "a repeated assignment flipped an unchanged value or cleared a fixed port")
 
 private def internalInterface : IO Unit := do
@@ -569,6 +572,16 @@ private def editBenchmark (width : Nat) (editsFirst : Bool) : IO Unit := do
     throw (IO.userError "the incremental branch trace disagreed with sparse reconstruction")
   IO.println s!"2048 candidates at width {width+20}: edit setup {setup} μs, sparse {oldTime} μs, incremental {newTime} μs."
 
+private def branchOrderRegression : IO Unit := do
+  for (weights,expected) in [([5,1],(14,13)),([1,5],(22,11))] do
+    let choices := [false,true].flatMap fun first =>
+      [false,true].map fun second => if weights.head? == some 5 then (first,second) else (second,first)
+    let first := ((choices.findIdx? fun (a,b) => a && !b).map (·+1)).getD choices.length
+    let observed := (SeparatorTree.fullBranchInspections weights,SeparatorTree.prefixBranchInspections weights first)
+    unless observed == expected do
+      throw (IO.userError "the full-search order example did not reverse at the first witness")
+  IO.println "The heavier-first order uses 14 rather than 22 inspections for exhaustive search, and 13 rather than 11 before the first witness."
+
 private def wireJoinRegression (repeatAddress : Bool) : IO Unit := do
   let originalHidden : List Point := (List.range 5).map (fun i => (-1-Int.ofNat i,0))
   let hidden := if repeatAddress then originalHidden ++ [(-1,0)] else originalHidden
@@ -817,6 +830,7 @@ def main (args : List String) : IO Unit := do
   verify highLifeLocalPolynomial
   sharedKeyViews
   repeatedWireSlots
+  branchOrderRegression
   internalInterface
   wireJoinRegression false
   wireJoinRegression true

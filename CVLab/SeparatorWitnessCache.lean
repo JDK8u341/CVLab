@@ -473,6 +473,60 @@ private theorem visitAssignments_map (write : κ → Bool → ρ → ρ) (use : 
   | nil => simp only [List.map_nil,visitAssignments,trials]
   | cons first rest ih => simp only [List.map_cons,visitAssignments,steps,ih]
 
+/-- Visit the same branches without retaining the incoming row through each
+recursive call. A failed branch restores its entry row. A successful
+branch ends the search and needs no restoration. -/
+private def rewindAssignments (write : κ → Bool → ρ → ρ) (mark : κ → ρ → δ)
+    (restore : κ → δ → ρ → ρ) (test : ρ → σ → Trial σ) :
+    List κ → ρ → σ → ρ × Trial σ
+  | [], base, state =>
+    let result := test base state
+    (base,{result with work := {result.work with attempts := result.work.attempts+1}})
+  | site::rest, base, state =>
+    let prior := mark site base
+    let first := rewindAssignments write mark restore test rest (write site false base) state
+    if first.2.answer.isSome then first else
+      let second := rewindAssignments write mark restore test rest (write site true first.1) first.2.next
+      let result := {second.2 with work := first.2.work.plus second.2.work}
+      (if second.2.answer.isSome then second.1 else restore site prior second.1,result)
+
+private theorem rewindAssignments_correct (write : κ → Bool → ρ → ρ) (mark : κ → ρ → δ)
+    (restore : κ → δ → ρ → ρ) (test : ρ → σ → Trial σ) (good : ρ → Prop)
+    (keeps : ∀ site value base, good base → good (write site value base))
+    (overwrites : ∀ site base, good base → write site true (write site false base) = write site true base)
+    (restores : ∀ site base, good base → restore site (mark site base) (write site true base) = base)
+    (sites : List κ) (base : ρ) (state : σ) (valid : good base) :
+    (rewindAssignments write mark restore test sites base state).2 = visitAssignments write test sites base state ∧
+      ((rewindAssignments write mark restore test sites base state).2.answer.isSome = false →
+        (rewindAssignments write mark restore test sites base state).1 = base) := by
+  induction sites generalizing base state with
+  | nil => simp [rewindAssignments,visitAssignments]
+  | cons site rest ih =>
+    let low := rewindAssignments write mark restore test rest (write site false base) state
+    have lowCorrect := ih (write site false base) state (keeps site false base valid)
+    change low.2 = visitAssignments write test rest (write site false base) state ∧
+      (low.2.answer.isSome = false → low.1 = write site false base) at lowCorrect
+    rw [rewindAssignments,visitAssignments,← lowCorrect.1]
+    change (if low.2.answer.isSome = true then low else _).2 = (if low.2.answer.isSome = true then low.2 else _) ∧
+      ((if low.2.answer.isSome = true then low else _).2.answer.isSome = false →
+        (if low.2.answer.isSome = true then low else _).1 = base)
+    cases accepted : low.2.answer.isSome with
+    | true => simp [accepted]
+    | false =>
+      rw [if_neg (by simp [accepted]),if_neg (by simp [accepted])]
+      have highBase : write site true low.1 = write site true base := by
+        rw [lowCorrect.2 accepted,overwrites site base valid]
+      let high := rewindAssignments write mark restore test rest (write site true base) low.2.next
+      have highCorrect := ih (write site true base) low.2.next (keeps site true base valid)
+      change high.2 = visitAssignments write test rest (write site true base) low.2.next ∧
+        (high.2.answer.isSome = false → high.1 = write site true base) at highCorrect
+      rw [highBase,← highCorrect.1]
+      constructor
+      · rfl
+      · change high.2.answer.isSome = false → (if high.2.answer.isSome = true then high.1 else restore site (mark site base) high.1) = base
+        intro failed
+        rw [if_neg (by simp [failed]),highCorrect.2 failed,restores site base valid]
+
 private theorem search_sound {property : Witness → Prop} (test : Config → σ → Trial σ) (sites : List Point) (base : Config) (state : σ)
     (valid : ∀ pin cache seed, (test pin cache).answer = some seed → property seed)
     {seed : Witness} (found : (search test sites base state).answer = some seed) : property seed := by
@@ -1259,6 +1313,14 @@ private def JointPortEdit.assign (step : JointPortEdit parent lo hi) (value : Bo
     (keys : SiteBits lo × SiteBits hi) : SiteBits lo × SiteBits hi :=
   (step.left.assign keys.1 value,step.right.assign keys.2 value)
 
+private def JointPortEdit.remember (step : JointPortEdit parent lo hi) (keys : SiteBits lo × SiteBits hi) :
+    Bool × Bool :=
+  (step.left.remember keys.1,step.right.remember keys.2)
+
+private def JointPortEdit.restore (step : JointPortEdit parent lo hi) (saved : Bool × Bool)
+    (keys : SiteBits lo × SiteBits hi) : SiteBits lo × SiteBits hi :=
+  (step.left.assign keys.1 saved.1,step.right.assign keys.2 saved.2)
+
 private def JoinSearch.prepare (geometry : WitnessScope) (boundary unknowns : List Point)
     (lo : PortSolver left loBoundary σ) (hi : PortSolver right hiBoundary τ)
     (order : Option (BoundaryOrder boundary)) : JoinSearch geometry boundary unknowns lo hi :=
@@ -1284,7 +1346,8 @@ private def JoinSearch.prepare (geometry : WitnessScope) (boundary unknowns : Li
         let test (openKeys : SiteBits lo.keys × SiteBits hi.keys) := joinResponses geometry
           (fun saved => lo.byKey (mergePortKey loBase openKeys.1) saved)
           (fun saved => hi.byKey (mergePortKey hiBase.get openKeys.2) saved)
-        ⟨visitAssignments JointPortEdit.assign test steps zero state,by
+        ⟨(rewindAssignments JointPortEdit.assign JointPortEdit.remember JointPortEdit.restore
+          test steps zero state).2,by
           let represent (row : Config) := (loWires.complete zero.1 row,hiWires.complete zero.2 row)
           have initial : represent emptySeed = zero := by
             exact Prod.ext (loWires.complete_empty zero.1) (hiWires.complete_empty zero.2)
@@ -1296,6 +1359,23 @@ private def JoinSearch.prepare (geometry : WitnessScope) (boundary unknowns : Li
             simp only [test,represent,zero,loBase,hiBase,fixed,indexed.paste_eq,delayedPortBase,Thunk.get,
               joinTrial,joinTrialVia,PortSolver.pull]
             congr 1 <;> funext current <;> congr 1 <;> exact PortWires.merge_open_eq _ _ _
+          let coherent (keys : SiteBits lo.keys × SiteBits hi.keys) := ∃ row, keys = represent row
+          have preserved (edit : JointPortEdit boundary lo.keys hi.keys) (value : Bool)
+              (keys : SiteBits lo.keys × SiteBits hi.keys) : coherent keys → coherent (edit.assign value keys) := by
+            rintro ⟨row,rfl⟩
+            exact ⟨update row edit.site value,step_ok edit value row⟩
+          have overwrites (edit : JointPortEdit boundary lo.keys hi.keys) (keys : SiteBits lo.keys × SiteBits hi.keys)
+              (_ : coherent keys) : edit.assign true (edit.assign false keys) = edit.assign true keys := by
+            exact Prod.ext (edit.left.assign_overwrite keys.1 false true)
+              (edit.right.assign_overwrite keys.2 false true)
+          have restores (edit : JointPortEdit boundary lo.keys hi.keys) (keys : SiteBits lo.keys × SiteBits hi.keys) :
+              coherent keys → edit.restore (edit.remember keys) (edit.assign true keys) = keys := by
+            rintro ⟨row,rfl⟩
+            simp only [JointPortEdit.assign,JointPortEdit.remember,JointPortEdit.restore,represent,zero,
+              PortWires.complete_zero,PortEdit.restore_encoded]
+          have restored := rewindAssignments_correct JointPortEdit.assign JointPortEdit.remember JointPortEdit.restore
+            test coherent preserved overwrites restores steps zero state ⟨emptySeed,initial.symm⟩
+          rw [restored.1]
           rw [← initial,visitAssignments_map (fun site value row => update row site value)
             JointPortEdit.assign _ test JointPortEdit.site represent step_ok trial_ok]
           have same : steps.map JointPortEdit.site = unknowns := by
