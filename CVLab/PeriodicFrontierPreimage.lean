@@ -938,40 +938,90 @@ theorem ReadingTree.Sparse.query_hit {tree : ReadingTree p} {rule : LocalPolynom
   obtain ⟨value,work⟩ := prepared.cache.query_hit pin hit
   exact ⟨(congrArg (Option.map fun seed => place (rows p prepared.pins seed)) value).trans read,work⟩
 
-private theorem ReadingTree.reassociate_boundary (a b c : ReadingTree p)
-    (rule : LocalPolynomialRule r) (expose : List Point) :
-    ((a.join b).join c).boundary rule expose = (a.join (b.join c)).boundary rule expose := by
-  simp only [boundary,clauses,requests,List.append_assoc,localTree,exposedSites,SeparatorTree.scope_assoc]
+/-- Count the join edges followed by a cached initial-state point read. -/
+def ReadingTree.Sparse.cachedReadDepth {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) (point : Point) : Option Nat :=
+  let representative : Point := ((residue p point.1).val,point.2)
+  ((prepared.cache.cachedWitness pin).bind id).map fun witness =>
+    if (pinned prepared.pins representative).isSome then 0 else witness.readDepth representative
 
-/-- Keep the root's existing answers and reattach compatible child
-snapshots at their new positions. -/
+/-- Apply up to the requested number of rotations along the left spine. -/
+def ReadingTree.rotatePrefix : Nat → ReadingTree p → ReadingTree p
+  | 0, tree => tree
+  | steps+1, .join (.join a b) c => rotatePrefix steps (.join a (.join b c))
+  | _+1, tree => tree
+
+theorem ReadingTree.rotatePrefix_requests (steps : Nat) (tree : ReadingTree p) :
+    (tree.rotatePrefix steps).requests = tree.requests := by
+  induction steps generalizing tree with
+  | zero => rfl
+  | succ n ih =>
+    cases tree with
+    | leaf _ => rfl
+    | join left right =>
+      cases left with
+      | leaf _ => rfl
+      | join a b => simp only [rotatePrefix,ih,requests,List.append_assoc]
+
+private theorem ReadingTree.rotatePrefix_localTree (steps : Nat) (tree : ReadingTree p)
+    (rule : LocalPolynomialRule r) (pins : Pins) :
+    (tree.rotatePrefix steps).localTree rule pins = (tree.localTree rule pins).rotatePrefix steps := by
+  induction steps generalizing tree with
+  | zero => rfl
+  | succ n ih =>
+    cases tree with
+    | leaf _ => rfl
+    | join left right =>
+      cases left with
+      | leaf _ => rfl
+      | join a b => exact ih (a.join (b.join right))
+
+/-- Compile the local constraints once and rotate the prepared cache at
+most the given number of times. -/
+def ReadingTree.Sparse.reassociatePrefix {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (source : tree.Sparse rule expose) (steps : Nat) : (tree.rotatePrefix steps).Sparse rule expose :=
+  let raw := tree.localTree rule source.pins
+  let next := tree.rotatePrefix steps
+  have samePins : source.pins = collectPins next.requests :=
+    source.pins_eq.trans (congrArg collectPins (tree.rotatePrefix_requests steps).symm)
+  have beforeEq : tree.clauses rule = raw := congrArg (fun pins => tree.localTree rule pins) source.pins_eq.symm
+  have afterEq : next.clauses rule = raw.rotatePrefix steps := by
+    simp only [clauses,← samePins,raw,next,rotatePrefix_localTree]
+  have boundaryEq : tree.boundary rule expose = next.boundary rule expose := by
+    simp only [boundary,exposedSites,beforeEq,afterEq,SeparatorTree.rotatePrefix_scope]
+  have within : ∀ point ∈ tree.boundary rule expose, point ∈ raw.scope := by
+    intro point found
+    exact beforeEq ▸ ((tree.mem_boundary rule expose point).mp found).2
+  let original : SeparatorTree.Demand raw _ := beforeEq ▸ source.cache
+  let moved := SeparatorTree.Demand.rotatePrefix steps raw original within
+  ⟨source.pins,afterEq.symm ▸ boundaryEq ▸ moved,samePins⟩
+
+theorem ReadingTree.Sparse.reassociatePrefix_cached {tree : ReadingTree p}
+    {rule : LocalPolynomialRule r} {expose : List Point} (source : tree.Sparse rule expose)
+    (steps : Nat) (pin : Config) : (source.reassociatePrefix steps).cached pin = source.cached pin := by
+  unfold reassociatePrefix cached
+  dsimp only
+  simp only [SeparatorTree.Demand.cached_cast,SeparatorTree.Demand.rotatePrefix_cached]
+  rw [SeparatorTree.Demand.cached_treeCast]
+
+theorem ReadingTree.Sparse.reassociatePrefix_cachedReadDepth {tree : ReadingTree p}
+    {rule : LocalPolynomialRule r} {expose : List Point} (source : tree.Sparse rule expose)
+    (steps : Nat) (pin : Config) (point : Point) :
+    (source.reassociatePrefix steps).cachedReadDepth pin point = source.cachedReadDepth pin point := by
+  unfold reassociatePrefix cachedReadDepth
+  dsimp only
+  simp only [SeparatorTree.Demand.cachedWitness_cast,SeparatorTree.Demand.rotatePrefix_cachedWitness]
+  rw [SeparatorTree.Demand.cachedWitness_treeCast]
+
+/-- Keep the root answers and reattach child snapshots at their new positions. -/
 def ReadingTree.Sparse.reassociate {a b c : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (source : ((a.join b).join c).Sparse rule expose) : (a.join (b.join c)).Sparse rule expose :=
-  let left := a.localTree rule source.pins
-  let middle := b.localTree rule source.pins
-  let right := c.localTree rule source.pins
-  have samePins : source.pins = collectPins (a.join (b.join c)).requests :=
-    source.pins_eq.trans (by simp only [requests,List.append_assoc])
-  have oldEq : ((a.join b).join c).clauses rule = .join (.join left middle) right := by
-    simp only [left,middle,right,source.pins_eq,clauses,localTree]
-  have newEq : (a.join (b.join c)).clauses rule = .join left (.join middle right) := by
-    simp only [left,middle,right,samePins,clauses,localTree]
-  have boundaryEq := a.reassociate_boundary b c rule expose
-  have within : ∀ point ∈ ((a.join b).join c).boundary rule expose,
-      point ∈ (SeparatorTree.join left (.join middle right)).scope := by
-    intro point found
-    exact newEq ▸ (((a.join (b.join c)).mem_boundary rule expose point).mp (boundaryEq ▸ found)).2
-  let original : SeparatorTree.Demand (.join (.join left middle) right) _ := oldEq ▸ source.cache
-  let moved := original.rotate left middle right within
-  ⟨source.pins,newEq.symm ▸ boundaryEq ▸ moved,samePins⟩
+  source.reassociatePrefix 1
 
 theorem ReadingTree.Sparse.reassociate_cached {a b c : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (source : ((a.join b).join c).Sparse rule expose) (pin : Config) :
-    source.reassociate.cached pin = source.cached pin := by
-  unfold reassociate cached
-  dsimp only
-  simp only [SeparatorTree.Demand.cached_cast,SeparatorTree.Demand.rotate_cached]
-  rw [SeparatorTree.Demand.cached_treeCast]
+    source.reassociate.cached pin = source.cached pin :=
+  source.reassociatePrefix_cached 1 pin
 
 private theorem collectPins_append_later (tree : ReadingTree p) (q : Reading p) (later : q.age ≠ 0) :
     collectPins (tree.join (.leaf q)).requests = collectPins tree.requests := by

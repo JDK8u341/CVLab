@@ -11,10 +11,45 @@ private def freeSites (sites boundary : List Point) : List Point :=
 private theorem mem_freeSites {sites boundary : List Point} {point : Point} :
     point ∈ freeSites sites boundary ↔ point ∈ sites ∧ point ∉ boundary := by simp [freeSites]
 
+/-- A witness retains the two shared children selected at each join. -/
+inductive Witness where
+  | leaf (seed : Config)
+  | join (leftScope : List Point) (left right : Witness)
+
+@[nospecialize] def Witness.read : Witness → Config
+  | .leaf seed => seed
+  | .join sites left right => fun point =>
+    if point ∈ sites then left.read point else right.read point
+
+theorem Witness.read_join (sites : List Point) (left right : Witness) :
+    (Witness.join sites left right).read = pasteRegion sites left.read right.read := by
+  funext point
+  by_cases inside : point ∈ sites <;> simp [read,pasteRegion,inside]
+
+/-- Counts joins traversed by a point read. A leaf can have its own local
+read cost, and a join can scan more than one address. -/
+@[nospecialize] def Witness.readDepth : Witness → Point → Nat
+  | .leaf _, _ => 0
+  | .join sites left right, point =>
+    1 + if point ∈ sites then left.readDepth point else right.readDepth point
+
+def Witness.height : Witness → Nat
+  | .leaf _ => 0
+  | .join _ left right => 1 + max left.height right.height
+
+theorem Witness.readDepth_le (witness : Witness) (point : Point) : witness.readDepth point ≤ witness.height := by
+  induction witness with
+  | leaf _ => exact Nat.le_refl _
+  | join sites left right hl hr =>
+    rw [readDepth,height]
+    split
+    · exact Nat.add_le_add_left (Nat.le_trans hl (Nat.le_max_left ..)) _
+    · exact Nat.add_le_add_left (Nat.le_trans hr (Nat.le_max_right ..)) _
+
 private def ValidAnswer (tree : SeparatorTree Point) (boundary : List Point) (pin : Config) :
-    Option Config → Prop
+    Option Witness → Prop
   | none => ¬ tree.realizes boundary pin
-  | some seed => tree.accepts seed = true ∧ ∀ point ∈ boundary, seed point = pin point
+  | some seed => tree.accepts seed.read = true ∧ ∀ point ∈ boundary, seed.read point = pin point
 
 structure CacheWork where
   hits : Nat := 0
@@ -26,7 +61,7 @@ private def CacheWork.plus (a b : CacheWork) : CacheWork :=
   ⟨a.hits+b.hits,a.misses+b.misses,a.attempts+b.attempts⟩
 
 private structure Trial (σ : Type) where
-  answer : Option Config
+  answer : Option Witness
   next : σ
   work : CacheWork
 
@@ -45,9 +80,9 @@ private def search (test : Config → σ → Trial σ) : List Point → Config �
       let second := search test rest (update base site true) first.next
       { second with work := first.work.plus second.work }
 
-private theorem search_sound {property : Config → Prop} (test : Config → σ → Trial σ) (sites : List Point) (base : Config) (state : σ)
+private theorem search_sound {property : Witness → Prop} (test : Config → σ → Trial σ) (sites : List Point) (base : Config) (state : σ)
     (valid : ∀ pin cache seed, (test pin cache).answer = some seed → property seed)
-    {seed : Config} (found : (search test sites base state).answer = some seed) : property seed := by
+    {seed : Witness} (found : (search test sites base state).answer = some seed) : property seed := by
   induction sites generalizing base state with
   | nil => exact valid base state seed found
   | cons site rest ih =>
@@ -77,12 +112,12 @@ private theorem search_complete (test : Config → σ → Trial σ) (sites scope
       | true => simpa only [bit] using ih _ _ keeps
 
 private def CodeAnswer (tree : SeparatorTree Point) (boundary : List Point) (code : SiteBits boundary) :=
-  { answer : Option Config // ValidAnswer tree boundary (decodeSites boundary code) answer }
+  { answer : Option Witness // ValidAnswer tree boundary (decodeSites boundary code) answer }
 
 /-- Local keys distinguish an unvisited query, a cached failure, and an
 admitted query with its witness. All stored answers carry erased proofs. -/
 private structure Entries (tree : SeparatorTree Point) (boundary : List Point) where
-  rows : TreeMap Nat (Option Config)
+  rows : TreeMap Nat (Option Witness)
   valid : ∀ code : SiteBits boundary, ∀ answer, rows[code.val]? = some answer →
     ValidAnswer tree boundary (decodeSites boundary code) answer
   bounded : ∀ key answer, rows[key]? = some answer → key < 2^boundary.length
@@ -117,14 +152,14 @@ private theorem Entries.size_le (entries : Entries tree boundary) : entries.rows
     | some answer => exact List.mem_range.mpr (entries.bounded i answer found)
   simpa only [TreeMap.length_keys,List.length_range] using nodup_length_of_subset _ _ unique included
 
-private abbrev EntryMap := TreeMap Nat (Option Config)
+private abbrev EntryMap := TreeMap Nat (Option Witness)
 
 /-- Remove failed revalidations by persistent erasure, retaining the
 original map and sharing branches that are untouched. -/
-private def prune (keep : Option Config → Bool) (rows : EntryMap) : EntryMap :=
+private def prune (keep : Option Witness → Bool) (rows : EntryMap) : EntryMap :=
   rows.foldl (fun map key answer => if keep answer then map else map.erase key) rows
 
-private theorem pruneFold_read (keep : Option Config → Bool) (items : List (Nat × Option Config))
+private theorem pruneFold_read (keep : Option Witness → Bool) (items : List (Nat × Option Witness))
     (rows : EntryMap) (key : Nat) :
     (items.foldl (fun map entry => if keep entry.2 then map else map.erase entry.1) rows)[key]? =
       if items.any (fun entry => entry.1 == key && !keep entry.2) then none else rows[key]? := by
@@ -143,7 +178,7 @@ private theorem pruneFold_read (keep : Option Config → Bool) (items : List (Na
         simp [kept,beq_eq_false_iff_ne.mpr same,TreeMap.getElem?_erase,different]
     · simp [kept]
 
-private theorem prune_read (keep : Option Config → Bool) (rows : EntryMap) (key : Nat) :
+private theorem prune_read (keep : Option Witness → Bool) (rows : EntryMap) (key : Nat) :
     (prune keep rows)[key]? = rows[key]?.filter keep := by
   unfold prune
   rw [TreeMap.foldl_eq_foldl_toList,pruneFold_read]
@@ -182,7 +217,7 @@ private def Entries.relabel (source : Entries old boundary)
     Entries new boundary :=
   ⟨source.rows,fun code answer hit => preserves (decodeSites boundary code) answer (source.valid code answer hit),source.bounded⟩
 
-private def Entries.select (source : Entries old boundary) (keep : Option Config → Bool)
+private def Entries.select (source : Entries old boundary) (keep : Option Witness → Bool)
     (preserves : ∀ pin answer, keep answer = true → ValidAnswer old boundary pin answer → ValidAnswer new boundary pin answer) :
     Entries new boundary where
   rows := prune keep source.rows
@@ -217,13 +252,13 @@ private theorem memoize_saved (code : SiteBits boundary) (old : Entries tree bou
   · exact TreeMap.getElem?_insert_self
 
 private theorem memoize_hits (code : SiteBits boundary) (old : Entries tree boundary) (state : σ)
-    (evaluate : Unit → Answered tree boundary code σ) (answer : Option Config) (known : old.rows[code.val]? = some answer) :
+    (evaluate : Unit → Answered tree boundary code σ) (answer : Option Witness) (known : old.rows[code.val]? = some answer) :
     (memoize code old state evaluate).answer.val = answer ∧ (memoize code old state evaluate).work = {hits := 1} := by
   unfold memoize
   split <;> simp_all
 
 private theorem memoize_keeps (code : SiteBits boundary) (old : Entries tree boundary) (state : σ)
-    (evaluate : Unit → Answered tree boundary code σ) (key : Nat) (answer : Option Config)
+    (evaluate : Unit → Answered tree boundary code σ) (key : Nat) (answer : Option Witness)
     (known : old.rows[key]? = some answer) : (memoize code old state evaluate).next.1.rows[key]? = some answer := by
   unfold memoize
   split
@@ -250,7 +285,7 @@ private theorem realizes_sameSites (tree : SeparatorTree Point) (same : SameSite
   · exact ⟨seed,good,fun point listed => agrees point ((same point).mp listed)⟩
 
 private theorem ValidAnswer.sameSites (tree : SeparatorTree Point) (same : SameSites before after)
-    (pin : Config) (answer : Option Config) (valid : ValidAnswer tree before pin answer) :
+    (pin : Config) (answer : Option Witness) (valid : ValidAnswer tree before pin answer) :
     ValidAnswer tree after pin answer := by
   cases answer with
   | none => exact fun found => valid ((realizes_sameSites tree same pin).mpr found)
@@ -332,13 +367,31 @@ def Demand.interface (cache : Demand tree boundary) : InterfaceSnapshot tree bou
 theorem Demand.interface_branches (cache : Demand (.join left right) boundary) :
     cache.interface.branches = cache.branches := rfl
 
-def Demand.query (cache : Demand tree boundary) (pin : Config) : Option Config × Demand tree boundary × CacheWork :=
+def Demand.queryWitness (cache : Demand tree boundary) (pin : Config) : Option Witness × Demand tree boundary × CacheWork :=
   let code := encodeSites cache.keys pin
   let result := memoize code cache.entries cache.state (fun _ => cache.evaluate code cache.state)
   (result.answer.val,{cache with state := result.next.2,entries := result.next.1},result.work)
 
-def Demand.cached (cache : Demand tree boundary) (pin : Config) : Option (Option Config) :=
+def Demand.query (cache : Demand tree boundary) (pin : Config) : Option Config × Demand tree boundary × CacheWork :=
+  let result := cache.queryWitness pin
+  (result.1.map Witness.read,result.2)
+
+def Demand.cachedWitness (cache : Demand tree boundary) (pin : Config) : Option (Option Witness) :=
   cache.entries.rows[(encodeSites cache.keys pin).val]?
+
+def Demand.cached (cache : Demand tree boundary) (pin : Config) : Option (Option Config) :=
+  (cache.cachedWitness pin).map (Option.map Witness.read)
+
+theorem Demand.cachedWitness_cast (cache : Demand tree boundary) (treeEq : tree = newTree)
+    (boundaryEq : boundary = newBoundary) (pin : Config) :
+    (show Demand newTree newBoundary from treeEq ▸ boundaryEq ▸ cache).cachedWitness pin = cache.cachedWitness pin := by
+  cases treeEq
+  cases boundaryEq
+  rfl
+
+theorem Demand.cachedWitness_treeCast (cache : Demand tree boundary) (treeEq : tree = newTree) (pin : Config) :
+    (show Demand newTree boundary from treeEq ▸ cache).cachedWitness pin = cache.cachedWitness pin :=
+  cachedWitness_cast cache treeEq rfl pin
 
 theorem Demand.cached_cast (cache : Demand tree boundary) (treeEq : tree = newTree)
     (boundaryEq : boundary = newBoundary) (pin : Config) :
@@ -351,19 +404,35 @@ theorem Demand.cached_treeCast (cache : Demand tree boundary) (treeEq : tree = n
     (show Demand newTree boundary from treeEq ▸ cache).cached pin = cache.cached pin :=
   cached_cast cache treeEq rfl pin
 
-theorem Demand.query_hit (cache : Demand tree boundary) (pin : Config) {answer : Option Config}
-    (known : cache.cached pin = some answer) : (cache.query pin).1 = answer ∧ (cache.query pin).2.2 = {hits := 1} :=
+theorem Demand.queryWitness_hit (cache : Demand tree boundary) (pin : Config) {answer : Option Witness}
+    (known : cache.cachedWitness pin = some answer) :
+    (cache.queryWitness pin).1 = answer ∧ (cache.queryWitness pin).2.2 = {hits := 1} :=
   memoize_hits _ _ _ _ _ known
 
-theorem Demand.cached_congr (cache : Demand tree boundary) {a b : Config}
-    (same : ∀ point ∈ boundary, a point = b point) : cache.cached a = cache.cached b := by
+theorem Demand.query_hit (cache : Demand tree boundary) (pin : Config) {answer : Option Config}
+    (known : cache.cached pin = some answer) : (cache.query pin).1 = answer ∧ (cache.query pin).2.2 = {hits := 1} := by
+  obtain ⟨raw,hit,value⟩ := Option.map_eq_some'.mp known
+  obtain ⟨eq,work⟩ := cache.queryWitness_hit pin hit
+  exact ⟨(congrArg (Option.map Witness.read) eq).trans value,work⟩
+
+theorem Demand.cachedWitness_congr (cache : Demand tree boundary) {a b : Config}
+    (same : ∀ point ∈ boundary, a point = b point) : cache.cachedWitness a = cache.cachedWitness b := by
   have agree : ∀ point ∈ cache.keys, a point = b point := cache.keys_eq.symm ▸ same
-  unfold cached
+  unfold cachedWitness
   rw [encodeSites_congr cache.keys agree]
 
+theorem Demand.cached_congr (cache : Demand tree boundary) {a b : Config}
+    (same : ∀ point ∈ boundary, a point = b point) : cache.cached a = cache.cached b :=
+  congrArg (Option.map (Option.map Witness.read)) (cache.cachedWitness_congr same)
+
 theorem Demand.query_keeps (cache : Demand tree boundary) (next pin : Config) {answer : Option Config}
-    (known : cache.cached pin = some answer) : (cache.query next).2.1.cached pin = some answer :=
-  memoize_keeps _ _ _ _ _ _ known
+    (known : cache.cached pin = some answer) : (cache.query next).2.1.cached pin = some answer := by
+  obtain ⟨raw,hit,value⟩ := Option.map_eq_some'.mp known
+  have kept : (cache.queryWitness next).2.1.cachedWitness pin = some raw :=
+    memoize_keeps _ _ _ _ _ _ hit
+  change ((cache.queryWitness next).2.1.cachedWitness pin).map (Option.map Witness.read) = some answer
+  rw [kept]
+  exact congrArg some value
 
 def Demand.localEntries (cache : Demand tree boundary) : Nat := cache.entries.rows.size
 
@@ -384,10 +453,11 @@ theorem Demand.query_rehit (cache : Demand tree boundary) {a b : Config}
     let again := first.2.1.query b
     again.1 = first.1 ∧ again.2.2 = {hits := 1} := by
   have agree : ∀ point ∈ cache.keys, a point = b point := cache.keys_eq.symm ▸ same
-  unfold Demand.query
+  unfold Demand.query Demand.queryWitness
   dsimp only
   rw [← encodeSites_congr cache.keys agree]
-  exact memoize_hits _ _ _ _ _ (memoize_saved _ _ _ _)
+  obtain ⟨eq,work⟩ := memoize_hits _ _ _ _ _ (memoize_saved (encodeSites cache.keys a) _ _ _)
+  exact ⟨congrArg (Option.map Witness.read) eq,work⟩
 
 private def agreeKeys (source : Demand old before) (target : Demand new after) (same : before = after) :
     source.keys = target.keys := source.keys_eq.trans (same.trans target.keys_eq.symm)
@@ -409,15 +479,20 @@ def Demand.reuseEquivalent (source : Demand old before) (target : Demand new aft
       | none =>
         intro ⟨seed,good,pins⟩
         exact valid ⟨seed,(semantics seed).trans good,pins⟩
-      | some seed => exact ⟨(semantics seed).symm.trans valid.1,valid.2⟩) }
+      | some seed => exact ⟨(semantics seed.read).symm.trans valid.1,valid.2⟩) }
 
-theorem Demand.reuseEquivalent_cached (source : Demand old before) (target : Demand new after) (same : before = after)
+theorem Demand.reuseEquivalent_cachedWitness (source : Demand old before) (target : Demand new after) (same : before = after)
     (semantics : ∀ seed, old.accepts seed = new.accepts seed) (pin : Config) :
-    (source.reuseEquivalent target same semantics).cached pin = source.cached pin := by
+    (source.reuseEquivalent target same semantics).cachedWitness pin = source.cachedWitness pin := by
   have eq := agreeKeys source target same
   change (source.entries.sameBoundary eq).rows[(encodeSites target.keys pin).val]? = _
   rw [Entries.sameBoundary_rows,← eq]
   rfl
+
+theorem Demand.reuseEquivalent_cached (source : Demand old before) (target : Demand new after) (same : before = after)
+    (semantics : ∀ seed, old.accepts seed = new.accepts seed) (pin : Config) :
+    (source.reuseEquivalent target same semantics).cached pin = source.cached pin :=
+  congrArg (Option.map (Option.map Witness.read)) (reuseEquivalent_cachedWitness source target same semantics pin)
 
 private def passes (test : Config → Bool) : Option Config → Bool
   | none => true
@@ -428,7 +503,7 @@ witnesses that pass the added test. They can remain in the original map. -/
 def Demand.reuseStrengthened (source : Demand old before) (target : Demand new after) (same : before = after)
     (test : Config → Bool) (semantics : ∀ seed, new.accepts seed = (old.accepts seed && test seed)) : Demand new after :=
   let prior := source.entries.sameBoundary (agreeKeys source target same)
-  { target with entries := prior.select (passes test) (by
+  { target with entries := prior.select (fun answer => passes test (answer.map Witness.read)) (by
       intro pin answer kept valid
       cases answer with
       | none =>
@@ -444,9 +519,17 @@ theorem Demand.reuseStrengthened_cached (source : Demand old before) (target : D
     (test : Config → Bool) (semantics : ∀ seed, new.accepts seed = (old.accepts seed && test seed)) (pin : Config) :
     (source.reuseStrengthened target same test semantics).cached pin = (source.cached pin).filter (passes test) := by
   have eq := agreeKeys source target same
-  change (prune (passes test) (source.entries.sameBoundary eq).rows)[(encodeSites target.keys pin).val]? = _
+  change (((prune (fun answer => passes test (answer.map Witness.read))
+    (source.entries.sameBoundary eq).rows)[(encodeSites target.keys pin).val]?).map
+    (Option.map Witness.read)) = _
   rw [prune_read,Entries.sameBoundary_rows,← eq]
-  rfl
+  unfold cached cachedWitness
+  cases hit : source.entries.rows[(encodeSites source.keys pin).val]? with
+  | none => rfl
+  | some answer =>
+    change (if passes test (answer.map Witness.read) then some answer else none).map (Option.map Witness.read) =
+      if passes test (answer.map Witness.read) then some (answer.map Witness.read) else none
+    split <;> rfl
 
 theorem Demand.reuseStrengthened_failure (source : Demand old before) (target : Demand new after) (same : before = after)
     (test : Config → Bool) (semantics : ∀ seed, new.accepts seed = (old.accepts seed && test seed)) (pin : Config)
@@ -462,7 +545,7 @@ theorem Demand.reuseStrengthened_witness (source : Demand old before) (target : 
   rfl
 
 private theorem adjustAnswer {tree : SeparatorTree Point} {boundary : List Point} {a b : Config}
-    (same : ∀ point ∈ boundary, a point = b point) (answer : Option Config) :
+    (same : ∀ point ∈ boundary, a point = b point) (answer : Option Witness) :
     ValidAnswer tree boundary a answer → ValidAnswer tree boundary b answer := by
   cases answer with
   | none =>
@@ -471,26 +554,34 @@ private theorem adjustAnswer {tree : SeparatorTree Point} {boundary : List Point
   | some seed => exact fun ⟨good,fixed⟩ => ⟨good,fun point listed => (fixed point listed).trans (same point listed)⟩
 
 private theorem Demand.query_valid (cache : Demand tree boundary) (pin : Config) :
-    ValidAnswer tree boundary pin (cache.query pin).1 := by
+    ValidAnswer tree boundary pin (cache.queryWitness pin).1 := by
   let code := encodeSites cache.keys pin
   have valid := (memoize code cache.entries cache.state (fun _ => cache.evaluate code cache.state)).answer.property
   have good := adjustAnswer (fun point listed => decodeSites_encode_at cache.keys pin listed) _ valid
-  exact Eq.mp (congrArg (fun sites => ValidAnswer tree sites pin (cache.query pin).1) cache.keys_eq) good
+  exact Eq.mp (congrArg (fun sites => ValidAnswer tree sites pin (cache.queryWitness pin).1) cache.keys_eq) good
+
+theorem Demand.queryWitness_sound (cache : Demand tree boundary) (pin : Config) {witness : Witness}
+    (found : (cache.queryWitness pin).1 = some witness) :
+    tree.accepts witness.read = true ∧ ∀ point ∈ boundary, witness.read point = pin point := by
+  have checked := cache.query_valid pin
+  rwa [found] at checked
 
 theorem Demand.query_sound (cache : Demand tree boundary) (pin : Config) {seed : Config}
     (found : (cache.query pin).1 = some seed) :
     tree.accepts seed = true ∧ ∀ point ∈ boundary, seed point = pin point := by
-  have checked := cache.query_valid pin
-  rwa [found] at checked
+  obtain ⟨witness,hit,read⟩ := Option.map_eq_some'.mp found
+  exact read ▸ cache.queryWitness_sound pin hit
 
 theorem Demand.query_exact (cache : Demand tree boundary) (pin : Config) :
     (cache.query pin).1.isSome = true ↔ tree.realizes boundary pin := by
+  change ((cache.queryWitness pin).1.map Witness.read).isSome = true ↔ _
+  rw [Option.isSome_map']
   have checked := cache.query_valid pin
-  cases found : (cache.query pin).1 with
+  cases found : (cache.queryWitness pin).1 with
   | none => simp only [found,ValidAnswer] at checked; simp [checked]
   | some seed =>
     simp only [found,ValidAnswer] at checked
-    exact ⟨fun _ => ⟨seed,checked⟩,fun _ => rfl⟩
+    exact ⟨fun _ => ⟨seed.read,checked⟩,fun _ => rfl⟩
 
 def InterfaceSnapshot.cached (cache : InterfaceSnapshot tree boundary) (pin : Config) : Option (Option Config) :=
   cache.inner.cached pin
@@ -535,7 +626,7 @@ theorem InterfaceSnapshot.retarget_branches (cache : InterfaceSnapshot (.join le
 
 private def leafTrial (clause : LocalClause Point) (boundary : List Point) (pin row : Config) (_ : Unit) : Trial Unit :=
   let seed := pasteRegion boundary pin row
-  ⟨if clause.accepts seed then some seed else none,(),{}⟩
+  ⟨if clause.accepts seed then some (.leaf seed) else none,(),{}⟩
 
 private def emptySeed : Config := fun _ => false
 
@@ -562,7 +653,7 @@ private def leafCore (clause : LocalClause Point) (boundary unknowns : List Poin
     | some seed =>
       apply search_sound (leafTrial clause boundary pin) unknowns emptySeed () _ found
       intro row _ candidate hit
-      change (if clause.accepts (pasteRegion boundary pin row) then some (pasteRegion boundary pin row) else none) = some candidate at hit
+      change (if clause.accepts (pasteRegion boundary pin row) then some (Witness.leaf (pasteRegion boundary pin row)) else none) = some candidate at hit
       split at hit
       · rename_i good
         cases hit
@@ -596,13 +687,13 @@ private def joinTrial (leftScope boundary : List Point) (lo : PortSolver left lo
   | none => ⟨none,(a.next,prior.2),a.work⟩
   | some seedA =>
     let b := hi.pull ports prior.2
-    ⟨b.answer.map (pasteRegion leftScope seedA),(a.next,b.next),a.work.plus b.work⟩
+    ⟨b.answer.map (Witness.join leftScope seedA),(a.next,b.next),a.work.plus b.work⟩
 
 private theorem joinTrial_sound (left right : SeparatorTree Point) (boundary : List Point)
     (lo : PortSolver left (childBoundary boundary left.scope right.scope) σ)
     (hi : PortSolver right (childBoundary boundary right.scope left.scope) τ)
     (within : ∀ point ∈ boundary, point ∈ (join left right).scope) (pin row : Config) (state : σ × τ)
-    {seed : Config} (found : (joinTrial left.scope boundary lo hi pin row state).answer = some seed) :
+    {seed : Witness} (found : (joinTrial left.scope boundary lo hi pin row state).answer = some seed) :
     ValidAnswer (.join left right) boundary pin (some seed) := by
   let ports := pasteRegion boundary pin row
   have checkedA := lo.correct ports state.1
@@ -616,15 +707,18 @@ private theorem joinTrial_sound (left right : SeparatorTree Point) (boundary : L
     cases atB : (hi.pull ports state.2).answer with
     | none => simp [atA,atB] at found
     | some b =>
-      have eq : pasteRegion left.scope a b = seed := by simpa [atA,atB] using found
+      have eq : Witness.join left.scope a b = seed := by simpa [atA,atB] using found
       subst seed
       rw [atA] at checkedA
       rw [atB] at checkedB
       obtain ⟨acceptA,pinA⟩ := checkedA
       obtain ⟨acceptB,pinB⟩ := checkedB
-      have same : compatibleRegions left.scope right.scope a b := fun point ha hb =>
+      have same : compatibleRegions left.scope right.scope a.read b.read := fun point ha hb =>
         (pinA point (mem_childBoundary.mpr ⟨ha,.inr hb⟩)).trans
           (pinB point (mem_childBoundary.mpr ⟨hb,.inr ha⟩)).symm
+      change (join left right).accepts (Witness.join left.scope a b).read = true ∧
+        ∀ point ∈ boundary, (Witness.join left.scope a b).read point = pin point
+      rw [Witness.read_join]
       refine ⟨pasteRegion_accepts left.localCongr right.localCongr acceptA acceptB same,?_⟩
       intro point fixed
       have value : ports point = pin point := pasteRegion_left _ _ _ _ fixed
@@ -767,7 +861,12 @@ theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : L
     · exact (pasteRegion_left _ _ _ _ external).trans (decodeSites_encode_at boundary pin external)
     · have external := fixed point onLeft onRight
       exact (pasteRegion_left _ _ _ _ external).trans (decodeSites_encode_at boundary pin external)
-  have fromCache : lo.cached ports = some none := (lo.cached_congr close).trans known
+  have failed : lo.cachedWitness pin = some none := by
+    obtain ⟨raw,hit,value⟩ := Option.map_eq_some'.mp known
+    cases raw with
+    | none => exact hit
+    | some _ => cases value
+  have fromCache : lo.cachedWitness ports = some none := (lo.cachedWitness_congr close).trans failed
   have hit : (lo.port.pull ports (lo.entries,lo.state)).answer = none ∧
       (lo.port.pull ports (lo.entries,lo.state)).work = {hits := 1} :=
     memoize_hits _ _ _ _ _ fromCache
@@ -781,8 +880,8 @@ theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : L
     ((lo.entries,lo.state),(hi.entries,hi.state))
   have tried : trial.answer = none ∧ trial.work = {hits := 1} := by
     simp only [trial,joinTrial,← show ports = pasteRegion boundary trialPin emptySeed from rfl,hit.1,hit.2,and_self]
-  simp only [Demand.query,Demand.join,Demand.joinWith,memoize,Entries.empty,TreeMap.getElem?_emptyc,joinCore,noUnknown,search]
-  change trial.answer = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
+  simp only [Demand.query,Demand.queryWitness,Demand.join,Demand.joinWith,memoize,Entries.empty,TreeMap.getElem?_emptyc,joinCore,noUnknown,search]
+  change trial.answer.map Witness.read = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
     {hits := 1,misses := 1,attempts := 1}
   rw [tried.1,tried.2]
   exact ⟨rfl,rfl⟩
@@ -890,6 +989,12 @@ theorem Demand.rotate_cached (a b c : SeparatorTree Point) (source : Demand (.jo
   unfold rotate
   rw [reuseEquivalent_cached]
 
+theorem Demand.rotate_cachedWitness (a b c : SeparatorTree Point) (source : Demand (.join (.join a b) c) boundary)
+    (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a (.join b c)).scope) (pin : Config) :
+    (source.rotate a b c within).cachedWitness pin = source.cachedWitness pin := by
+  unfold rotate
+  rw [reuseEquivalent_cachedWitness]
+
 theorem Demand.rotate_branches (a b c : SeparatorTree Point) (source : Demand (.join (.join a b) c) boundary)
     (within : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a (.join b c)).scope) :
     let moved := (source.rotate a b c within).branches
@@ -897,5 +1002,90 @@ theorem Demand.rotate_branches (a b c : SeparatorTree Point) (source : Demand (.
     moved.2.branches.1 = source.branches.1.branches.2.retarget (fun point => (rotate_boundary_membership a b c boundary point).2.1) ∧
     moved.2.branches.2 = source.branches.2.retarget (fun point => (rotate_boundary_membership a b c boundary point).2.2) := by
   simp only [rotate,reuseEquivalent_branches,joinWith_branches,interface_branches,and_self]
+
+/-- Depth of the leftmost leaf. A root rotation shortens this path by one. -/
+def leftDepth : SeparatorTree α → Nat
+  | .leaf _ => 0
+  | .join left _ => left.leftDepth + 1
+
+/-- Apply up to the given number of root rotations toward the right. -/
+def rotatePrefix : Nat → SeparatorTree α → SeparatorTree α
+  | 0, tree => tree
+  | steps+1, .join (.join a b) c => rotatePrefix steps (.join a (.join b c))
+  | _+1, tree => tree
+
+theorem rotatePrefix_scope [DecidableEq α] (steps : Nat) (tree : SeparatorTree α) :
+    (tree.rotatePrefix steps).scope = tree.scope := by
+  induction steps generalizing tree with
+  | zero => rfl
+  | succ n ih =>
+    cases tree with
+    | leaf _ => rfl
+    | join left right =>
+      cases left with
+      | leaf _ => rfl
+      | join a b => exact (ih (.join a (.join b right))).trans (scope_assoc a b right).symm
+
+theorem rotatePrefix_leftDepth (steps : Nat) (tree : SeparatorTree α) :
+    (tree.rotatePrefix steps).leftDepth = tree.leftDepth - min steps (tree.leftDepth-1) := by
+  induction steps generalizing tree with
+  | zero => simp [rotatePrefix]
+  | succ n ih =>
+    cases tree with
+    | leaf _ => rfl
+    | join left right =>
+      cases left with
+      | leaf _ => simp [rotatePrefix,leftDepth]
+      | join a b =>
+        rw [rotatePrefix,ih]
+        simp only [leftDepth]
+        omega
+
+@[nospecialize] private def Demand.rotatePrefixCore : (steps : Nat) → (tree : SeparatorTree Point) →
+    Demand tree boundary → (∀ point ∈ boundary, point ∈ tree.scope) → Demand (tree.rotatePrefix steps) boundary
+  | 0, _, source, _ => source
+  | n+1, .join (.join a b) c, source, within =>
+    have inside : ∀ point ∈ boundary, point ∈ (SeparatorTree.join a (.join b c)).scope :=
+      fun point known => scope_assoc a b c ▸ within point known
+    Demand.rotatePrefixCore n _ (source.rotate a b c inside) inside
+  | _+1, .leaf _, source, _ => source
+  | _+1, .join (.leaf _) _, source, _ => source
+
+private theorem Demand.rotatePrefixCore_cachedWitness (steps : Nat) (tree : SeparatorTree Point) (source : Demand tree boundary)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) (pin : Config) :
+    (Demand.rotatePrefixCore steps tree source within).cachedWitness pin = source.cachedWitness pin := by
+  induction steps generalizing tree with
+  | zero => rfl
+  | succ n ih =>
+    cases tree with
+    | leaf _ => rfl
+    | join left right =>
+      cases left with
+      | leaf _ => rfl
+      | join a b => simp only [Demand.rotatePrefixCore,ih,rotate_cachedWitness]
+
+/-- Apply root rotations using the boundary already stored with the
+source table. The child snapshots keep their original key layouts. -/
+@[macro_inline] def Demand.rotatePrefix (steps : Nat) (tree : SeparatorTree Point) (source : Demand tree boundary)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) : Demand (tree.rotatePrefix steps) boundary :=
+  let prepared : Demand tree source.keys := source.keys_eq.symm ▸ source
+  let moved := Demand.rotatePrefixCore steps tree prepared (source.keys_eq.symm ▸ within)
+  source.keys_eq ▸ moved
+
+theorem Demand.rotatePrefix_cachedWitness (steps : Nat) (tree : SeparatorTree Point) (source : Demand tree boundary)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) (pin : Config) :
+    (Demand.rotatePrefix steps tree source within).cachedWitness pin = source.cachedWitness pin := by
+  unfold rotatePrefix
+  dsimp only
+  have castBoundary {shape : SeparatorTree Point} {first second : List Point}
+      (snapshot : Demand shape first) (eq : first = second) :
+      (show Demand shape second from eq ▸ snapshot).cachedWitness pin = snapshot.cachedWitness pin :=
+    cachedWitness_cast snapshot rfl eq pin
+  rw [castBoundary,rotatePrefixCore_cachedWitness,castBoundary]
+
+theorem Demand.rotatePrefix_cached (steps : Nat) (tree : SeparatorTree Point) (source : Demand tree boundary)
+    (within : ∀ point ∈ boundary, point ∈ tree.scope) (pin : Config) :
+    (Demand.rotatePrefix steps tree source within).cached pin = source.cached pin :=
+  congrArg (Option.map (Option.map Witness.read)) (rotatePrefix_cachedWitness steps tree source within pin)
 
 end CVLab.SeparatorTree

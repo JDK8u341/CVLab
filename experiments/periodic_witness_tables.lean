@@ -230,7 +230,7 @@ private def physicalOrderChange (rule : LocalPolynomialRule r) : IO Unit := do
   IO.println "A reordered physical interface hit an existing entry and agreed with planar replay."
 
 set_option exponentiation.threshold 1024 in
-private def longChain (n : Nat) : IO Unit := do
+private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   unless n ≥ 2 do
     throw (IO.userError "rebracketing requires at least two readings")
   let p := 2^128-1
@@ -247,11 +247,10 @@ private def longChain (n : Nat) : IO Unit := do
   let firstPin :: rest := fixed | throw (IO.userError "missing fixed cells")
   let fixedTree := rest.foldl (fun prior q => ReadingTree.join prior (.leaf q)) (.leaf firstPin)
   let plan := (preceding.join last).join fixedTree
-  let rule := lifeLocalPolynomial
   let prepared := plan.prepare rule []
   let some grid := plan.decode rule [] prepared (fun _ => false)
     | throw (IO.userError "connected chain failed to compile")
-  unless prepared.work.rows == 16*n-3 && prepared.work.attempts == 18*n-2 && agrees life plan.requests grid &&
+  unless prepared.work.rows == 16*n-3 && prepared.work.attempts == 18*n-2 && agrees r plan.requests grid &&
       ((List.range (n+1)).all fun (i : Nat) => grid (2*(i : Int)-1,y)) do
     throw (IO.userError "nested connected chain disagreed with the expected table size or planar reads")
   IO.println s!"Connected chain of {n} readings with {n+1} free initial bits: {prepared.work.rows} row slots and {prepared.work.attempts} attempts."
@@ -267,8 +266,8 @@ private def longChain (n : Nat) : IO Unit := do
   let (_,separate,againCold) := cold.query altered
   let budget := (plan.clauses rule).witnessTableBudget (plan.boundary rule exposed)
   unless cold.rootEntries == 0 && warm.rootEntries == 1 && mixed.rootEntries == 2 && separate.rootEntries == 1 &&
-      (admitted.map (agrees life plan.requests)).getD false && rejected.isNone && sameFailure.isNone &&
-      (sameWitness.map (agrees life plan.requests)).getD false &&
+      (admitted.map (agrees r plan.requests)).getD false && rejected.isNone && sameFailure.isNone &&
+      (sameWitness.map (agrees r plan.requests)).getD false &&
       failHit.hits == 1 && failHit.misses == 0 && failHit.attempts == 0 && goodHit.hits == 1 &&
       goodHit.attempts == 0 && first.misses == 12*n+3 &&
       second.hits == 1 && second.misses == n/2+3 && second.attempts == n/2+3 && againCold.attempts == n+n/2 &&
@@ -281,8 +280,8 @@ private def longChain (n : Nat) : IO Unit := do
   let downstream := preceding.join (last.join fixedTree)
   let (newGood,firstRead,newGoodWork) := (downstream.prepareSparse rule exposed).query full
   let (newBad,_,newBadWork) := firstRead.query altered
-  unless moved.rootEntries == 2 && (good.map (agrees life downstream.requests)).getD false && bad.isNone &&
-      (newGood.map (agrees life downstream.requests)).getD false && newBad.isNone &&
+  unless moved.rootEntries == 2 && (good.map (agrees r downstream.requests)).getD false && bad.isNone &&
+      (newGood.map (agrees r downstream.requests)).getD false && newBad.isNone &&
       movedGood.hits == 1 && movedGood.misses == 0 && movedGood.attempts == 0 &&
       movedBad.hits == 1 && movedBad.misses == 0 && movedBad.attempts == 0 &&
       newGoodWork.attempts > 0 && newBadWork.attempts > 0 do
@@ -296,13 +295,31 @@ private def longChain (n : Nat) : IO Unit := do
       newKeyWork.hits > 0 && newKeyWork.attempts < coldKeyWork.attempts do
     throw (IO.userError "an unseen key did not benefit from the reused prefix")
   IO.println s!"An unseen key after rotating the {n}-reading chain took {newKeyWork.attempts} attempts with reuse and {coldKeyWork.attempts} from scratch."
+  let rotatedPlan := plan.rotatePrefix n
+  let rotated := mixed.reassociatePrefix n
+  let (oldGood,_,knownGood) := rotated.query full
+  let (oldBad,_,knownBad) := rotated.query altered
+  let (coldGood,regenerated,coldWork) := (rotatedPlan.prepareSparse rule exposed).query full
+  let headSite : Point := (-1,y)
+  let tailSite : Point := (2*(n : Int)-1,y)
+  let oldDepths := (mixed.cachedReadDepth full headSite,mixed.cachedReadDepth full tailSite)
+  let copiedDepths := (rotated.cachedReadDepth full headSite,rotated.cachedReadDepth full tailSite)
+  let freshDepths := (regenerated.cachedReadDepth full headSite,regenerated.cachedReadDepth full tailSite)
+  unless (plan.clauses rule).leftDepth == n && (rotatedPlan.clauses rule).leftDepth == 1 &&
+      oldDepths == (some n,some 2) && copiedDepths == oldDepths && freshDepths == (some 1,some n) &&
+      rotated.cachedReadDepth full (0,y-1) == some 0 && (rotated.cachedReadDepth altered headSite).isNone &&
+      (oldGood.map (agrees r rotatedPlan.requests)).getD false && oldBad.isNone &&
+      (coldGood.map (agrees r rotatedPlan.requests)).getD false && coldWork.attempts > 0 &&
+      knownGood.hits == 1 && knownGood.attempts == 0 && knownBad.hits == 1 && knownBad.attempts == 0 do
+    throw (IO.userError s!"prefix rotations changed a cached answer or gave unexpected read depths {repr oldDepths}, {repr copiedDepths}, {repr freshDepths}")
+  IO.println s!"After {n-1} prefix rotations, warm queries took zero attempts. Endpoints traverse {n}/2 joins in the retained witness and 1/{n} in a fresh witness ({coldWork.attempts} search attempts)."
   let followup : Reading p := ⟨y+8,residue p 0,1,true⟩
   let edited := plan.join (.leaf followup)
   let attached := mixed.addReading followup (by decide)
   let (warmWitness,_,warmAttach) := attached.query full
   let (coldWitness,_,coldAttach) := (edited.prepareSparse rule exposed).query full
-  unless attached.rootEntries == 1 && (warmWitness.map (agrees life edited.requests)).getD false &&
-      (coldWitness.map (agrees life edited.requests)).getD false &&
+  unless attached.rootEntries == 1 && (warmWitness.map (agrees r edited.requests)).getD false &&
+      (coldWitness.map (agrees r edited.requests)).getD false &&
       warmAttach.hits == 1 && warmAttach.misses < coldAttach.misses &&
       warmAttach.attempts < coldAttach.attempts do
     throw (IO.userError "an independent extension did not reuse the complete old subtree")
@@ -317,5 +334,6 @@ def main : IO Unit := do
   orderChange
   physicalOrderChange lifeLocalPolynomial
   physicalOrderChange highLifeLocalPolynomial
-  longChain 32
-  longChain 64
+  longChain lifeLocalPolynomial 32
+  longChain lifeLocalPolynomial 64
+  longChain highLifeLocalPolynomial 32
