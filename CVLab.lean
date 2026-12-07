@@ -158,6 +158,8 @@ import CVLab.PeriodicNinthIndexed
 import CVLab.PeriodicUniformJumps
 import CVLab.PeriodTwoStripeProgram
 import CVLab.PeriodTwoOscillator
+import CVLab.PeriodTwoPhaseSeam
+import CVLab.PeriodTwoSignalSchedule
 import CVLab.PeriodicLifeBands
 import CVLab.PeriodicLifeBandIndex
 import CVLab.PeriodicLifeBandResidue

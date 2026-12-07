@@ -5,7 +5,8 @@ namespace CVLab.PeriodicColumns
 
 namespace HighLifeStripeOscillator
 
-private def row (phase : Bool) (level : Fin 4) (label : Bool) (lane : Fin 2) : Bool :=
+/-- Read one level and horizontal residue of an oriented block. -/
+def row (phase : Bool) (level : Fin 4) (label : Bool) (lane : Fin 2) : Bool :=
   let chosen := (lane == 1) == label
   match level.val with
   | 0 => false
@@ -80,7 +81,7 @@ theorem evolve_plane (phase : Bool) (labels : Int → Bool) (t : Nat) :
     · have even : (t+1)%2 = 0 := by simp only [beq_iff_eq] at earlier; omega
       simp [even]
 
-private theorem residue_level (j : Int) (level : Fin 4) :
+theorem residue_level (j : Int) (level : Fin 4) :
     residue 3 (4*j+level.val) = level := by
   apply Fin.ext
   have value := residue_value 3 (4*j+level.val)
