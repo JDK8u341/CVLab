@@ -190,6 +190,13 @@ def OccurrencePorts.forecastBridge (left : OccurrencePorts k n) (right : Occurre
   let maxProducts := minProducts + keys.countP (fun key => !(memo.contains key))
   ⟨keys.length,memo.forecastReads keys,minProducts,maxProducts⟩
 
+theorem OccurrencePorts.forecastBridge_congr {left nextLeft : OccurrencePorts k n}
+    {right nextRight : OccurrencePorts k m} (classify : Fin k → Nat) (memo : BridgeMemo base)
+    (sameLeft : ∀ i, left.edge i = nextLeft.edge i) (sameRight : ∀ i, right.edge i = nextRight.edge i) :
+    left.forecastBridge right classify memo = nextLeft.forecastBridge nextRight classify memo := by
+  simp only [forecastBridge,OccurrencePorts.productProbeKeys_congr classify sameLeft sameRight,
+    OccurrencePorts.productProbeKeys_congr classify sameRight sameLeft]
+
 theorem OccurrencePorts.forecastBridge_candidates (left : OccurrencePorts k n) (right : OccurrencePorts k m)
     (classify : Fin k → Nat) (memo : BridgeMemo base) :
     (left.forecastBridge right classify memo).candidates =

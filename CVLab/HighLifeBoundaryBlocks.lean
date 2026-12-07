@@ -15,6 +15,10 @@ private theorem mem_mergePorts (left right : List (Fin k)) (x : Fin k) :
     x ∈ mergePorts left right ↔ x ∈ left ∨ x ∈ right := by
   exact Std.TreeSet.mem_toList.trans (Std.TreeSet.mem_ofList.trans (List.contains_iff_mem.trans List.mem_append))
 
+private theorem mergePorts_ordered (left right : List (Fin k)) :
+    (mergePorts left right).Pairwise (· < ·) :=
+  (Std.TreeSet.ordered_toList (t := Std.TreeSet.ofList (left ++ right))).imp (fun h => Nat.compare_eq_lt.mp h)
+
 private def appendOrdinals (left : List (Fin n)) (right : List (Fin m)) : List (Fin (n+m)) :=
   left.map (Fin.castAdd m) ++ right.map (Fin.natAdd n)
 
@@ -79,6 +83,21 @@ def OccurrencePorts.append (left : OccurrencePorts k n) (right : OccurrencePorts
   mem_endsAt := fun x i => by
     rw [mem_appendOrdinals]
     cases splitOrdinal i <;> simp [left.mem_endsAt,right.mem_endsAt]
+  startOrder := mergePorts_ordered ..
+  endOrder := mergePorts_ordered ..
+
+def OccurrencePorts.empty (k : Nat) : OccurrencePorts k 0 where
+  edge := Fin.elim0
+  startPorts := []
+  endPorts := []
+  startsAt := fun _ => []
+  endsAt := fun _ => []
+  mem_startPorts := fun _ => by simp; intro i; exact i.elim0
+  mem_endPorts := fun _ => by simp; intro i; exact i.elim0
+  mem_startsAt := fun _ i => i.elim0
+  mem_endsAt := fun _ i => i.elim0
+  startOrder := .nil
+  endOrder := .nil
 
 @[simp] theorem OccurrencePorts.append_edge_left (left : OccurrencePorts k n) (right : OccurrencePorts k m)
     (i : Fin n) : (left.append right).edge (i.castAdd m) = left.edge i := by simp [append]

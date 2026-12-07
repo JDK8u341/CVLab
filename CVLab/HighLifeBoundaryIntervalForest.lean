@@ -926,4 +926,142 @@ theorem ForestWindow.read_exact {original : List (Edge k)} {offset count : Nat}
     Option.some.inj ((window.aligned.order i).symm.trans (sameOrder i))
   exact block_read_exact window.aligned.block cold sameBase atOrdinal
 
+/-- A window directory carries the original occurrence order with no closure payload. -/
+structure AlignedPorts (original : List (Edge k)) (offset count : Nat) where
+  ports : OccurrencePorts k count
+  order : ∀ i : Fin count, original[offset+i.val]? = some (ports.edge i)
+
+@[inline] private def AlignedPorts.retag {original : List (Edge k)} {offset nextOffset count nextCount : Nat}
+    (slice : AlignedPorts original offset count) (sameOffset : offset = nextOffset) (sameCount : count = nextCount) :
+    AlignedPorts original nextOffset nextCount := by
+  cases sameOffset
+  cases sameCount
+  exact slice
+
+@[inline] private def AlignedPorts.atRoot {original : List (Edge k)} {anchor : Nat}
+    (block : OccurrenceBlock base n) (embed : InventoryOffset original block.edgeList anchor) :
+    AlignedPorts original anchor n :=
+  ⟨block.ports,fun i => embed i.val _ (by simp [OccurrenceBlock.edgeList,List.getElem?_ofFn,i.isLt])⟩
+
+@[inline] private def AlignedPorts.stitch {original : List (Edge k)} {offset : Nat}
+    (left : AlignedPorts original offset n) (right : AlignedPorts original (offset+n) m) :
+    AlignedPorts original offset (n+m) :=
+  ⟨left.ports.append right.ports,fun i => by
+    induction i using Fin.addCases with
+    | left j => simpa using left.order j
+    | right j => simpa [Nat.add_assoc] using right.order j⟩
+
+private structure PortSelection (whole : Unit → List (Edge k)) (offset count : Nat) (shape : WindowGeometry) where
+  aligned : AlignedPorts (whole ()) offset count
+  work : WindowGeometry
+  exactWork : work = shape
+
+private def selectRankedPorts {whole : Unit → List (Edge k)} :
+    {rank : Nat} → {block : OccurrenceBlock base (2^rank)} → RankedInterval base rank block →
+    (anchor offset count : Nat) → InventoryOffset (whole ()) block.edgeList anchor →
+    offset+count ≤ 2^rank → 0 < count → PortSelection whole (anchor+offset) count (rankedGeometry rank offset count)
+  | rank, block, tree, anchor, offset, count, embed, within, positive =>
+    if full : offset = 0 ∧ count = 2^rank then
+      ⟨(AlignedPorts.atRoot block embed).retag (by rw [full.1,Nat.add_zero]) full.2.symm,
+        {treeVisits := 1},by rw [rankedGeometry.eq_def,if_pos full]⟩
+    else
+      match tree with
+      | .leaf _ => by
+        exact (full ⟨by omega,by omega⟩).elim
+      | .node (rank := r) (left := left) older newer _ order =>
+        have total := RankedBlock.power_double r
+        let leftEmbed := embed.left order
+        let rightEmbed := embed.right order left.edgeList_length
+        if fitsLeft : offset+count ≤ 2^r then
+          let child := selectRankedPorts older anchor offset count leftEmbed fitsLeft positive
+          ⟨child.aligned,child.work.visitTree,by rw [rankedGeometry,if_neg full,if_pos fitsLeft,child.exactWork]⟩
+        else if fitsRight : 2^r ≤ offset then
+          let child := selectRankedPorts newer (anchor+2^r) (offset-2^r) count rightEmbed (by omega) positive
+          ⟨child.aligned.retag (by omega) rfl,child.work.visitTree,by
+            rw [rankedGeometry,if_neg full,if_neg fitsLeft,if_pos fitsRight,child.exactWork]⟩
+        else
+          let a := 2^r-offset
+          let b := count-a
+          let first := selectRankedPorts older anchor offset a leftEmbed (by dsimp [a]; omega) (by dsimp [a]; omega)
+          let last := selectRankedPorts newer (anchor+2^r) 0 b rightEmbed
+            (by dsimp [a,b]; omega) (by dsimp [a,b]; omega)
+          let merged := first.aligned.stitch (last.aligned.retag (by dsimp [a]; omega) rfl)
+          ⟨merged.retag rfl (by dsimp [a,b]; omega),(first.work.join last.work).visitTree,by
+            rw [rankedGeometry,if_neg full,if_neg fitsLeft,if_neg fitsRight,first.exactWork,last.exactWork]⟩
+termination_by structural _ _ tree => tree
+
+private def selectRootPorts {whole : Unit → List (Edge k)} :
+    (blocks : List (RankedBlock base)) → (width : Nat) → (forestEdges blocks).length = width →
+    (anchor offset count : Nat) → InventoryOffset (whole ()) (forestEdges blocks) anchor →
+    offset+count ≤ width → 0 < count →
+    PortSelection whole (anchor+offset) count (rootGeometry (blocks.map RankedBlock.rank) width offset count)
+  | [], _, size, _, _, _, _, within, positive => by simp [forestEdges] at size; omega
+  | newest :: older, width, size, anchor, offset, count, embed, within, positive =>
+    let cut := width-2^newest.rank
+    have olderWidth : (forestEdges older).length = cut := by
+      simp only [forestEdges,List.length_append,OccurrenceBlock.edgeList_length] at size
+      dsimp [cut]
+      omega
+    have sum : cut+2^newest.rank = width := by
+      simp only [forestEdges,List.length_append,OccurrenceBlock.edgeList_length] at size
+      rwa [← olderWidth]
+    let leftEmbed := embed.left (forestEdges.eq_2 _ _)
+    let rightEmbed := embed.right (forestEdges.eq_2 _ _) olderWidth
+    if fitsLeft : offset+count ≤ cut then
+      let child := selectRootPorts older cut olderWidth anchor offset count leftEmbed fitsLeft positive
+      ⟨child.aligned,child.work.visitRoot,by
+        dsimp only [cut] at fitsLeft
+        simp only [List.map_cons,rootGeometry,if_pos fitsLeft,child.exactWork]
+        rfl⟩
+    else if fitsRight : cut ≤ offset then
+      let child := selectRankedPorts newest.tree (anchor+cut) (offset-cut) count rightEmbed (by omega) positive
+      ⟨child.aligned.retag (by omega) rfl,child.work.visitRoot,by
+        dsimp only [cut] at fitsLeft fitsRight
+        simp only [List.map_cons,rootGeometry,if_neg fitsLeft,if_pos fitsRight,child.exactWork]
+        rfl⟩
+    else
+      let a := cut-offset
+      let b := count-a
+      let first := selectRootPorts older cut olderWidth anchor offset a leftEmbed (by dsimp [a]; omega) (by dsimp [a]; omega)
+      let last := selectRankedPorts newest.tree (anchor+cut) 0 b rightEmbed
+        (by dsimp [a,b]; omega) (by dsimp [a,b]; omega)
+      let merged := first.aligned.stitch (last.aligned.retag (by dsimp [a]; omega) rfl)
+      ⟨merged.retag rfl (by dsimp [a,b]; omega),(first.work.join last.work).visitRoot,by
+        dsimp only [cut] at fitsLeft fitsRight
+        simp only [List.map_cons,rootGeometry,if_neg fitsLeft,if_neg fitsRight,first.exactWork,last.exactWork]
+        rfl⟩
+
+structure OccurrenceForest.PortWindow (forest : OccurrenceForest base n) (offset count : Nat) where
+  aligned : AlignedPorts forest.edges offset count
+  work : WindowGeometry
+  exactWork : work = forest.windowGeometry offset count
+
+/-- Select a directory without evaluating the base or building a new bridge.
+The `joins` counter counts only endpoint-directory merges. -/
+def OccurrenceForest.windowPorts (forest : OccurrenceForest base n) (offset count : Nat)
+    (within : offset+count ≤ n) : forest.PortWindow offset count :=
+  if zero : count = 0 then by
+    subst count
+    exact ⟨⟨OccurrencePorts.empty k,fun i => i.elim0⟩,{},rfl⟩
+  else
+    let selected := selectRootPorts (whole := fun _ => forest.edges) forest.blocks n forest.edges_length
+      0 offset count (InventoryOffset.root _) within (Nat.zero_lt_of_ne_zero zero)
+    ⟨selected.aligned.retag (Nat.zero_add _) rfl,selected.work,by
+      simpa only [windowGeometry,if_neg zero] using selected.exactWork⟩
+
+theorem OccurrenceForest.PortWindow.sameEdges {forest : OccurrenceForest base n} {offset count : Nat}
+    (dir : forest.PortWindow offset count) (compiled : AlignedBlock base forest.edges offset count) (i : Fin count) :
+    dir.aligned.ports.edge i = compiled.block.ports.edge i :=
+  Option.some.inj ((dir.aligned.order i).symm.trans (compiled.order i))
+
+theorem OccurrenceForest.PortWindow.visitBounds {forest : OccurrenceForest base n} {offset count : Nat}
+    (dir : forest.PortWindow offset count) (within : offset+count ≤ n) :
+    dir.work.rootVisits ≤ forest.rootCount ∧ dir.work.treeVisits ≤ forest.rootCount+4*n.log2 := by
+  have stays : base.PreservesClasses (fun _ => 0) := fun _ _ _ => rfl
+  let reference := forest.compileWindow offset count within stays (SourceMemo.empty _)
+  have same : dir.work = reference.result.work.geometry :=
+    dir.exactWork.trans (forest.compileWindow_geometry offset count within stays _).symm
+  rw [same]
+  exact ⟨reference.rootsBounded,reference.treesBounded⟩
+
 end CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles

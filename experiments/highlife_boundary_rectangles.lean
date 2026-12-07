@@ -1,7 +1,7 @@
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundarySlidingGroups
-import CVLab.HighLifeBoundaryBridgeCost
+import CVLab.HighLifeBoundaryWindowForecast
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1373,17 +1373,20 @@ private def checkForestWindows {k n : Nat} {base : ClosedView k} (forest : Occur
   for offset in List.finRange (n+1) do
     for count in List.finRange (n+1-offset.val) do
       let bound : offset.val+count.val ≤ n := by have lo := offset.isLt; have hi := count.isLt; omega
+      let directory := forest.windowPorts offset.val count.val bound
       let selected := forest.compileWindow offset.val count.val bound stays memo
       let raw := List.ofFn (fun j : Fin count.val =>
         reference.get ⟨offset.val+j.val,by have slot := j.isLt; omega⟩)
       let coldIndex : Index k count.val := cast (congrArg (Index k) (by simp [raw])) (compile base raw)
       let window := selected.result.aligned.block
-      unless decide (selected.result.work.geometry = forest.windowGeometry offset.val count.val) &&
+      unless decide (directory.work = selected.result.work.geometry) &&
+          directory.aligned.ports.startPorts == window.ports.startPorts &&
+          directory.aligned.ports.endPorts == window.ports.endPorts &&
           selected.result.work.rootVisits ≤ forest.rootCount &&
           selected.result.work.treeVisits ≤ forest.rootCount+4*n.log2 &&
           selected.result.work.joins+(if count.val == 0 then 0 else 1) == selected.result.work.reusedBlocks &&
           (List.finRange count.val).all (fun i =>
-            window.ports.edge i == coldIndex.edges.get i &&
+            directory.aligned.ports.edge i == coldIndex.edges.get i && window.ports.edge i == coldIndex.edges.get i &&
             (List.finRange count.val).all fun j => window.closure.reaches i j == coldIndex.link i j) do
         throw (IO.userError s!"forest window changed a path or occurrence at [{offset.val}, {offset.val+count.val})")
       tested := tested+1
@@ -1432,7 +1435,7 @@ private def checkIntervalForest : IO Unit := do
         !noCycle.window.result.aligned.block.closure.reaches 1 0 &&
         oldFull.result.aligned.block.closure.reaches 1 0 do
       throw (IO.userError "the window cache disagreed after a carry or reused an out-of-window cycle")
-    IO.println s!"Automatic windows matched {oldRanges+newRanges} ranges and {oldPairs+newPairs} cold path reads, including empty windows. One crossing query rebuilt {middle.result.work.bridgeBits} bridge bits."
+    IO.println s!"Directory-only windows matched {oldRanges+newRanges} compiled ranges and structural counts. The compiled windows matched {oldPairs+newPairs} cold path reads, including empty windows. One crossing query rebuilt {middle.result.work.bridgeBits} bridge bits."
   else
     throw (IO.userError "the seven-occurrence forest has the wrong width")
   let wide := identityPorts (2^129)
@@ -1465,10 +1468,14 @@ private def checkIntervalForest : IO Unit := do
           (b.block.ports.edge 127).1 == 127 && !b.block.closure.reaches 0 1 do
         throw (IO.userError "a retained child block changed after the carry")
     | _,_ => throw (IO.userError "the retained 128-occurrence subtree was not located")
+    let directory := old.windowPorts 5 230 (by decide)
     let spanning := old.compileWindow 5 230 (by decide) wideStays built.memo
     let window := spanning.result.aligned.block
     let allPorts := (List.finRange 230).all fun i => (window.ports.edge i).1.val == 5+i.val
-    unless spanning.result.work.rootVisits == 8 && spanning.result.work.reusedBlocks == 11 &&
+    unless decide (directory.work = spanning.result.work.geometry) &&
+        directory.aligned.ports.startPorts == window.ports.startPorts &&
+        directory.aligned.ports.endPorts == window.ports.endPorts &&
+        spanning.result.work.rootVisits == 8 && spanning.result.work.reusedBlocks == 11 &&
         spanning.result.work.joins == 10 && spanning.result.work.baseReads == 0 &&
         spanning.result.work.bridgeBits == 0 && allPorts &&
         window.closure.reaches 0 0 && window.closure.reaches 229 229 &&
@@ -1479,6 +1486,45 @@ private def checkIntervalForest : IO Unit := do
     throw (IO.userError "the wide forest has the wrong width")
   IO.println "Two online histories matched 113 cold path reads through a carry. At width 255 both sibling appends made eight merges. Distinct ports needed no reads or bridge bits, while a repeated port needed one read and four bits."
   IO.println "The original 128-occurrence subtree remained available by aligned lookup in the extended history."
+
+private def checkForecastedCut {k n offset a b : Nat} {base : ClosedView k}
+    {forest : OccurrenceForest base n} (cut : forest.WindowSplit offset a b) (fits : offset+a+b ≤ n)
+    {classify : Fin k → Nat} (stays : base.PreservesClasses classify) (memo : BridgeMemo base)
+    (expectedReads expectedBits : Nat) : IO Unit := do
+  let forecast := cut.forecast classify memo
+  let left := (forest.compileWindow offset a (by omega) stays memo).result.aligned
+  let right := (forest.compileWindow (offset+a) b fits stays memo).result.aligned
+  let joined := left.block.join right.block stays memo
+  let reference := forest.compileWindow offset (a+b) (by omega) stays memo
+  let expected := reference.result.aligned.block
+  let actual := (left.stitch right joined).block
+  unless forecast.baseReads == expectedReads && joined.scan.reads == expectedReads &&
+      joined.linkBits == expectedBits && forecast.minBits ≤ joined.linkBits && joined.linkBits ≤ forecast.maxBits &&
+      (List.finRange (a+b)).all (fun i => actual.ports.edge i == expected.ports.edge i &&
+        (List.finRange (a+b)).all fun j => actual.closure.reaches i j == expected.closure.reaches i j) do
+    throw (IO.userError s!"the forecast or final paths disagree at cut {offset+a}")
+
+private def checkDirectoryCut : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let built := runForest base stays [(2,2),(0,0),(0,0),(0,0),(1,1),(1,1),(1,1),(3,3),(3,3),(4,4)]
+  if h : built.result.1 = 10 then
+    let forest := cast (congrArg (OccurrenceForest base) h) built.result.2
+    let memo : BridgeMemo base := SourceMemo.empty _
+    let first := forest.windowSplit 1 3 5 (by decide)
+    let second := forest.windowSplit 1 4 4 (by decide)
+    let predictedFirst := first.forecast Fin.val memo
+    let predictedSecond := second.forecast Fin.val memo
+    unless first.left.aligned.ports.startPorts == [0] && first.right.aligned.ports.startPorts == [1,3] &&
+        second.left.aligned.ports.startPorts == [0,1] && second.right.aligned.ports.startPorts == [1,3] &&
+        predictedFirst.candidates == 0 && predictedSecond.candidates == 2 &&
+        predictedFirst.maxBits == 0 && predictedSecond.maxBits == 4 do
+      throw (IO.userError "directory-only forecasts did not distinguish the two cuts")
+    checkForecastedCut first (by decide) stays memo 0 0
+    checkForecastedCut second (by decide) stays memo 1 4
+    IO.println "Two directory-only cuts of the same eight-occurrence window forecast zero versus one physical read and zero versus four maximum matrix entries. Their 128 path reads agreed."
+  else
+    throw (IO.userError "the directory cut fixture has the wrong width")
 
 private def checkWindowJoinCache : IO Unit := do
   let base := identityPorts 2
@@ -1881,6 +1927,7 @@ def main : IO Unit := do
   checkIntervalReassociation
   checkIntervalTree
   checkIntervalForest
+  checkDirectoryCut
   checkWindowJoinCache
   checkSlidingOverlap
   checkSlidingGroups

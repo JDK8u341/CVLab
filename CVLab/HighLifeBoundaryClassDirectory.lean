@@ -694,10 +694,57 @@ structure OccurrencePorts (k n : Nat) where
   mem_endPorts : ∀ x, x ∈ endPorts ↔ ∃ i, (edge i).2 = x
   mem_startsAt : ∀ x i, i ∈ startsAt x ↔ (edge i).1 = x
   mem_endsAt : ∀ x i, i ∈ endsAt x ↔ (edge i).2 = x
+  startOrder : startPorts.Pairwise (· < ·)
+  endOrder : endPorts.Pairwise (· < ·)
 
 def ClassDirectory.occurrencePorts (p : ClassDirectory base classify m) : OccurrencePorts k m :=
   ⟨p.index.edges.get,p.startPorts,p.endPorts,p.startsAt,p.endsAt,
-    p.mem_startPorts,p.mem_endPorts,p.mem_startsAt,p.mem_endsAt⟩
+    p.mem_startPorts,p.mem_endPorts,p.mem_startsAt,p.mem_endsAt,
+    (Std.TreeMap.ordered_keys (t := p.physicalStarts.table)).imp (fun h => Nat.compare_eq_lt.mp h),
+    (Std.TreeMap.ordered_keys (t := p.physicalEnds.table)).imp (fun h => Nat.compare_eq_lt.mp h)⟩
+
+private theorem endpointLists_eq (first second : List (Fin k))
+    (firstOrder : first.Pairwise (· < ·)) (secondOrder : second.Pairwise (· < ·))
+    (members : ∀ x, x ∈ first ↔ x ∈ second) : first = second := by
+  induction first generalizing second with
+  | nil =>
+    exact (List.eq_nil_iff_forall_not_mem.mpr fun x listed => by simpa using (members x).mpr listed).symm
+  | cons a as ih =>
+    cases second with
+    | nil => simpa using (members a).mp (List.mem_cons_self ..)
+    | cons b bs =>
+      have first := (List.pairwise_cons.mp firstOrder).1
+      have second := (List.pairwise_cons.mp secondOrder).1
+      have heads : a = b := by
+        rcases List.mem_cons.mp ((members a).mp (List.mem_cons_self ..)) with equal | inTail
+        · exact equal
+        rcases List.mem_cons.mp ((members b).mpr (List.mem_cons_self ..)) with equal | inTail'
+        · exact equal.symm
+        have before := first b inTail'
+        have after := second a inTail
+        change a.val < b.val at before
+        change b.val < a.val at after
+        omega
+      subst b
+      congr 1
+      apply ih bs firstOrder.tail secondOrder.tail
+      intro x
+      by_cases same : x = a
+      · subst x
+        have absentFirst : a ∉ as := fun listed => Nat.lt_irrefl _ (first a listed)
+        have absentSecond : a ∉ bs := fun listed => Nat.lt_irrefl _ (second a listed)
+        simp [absentFirst,absentSecond]
+      · simpa [List.mem_cons,same] using members x
+
+/-- Physical lists are canonical even when the ordinal buckets have different sharing. -/
+theorem OccurrencePorts.endpointLists_eq_of_edges (first second : OccurrencePorts k n)
+    (same : ∀ i, first.edge i = second.edge i) :
+    first.startPorts = second.startPorts ∧ first.endPorts = second.endPorts := by
+  constructor
+  · apply endpointLists_eq _ _ first.startOrder second.startOrder
+    simp only [mem_startPorts,same,implies_true]
+  · apply endpointLists_eq _ _ first.endOrder second.endOrder
+    simp only [mem_endPorts,same,implies_true]
 
 /-- Probe distinct physical endpoints first. Only winning keys will read the ordinal buckets. -/
 def OccurrencePorts.productProbeKeys (left : OccurrencePorts k n) (classify : Fin k → Nat)
@@ -717,6 +764,13 @@ theorem OccurrencePorts.productProbeCount_eq (left : OccurrencePorts k n) (class
     (right : OccurrencePorts k m) :
     left.productProbeCount classify right = (left.productProbeKeys classify right).length := by
   simp only [productProbeCount,productProbeKeys,List.length_flatMap,List.length_map,classSizes_exact]
+
+theorem OccurrencePorts.productProbeKeys_congr {left nextLeft : OccurrencePorts k n}
+    {right nextRight : OccurrencePorts k m} (classify : Fin k → Nat)
+    (sameLeft : ∀ i, left.edge i = nextLeft.edge i) (sameRight : ∀ i, right.edge i = nextRight.edge i) :
+    left.productProbeKeys classify right = nextLeft.productProbeKeys classify nextRight := by
+  simp only [productProbeKeys,(left.endpointLists_eq_of_edges nextLeft sameLeft).2,
+    (right.endpointLists_eq_of_edges nextRight sameRight).1]
 
 theorem OccurrencePorts.mem_productProbeKeys (left : OccurrencePorts k n)
     (classify : Fin k → Nat) (right : OccurrencePorts k m) (x y : Fin k) :
