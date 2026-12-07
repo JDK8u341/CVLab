@@ -1,4 +1,4 @@
-import CVLab.PeriodicTrailRuns
+import CVLab.PeriodicThirdRuns
 import CVLab.PersistentRangeMaximum
 
 namespace CVLab.PeriodicColumns
@@ -325,33 +325,58 @@ private def SparseRow.nearestRight (row : SparseRow p) (r : Fin (p+1)) :
           simp only [ringGap,if_neg (off k deadK)]
           omega⟩
 
-/-- Read the second moving row using the same sparse index as the front
-row. An unsuccessful search wraps at most once per direction. -/
-def SparseRow.trail (row : SparseRow p) (t : Nat) (x : Int) : Bool :=
+private def SparseRow.readSeparated (row : SparseRow p) (x : Int)
+    (readFull : Bool) (readRun : Int → Int → Bool) : Bool :=
   let r := residue p x
   match row.nearestLeft r with
-  | .full _ => t%2 == 1
+  | .full _ => readFull
   | .found left _ =>
     match row.nearestRight r with
-    | .full _ => t%2 == 1
-    | .found right _ => readTrailDistances left right t x
+    | .full _ => readFull
+    | .found right _ => readRun left right
 
-theorem SparseRow.trail_exact (row : SparseRow p) (t : Nat) (x : Int) :
-    row.trail t x = trailingRow row.alive (fun _ => false) t x := by
+private theorem SparseRow.readSeparated_exact (row : SparseRow p) (x : Int)
+    (readFull : Bool) (readRun : Int → Int → Bool) (target : Bool)
+    (fullExact : (∀ i, row.alive i = true) → readFull = target)
+    (runExact : ∀ left right, DeadDistance row.alive (leftDistance x) left →
+      DeadDistance row.alive (rightDistance x) right → readRun left right = target) :
+    row.readSeparated x readFull readRun = target := by
   cases leftHit : row.nearestLeft (residue p x) with
   | full full =>
-    simpa only [SparseRow.trail,leftHit] using trailingRow_full row.alive full t x
+    simpa only [SparseRow.readSeparated,leftHit] using fullExact full
   | found left lSpec =>
     cases rightHit : row.nearestRight (residue p x) with
     | full full =>
-      simpa only [SparseRow.trail,leftHit,rightHit] using trailingRow_full row.alive full t x
+      simpa only [SparseRow.readSeparated,leftHit,rightHit] using fullExact full
     | found right rSpec =>
       have l : (leftDistance x : Fin (p+1) → Int) = ringGap (residue p x) :=
         funext (leftDistance_gap x)
       have r : (rightDistance x : Fin (p+1) → Int) = fun i => ringGap i (residue p x) :=
         funext (rightDistance_gap x)
-      simpa only [SparseRow.trail,leftHit,rightHit] using
-        readTrailDistances_exact row.alive x t left right (l.symm ▸ lSpec) (r.symm ▸ rSpec)
+      simpa only [SparseRow.readSeparated,leftHit,rightHit] using
+        runExact left right (l.symm ▸ lSpec) (r.symm ▸ rSpec)
+
+/-- Second moving row. An unsuccessful search wraps at most once per direction. -/
+def SparseRow.trail (row : SparseRow p) (t : Nat) (x : Int) : Bool :=
+  row.readSeparated x (t%2 == 1) (fun left right => readTrailDistances left right t x)
+
+theorem SparseRow.trail_exact (row : SparseRow p) (t : Nat) (x : Int) :
+    row.trail t x = trailingRow row.alive (fun _ => false) t x :=
+  row.readSeparated_exact x _ _ _ (fun full => trailingRow_full row.alive full t x)
+    (readTrailDistances_exact row.alive x t)
+
+/-- Third moving row, with the same executable decoder in Life and HighLife. -/
+def SparseRow.inner (row : SparseRow p) (t : Nat) (x : Int) : Bool :=
+  row.readSeparated x (t%2 == 1) (fun left right => readInnerDistances left right t x)
+
+theorem SparseRow.inner_exact (row : SparseRow p) (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (t : Nat) (x : Int) :
+    row.inner t x = (innerReplay rule (fun z => row.alive (residue p z)) t).2 x := by
+  apply row.readSeparated_exact x
+  · intro full
+    have lift : (fun z => row.alive (residue p z)) = fun _ => true := funext fun z => full (residue p z)
+    rw [lift,inner_full rule supported]
+  · exact readInnerDistances_exact rule supported row.alive x t
 
 /-- Editing a different run preserves the read at every clock. The
 address exclusion includes both delimiting holes and periodic aliases. -/
@@ -399,14 +424,15 @@ private def FrontProgram.interior (program : FrontProgram p) (high : Bool) (site
   let grid := crop (site.2-program.time) (expandedHeight 1 program.time) program.seedRows
   ((runBand (encoding high) 1 program.time grid).get 0).get (residue p site.1)
 
-/-- Fast readout at both arrival boundaries and the lines immediately
-inside them, with local periodic-band evaluation farther inside. -/
+/-- Fast readout at both arrival boundaries and two lines immediately
+inside each one, with local periodic-band evaluation farther inside. -/
 def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : Bool :=
   let lo := program.origin-(program.time : Int)
   let hi := program.origin+(program.time : Int)
   if site.2 < lo ∨ hi < site.2 then false
   else if site.2 = lo ∨ site.2 = hi then program.row.front program.time site.1
   else if site.2 = lo+1 ∨ site.2 = hi-1 then program.row.trail program.time site.1
+  else if site.2 = lo+2 ∨ site.2 = hi-2 then program.row.inner program.time site.1
   else program.interior high site
 
 theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site : Point) :
@@ -451,15 +477,25 @@ theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site :
         · have point : site = (site.1,program.origin+program.time-1) := Prod.ext rfl top
           exact (trailingRow_seed_above _ supported program.row.alive program.origin program.time site.1).trans
             (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
-      · unfold interior
-        dsimp only
-        rw [runBand_exact (encoding high) site.2 1 program.time program.seedRows]
-        change ((crop site.2 1 (replay (encoding high) program.time program.seedRows))[0])[residue p site.1] = _
-        simp only [crop,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
-        change (Vector.ofFn (fun i => replay (encoding high) program.time program.seedRows site.2 i))[
-          (residue p site.1).val] = _
-        rw [Vector.getElem_ofFn]
-        exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
+      · split
+        · next edge =>
+          rw [SparseRow.inner_exact program.row _ supported]
+          rcases edge with bottom | top
+          · have point : site = (site.1,program.origin-program.time+2) := Prod.ext rfl bottom
+            exact (innerReplay_exact _ supported _ program.origin program.time site.1).trans
+              (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
+          · have point : site = (site.1,program.origin+program.time-2) := Prod.ext rfl top
+            exact (innerReplay_above _ supported _ program.origin program.time site.1).trans
+              (congrArg (evolve (planarRule high) program.time program.initial) point.symm)
+        · unfold interior
+          dsimp only
+          rw [runBand_exact (encoding high) site.2 1 program.time program.seedRows]
+          change ((crop site.2 1 (replay (encoding high) program.time program.seedRows))[0])[residue p site.1] = _
+          simp only [crop,Vector.getElem_ofFn,Int.ofNat_zero,Int.add_zero]
+          change (Vector.ofFn (fun i => replay (encoding high) program.time program.seedRows site.2 i))[
+            (residue p site.1).val] = _
+          rw [Vector.getElem_ofFn]
+          exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
 
 theorem FrontProgram.advance_exact (program : FrontProgram p) (high : Bool) (delta : Nat) :
     (program.advance delta).read high = evolve (planarRule high) delta (program.read high) := by
@@ -504,5 +540,54 @@ theorem FrontProgram.trailingWindow_exact (program : FrontProgram p) (high : Boo
   change (program.trailingWindow start width)[i.val] = _
   rw [trailingWindow,Vector.getElem_ofFn,SparseRow.trail_exact]
   exact trailingRow_seed _ supported program.row.alive program.origin program.time (start+i.val)
+
+/-- Agreement on the third moving row holds for any single seed row.
+A periodic copy of the requested light cone supplies the same read. -/
+theorem singleRow_third_agreement (row : Int → Bool) (origin : Int) (t : Nat) (x : Int) :
+    evolve life t (rowSeed origin row) (x,origin-t+2) =
+      evolve highLife t (rowSeed origin row) (x,origin-t+2) := by
+  let p := 2*t
+  let start := x-(t : Int)
+  let sample : Row p := fun i => row (start+(((i.val : Int)-start) % ((p+1 : Nat) : Int)))
+  let indexed := SparseRow.encode p sample
+  let copy := fun z => indexed.alive (residue p z)
+  let site : Point := (x,origin-t+2)
+  have same : agreeWithin t site (rowSeed origin row) (rowSeed origin copy) := by
+    rintro ⟨z,y⟩ near
+    have sameRow : row z = copy z := by
+      have delta : 0 ≤ z-start ∧ z-start < ((p+1 : Nat) : Int) := by
+        dsimp only [site] at near
+        dsimp only [p,start]
+        omega
+      simp only [copy,indexed,SparseRow.alive_encode,sample,residue_value,Int.emod_sub_emod,
+        Int.emod_eq_of_lt delta.1 delta.2]
+      congr 1
+      omega
+    simp only [rowSeed,sameRow]
+  have living := indexed.inner_exact life (.inl rfl) t x
+  have high := indexed.inner_exact highLife (.inr rfl) t x
+  rw [innerReplay_exact life (.inl rfl) _ origin t x] at living
+  rw [innerReplay_exact highLife (.inr rfl) _ origin t x] at high
+  exact (evolve_local life t same).trans (living.symm.trans (high.trans (evolve_local highLife t same).symm))
+
+theorem singleRow_third_agreement_above (row : Int → Bool) (origin : Int) (t : Nat) (x : Int) :
+    evolve life t (rowSeed origin row) (x,origin+t-2) =
+      evolve highLife t (rowSeed origin row) (x,origin+t-2) := by
+  rw [rowSeed_evolve_reflect life origin row t (x,origin+t-2),
+    rowSeed_evolve_reflect highLife origin row t (x,origin+t-2)]
+  change evolve life t (rowSeed (-origin) row) (x,-(origin+(t : Int)-2)) = _
+  rw [show -(origin+(t : Int)-2) = -origin-(t : Int)+2 by omega]
+  exact singleRow_third_agreement row (-origin) t x
+
+/-- A single full row still distinguishes the rules farther inside.
+This witness is at the fifth moving row after five ticks. -/
+theorem singleRow_fifth_diff :
+    evolve life 5 (rowSeed 0 (fun _ => true)) (0,-1) = false ∧
+    evolve highLife 5 (rowSeed 0 (fun _ => true)) (0,-1) = true := by
+  let program : FrontProgram 0 := ⟨SparseRow.full 0,0,5⟩
+  change evolve (planarRule false) 5 program.initial (0,-1) = false ∧
+    evolve (planarRule true) 5 program.initial (0,-1) = true
+  rw [← program.read_exact false (0,-1),← program.read_exact true (0,-1)]
+  decide +kernel
 
 end CVLab.PeriodicColumns

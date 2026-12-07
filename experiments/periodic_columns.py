@@ -87,6 +87,46 @@ def sparse_trail(period: int, holes: tuple[int, ...], time: int, x: int) -> bool
     return trail[0]
 
 
+def sparse_inner(period: int, holes: tuple[int, ...], time: int, x: int) -> bool:
+    if not holes:
+        return time % 2 == 1
+    left = min((x - hole) % period for hole in holes)
+    right = min((hole - x) % period for hole in holes)
+    if not left or not right or not time:
+        return False
+    lo, hi = x - left + 2, x + right - 2
+    cycles = min((time - 1) // 4, max(0, hi - lo) // 8)
+    lo += 4 * cycles
+    hi -= 4 * cycles
+    remaining = time - 1 - 4 * cycles
+    if hi - lo >= 8:
+        assert remaining < 4
+        if remaining in (0, 2):
+            return lo <= x <= hi
+        if remaining == 1:
+            return x in (lo - 1, hi + 1)
+        return x in (lo, hi)
+    # Recompute the terminal trajectory on ten cells including both margins.
+    index = x - lo + 1
+    if not 0 <= index < 10 or remaining >= 7:
+        return False
+    front = [1 <= i <= hi - lo + 1 for i in range(10)]
+    trail = front.copy()
+    inner = front.copy()
+    for _ in range(remaining):
+        a, b, c = ([False, *signal, False] for signal in (front, trail, inner))
+        front = [all(a[j-1:j+2]) for j in range(1, 11)]
+        trail = [
+            local_rule(a[j], a[j-1] + a[j+1] + sum(b[j-1:j+2]))
+            for j in range(1, 11)
+        ]
+        inner = [
+            local_rule(b[j], sum(a[j-1:j+2]) + b[j-1] + b[j+1] + sum(c[j-1:j+2]))
+            for j in range(1, 11)
+        ]
+    return inner[index]
+
+
 def compare_trail(period: int, holes: tuple[int, ...], rule: Rule, horizon: int) -> int:
     grid = {(x, 0) for x in range(period) if x not in holes}
     for time in range(horizon + 1):
@@ -94,6 +134,9 @@ def compare_trail(period: int, holes: tuple[int, ...], rule: Rule, horizon: int)
             read = sparse_trail(period, holes, time, x)
             assert read == ((x % period, 1 - time) in grid), (period, holes, time, x)
             assert read == ((x % period, time - 1) in grid), (period, holes, time, x)
+            inner = sparse_inner(period, holes, time, x)
+            assert inner == ((x % period, 2 - time) in grid), (period, holes, time, x)
+            assert inner == ((x % period, time - 2) in grid), (period, holes, time, x)
         if time < horizon:
             grid = cyclic_step(period, grid, rule)
     return 2 * (horizon + 1) * (2 * period + 1)
@@ -181,7 +224,8 @@ if __name__ == "__main__":
         )
         trail_reads += compare_trail(65, (0,), rule, 40)
         trail_reads += compare_trail(65, (3, 3, 7, 18, 54), rule, 40)
-        print(f"{rule.__name__}: {trail_reads} sparse trail reads matched direct cyclic updates")
+        print(f"{rule.__name__}: {trail_reads} reads for each of the second and third lines "
+              "matched direct cyclic updates")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

@@ -8,7 +8,7 @@ def trailStep (front back : Int → Bool) (x : Int) : Bool :=
   life (front x) (bit (front (x-1)) + bit (front (x+1)) +
     bit (back (x-1)) + bit (back x) + bit (back (x+1)))
 
-private theorem step_trail (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem step_trail (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (config : Config) (edge x : Int) (outside : ∀ z, config (z,edge-1) = false) :
     step rule config (x,edge) =
       trailStep (fun z => config (z,edge)) (fun z => config (z,edge+1)) x := by
@@ -90,6 +90,12 @@ theorem blankFront_trailStep (back : Int → Bool) :
   funext x
   unfold trailStep rowErode
   cases back (x-1) <;> cases back x <;> cases back (x+1) <;> rfl
+
+theorem blankBack_trailStep (front : Int → Bool) :
+    trailStep front (fun _ => false) = rowErode front := by
+  funext x
+  unfold trailStep rowErode
+  cases front (x-1) <;> cases front x <;> cases front (x+1) <;> rfl
 
 /-- Once any dead cell has crossed the whole periodic leading row, the
 trailing row itself follows exact erosion at every later step. -/

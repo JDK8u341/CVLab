@@ -32,6 +32,8 @@ private def checkFront (p mask : Nat) : Bool :=
       trailingRow bits (fun _ => false) t col == reference (col,-1-(t : Int)) &&
         readPeriodicTrail holes t col == reference (col,-1-(t : Int)) &&
         readPeriodicTrail holes t col == reference (col,-3+(t : Int)) &&
+        row.inner t col == reference (col,-(t : Int)) &&
+        row.inner t col == reference (col,-4+(t : Int)) &&
         (List.range (2*t+3)).all fun y =>
           let site : Point := (col,(y : Int)-3-t)
           program.read high site == reference site
@@ -120,6 +122,23 @@ private def checkLargeTrailIndex : Bool :=
     (fixed.trailingWindow (middle-1) 3).toList == [true,true,true] &&
     (full.advance late).read true far && !((left.advance late).read true far)
 
+private def checkLargeInner : Bool :=
+  let period : Nat := 2^80
+  let full : FrontProgram (period-1) := ⟨SparseRow.full _,14,0⟩
+  let edited := { full with row := full.row.set ⟨0,by decide⟩ false }
+  let cycles : Nat := 10^22
+  let age := 1+4*cycles
+  let middle : Int := -(period : Int)+((period/2 : Nat) : Int)
+  let endpoint : Int := 2+(4*cycles : Nat)
+  let phase (t : Nat) (x : Int) (expected : Bool) :=
+    (edited.advance t).read false (x,16-(t : Int)) == expected &&
+    (edited.advance t).read true (x,12+(t : Int)) == expected
+  phase age middle true &&
+    phase (age+1) middle false && phase (age+1) (endpoint-1) true &&
+    phase (age+2) middle true && phase (age+2) (endpoint-1) false &&
+    phase (age+3) middle false && phase (age+3) endpoint true &&
+    phase (10^100+1) middle false && (full.advance (10^100+1)).read true (middle,16-(10^100+1))
+
 def main : IO Unit := do
   unless checkCyclic do
     throw (IO.userError "the sparse cyclic reads disagree with explicit scanning")
@@ -135,6 +154,8 @@ def main : IO Unit := do
     throw (IO.userError "indexed and scanned nearest-hole reads disagree")
   unless checkLargeTrailIndex do
     throw (IO.userError "the indexed trail did not preserve a persistent edit or late query")
+  unless checkLargeInner do
+    throw (IO.userError "a third-line phase or read of a late indexed state was incorrect")
   IO.println "3696 cyclic interval reads agreed with direct scanning."
   IO.println "11520 plane cells matched, including the two leading rows, strict interiors, and exterior blanks in both rules."
   IO.println "1920 trailing-row reads matched full plane evolution. A further 352 reads matched erosion of a saved cyclic row after the leading row became dark."
@@ -142,3 +163,4 @@ def main : IO Unit := do
   IO.println "A 2^80 period and time 10^100 used the sparse front reader. A persistent single-cell edit changed both leading rows while the original snapshot and the restored row still read live."
   IO.println "The sparse trail reader decoded windows in all four phases of one run after 4*10^22 ticks, and its terminal state at time 10^100."
   IO.println "43290 indexed trail reads agreed with the sparse scan. At a 2^80 period, the same index served both sides of an edited, restored, and original snapshot."
+  IO.println "3840 third-line reads matched full plane evolution. The same decoder answered both sides at all four phases after 4*10^22 ticks and at time 10^100+1."
