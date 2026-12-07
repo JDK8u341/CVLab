@@ -17,6 +17,14 @@ structure Reading (p : Nat) where
   age : Nat
   value : Bool
 
+private abbrev ReadingKey (p : Nat) := Int × Fin (p+1) × Nat × Bool
+
+private def Reading.key (q : Reading p) : ReadingKey p :=
+  (q.row,q.lane,q.age,q.value)
+
+private def Reading.ofKey (key : ReadingKey p) : Reading p :=
+  ⟨key.1,key.2.1,key.2.2.1,key.2.2.2⟩
+
 def Reading.site (q : Reading p) : Point := (q.lane.val,q.row)
 
 def Fits (rule : Rule) (requests : List (Reading p)) (grid : Config) : Prop :=
@@ -29,6 +37,22 @@ private def collectPins (requests : List (Reading p)) : Pins :=
 
 private def pinned (pins : Pins) (p : Point) : Option Bool :=
   (pins.find? fun entry => entry.1 == p).map Prod.snd
+
+private def pinIndex (pins : Pins) : Std.TreeMap Point Bool :=
+  pins.foldr (fun (point,bit) known => known.insert point bit) ∅
+
+private theorem pinIndex_exact (pins : Pins) (point : Point) :
+    (pinIndex pins)[point]? = pinned pins point := by
+  induction pins with
+  | nil => rfl
+  | cons head tail ih =>
+    rcases head with ⟨address,bit⟩
+    change ((pinIndex tail).insert address bit)[point]? = pinned ((address,bit)::tail) point
+    rw [Std.TreeMap.getElem?_insert]
+    by_cases same : address = point
+    · subst address
+      simp [pinned,Std.compare_eq_iff_eq]
+    · simp [pinned,Std.compare_eq_iff_eq,same,ih]
 
 private theorem pinned_exists (requests : List (Reading p)) (point : Point) :
     (pinned (collectPins requests) point).isSome = true ↔
@@ -226,6 +250,29 @@ theorem coneSites_nodup (q : Reading p) : (coneSites q).Nodup := by
 private def freeSites (pins : Pins) (q : Reading p) : List Point :=
   (coneSites q).filter fun point => (pinned pins point).isNone
 
+private def pinsOn (points : List Point) (fixed : Std.TreeMap Point Bool) : Pins :=
+  points.filterMap fun point => fixed[point]?.map (fun bit => (point,bit))
+
+private theorem pinned_pinsOn (points : List Point) (fixed : Std.TreeMap Point Bool) (point : Point) :
+    pinned (pinsOn points fixed) point = if point ∈ points then fixed[point]? else none := by
+  induction points with
+  | nil => rfl
+  | cons head tail ih =>
+    by_cases same : head = point
+    · subst head
+      cases hit : fixed[point]? <;> simp [pinsOn,List.filterMap_cons,hit,pinned] at ih ⊢
+      exact ih
+    · cases hit : fixed[head]? <;> simpa [pinsOn,List.filterMap_cons,pinned,same,Ne.symm same,hit] using ih
+
+private theorem pinsOn_congr (points : List Point) (a b : Std.TreeMap Point Bool)
+    (same : ∀ point ∈ points, a[point]? = b[point]?) : pinsOn points a = pinsOn points b := by
+  induction points with
+  | nil => rfl
+  | cons first rest ih =>
+    have later := ih (fun p used => same p (List.mem_cons_of_mem _ used))
+    simp only [pinsOn,List.filterMap_cons] at later ⊢
+    rw [same first List.mem_cons_self,later]
+
 /-- The quotient addresses a reading can use beyond the fixed cells. -/
 def freeSupport (requests : List (Reading p)) (q : Reading p) : List Point :=
   freeSites (collectPins requests) q
@@ -334,6 +381,49 @@ private def clause (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) 
       | some _ => rfl
       | none => exact agree representative (List.mem_filter.mpr ⟨inCone,by simp [fixed]⟩)
     rw [evolve_local r q.age same]
+
+private theorem clause_congrPins (rule : LocalPolynomialRule r) (q : Reading p) (a b : Pins)
+    (same : ∀ point ∈ coneSites q, pinned a point = pinned b point) : clause rule a q = clause rule b q := by
+  have support : freeSites a q = freeSites b q := List.filter_congr fun point used =>
+    congrArg Option.isNone (same point used)
+  have verdict (seed : Config) : (readBand rule q (rows p a seed) == q.value) =
+      (readBand rule q (rows p b seed) == q.value) := by
+    rw [readBand_exact,readBand_exact]
+    have localEq : agreeWithin q.age q.site (place (rows p a seed)) (place (rows p b seed)) := by
+      intro point near
+      let rep : Point := ((residue p point.1).val,point.2)
+      have listed : rep ∈ coneSites q := (coneSites_exact q _).mpr ⟨point,near,rfl⟩
+      change readSite a seed rep = readSite b seed rep
+      rw [readSite,readSite,same rep listed]
+    rw [evolve_local r q.age localEq]
+  simp only [clause,LocalClause.mk.injEq]
+  exact ⟨support,funext verdict⟩
+
+private abbrev ReadingGuardKey (p : Nat) := ReadingKey p × Pins
+
+private def Reading.guardKey (fixed : Std.TreeMap Point Bool) (q : Reading p) : ReadingGuardKey p :=
+  (q.key,pinsOn (coneSites q) fixed)
+
+private def readingGuard (rule : LocalPolynomialRule r) (key : ReadingGuardKey p) : LocalClause Point :=
+  clause rule key.2 (Reading.ofKey key.1)
+
+private theorem readingGuard_key (rule : LocalPolynomialRule r) (pins : Pins) (q : Reading p) :
+    readingGuard rule (q.guardKey (pinIndex pins)) = clause rule pins q := by
+  change clause rule (pinsOn (coneSites q) (pinIndex pins)) q = clause rule pins q
+  apply clause_congrPins
+  intro point listed
+  rw [pinned_pinsOn,if_pos listed,pinIndex_exact]
+
+private theorem Reading.guardKey_eq_iff (q : Reading p) (a b : Pins) :
+    q.guardKey (pinIndex a) = q.guardKey (pinIndex b) ↔
+      ∀ point ∈ coneSites q, pinned a point = pinned b point := by
+  constructor
+  · intro same point listed
+    have reads := congrArg (fun key : ReadingGuardKey p => pinned key.2 point) same
+    simpa only [guardKey,Prod.snd,pinned_pinsOn,if_pos listed,pinIndex_exact] using reads
+  · intro same
+    refine Prod.ext rfl (pinsOn_congr _ _ _ fun point listed => ?_)
+    simpa only [pinIndex_exact] using same point listed
 
 /-- All fixed observations must be respected by each side of a split. -/
 def pinsOnly (requests : List (Reading p)) : List (Reading p) :=
@@ -743,6 +833,18 @@ def ReadingTree.requests : ReadingTree p → List (Reading p)
   | .leaf q => [q]
   | .join left right => left.requests++right.requests
 
+private def ReadingTree.guardKeysInto (fixed : Std.TreeMap Point Bool) (tail : List (ReadingGuardKey p)) :
+    ReadingTree p → List (ReadingGuardKey p)
+  | .leaf q => q.guardKey fixed :: tail
+  | .join left right => left.guardKeysInto fixed (right.guardKeysInto fixed tail)
+
+private theorem ReadingTree.guardKeysInto_exact (tree : ReadingTree p) (fixed : Std.TreeMap Point Bool)
+    (tail : List (ReadingGuardKey p)) : tree.guardKeysInto fixed tail = tree.requests.map (Reading.guardKey fixed) ++ tail := by
+  induction tree generalizing tail with
+  | leaf _ => rfl
+  | join left right ihLeft ihRight =>
+    simp only [guardKeysInto,ihLeft,ihRight,requests,List.map_append,List.append_assoc]
+
 private def ReadingTree.localTree (rule : LocalPolynomialRule r) (pins : Pins) :
     ReadingTree p → SeparatorTree Point
   | .leaf q => .leaf (clause rule pins q)
@@ -750,6 +852,16 @@ private def ReadingTree.localTree (rule : LocalPolynomialRule r) (pins : Pins) :
 
 def ReadingTree.clauses (tree : ReadingTree p) (rule : LocalPolynomialRule r) : SeparatorTree Point :=
   tree.localTree rule (collectPins tree.requests)
+
+private theorem ReadingTree.localClauses_keys (tree : ReadingTree p) (rule : LocalPolynomialRule r) (pins : Pins) :
+    (tree.localTree rule pins).localClauses =
+      (tree.requests.map (Reading.guardKey (pinIndex pins))).map (readingGuard rule) := by
+  induction tree with
+  | leaf q =>
+    change [clause rule pins q] = [readingGuard rule (q.guardKey (pinIndex pins))]
+    rw [readingGuard_key]
+  | join left right ihLeft ihRight =>
+    simp only [localTree,SeparatorTree.localClauses_join,requests,List.map_append,ihLeft,ihRight]
 
 private theorem ReadingTree.localTree_exact (rule : LocalPolynomialRule r) (pins : Pins) (tree : ReadingTree p)
     (seed : Config) : (tree.localTree rule pins).accepts seed = true ↔ Fits r tree.requests (place (rows p pins seed)) := by
@@ -904,6 +1016,32 @@ theorem ReadingTree.PrefixCache.query_entries {tree : ReadingTree p} {rule : Loc
     let result := memo.query pin
     result.2.1.entries + result.2.2.cacheHits = memo.entries + result.2.2.guardChecks :=
   memo.inner.query_entries (pasteRegion prepared.boundary pin (fun _ => false))
+
+@[inline] private def ReadingTree.Prefix.guardIndex {tree : ReadingTree p} {rule : LocalPolynomialRule r}
+    {expose : List Point} (prepared : tree.Prefix rule expose) :
+    SeparatorTree.GuardIndex prepared.plan (readingGuard (p := p) rule) :=
+  let fixed := pinIndex prepared.pins
+  prepared.plan.guardIndex (tree.guardKeysInto fixed []) _ (by
+    intro depth
+    rw [prepared.plan_eq,SeparatorTree.PrefixPlan.withBoundary,SeparatorTree.PrefixPlan.guardsAt_compile]
+    rw [show (tree.clauses rule).localClauses =
+        (tree.guardKeysInto fixed []).map (readingGuard rule) from by
+      rw [clauses,← prepared.pins_eq,tree.localClauses_keys,guardKeysInto_exact,List.append_nil]]
+    rfl)
+
+/-- Match readings by address, age, expected bit and the effective fixed
+bits inside each cone. Unmatched guards start with no cached checks. -/
+def ReadingTree.PrefixCache.reindexTo {source target : ReadingTree p} {rule : LocalPolynomialRule r}
+    {sourceExpose targetExpose : List Point} {oldPlan : source.Prefix rule sourceExpose}
+    (memo : source.PrefixCache oldPlan) (newPlan : target.Prefix rule targetExpose) :
+    target.PrefixCache newPlan :=
+  ⟨memo.inner.reindex (oldPlan.guardIndex.movesTo newPlan.guardIndex)⟩
+
+theorem ReadingTree.PrefixCache.reindexTo_entries {source target : ReadingTree p} {rule : LocalPolynomialRule r}
+    {sourceExpose targetExpose : List Point} {oldPlan : source.Prefix rule sourceExpose}
+    (memo : source.PrefixCache oldPlan) (newPlan : target.Prefix rule targetExpose) :
+    (memo.reindexTo newPlan).entries ≤ memo.entries :=
+  memo.inner.reindex_entries _
 
 def ReadingTree.Prefix.choices {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (prepared : tree.Prefix rule expose) : Nat :=

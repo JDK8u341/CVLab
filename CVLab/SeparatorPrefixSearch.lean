@@ -132,7 +132,7 @@ private theorem ready_iff (schedule : List Point) (q : LocalClause Point) (depth
 
 private abbrev Buckets := TreeMap Nat (List (LocalClause Point))
 
-private def atDepth (buckets : Buckets) (depth : Nat) : List (LocalClause Point) :=
+private def atDepth (buckets : TreeMap Nat (List α)) (depth : Nat) : List α :=
   (buckets[depth]?).getD []
 
 private def extendBucket (buckets : Buckets) (depth : Nat) (qs : List (LocalClause Point)) : Buckets :=
@@ -198,24 +198,33 @@ private theorem atDepth_mergeBuckets (left right : Buckets) (depth : Nat) :
     rw [found]
     rfl
 
-private def bucket (last : TreeMap Point Nat) (q : LocalClause Point) (buckets : Buckets) : Buckets :=
-  let depth := readyAt last q
-  buckets.insert depth (q :: atDepth buckets depth)
+private def bucketBy (rank : α → Nat) (entry : α) (buckets : TreeMap Nat (List α)) :
+    TreeMap Nat (List α) :=
+  let depth := rank entry
+  buckets.insert depth (entry :: atDepth buckets depth)
 
-private theorem atDepth_bucketed (last : TreeMap Point Nat) (qs : List (LocalClause Point))
-    (base : Buckets) (depth : Nat) :
-    atDepth (qs.foldr (bucket last) base) depth =
-      qs.filter (fun q => decide (readyAt last q = depth)) ++ atDepth base depth := by
-  induction qs with
+private theorem atDepth_bucketBy (rank : α → Nat) (entries : List α)
+    (base : TreeMap Nat (List α)) (depth : Nat) :
+    atDepth (entries.foldr (bucketBy rank) base) depth =
+      entries.filter (fun entry => decide (rank entry = depth)) ++ atDepth base depth := by
+  induction entries with
   | nil => rfl
   | cons head tail ih =>
     rw [List.foldr_cons]
-    simp only [bucket,atDepth,TreeMap.getElem?_insert,compare_eq_iff_eq]
-    by_cases scheduled : readyAt last head = depth
+    simp only [bucketBy,atDepth,TreeMap.getElem?_insert,compare_eq_iff_eq]
+    by_cases scheduled : rank head = depth
     · rw [if_pos scheduled,Option.getD_some,scheduled]
       simpa [scheduled] using congrArg (head :: ·) ih
     · rw [if_neg scheduled]
       simpa [scheduled] using ih
+
+private abbrev bucket (last : TreeMap Point Nat) := bucketBy (readyAt last)
+
+private theorem atDepth_bucketed (last : TreeMap Point Nat) (qs : List (LocalClause Point))
+    (base : Buckets) (depth : Nat) :
+    atDepth (qs.foldr (bucket last) base) depth =
+      qs.filter (fun q => decide (readyAt last q = depth)) ++ atDepth base depth :=
+  atDepth_bucketBy _ _ _ _
 
 private theorem inBucket (last : TreeMap Point Nat) (bucketed : List (LocalClause Point))
     (depth : Nat) (q : LocalClause Point) :
@@ -691,6 +700,205 @@ def GuardMoves.destination {source : PrefixPlan lo} {target : PrefixPlan hi} (mo
     (src : Nat × Nat) : Option (Nat × Nat) :=
   moves.targets[src]?
 
+/-- Name each ordered guard occurrence by a key with a fixed interpretation. -/
+structure GuardIndex (plan : PrefixPlan tree) (denote : κ → LocalClause Point) where
+  private mk ::
+  private buckets : TreeMap Nat (List κ)
+  private exactAt : ∀ depth, (atDepth buckets depth).map denote = plan.guardsAt depth
+
+/-- Compute the key buckets in one pass using the same ready depths as
+the compiler. Repeated keys keep their separate source slots. -/
+def PrefixPlan.guardIndex (plan : PrefixPlan tree) (keys : List κ) (denote : κ → LocalClause Point)
+    (ordered : ∀ depth, plan.guardsAt depth =
+      (keys.map denote).filter (fun q => decide (guardDepth plan.schedule q = depth))) :
+    GuardIndex plan denote :=
+  let last := lastWrites plan.schedule 0
+  ⟨keys.foldr (bucketBy (fun key => readyAt last (denote key))) ∅,by
+    intro depth
+    rw [atDepth_bucketBy,ordered,List.filter_map]
+    simp [atDepth,guardDepth,last,Function.comp_def]⟩
+
+def GuardIndex.keyAt {plan : PrefixPlan tree} {denote : κ → LocalClause Point}
+    (index : GuardIndex plan denote) (pos : Nat × Nat) : Option κ :=
+  (atDepth index.buckets pos.1)[pos.2]?
+
+theorem GuardIndex.keyAt_sound {plan : PrefixPlan tree} {denote : κ → LocalClause Point}
+    (index : GuardIndex plan denote) {pos : Nat × Nat} {key : κ} (found : index.keyAt pos = some key) :
+    (plan.guardsAt pos.1)[pos.2]? = some (denote key) := by
+  rw [← index.exactAt pos.1,List.getElem?_map]
+  change (index.keyAt pos).map denote = _
+  rw [found]
+  rfl
+
+/-- The named guard occurrences in depth order, retaining the order within each bucket. -/
+def GuardIndex.occurrences {plan : PrefixPlan tree} {denote : κ → LocalClause Point}
+    (index : GuardIndex plan denote) : List ((Nat × Nat) × κ) :=
+  index.buckets.toList.flatMap fun (depth,keys) =>
+    keys.zipIdx.map fun (key,slot) => ((depth,slot),key)
+
+theorem GuardIndex.mem_occurrences {plan : PrefixPlan tree} {denote : κ → LocalClause Point}
+    (index : GuardIndex plan denote) (pos : Nat × Nat) (key : κ) :
+    (pos,key) ∈ index.occurrences ↔ index.keyAt pos = some key := by
+  rcases pos with ⟨depth,slot⟩
+  constructor
+  · intro listed
+    obtain ⟨⟨d,keys⟩,inMap,within⟩ := List.mem_flatMap.mp listed
+    obtain ⟨⟨k,j⟩,atSlot,entry⟩ := List.mem_map.mp within
+    simp only [Prod.mk.injEq] at entry
+    obtain ⟨⟨rfl,rfl⟩,rfl⟩ := entry
+    have bucket := TreeMap.mem_toList_iff_getElem?_eq_some.mp inMap
+    simpa [GuardIndex.keyAt,atDepth,bucket] using List.mk_mem_zipIdx_iff_getElem?.mp atSlot
+  · intro found
+    cases bucket : index.buckets[depth]? with
+    | none => simp [GuardIndex.keyAt,atDepth,bucket] at found
+    | some keys =>
+      have atSlot : keys[slot]? = some key := by simpa [GuardIndex.keyAt,atDepth,bucket] using found
+      exact List.mem_flatMap.mpr ⟨(depth,keys),TreeMap.mem_toList_iff_getElem?_eq_some.mpr bucket,
+        List.mem_map.mpr ⟨(key,slot),List.mk_mem_zipIdx_iff_getElem?.mpr atSlot,rfl⟩⟩
+
+private theorem mapLookup_origin [Ord κ] [TransOrd κ] [LawfulEqOrd κ] {es : List (κ × β)}
+    {key : κ} {value : β} (found : (TreeMap.ofList es compare)[key]? = some value) : (key,value) ∈ es := by
+  have origin (es : List (κ × β)) (base : TreeMap κ β) (hit : (base.insertMany es)[key]? = some value) :
+      base[key]? = some value ∨ (key,value) ∈ es := by
+    induction es generalizing base with
+    | nil => exact .inl hit
+    | cons head rest ih =>
+      rcases head with ⟨k,v⟩
+      rw [TreeMap.insertMany_cons] at hit
+      rcases ih _ hit with old | later
+      · rw [TreeMap.getElem?_insert] at old
+        split at old
+        · rename_i same
+          exact .inr (List.mem_cons.mpr (.inl
+            (Prod.ext (compare_eq_iff_eq.mp same).symm (Option.some.inj old).symm)))
+        · exact .inl old
+      · exact .inr (List.mem_cons_of_mem _ later)
+  change ((∅ : TreeMap κ β).insertMany es)[key]? = some value at found
+  rcases origin es ∅ found with no | listed
+  · simp at no
+  · exact listed
+
+private def GuardIndex.lastPositions [Ord κ] {plan : PrefixPlan tree} {denote : κ → LocalClause Point}
+    (index : GuardIndex plan denote) : TreeMap κ (Nat × Nat) :=
+  TreeMap.ofList (index.occurrences.map Prod.swap) compare
+
+/-- The last occurrence of a key in increasing order of depth and slot. -/
+def GuardIndex.position [Ord κ] {plan : PrefixPlan tree} {denote : κ → LocalClause Point}
+    (index : GuardIndex plan denote) (key : κ) : Option (Nat × Nat) :=
+  index.lastPositions[key]?
+
+theorem GuardIndex.position_last [Ord κ] [TransOrd κ] {plan : PrefixPlan tree}
+    {denote : κ → LocalClause Point} (index : GuardIndex plan denote) (key : κ) :
+    index.position key =
+      (index.occurrences.reverse.find? fun entry => compare entry.2 key == .eq).map Prod.fst := by
+  have lookup (entries : List ((Nat × Nat) × κ)) (base : TreeMap κ (Nat × Nat)) :
+      (base.insertMany (entries.map Prod.swap))[key]? =
+        ((entries.reverse.find? fun entry => compare entry.2 key == .eq).map Prod.fst).or
+          base[key]? := by
+    induction entries generalizing base with
+    | nil => rfl
+    | cons head tail ih =>
+      rcases head with ⟨pos,name⟩
+      rw [List.map_cons,TreeMap.insertMany_cons,ih,List.reverse_cons,List.find?_append]
+      cases found : tail.reverse.find? (fun entry => compare entry.2 key == .eq) with
+      | some _ => rfl
+      | none =>
+        rw [TreeMap.getElem?_insert]
+        by_cases same : compare name key = .eq <;> simp [found,same]
+  change ((∅ : TreeMap κ (Nat × Nat)).insertMany (index.occurrences.map Prod.swap))[key]? = _
+  rw [lookup]
+  simp
+
+theorem GuardIndex.position_keyAt [Ord κ] [TransOrd κ] [LawfulEqOrd κ]
+    {plan : PrefixPlan tree} {denote : κ → LocalClause Point} (index : GuardIndex plan denote)
+    {key : κ} {pos : Nat × Nat} (hit : index.position key = some pos) :
+    index.keyAt pos = some key := by
+  obtain ⟨⟨src,name⟩,listed,pair⟩ := List.mem_map.mp (mapLookup_origin hit)
+  obtain ⟨sameKey,samePos⟩ := Prod.mk.inj pair
+  change name = key at sameKey
+  change src = pos at samePos
+  subst name
+  subst src
+  exact (index.mem_occurrences pos key).mp listed
+
+theorem GuardIndex.position_exists [Ord κ] [TransOrd κ] [LawfulEqOrd κ] [BEq κ] [LawfulBEq κ]
+    {plan : PrefixPlan tree} {denote : κ → LocalClause Point} (index : GuardIndex plan denote) (key : κ) :
+    (index.position key).isSome = true ↔ ∃ pos, index.keyAt pos = some key := by
+  constructor
+  · intro found
+    obtain ⟨pos,hit⟩ := Option.isSome_iff_exists.mp found
+    exact ⟨pos,index.position_keyAt hit⟩
+  · rintro ⟨pos,hit⟩
+    rw [GuardIndex.position,← TreeMap.mem_iff_isSome_getElem?,GuardIndex.lastPositions,TreeMap.mem_ofList,
+      List.contains_iff_mem]
+    exact List.mem_map.mpr ⟨(key,pos),List.mem_map.mpr ⟨(pos,key),(index.mem_occurrences ..).mpr hit,rfl⟩,rfl⟩
+
+private def GuardIndex.links [Ord κ] {source : PrefixPlan lo} {target : PrefixPlan hi}
+    {denote : κ → LocalClause Point} (fromIndex : GuardIndex source denote) (toIndex : GuardIndex target denote) :
+    List ((Nat × Nat) × (Nat × Nat)) :=
+  let destinations := toIndex.lastPositions
+  fromIndex.occurrences.filterMap fun (pos,key) => destinations[key]?.map fun dst => (pos,dst)
+
+private theorem GuardIndex.mem_links [Ord κ] {source : PrefixPlan lo} {target : PrefixPlan hi}
+    {denote : κ → LocalClause Point} (fromIndex : GuardIndex source denote) (toIndex : GuardIndex target denote)
+    (src dst : Nat × Nat) :
+    (src,dst) ∈ fromIndex.links toIndex ↔ ((fromIndex.keyAt src).bind toIndex.position) = some dst := by
+  constructor
+  · intro listed
+    obtain ⟨⟨pos,key⟩,occurs,lookup⟩ := List.mem_filterMap.mp listed
+    change (toIndex.position key).map (fun dest => (pos,dest)) = some (src,dst) at lookup
+    cases found : toIndex.position key with
+    | none => simp [found] at lookup
+    | some dest =>
+      rw [found] at lookup
+      have pair : (pos,dest) = (src,dst) := Option.some.inj lookup
+      cases pair
+      rw [(fromIndex.mem_occurrences ..).mp occurs]
+      exact found
+  · intro linked
+    cases sourceKey : fromIndex.keyAt src with
+    | none => simp [sourceKey] at linked
+    | some key =>
+      have toKey : toIndex.position key = some dst := by simpa [sourceKey] using linked
+      exact List.mem_filterMap.mpr ⟨(src,key),(fromIndex.mem_occurrences ..).mpr sourceKey,by
+        change (toIndex.position key).map (fun dest => (src,dest)) = some (src,dst)
+        rw [toKey]
+        rfl⟩
+
+/-- Match source occurrences to the last target occurrence of the same
+key. The shared interpretation certifies every generated link. -/
+@[nospecialize] def GuardIndex.movesTo [Ord κ] [TransOrd κ] [LawfulEqOrd κ]
+    {source : PrefixPlan lo} {target : PrefixPlan hi}
+    {denote : κ → LocalClause Point} (fromIndex : GuardIndex source denote) (toIndex : GuardIndex target denote) :
+    GuardMoves source target :=
+  ⟨TreeMap.ofList (fromIndex.links toIndex) compare,by
+    intro src dst hit
+    have linked := (fromIndex.mem_links toIndex src dst).mp (mapLookup_origin hit)
+    cases sourceKey : fromIndex.keyAt src with
+    | none => simp [sourceKey] at linked
+    | some key =>
+      have toKey : toIndex.position key = some dst := by simpa [sourceKey] using linked
+      exact (fromIndex.keyAt_sound sourceKey).trans (toIndex.keyAt_sound (toIndex.position_keyAt toKey)).symm⟩
+
+theorem GuardIndex.movesTo_destination [Ord κ] [TransOrd κ] [LawfulEqOrd κ]
+    {source : PrefixPlan lo} {target : PrefixPlan hi} {denote : κ → LocalClause Point}
+    (fromIndex : GuardIndex source denote) (toIndex : GuardIndex target denote) (src : Nat × Nat) :
+    (fromIndex.movesTo toIndex).destination src = (fromIndex.keyAt src).bind toIndex.position := by
+  apply Option.ext
+  intro dst
+  change (TreeMap.ofList (fromIndex.links toIndex) compare)[src]? = some dst ↔ _
+  constructor
+  · intro found
+    exact (fromIndex.mem_links toIndex src dst).mp (mapLookup_origin found)
+  · intro expected
+    have listed := (fromIndex.mem_links toIndex src dst).mpr expected
+    have present : src ∈ TreeMap.ofList (fromIndex.links toIndex) compare := by
+      rw [TreeMap.mem_ofList,List.contains_iff_mem]
+      exact List.mem_map.mpr ⟨(src,dst),listed,rfl⟩
+    obtain ⟨other,hit⟩ := Option.isSome_iff_exists.mp (TreeMap.mem_iff_isSome_getElem?.mp present)
+    have equal := Option.some.inj (((fromIndex.mem_links toIndex src other).mp (mapLookup_origin hit)).symm.trans expected)
+    exact hit.trans (congrArg some equal)
+
 private abbrev GuardRows := TreeMap GuardKey Bool
 
 private def moveRow {source : PrefixPlan lo} {target : PrefixPlan hi} (moves : GuardMoves source target)
@@ -819,6 +1027,19 @@ theorem PrefixMemo.reindex_cached {source : PrefixPlan lo} {target : PrefixPlan 
     exact found.trans (congrArg some
       (((memo.reindex moves).valid _ _ q into row answer found).symm.trans
         (memo.valid _ _ q atSource row value oldHit)))
+
+/-- A previously saved input survives automatic matching whenever its
+key occurs in the target, with the same saved Boolean result. -/
+theorem PrefixMemo.reindex_matched [Ord κ] [TransOrd κ] [LawfulEqOrd κ]
+    {source : PrefixPlan lo} {target : PrefixPlan hi} {denote : κ → LocalClause Point}
+    (memo : PrefixMemo source) (fromIndex : GuardIndex source denote) (toIndex : GuardIndex target denote)
+    {src dst : Nat × Nat} {key : κ} (sourceKey : fromIndex.keyAt src = some key)
+    (targetKey : toIndex.position key = some dst) (row : Config) (value : Bool)
+    (hit : memo.cached src row = some value) :
+    (memo.reindex (fromIndex.movesTo toIndex)).cached dst row = some value := by
+  apply memo.reindex_cached _ src dst _ row value hit
+  rw [fromIndex.movesTo_destination toIndex src,sourceKey]
+  exact targetKey
 
 private def PrefixMemo.put (memo : PrefixMemo plan) (depth slot : Nat) (q : LocalClause Point)
     (identity : (plan.guardsAt depth)[slot]? = some q) (row : Config) (answer : Bool)

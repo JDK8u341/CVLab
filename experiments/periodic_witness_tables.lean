@@ -274,6 +274,88 @@ private def prefixCacheEdit (rule : LocalPolynomialRule r) (n age : Nat) (benchm
     IO.println s!"{n} age-{age} observations: rotation kept {rotated.entries} entries, {replayed.cacheHits} hits on replay, {editedWork.cacheHits} after one edit."
     IO.println s!"{hits} hits in {rounds} queries after rotation and warmup. Warm {warmTime} μs; direct {directTime} μs."
 
+private def prefixCacheAutoReindex (rule : LocalPolynomialRule r) : IO Unit := do
+  let a : Reading 15 := ⟨10,7,1,false⟩
+  let b : Reading 15 := ⟨20,7,1,false⟩
+  let c : Reading 15 := ⟨30,7,1,false⟩
+  let changed := {c with value := true}
+  let fixed : Reading 15 := ⟨99,7,0,true⟩
+  let oldTree := withPins (.join (.leaf a) (.join (.leaf b) (.join (.leaf c) (.leaf a)))) [fixed]
+  let newReads : ReadingTree 15 := .join (.leaf b) (.join (.leaf changed) (.leaf a))
+  let newTree := withPins newReads [fixed]
+  let farTree := withPins newReads [{fixed with value := false}]
+  let near : Reading 15 := ⟨29,7,0,false⟩
+  let nearTree := withPins newReads [fixed,near]
+  let expose := [a,b,c].flatMap coneSites
+  let old := oldTree.preparePrefix rule expose
+  let newExpose := expose.filter (· != b.site)
+  let new := newTree.preparePrefix rule newExpose
+  let farPlan := farTree.preparePrefix rule newExpose
+  let nearPlan := nearTree.preparePrefix rule newExpose
+  let births (y : Int) (point : Point) : Bool :=
+    point.2 == y-1 && ([6,7,8] : List Int).contains point.1
+  let (before,warm,coldWork) := old.cache.query (fun _ => false)
+  let (fail,older,failWork) := warm.query (births a.row)
+  let migrated := older.reindexTo new
+  let input := births c.row
+  let (answer,after,work) := migrated.query input
+  let (rejected,last,rejectWork) := after.query (fun point => input point || births a.row point)
+  let (reference,refWork) := new.query input
+  let rejects := (new.query fun point => input point || births a.row point).1.isNone
+  let observes (result : Option Config) :=
+    result.map fun grid => (grid b.site,agrees r [b,changed,a,fixed] grid)
+  unless before.isSome && fail.isNone && coldWork.guardChecks == 5 && failWork.guardChecks == 1 &&
+      older.entries == 6 && old.choices == 0 && new.choices == 1 &&
+      migrated.entries == 4 && work.cacheHits == 3 && work.guardChecks == 4 && after.entries == 5 &&
+      observes answer == some (false,true) && observes answer == observes reference && work.trace == refWork.trace &&
+      rejected.isNone && rejects && rejectWork.guardChecks == 2 && rejectWork.cacheHits == 2 &&
+      last.entries == 5 do
+    throw (IO.userError "automatic migration misidentified a moved, edited, duplicate or failed guard")
+  let farMemo := older.reindexTo farPlan
+  let (farAnswer,farNext,farWork) := farMemo.query input
+  let nearMemo := after.reindexTo nearPlan
+  let (nearAnswer,nearNext,nearWork) := nearMemo.query input
+  unless farMemo.entries == 3 && farWork.guardChecks == 4 && farWork.cacheHits == 2 && farNext.entries == 5 &&
+      farAnswer.map (fun grid => grid fixed.site) == some false &&
+      nearMemo.entries == 4 && nearAnswer.isNone && (nearPlan.query input).1.isNone &&
+      nearWork.guardChecks == 1 && nearWork.cacheHits == 0 && nearNext.entries == 5 do
+    throw (IO.userError "a pin edit reused a dependent guard or discarded an unrelated result")
+  IO.println "Automatic matching reused 3 checks after a request edit and replayed a prior failure. Pin edits dropped dependent results."
+
+private def prefixAutoBenchmark (rule : LocalPolynomialRule r) : IO Unit := do
+  let reading (i : Nat) : Reading 15 := ⟨11*Int.ofNat i,7,4,false⟩
+  let fixed : Reading 15 := ⟨200,7,0,true⟩
+  let newFixed := {fixed with value := false}
+  let reads := (List.range 16).map reading
+  let changed := ((reads.drop 1).reverse) ++ [newFixed]
+  let sourceTree := withPins (.leaf (reading 0)) ((reads.drop 1) ++ [fixed])
+  let targetTree := withPins (.leaf (reading 15)) (changed.drop 1)
+  let expose := reads.flatMap coneSites
+  let row : Config := fun _ => false
+  let startPrepare ← IO.monoNanosNow
+  let source := sourceTree.preparePrefix rule expose
+  let target := targetTree.preparePrefix rule expose
+  let endPrepare ← IO.monoNanosNow
+  let (_,warm,_) := source.cache.query row
+  unless warm.entries == 17 do
+    throw (IO.userError "the automatic matching benchmark did not warm every source guard")
+  let startMove ← IO.monoNanosNow
+  let moved := warm.reindexTo target
+  let movedEntries := moved.entries
+  let endMove ← IO.monoNanosNow
+  let (direct,refWork) := target.query row
+  let directPresent := direct.isSome
+  let endDirect ← IO.monoNanosNow
+  let (reused,_,work) := moved.query row
+  let reusedPresent := reused.isSome
+  let endReuse ← IO.monoNanosNow
+  unless source.choices == 0 && target.choices == 0 && directPresent && reusedPresent &&
+      reused.map (agrees r changed) == some true &&
+      movedEntries == 15 && work.cacheHits == 15 && work.guardChecks == 16 && work.trace == refWork.trace do
+    throw (IO.userError "the automatic matching benchmark changed its witness or cache counts")
+  IO.println s!"Automatic migration, {movedEntries}/{warm.entries} entries retained, {work.cacheHits}/{work.guardChecks} checks reused."
+  IO.println s!"Preparation {(endPrepare-startPrepare)/1000} μs. Migration {(endMove-startMove)/1000} μs. Direct query {(endDirect-endMove)/1000} μs. Reused query {(endReuse-endDirect)/1000} μs."
+
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
   let pins : List (Reading 15) :=
@@ -1014,6 +1096,10 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args == ["prefix-auto"] then
+    prefixAutoBenchmark lifeLocalPolynomial
+    prefixAutoBenchmark highLifeLocalPolynomial
+    return
   if args.head? == some "prefix-cache" then
     let directFirst := args == ["prefix-cache","direct-first"]
     prefixCacheEdit lifeLocalPolynomial 8 4 true directFirst
@@ -1066,6 +1152,8 @@ def main (args : List String) : IO Unit := do
   prefixMemoReindex
   prefixCacheEdit lifeLocalPolynomial 3 2 false
   prefixCacheEdit highLifeLocalPolynomial 3 2 false
+  prefixCacheAutoReindex lifeLocalPolynomial
+  prefixCacheAutoReindex highLifeLocalPolynomial
   prefixPhysical lifeLocalPolynomial 1
   prefixPhysical highLifeLocalPolynomial 1
   sharedKeyViews
