@@ -11,11 +11,19 @@ def width (age : Nat) : Nat := 2*(2*age+1)
 
 abbrev Code (age : Nat) := Fin (2^width age)
 
+def inputLane (i : Nat) : Fin 2 := ⟨i%2,Nat.mod_lt _ Nat.zero_lt_two⟩
+
+def inputSite (bottom : Int) (i : Nat) : Point := ((inputLane i).val,bottom+((i/2 : Nat) : Int))
+
 private def inputBit (rows : Signal 1) (bottom : Int) (i : Nat) : Bool :=
-  rows (bottom+((i/2 : Nat) : Int)) ⟨i%2,Nat.mod_lt _ Nat.zero_lt_two⟩
+  rows (inputSite bottom i).2 (inputLane i)
 
 def pack (rows : Signal 1) (bottom : Int) (age : Nat) : Code age :=
   ⟨packBits (inputBit rows bottom) 0 (width age),packBits_bound _ _⟩
+
+theorem pack_bit (rows : Signal 1) (bottom : Int) (age : Nat) (i : Fin (width age)) :
+    (pack rows bottom age).val.testBit i.val = rows (inputSite bottom i.val).2 (inputLane i.val) := by
+  simp only [pack,testBit_packBits,Nat.zero_le,Nat.zero_add,true_and,i.isLt,if_true,inputBit]
 
 /-- At a fixed age, two cones share a code exactly when all their
 corresponding initial sites have the same value. -/
@@ -27,7 +35,8 @@ theorem pack_eq_iff (rows other : Signal 1) (bottom origin : Int) (age : Nat) :
     have small := lane.isLt
     have valid : 2*j+lane.val < width age := by unfold width; omega
     have sameBit := congrArg (fun code : Code age => code.val.testBit (2*j+lane.val)) same
-    simp only [pack,testBit_packBits,Nat.zero_le,Nat.zero_add,true_and,valid,if_true,inputBit] at sameBit
+    simp only [pack,testBit_packBits,Nat.zero_le,Nat.zero_add,true_and,valid,if_true,inputBit,inputSite,
+      inputLane,Prod.snd] at sameBit
     have index : (2*j+lane.val)/2 = j := by omega
     have column : (⟨(2*j+lane.val)%2,Nat.mod_lt _ Nat.zero_lt_two⟩ : Fin 2) = lane := by
       apply Fin.ext
@@ -56,7 +65,7 @@ private theorem slice_pack (rows : Signal 1) (bottom : Int) (age offset : Nat) (
     Nat.zero_add,true_and]
   by_cases valid : i < width age
   · have within : 2*offset+i < width (age+1) := by unfold width at *; omega
-    simp only [valid,within,decide_true,Bool.true_and,if_true,inputBit]
+    simp only [valid,within,decide_true,Bool.true_and,if_true,inputBit,inputSite,inputLane,Prod.snd]
     have index : (2*offset+i)/2 = offset+i/2 := by omega
     have residue : (2*offset+i)%2 = i%2 := by omega
     have row : bottom+(((2*offset+i)/2 : Nat) : Int) = bottom+(offset : Int)+((i/2 : Nat) : Int) := by
@@ -98,7 +107,7 @@ theorem replayCode_pack (rows : Signal 1) (bottom : Int) (age : Nat) :
   | zero =>
     simp only [replayCode,initial,pack,ofRow,replay,width,testBit_packBits]
     change (inputBit rows bottom 0,inputBit rows bottom 1) = _
-    simp [inputBit]
+    simp [inputBit,inputSite,inputLane]
   | succ age ih =>
     simp only [replayCode,slice_pack rows bottom age 0 (by decide),slice_pack rows bottom age 1 (by decide),
       slice_pack rows bottom age 2 (by decide),ih,joinRows,at_ofRow,replay]
@@ -117,7 +126,8 @@ private theorem pack_unpack (age : Nat) (code : Code age) : pack (unpack code) 0
   apply Fin.ext
   apply Nat.eq_of_testBit_eq
   intro i
-  simp only [pack,testBit_packBits,inputBit,Nat.zero_le,Nat.zero_add,true_and,Int.zero_add,unpack,Int.toNat_ofNat]
+  simp only [pack,testBit_packBits,inputBit,inputSite,inputLane,Prod.snd,Fin.val_mk,Nat.zero_le,
+    Nat.zero_add,true_and,Int.zero_add,unpack,Int.toNat_ofNat]
   split
   · rw [show 2*(i/2)+(i%2) = i by omega]
   · rename_i outside
@@ -209,9 +219,12 @@ private def evaluate (capacity : Nat) :
           bandFallbacks := cache.statistics.bandFallbacks+1 }
         ⟨(bandEval (age+1) code,{ cache with statistics := stats }),bandEval_exact _ _⟩
 
+def Cache.readCode (cache : Cache capacity) (age : Nat) (code : Code age) : RowValue × Cache capacity :=
+  (evaluate capacity age code cache).val
+
 def Cache.readRow (cache : Cache capacity) (rows : Signal 1) (center : Int) (age : Nat) :
     RowValue × Cache capacity :=
-  (evaluate capacity age (pack rows (center-(age : Int)) age) cache).val
+  cache.readCode age (pack rows (center-(age : Int)) age)
 
 theorem Cache.readRow_exact (cache : Cache capacity) (rows : Signal 1) (center : Int) (age : Nat)
     (lane : Fin 2) : (cache.readRow rows center age).1.at lane =

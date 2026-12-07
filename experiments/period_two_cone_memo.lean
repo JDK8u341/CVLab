@@ -51,19 +51,26 @@ private def wordFor (mask : Nat) : List (List (Reading 0)) :=
 
 private def checkReusedSolver : IO Unit := do
   let mut cache := Cache.empty 128
+  let mut keyedCache := Cache.empty 128
   let mut found := 0
   for mask in List.range 64 do
     let word := wordFor mask
     let (memo,updated) := compileMemoFrontier cache (-1) word
-    unless sameProgram memo (compileOrderedFrontier (-1) word) do
+    let keyed := compileKeyedFrontier keyedCache (-1) word
+    unless sameProgram memo (compileOrderedFrontier (-1) word) && sameProgram keyed.program memo &&
+        updated.statistics.rowUpdates == keyed.cache.statistics.rowUpdates &&
+        updated.statistics.hits == keyed.cache.statistics.hits do
       throw (IO.userError s!"memo solver changed the witness for target mask {mask}")
     cache := updated
+    keyedCache := keyed.cache
     if memo.isSome then found := found+1
   unless found == 49 && cache.statistics.hits > 0 && cache.entries ≤ 128 do
     throw (IO.userError "reused search cache changed admission")
   let contradictory : List (List (Reading 15)) := [[⟨0,0,0,true⟩,⟨0,0,0,false⟩,⟨0,1,16,true⟩]]
   let (rejected,after) := compileMemoFrontier (Cache.empty 1) 0 contradictory
-  unless rejected.isNone && after.statistics.rowUpdates == 0 do
+  let keyed := compileKeyedFrontier (Cache.empty 1) 0 contradictory
+  unless rejected.isNone && after.statistics.rowUpdates == 0 && keyed.program.isNone &&
+      keyed.work.checked == 2 && keyed.work.materialized == 1 do
     throw (IO.userError "contradictory pins did not stop before a large unconstrained cone")
   IO.println s!"Reused the same cache across 64 target masks and recovered all 49 original witnesses ({cache.statistics.hits} cache hits)."
 
@@ -78,22 +85,55 @@ private def compareSearch (timed : Bool) : IO Unit := do
   let middle ← IO.monoNanosNow
   let (memoResult,memo) := compileMemoFrontier (Cache.empty 2048) (-1) word
   let finish ← IO.monoNanosNow
+  let keyed := compileKeyedFrontier (Cache.empty 2048) (-1) word
+  let finishKeyed ← IO.monoNanosNow
   let some witness := memoResult | throw (IO.userError "missing joint age-two witness")
   let future := evolve highLife 2 witness.decode
-  unless sameProgram coldResult memoResult &&
+  unless sameProgram coldResult memoResult && sameProgram memoResult keyed.program &&
     word.all (fun block => block.all (fun q => future (0,(-8 : Int)+q.row.val) == q.value)) &&
-    memo.statistics.rowUpdates < cold.statistics.rowUpdates && memo.statistics.bandFallbacks == 0 do
+    memo.statistics.rowUpdates < cold.statistics.rowUpdates && memo.statistics.bandFallbacks == 0 &&
+    keyed.cache.statistics.rowUpdates == memo.statistics.rowUpdates && keyed.cache.statistics.hits == memo.statistics.hits &&
+    orderedFrontierProfile (-1) word == [(0,10)] ++ List.replicate 7 (8,2) &&
+    keyed.work.checked == 6868 && keyed.work.materialized == 4048 do
     throw (IO.userError "memo changed the joint witness or failed to reduce local work")
   IO.println s!"Eight coupled age-two requests: {cold.statistics.rowUpdates} to {memo.statistics.rowUpdates} row updates, {memo.statistics.hits} hits, {memo.entries} stored rows."
+  IO.println s!"Routed solver checked {keyed.work.checked} assignments and built {keyed.work.materialized} candidate witnesses."
   if timed then
     let startOriginal ← IO.monoNanosNow
     let original := compileOrderedFrontier (-1) word
     let finishOriginal ← IO.monoNanosNow
     unless sameProgram original memoResult do
       throw (IO.userError "memoized compilation disagreed with plain row-ordered search")
-    IO.println s!"Compiler with band fallback {middle-start} ns, with memoization {finish-middle} ns, original {finishOriginal-startOriginal} ns."
+    IO.println s!"Compiler with band fallback {middle-start} ns, with memoization {finish-middle} ns, with routing {finishKeyed-finish} ns, original {finishOriginal-startOriginal} ns."
+
+private def time (run : Unit → α) : IO (α × Nat) := do
+  let start ← IO.monoNanosNow
+  let result := run ()
+  let finish ← IO.monoNanosNow
+  return (result,finish-start)
+
+private def benchmarkRouting : IO Unit := do
+  let word := ageTwoWord
+  for trial in List.range 4 do
+    let base := (-1 : Int)-(trial : Int)
+    let memo := fun () => (compileMemoFrontier (Cache.empty 2048) base word).1
+    let routed := fun () => (compileKeyedFrontier (Cache.empty 2048) base word).program
+    let ((old,oldTime),(new,newTime)) ← if trial%2 == 0 then do
+        let plain ← time memo
+        let staged ← time routed
+        pure (plain,staged)
+      else do
+        let staged ← time routed
+        let plain ← time memo
+        pure (plain,staged)
+    unless old.isSome && sameProgram old new do
+      throw (IO.userError "timed runs did not return the same witness")
+    IO.println s!"Trial {trial+1}: memo {oldTime} ns, memo with routing {newTime} ns."
 
 def main (args : List String) : IO Unit := do
+  if args == ["routing"] then
+    benchmarkRouting
+    return
   if args == ["benchmark"] then
     compareSearch true
     return

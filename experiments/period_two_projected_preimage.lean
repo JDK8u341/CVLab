@@ -41,7 +41,8 @@ private def hugeHeight : Bool :=
   supportSizes k (-1) word == [0,4,4,0] &&
     ((compileProjected k (-1) word).map fun p => check p.decode).getD false &&
     ((compileFrontier (-1) word).map fun p => check p.decode).getD false &&
-    ((compileOrderedFrontier (-1) word).map fun p => check p.decode).getD false
+    ((compileOrderedFrontier (-1) word).map fun p => check p.decode).getD false &&
+    (((compileKeyedFrontier (ConeMemo.Cache.empty 128) (-1) word).program).map fun p => check p.decode).getD false
 
 private def pattern : Nat := 0xe8e5b393d
 

@@ -463,6 +463,142 @@ theorem solveCached_exact {σ : Type} (cache : σ) (requests : List (CachedClaus
     (solveCached cache requests).1 = solve (requests.map CachedClause.clause) :=
   runCached_exact _ _ cache requests
 
+/-- The local assignment determined by the incoming key and the new bits. -/
+def projectedInput (active fresh : List Point) (held : Nat) (bits : SiteBits fresh) : Config :=
+  fun p => if fresh.contains p then decodeSites fresh bits p else held.testBit (active.idxOf p)
+
+private theorem projectedInput_agrees (active : List Point) (clause : LocalClause Point) (prior : Witness)
+    (bits : SiteBits (freshSites active clause)) (held : Nat) (known : held = key active (read prior)) :
+    ∀ p ∈ clause.sites,
+      projectedInput active (freshSites active clause) held bits p =
+        read (overwrite (freshSites active clause) (decodeSites _ bits) prior) p := by
+  intro p listed
+  rw [projectedInput,overwrite_read]
+  by_cases fresh : p ∈ freshSites active clause
+  · simp only [List.contains_iff_mem.mpr fresh,if_true,if_pos fresh]
+  · have carried : p ∈ active := by
+      by_cases present : p ∈ active
+      · exact present
+      · exact (fresh ((mem_fresh active clause p).mpr ⟨listed,present⟩)).elim
+    simp only [List.contains_eq_mem,decide_eq_false fresh,Bool.false_eq_true,if_false,if_neg fresh,known]
+    exact decodeSites_encode_at active (read prior) carried
+
+/-- The prepared wiring and the base for an incoming key are explicit
+intermediate values before the loop over fresh assignments. -/
+structure KeyedStage (σ : Type) (fresh : List Point) where
+  width : Nat
+  base : Nat → Fin (2^width)
+  check : Fin (2^width) → SiteBits fresh → σ → Bool × σ
+
+structure KeyedClause (σ : Type) where
+  clause : LocalClause Point
+  prepare : (active : List Point) → KeyedStage σ (freshSites active clause)
+  exact : ∀ active held bits cache,
+    let stage := prepare active
+    (stage.check (stage.base held) bits cache).1 =
+      clause.accepts (projectedInput active (freshSites active clause) held bits)
+
+structure SearchWork where
+  checked : Nat := 0
+  materialized : Nat := 0
+  deriving Repr
+
+structure KeyedResult (σ : Type) where
+  witness : Option Witness
+  cache : σ
+  work : SearchWork
+
+private structure KeyedState (σ : Type) where
+  pool : Pool
+  cache : σ
+  work : SearchWork
+
+private def recordKeyed {σ : Type} (fresh carry : List Point) (prior : Witness)
+    (check : SiteBits fresh → σ → Bool × σ) (bits : SiteBits fresh) (out : KeyedState σ) : KeyedState σ :=
+  let (accepted,updated) := check bits out.cache
+  let work := { out.work with checked := out.work.checked+1 }
+  if accepted then
+    let candidate := overwrite fresh (decodeSites fresh bits) prior
+    ⟨out.pool.insert (key carry (read candidate)) candidate,updated,
+      { work with materialized := work.materialized+1 }⟩
+  else ⟨out.pool,updated,work⟩
+
+private def advanceKeyed {σ : Type} (request : KeyedClause σ) (active carry : List Point)
+    (state : KeyedState σ) : KeyedState σ :=
+  let choices := List.finRange (2^(freshSites active request.clause).length)
+  let stage := request.prepare active
+  state.pool.toList.foldr (fun entry out =>
+    let base := stage.base entry.1
+    choices.foldr (recordKeyed _ carry entry.2 (stage.check base)) out) { state with pool := ∅ }
+
+private theorem foldr_hom_on {α β γ : Type} (f : β → γ) (step : α → β → β) (plain : α → γ → γ)
+    (items : List α) (initial : β) (agree : ∀ a ∈ items, ∀ next, f (step a next) = plain a (f next)) :
+    f (items.foldr step initial) = items.foldr plain (f initial) := by
+  induction items with
+  | nil => rfl
+  | cons item rest ih =>
+    simp only [List.foldr_cons]
+    rw [agree item List.mem_cons_self,ih (fun a listed => agree a (List.mem_cons_of_mem _ listed))]
+
+private theorem advanceKeyed_exact {σ : Type} (request : KeyedClause σ) (active carry : List Point)
+    (state : KeyedState σ) (consistent : Consistent active state.pool) :
+    (advanceKeyed request active carry state).pool =
+      advance request.clause (freshSites active request.clause) carry state.pool := by
+  unfold advanceKeyed advance
+  dsimp only
+  apply foldr_hom_on (fun out : KeyedState σ => out.pool) _ _ _ { state with pool := ∅ }
+  intro entry listed out
+  symm
+  apply List.foldr_hom (fun next : KeyedState σ => next.pool) (init := out)
+  intro bits next
+  have known := consistent entry.1 entry.2 (TreeMap.mem_toList_iff_getElem?_eq_some.mp listed)
+  have agrees := projectedInput_agrees active request.clause entry.2 bits entry.1 known
+  have same := (request.exact active entry.1 bits next.cache).trans (request.clause.localCongr _ _ agrees)
+  simp only [record,recordKeyed,same]
+  split <;> rfl
+
+private def runKeyed {σ : Type} (active : List Point) (state : KeyedState σ) :
+    List (KeyedClause σ) → List Layer → KeyedResult σ
+  | request::requests, layer::layers =>
+    if state.pool.isEmpty then ⟨none,state.cache,state.work⟩ else
+      let carry := preparedCarry active layer
+      runKeyed carry (advanceKeyed request active carry state) requests layers
+  | _,_ => ⟨state.pool.toList.head?.map Prod.snd,state.cache,state.work⟩
+
+private theorem runKeyed_exact {σ : Type} (active : List Point) (state : KeyedState σ)
+    (requests : List (KeyedClause σ)) (valid : Consistent active state.pool) :
+    (runKeyed active state requests (prepare (requests.map KeyedClause.clause)).2).witness =
+      runPrepared active state.pool (prepare (requests.map KeyedClause.clause)).2 := by
+  induction requests generalizing active state with
+  | nil => rfl
+  | cons q rest ih =>
+    let layer : Layer := (q.clause,(prepare (rest.map KeyedClause.clause)).1)
+    let layers := (prepare (rest.map KeyedClause.clause)).2
+    change (runKeyed active state (q::rest) (layer::layers)).witness =
+      runPrepared active state.pool (layer::layers)
+    rw [runKeyed,runPrepared]
+    by_cases empty : state.pool.isEmpty = true
+    · simp only [empty,if_true]
+    · simp only [if_neg empty]
+      have same := advanceKeyed_exact q active (preparedCarry active layer) state valid
+      have consistent : Consistent (preparedCarry active layer)
+          (advanceKeyed q active (preparedCarry active layer) state).pool := by
+        rw [same]
+        exact advance_consistent _ _ _ _
+      rw [ih _ _ consistent,same]
+
+def solveKeyed {σ : Type} (cache : σ) (requests : List (KeyedClause σ)) : KeyedResult σ :=
+  runKeyed [] ⟨(∅ : Pool).insert 0 ∅,cache,{}⟩ requests (prepare (requests.map KeyedClause.clause)).2
+
+theorem solveKeyed_exact {σ : Type} (cache : σ) (requests : List (KeyedClause σ)) :
+    (solveKeyed cache requests).witness = solve (requests.map KeyedClause.clause) := by
+  apply runKeyed_exact
+  intro i witness found
+  by_cases zero : i = 0
+  · exact zero
+  · change ((∅ : Pool).insert 0 ∅)[i]? = some witness at found
+    simp [TreeMap.getElem?_insert,compare_eq_iff_eq,Ne.symm zero] at found
+
 private def profilePrepared (active : List Point) : List Layer → List (Nat × Nat)
   | [] => []
   | layer::rest =>

@@ -2,6 +2,7 @@ import CVLab.PeriodTwoProjectedPreimage
 import CVLab.FrontierWitness
 import CVLab.ColumnSweep
 import CVLab.PeriodTwoConeMemo
+import CVLab.PackedBitRouting
 
 namespace CVLab.PeriodicColumns.ReceiverPreimage
 
@@ -189,6 +190,76 @@ theorem compileMemoFrontier_exact (cache : ConeMemo.Cache capacity) (base : Int)
   unfold compileMemoFrontier compileOrderedFrontier compileClauses orderedClauses
   dsimp only
   rw [FrontierWitness.solveCached_exact,List.map_map]
+  rfl
+
+private def coneLayout (pins : List (Point × Bool)) (active fresh : List Point) (bottom : Int)
+    (i : Fin (ConeMemo.width age)) : PackedBitRouting.Source :=
+  let p := ConeMemo.inputSite bottom i.val
+  match pinnedAt pins p with
+  | some value => .fixed value
+  | none => if fresh.contains p then .added (fresh.idxOf p) else .held (active.idxOf p)
+
+private theorem routed_pack (pins : List (Point × Bool)) (active fresh : List Point) (bottom : Int)
+    (age held : Nat) (bits : SiteBits fresh) :
+    let plan := PackedBitRouting.plan (coneLayout pins active fresh bottom : Fin (ConeMemo.width age) → _)
+    plan.extend (plan.base held) bits.val =
+      ConeMemo.pack (frontierRows pins (FrontierWitness.projectedInput active fresh held bits)) bottom age := by
+  dsimp only
+  apply Fin.ext
+  apply Nat.eq_of_testBit_eq
+  intro i
+  by_cases valid : i < ConeMemo.width age
+  · let index : Fin (ConeMemo.width age) := ⟨i,valid⟩
+    change Nat.testBit _ index.val = _
+    rw [PackedBitRouting.plan_bit _ held bits.val index,ConeMemo.pack_bit _ _ _ index]
+    simp only [coneLayout,frontierRows,ConeMemo.inputSite,Prod.snd,ConeMemo.inputLane,Fin.val_mk]
+    split
+    · rfl
+    · simp only [FrontierWitness.projectedInput,decodeSites]
+      split <;> simp [PackedBitRouting.Source.read, *]
+  · have outside := Nat.pow_le_pow_right Nat.zero_lt_two (Nat.le_of_not_gt valid)
+    exact (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (Fin.isLt _) outside)).trans
+      (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (Fin.isLt _) outside)).symm
+
+private def keyedClause (pins : List (Point × Bool)) (request : Located k) :
+    FrontierWitness.KeyedClause (ConeMemo.Cache capacity) where
+  clause := locatedClause pins request
+  prepare active :=
+    let age := request.2.age.val
+    let bottom := rowOf request-(age : Int)
+    let fresh := FrontierWitness.freshSites active (locatedClause pins request)
+    let layout : Fin (ConeMemo.width age) → _ := coneLayout pins active fresh bottom
+    let plan := PackedBitRouting.plan layout
+    ⟨ConeMemo.width age,plan.base,fun base bits cache =>
+      let (row,updated) := cache.readCode age (plan.extend base bits.val)
+      (row.at request.2.lane == request.2.value,updated)⟩
+  exact active held bits cache := by
+    dsimp only
+    rw [routed_pack]
+    change ((cache.readRow _ (rowOf request) request.2.age.val).1.at request.2.lane == request.2.value) = _
+    rw [ConeMemo.Cache.readRow_exact]
+    unfold locatedClause makeClause
+    simp only [readCell_exact,rowOf]
+
+structure KeyedCompilation (capacity : Nat) where
+  program : Option FrontierProgram
+  cache : ConeMemo.Cache capacity
+  work : FrontierWitness.SearchWork
+
+/-- Assemble the cone word from packed frontier bits. Allocate a new
+witness only after its observation has passed. -/
+def compileKeyedFrontier (cache : ConeMemo.Cache capacity) (base : Int) (word : List (List (Reading k))) :
+    KeyedCompilation capacity :=
+  let pins := fixedSites base word
+  let requests := byRow (locate base word)
+  let result := FrontierWitness.solveKeyed cache (requests.map (keyedClause pins))
+  ⟨result.witness.map (fun found => ⟨pins,found⟩),result.cache,result.work⟩
+
+theorem compileKeyedFrontier_exact (cache : ConeMemo.Cache capacity) (base : Int) (word : List (List (Reading k))) :
+    (compileKeyedFrontier cache base word).program = compileOrderedFrontier base word := by
+  unfold compileKeyedFrontier compileOrderedFrontier compileClauses orderedClauses
+  dsimp only
+  rw [FrontierWitness.solveKeyed_exact,List.map_map]
   rfl
 
 /-- For each request, count the bits carried in and the bits newly
