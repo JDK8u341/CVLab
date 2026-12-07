@@ -1,4 +1,5 @@
 import CVLab.PeriodicFifthTerminal
+import CVLab.PeriodicUniformMacro
 
 namespace CVLab.PeriodicColumns
 
@@ -460,7 +461,7 @@ theorem FrontProgram.eighth_above (program : FrontProgram p) (high : Bool) (x : 
 
 /-- Fast readout at both arrival boundaries and seven lines immediately
 inside each one, with local periodic-band evaluation farther inside. -/
-def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : Bool :=
+private def FrontProgram.readGeneral (program : FrontProgram p) (high : Bool) (site : Point) : Bool :=
   let lo := program.origin-(program.time : Int)
   let hi := program.origin+(program.time : Int)
   if site.2 < lo ∨ hi < site.2 then false
@@ -474,14 +475,14 @@ def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : 
   else if site.2 = lo+7 ∨ site.2 = hi-7 then program.row.eighth high program.time site.1
   else program.interior high site
 
-theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site : Point) :
-    program.read high site = evolve (planarRule high) program.time program.initial site := by
+private theorem FrontProgram.readGeneral_exact (program : FrontProgram p) (high : Bool) (site : Point) :
+    program.readGeneral high site = evolve (planarRule high) program.time program.initial site := by
   have supported : planarRule high = life ∨ planarRule high = highLife := by
     cases high
     · exact .inl rfl
     · exact .inr rfl
   have quiet : planarRule high false 0 = false := by cases high <;> rfl
-  unfold read
+  unfold readGeneral
   dsimp only
   split
   · next outside =>
@@ -582,6 +583,25 @@ theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site :
                     rw [Vector.getElem_ofFn]
                     exact congrFun (replay_exact (encoding high) program.time program.seedRows) site
 
+/-- Use the algebraic reader at every depth for a full row. Other
+periodic seeds use the indexed front and periodic-band decoder. -/
+def FrontProgram.read (program : FrontProgram p) (high : Bool) (site : Point) : Bool :=
+  if program.row.isFull then readUniformRow high program.time (site.2-program.origin+program.time)
+  else program.readGeneral high site
+
+theorem FrontProgram.read_exact (program : FrontProgram p) (high : Bool) (site : Point) :
+    program.read high site = evolve (planarRule high) program.time program.initial site := by
+  unfold FrontProgram.read
+  split
+  · next full =>
+    have filled := program.row.isFull_iff.mp full
+    have same : program.initial = rowSeed program.origin (fun _ => true) := by
+      funext s
+      simp only [FrontProgram.initial,rowSeed,filled]
+    rw [same]
+    exact readUniformRow_translate high program.time program.origin site
+  · exact program.readGeneral_exact high site
+
 theorem FrontProgram.advance_exact (program : FrontProgram p) (high : Bool) (delta : Nat) :
     (program.advance delta).read high = evolve (planarRule high) delta (program.read high) := by
   have current : program.read high = evolve (planarRule high) program.time program.initial :=
@@ -635,6 +655,9 @@ theorem singleRow_fifth_diff :
   change evolve (planarRule false) 5 program.initial (0,-1) = false ∧
     evolve (planarRule true) 5 program.initial (0,-1) = true
   rw [← program.read_exact false (0,-1),← program.read_exact true (0,-1)]
+  have full : program.row.isFull = true := (program.row.isFull_iff).mpr
+    (fun i => (SparseRow.ofZeros_alive 0 [] i).mpr (by simp))
+  simp only [FrontProgram.read,if_pos full]
   decide +kernel
 
 end CVLab.PeriodicColumns

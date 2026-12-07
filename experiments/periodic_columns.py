@@ -623,6 +623,25 @@ def check_ninth_exterior(rule: Rule) -> int:
     return checked
 
 
+def check_uniform_block_impulse(rule: Rule) -> int:
+    high = rule is highlife_rule
+    origin, horizon = -11, 28
+    plane = {(x, origin) for x in range(-36, 37)}
+    checked = 0
+    for age in range(horizon + 1):
+        rounds, phase = divmod(age, 2)
+        for y in range(origin - age - 2, origin + age + 3):
+            block, remainder = divmod(y - origin + age, 4)
+            open_level = remainder < (3 if phase else 1)
+            active = 0 <= block <= rounds if high else block >= 0 and (block & rounds) == block
+            expected = open_level and active
+            for x in (-3, 0, 5):
+                assert ((x, y) in plane) == expected
+                checked += 1
+        plane = step(plane, rule=rule)
+    return checked
+
+
 def check_ninth_run_expiry(rule: Rule) -> int:
     rng = Random(716)
     reads = 0
@@ -806,6 +825,7 @@ if __name__ == "__main__":
         wide, terminal = check_ninth_isolated_phases(rule)
         print(f"{rule.__name__}: {wide} ninth-line wide phases and {terminal} trimmed bands matched planar replay")
         print(f"{rule.__name__}: {check_ninth_exterior(rule)} ninth-line reads matched across different exteriors")
+        print(f"{rule.__name__}: {check_uniform_block_impulse(rule)} full-row formula reads matched the planar reference")
     check_ninth_highlife_witness()
     print("HighLife: a seed hole was live on both ninth moving lines at generation sixteen")
     for period, life, highlife in (

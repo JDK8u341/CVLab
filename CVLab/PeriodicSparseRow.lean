@@ -74,6 +74,15 @@ private theorem SparseRow.clearRange_iff (row : SparseRow p) (s e : Nat) (fits :
     have zero := each ⟨j,by omega⟩ begins ends
     exact Nat.le_zero.mpr zero
 
+/-- Test for a period with every position live using the existing
+range index. -/
+def SparseRow.isFull (row : SparseRow p) : Bool := row.clearRange 0 (p+1)
+
+theorem SparseRow.isFull_iff (row : SparseRow p) :
+    row.isFull = true ↔ ∀ i, row.alive i = true := by
+  rw [isFull,row.clearRange_iff 0 (p+1) (Nat.le_refl _)]
+  exact ⟨fun all i => all i (Nat.zero_le _) i.isLt,fun all i _ _ => all i⟩
+
 private theorem residue_nat_value (p i : Nat) : (residue p (i : Int)).val = i%(p+1) := by
   have exact := residue_value p (i : Int)
   rw [← Int.ofNat_emod] at exact

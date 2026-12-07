@@ -236,6 +236,7 @@ lake build CVLab.Certificates.NinthInnerHighLife
 lake build CVLab.PeriodicNinthPiece CVLab.PeriodicNinthHighCut
 lake build CVLab.PeriodicNinthIndexed
 lake env lean --run experiments/periodic_ninth.lean
+lake env lean --run experiments/uniform_macro.lean
 python experiments/periodic_gap_cut.py
 python experiments/periodic_ninth_kernel.py --directory /tmp/cvlab-highlife-ninth
 python experiments/stencil_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilEndsLife.lean
