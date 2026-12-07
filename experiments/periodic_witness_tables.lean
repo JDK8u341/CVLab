@@ -123,6 +123,14 @@ private def sharedKeyViews : IO Unit := do
   have orderKeys : ([a,c,b].filter fun point => ![c].contains point) ++ [a] = [a,b,a] := by decide
   let order : SeparatorTree.BoundaryOrder [a,b,a] :=
     orderKeys ▸ ((SeparatorTree.BoundaryOrder.ofList [a,c,b]).remove [c]).append [a]
+  let inconsistent : SiteBits [a,b,a] := ⟨4,by decide⟩
+  let moved := (order.remove [a]).append [a]
+  let fill := order.paste inconsistent (fun p => p == c)
+  unless order.slotIndex? a == some 0 && order.slotIndex? b == some 1 &&
+      (order.slotIndex? c).isNone && !fill a && !fill b && fill c &&
+      moved.slotIndex? b == some 0 && moved.slotIndex? a == some 1 &&
+      (moved.paste (moved.encode onlyA) (fun _ => false)) a do
+    throw (IO.userError "indexed boundary reads changed the first occurrence or the exterior")
   let (failAgain,_,negativeHit) := full.queryOrder order onlyB
   unless (pass.map (fun grid => grid a && !grid b)).getD false &&
       passAgain.isSome && fail.isNone && failAgain.isNone &&
@@ -168,6 +176,39 @@ private def keyBenchmark (width rounds : Nat) (viewFirst : Bool) : IO Unit := do
   unless a == b && b == c do
     throw (IO.userError "boundary encoding benchmark checksums differed")
   IO.println s!"{rounds} encodings at width {width}: positional {referenceTime} μs, sequential {sequentialTime} μs, shared view {viewTime} μs."
+
+@[noinline] private def timeReads (read : Config) (queries : List Point) : IO (Nat × Nat) := do
+  let start ← IO.monoNanosNow
+  let mut hits := 0
+  for point in queries do
+    if read point then
+      hits := hits + 1
+  let finish ← IO.monoNanosNow
+  return ((finish-start)/1000,hits)
+
+private def readBenchmark (width rounds : Nat) (indexFirst : Bool) : IO Unit := do
+  let address (i : Nat) : Point := (Int.ofNat (4*i+1),-5)
+  let keys := (List.range width).map address
+  let order := SeparatorTree.BoundaryOrder.ofList keys
+  let code := encodeSites keys (fun p => p.1 % 3 == 1)
+  let outside : Config := fun p => p.1 % 7 == 2
+  let reference := pasteRegion keys (decodeSites keys code) outside
+  let indexed := order.paste code outside
+  let queries := (List.range rounds).map fun i =>
+    let p := address ((53*i+i/13) % width)
+    if i % 4 == 0 then (p.1+1,p.2) else p
+  let ((listTime,a),(indexTime,b)) ←
+    if indexFirst then do
+      let indexedResult ← timeReads indexed queries
+      let listResult ← timeReads reference queries
+      pure (listResult,indexedResult)
+    else do
+      let listResult ← timeReads reference queries
+      let indexedResult ← timeReads indexed queries
+      pure (listResult,indexedResult)
+  unless a == b && queries.all (fun p => indexed p == reference p) do
+    throw (IO.userError "the packed boundary read benchmark disagreed pointwise")
+  IO.println s!"{rounds} reads at width {width}: list {listTime} μs, ranked tree {indexTime} μs."
 
 private def internalInterface : IO Unit := do
   let plan := tree 7
@@ -416,15 +457,16 @@ private def projectionWork {shape : SeparatorTree Point} :
 
 @[noinline] private def timePreparation {tree : SeparatorTree Point} {boundary : List Point}
     (prepare : Unit → SeparatorTree.Demand tree boundary) (edited : Config) :
-    IO (Nat × SeparatorTree.CacheWork × SeparatorTree.CacheWork) := do
+    IO (Nat × Nat × SeparatorTree.CacheWork × SeparatorTree.CacheWork) := do
   let start ← IO.monoNanosNow
   let built := prepare ()
   let finish ← IO.monoNanosNow
   let (good,warm,accepted) := built.query (fun _ => true)
   let (bad,_,rejected) := warm.query edited
+  let checked ← IO.monoNanosNow
   unless built.localEntries == 0 && (good.map (fun grid => boundary.all grid)).getD false && bad.isNone do
     throw (IO.userError "a prepared geometry failed the admission checks")
-  return ((finish-start)/1000,accepted,rejected)
+  return ((finish-start)/1000,(checked-finish)/1000,accepted,rejected)
 
 -- This fixture exposes every shared site, so left projection is just stable restriction.
 private def coveredListAt {shape : SeparatorTree Point} : SeparatorTree.ScopePlan shape → List Point → Nat → List Point
@@ -458,7 +500,7 @@ private def geometryBenchmark (n : Nat) (indexFirst : Bool) : IO Unit := do
   let slow : Unit → SeparatorTree.Demand tree boundary := fun _ => tree.demand boundary within
   let fast : Unit → SeparatorTree.Demand tree boundary := fun _ => (SeparatorTree.ScopePlan.prepare tree).demand boundary within
   let edited : Config := fun point => point != site (n/2)
-  let ((slowTime,refCost,refBadCost),(fastTime,gotCost,gotBadCost)) ←
+  let ((slowTime,slowQuery,refCost,refBadCost),(fastTime,fastQuery,gotCost,gotBadCost)) ←
     if indexFirst then do
       let new ← timePreparation fast edited
       let old ← timePreparation slow edited
@@ -467,10 +509,11 @@ private def geometryBenchmark (n : Nat) (indexFirst : Bool) : IO Unit := do
       let old ← timePreparation slow edited
       let new ← timePreparation fast edited
       pure (old,new)
-  unless refCost.attempts == gotCost.attempts && refCost.misses == gotCost.misses &&
-      refBadCost.attempts == gotBadCost.attempts && refBadCost.hits == gotBadCost.hits do
+  let counts (work : SeparatorTree.CacheWork) := (work.hits,work.misses,work.attempts)
+  unless counts refCost == counts gotCost && counts refBadCost == counts gotBadCost do
     throw (IO.userError "prepared geometry disagreed with the reference solver")
   IO.println s!"{n} leaves. Reference preparation {slowTime} μs, indexed preparation {fastTime} μs."
+  IO.println s!"The admitted and rejected queries took {slowQuery} μs with list reads and {fastQuery} μs with ranked reads."
   let (priorScan,currentScan,erases,rightScan,rightProbes) := projectionWork (SeparatorTree.ScopePlan.prepare tree) boundary
     (SeparatorTree.AddressIndex.ofList boundary) (SeparatorTree.BoundaryOrder.ofList boundary) within
   unless priorScan == n*(n+1)/2-1 && currentScan == 0 && erases == n-1 &&
@@ -608,6 +651,12 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args.head? == some "reads" then
+    let first := args == ["reads","index-first"]
+    readBenchmark 256 4096 first
+    readBenchmark 1024 4096 first
+    readBenchmark 4096 4096 first
+    return
   if args.head? == some "keys" then
     let first := args == ["keys","view-first"]
     keyBenchmark 256 64 first
