@@ -376,6 +376,12 @@ def firstSolution (tree : SeparatorTree Point) : List Point → Config → Optio
     (firstSolution tree rest (write row point false)).orElse fun _ =>
       firstSolution tree rest (write row point true)
 
+theorem firstSolution_congr (a b : SeparatorTree Point) (same : ∀ seed, a.accepts seed = b.accepts seed)
+    (todo : List Point) (row : Config) : firstSolution a todo row = firstSolution b todo row := by
+  induction todo generalizing row with
+  | nil => simp [firstSolution,same]
+  | cons point rest ih => simp only [firstSolution,ih]
+
 private theorem firstSolution_sound (tree : SeparatorTree Point) (todo : List Point) (row grid : Config)
     (hit : firstSolution tree todo row = some grid) :
     tree.accepts grid = true ∧ ∀ p ∉ todo, grid p = row p := by
@@ -451,7 +457,7 @@ private abbrev CheckAt (σ : Type) := Nat → Config → σ → Bool × PrefixWo
 
 /-- Thread guard state through the same false-first search, including checks
 performed on a failed branch. -/
-private def runWith (probe : CheckAt σ) :
+private def runWith (probe : CheckAt σ) (enabled : Point → Bool) :
     List Point → Nat → Config → σ → Option Config × PrefixWork × σ
   | [], depth, row, old =>
     let (pass,work,next) := probe depth row old
@@ -459,12 +465,16 @@ private def runWith (probe : CheckAt σ) :
   | point::rest, depth, row, old =>
     let (pass,work,next) := probe depth row old
     if pass then
-      let (low,lowWork,afterLow) := runWith probe rest (depth+1) (write row point false) next
-      match low with
-      | some grid => (some grid,lowWork.plus work,afterLow)
-      | none =>
-        let (high,highWork,afterHigh) := runWith probe rest (depth+1) (write row point true) afterLow
-        (high,(lowWork.plus work).plus highWork,afterHigh)
+      if enabled point then
+        let (low,lowWork,afterLow) := runWith probe enabled rest (depth+1) (write row point false) next
+        match low with
+        | some grid => (some grid,lowWork.plus work,afterLow)
+        | none =>
+          let (high,highWork,afterHigh) := runWith probe enabled rest (depth+1) (write row point true) afterLow
+          (high,(lowWork.plus work).plus highWork,afterHigh)
+      else
+        let (answer,workAfter,final) := runWith probe enabled rest (depth+1) row next
+        (answer,workAfter.plus work,final)
     else (none,{work with rejectedPrefixes := 1},next)
 
 private def plainCheck (buckets : Buckets) : CheckAt Unit := fun depth row _ =>
@@ -473,7 +483,7 @@ private def plainCheck (buckets : Buckets) : CheckAt Unit := fun depth row _ =>
 
 private def run (buckets : Buckets) (todo : List Point) (depth : Nat) (row : Config) :
     Option Config × PrefixWork :=
-  let result := runWith (plainCheck buckets) todo depth row ()
+  let result := runWith (plainCheck buckets) (fun _ => true) todo depth row ()
   (result.1,result.2.1)
 
 private theorem run_nil (buckets : Buckets) (depth : Nat) (row : Config) :
@@ -494,10 +504,10 @@ private theorem run_cons (buckets : Buckets) (point : Point) (rest : List Point)
           (high.1,lowWork.plus high.2)
       else (none,{guardChecks := guard.2,rejectedPrefixes := 1}) := by
   unfold run
-  rw [runWith]
+  simp only [runWith,if_true]
   simp only [plainCheck]
   split
-  · cases (runWith (plainCheck buckets) rest (depth + 1) (write row point false) ()) with
+  · cases (runWith (plainCheck buckets) (fun _ => true) rest (depth + 1) (write row point false) ()) with
     | mk answer state =>
       cases state with
       | mk work extra =>
@@ -548,8 +558,9 @@ private theorem accepts_terminal (plan : PrefixPlan tree) (depth : Nat) (row : C
   · intro good q listed
     exact ((accepts_leaves tree [] row).mpr ⟨good,by simp⟩) q (plan.safe depth q listed).1
 
-private theorem reject_prefix (plan : PrefixPlan tree) (todo : List Point) (depth : Nat) (row : Config)
-    (tail : todo = plan.schedule.drop depth) (failed : (checkGuards row (plan.guardsAt depth)).1 ≠ true) :
+private theorem reject_prefix_of_subset (plan : PrefixPlan tree) (todo : List Point) (depth : Nat) (row : Config)
+    (tail : ∀ point ∈ todo, point ∈ plan.schedule.drop depth)
+    (failed : (checkGuards row (plan.guardsAt depth)).1 ≠ true) :
     firstSolution tree todo row = none := by
   cases result : firstSolution tree todo row with
   | none => rfl
@@ -559,7 +570,13 @@ private theorem reject_prefix (plan : PrefixPlan tree) (todo : List Point) (dept
     intro q listed
     obtain ⟨original,stable⟩ := plan.safe depth q listed
     have accepted := ((accepts_leaves tree [] grid).mpr ⟨good,by simp⟩) q original
-    exact (q.localCongr row grid fun site used => (outside site (tail.symm ▸ stable site used)).symm).trans accepted
+    exact (q.localCongr row grid fun site used =>
+      (outside site (fun found => stable site used (tail site found))).symm).trans accepted
+
+private theorem reject_prefix (plan : PrefixPlan tree) (todo : List Point) (depth : Nat) (row : Config)
+    (tail : todo = plan.schedule.drop depth) (failed : (checkGuards row (plan.guardsAt depth)).1 ≠ true) :
+    firstSolution tree todo row = none :=
+  reject_prefix_of_subset plan todo depth row (fun _ found => tail ▸ found) failed
 
 private theorem run_first (plan : PrefixPlan tree) (todo : List Point) (depth : Nat) (row : Config)
     (tail : todo = plan.schedule.drop depth) (past : Passed plan depth row) :
@@ -1181,7 +1198,7 @@ private theorem runWith_exact (probe : CheckAt σ) (buckets : Buckets)
       found.2.1.guardChecks = (checkGuards row (atDepth buckets depth)).2 ∧
       found.2.1.rejectedPrefixes = 0 ∧ found.2.1.leafChecks = 0)
     (todo : List Point) (depth : Nat) (row : Config) (state : σ) :
-    let cached := runWith probe todo depth row state
+    let cached := runWith probe (fun _ => true) todo depth row state
     let plain := run buckets todo depth row
     cached.1 = plain.1 ∧ cached.2.1.trace = plain.2.trace := by
   induction todo generalizing depth row state with
@@ -1192,10 +1209,10 @@ private theorem runWith_exact (probe : CheckAt σ) (buckets : Buckets)
   | cons point rest ih =>
     rw [runWith,run_cons]
     obtain ⟨truth,checks,rejected,leaves⟩ := same depth row state
-    simp only [truth]
+    simp only [truth,if_true]
     split
     · rename_i passed
-      let low := runWith probe rest (depth+1) (write row point false) (probe depth row state).2.2
+      let low := runWith probe (fun _ => true) rest (depth+1) (write row point false) (probe depth row state).2.2
       let refLow := run buckets rest (depth+1) (write row point false)
       have lowEq : low.1 = refLow.1 ∧ low.2.1.trace = refLow.2.trace := ih ..
       have lowCounts := lowEq.2
@@ -1207,7 +1224,7 @@ private theorem runWith_exact (probe : CheckAt σ) (buckets : Buckets)
         simp [answer,PrefixWork.plus,PrefixWork.trace,checks,rejected,leaves,
           lowCounts.1,lowCounts.2.1,lowCounts.2.2]
       | none =>
-        let high := runWith probe rest (depth+1) (write row point true) low.2.2
+        let high := runWith probe (fun _ => true) rest (depth+1) (write row point true) low.2.2
         let refHigh := run buckets rest (depth+1) (write row point true)
         have highEq : high.1 = refHigh.1 ∧ high.2.1.trace = refHigh.2.trace := ih ..
         have highCounts := highEq.2
@@ -1221,11 +1238,61 @@ private theorem runWith_exact (probe : CheckAt σ) (buckets : Buckets)
           lowCounts.1,lowCounts.2.1,lowCounts.2.2,highCounts.1,highCounts.2.1,highCounts.2.2]
     · simp [PrefixWork.trace,checks,leaves]
 
+private theorem runWith_mask_first (plan : PrefixPlan tree) (probe : CheckAt σ) (enabled : Point → Bool)
+    (same : ∀ depth row state, (probe depth row state).1 = (checkGuards row (plan.guardsAt depth)).1)
+    (todo : List Point) (depth : Nat) (row : Config) (state : σ)
+    (tail : todo = plan.schedule.drop depth) (past : Passed plan depth row) :
+    (runWith probe enabled todo depth row state).1 = firstSolution tree (todo.filter enabled) row := by
+  induction todo generalizing depth row state with
+  | nil =>
+    have left := congrArg List.length tail
+    simp only [List.length_nil,List.length_drop] at left
+    have terminal := accepts_terminal plan depth row past (by omega)
+    simp only [runWith,List.filter_nil,firstSolution,same]
+    by_cases good : tree.accepts row = true
+    · simp [good,terminal.mpr good]
+    · have failed : (checkGuards row (plan.guardsAt depth)).1 = false :=
+        Bool.eq_false_iff.mpr (fun accepted => good (terminal.mp accepted))
+      simp [good,failed]
+  | cons point rest ih =>
+    have next : rest = plan.schedule.drop (depth+1) := by
+      rw [← List.drop_drop,← tail]
+      rfl
+    rw [runWith]
+    simp only [same]
+    by_cases passed : (checkGuards row (plan.guardsAt depth)).1 = true
+    · rw [if_pos passed]
+      have current := (check_exact ..).mp passed
+      by_cases active : enabled point = true
+      · rw [if_pos active,List.filter_cons,if_pos active,firstSolution]
+        have future (bit : Bool) := past.advance plan depth row current point (tail ▸ List.mem_cons_self) bit
+        let nextState := (probe depth row state).2.2
+        let low := runWith probe enabled rest (depth+1) (write row point false) nextState
+        have lowEq : runWith probe enabled rest (depth+1) (write row point false)
+            (probe depth row state).2.2 = low := rfl
+        have lowAnswer := ih (depth+1) (write row point false) nextState next (future false)
+        change low.1 = _ at lowAnswer
+        rw [← lowAnswer]
+        cases hit : low.1 with
+        | some grid => simp [lowEq,hit,Option.orElse]
+        | none =>
+          simp only [lowEq,hit,Option.orElse]
+          exact ih (depth+1) (write row point true) low.2.2 next (future true)
+      · rw [if_neg active,List.filter_cons,if_neg active]
+        have later : Passed plan (depth+1) row := by
+          intro before early guard listed
+          rcases Nat.eq_or_lt_of_le (show before ≤ depth by omega) with atDepth | earlier
+          · exact current guard (atDepth ▸ listed)
+          · exact past before earlier guard listed
+        exact ih (depth+1) row (probe depth row state).2.2 next later
+    · rw [if_neg passed,reject_prefix_of_subset plan _ depth row (fun point listed =>
+        tail ▸ (List.mem_filter.mp listed).1) passed]
+
 /-- Query the ordered plan and retain all local checks performed, including
 failed checks and checks from branches that were later abandoned. -/
 def PrefixMemo.query {plan : PrefixPlan tree} (memo : PrefixMemo plan) (row : Config) :
     Option Config × PrefixMemo plan × PrefixWork :=
-  let (answer,work,next) := runWith (PrefixMemo.checkAt plan) plan.schedule 0 row memo
+  let (answer,work,next) := runWith (PrefixMemo.checkAt plan) (fun _ => true) plan.schedule 0 row memo
   (answer,next,work)
 
 theorem PrefixMemo.query_exact {plan : PrefixPlan tree} (memo : PrefixMemo plan) (row : Config) :
@@ -1237,11 +1304,11 @@ theorem PrefixMemo.query_exact {plan : PrefixPlan tree} (memo : PrefixMemo plan)
     PrefixMemo.check_spec plan depth config (plan.guardsAt depth) 0 List.drop_zero.symm state
   exact ⟨answer,work,rejected,leaves⟩
 
-private theorem runWith_charge (probe : CheckAt σ) (size : σ → Nat)
+private theorem runWith_charge (probe : CheckAt σ) (enabled : Point → Bool) (size : σ → Nat)
     (charge : ∀ depth row state, let result := probe depth row state
       size result.2.2 + result.2.1.cacheHits = size state + result.2.1.guardChecks)
     (todo : List Point) (depth : Nat) (row : Config) (state : σ) :
-    let result := runWith probe todo depth row state
+    let result := runWith probe enabled todo depth row state
     size result.2.2 + result.2.1.cacheHits = size state + result.2.1.guardChecks := by
   induction todo generalizing depth row state with
   | nil => exact charge depth row state
@@ -1250,16 +1317,22 @@ private theorem runWith_charge (probe : CheckAt σ) (size : σ → Nat)
     have first : size current.2.2 + current.2.1.cacheHits = size state + current.2.1.guardChecks := charge ..
     simp only [runWith]
     split
-    · let low := runWith probe rest (depth+1) (write row point false) current.2.2
-      have lowCharge : size low.2.2 + low.2.1.cacheHits = size current.2.2 + low.2.1.guardChecks := ih ..
-      split
-      · change size low.2.2 + (low.2.1.cacheHits+current.2.1.cacheHits) =
-          size state + (low.2.1.guardChecks+current.2.1.guardChecks)
-        omega
-      · let high := runWith probe rest (depth+1) (write row point true) low.2.2
-        have highCharge : size high.2.2 + high.2.1.cacheHits = size low.2.2 + high.2.1.guardChecks := ih ..
-        change size high.2.2 + (low.2.1.cacheHits+current.2.1.cacheHits+high.2.1.cacheHits) =
-          size state + (low.2.1.guardChecks+current.2.1.guardChecks+high.2.1.guardChecks)
+    · split
+      · let low := runWith probe enabled rest (depth+1) (write row point false) current.2.2
+        have lowCharge : size low.2.2 + low.2.1.cacheHits = size current.2.2 + low.2.1.guardChecks := ih ..
+        split
+        · change size low.2.2 + (low.2.1.cacheHits+current.2.1.cacheHits) =
+            size state + (low.2.1.guardChecks+current.2.1.guardChecks)
+          omega
+        · let high := runWith probe enabled rest (depth+1) (write row point true) low.2.2
+          have highCharge : size high.2.2 + high.2.1.cacheHits = size low.2.2 + high.2.1.guardChecks := ih ..
+          change size high.2.2 + (low.2.1.cacheHits+current.2.1.cacheHits+high.2.1.cacheHits) =
+            size state + (low.2.1.guardChecks+current.2.1.guardChecks+high.2.1.guardChecks)
+          omega
+      · let next := runWith probe enabled rest (depth+1) row current.2.2
+        have after : size next.2.2 + next.2.1.cacheHits = size current.2.2 + next.2.1.guardChecks := ih ..
+        change size next.2.2 + (next.2.1.cacheHits+current.2.1.cacheHits) =
+          size state + (next.2.1.guardChecks+current.2.1.guardChecks)
         omega
     · exact first
 
@@ -1331,12 +1404,30 @@ private theorem checkNamed_charge (probe : GuardProbe κ σ) (size : σ → Nat)
     · change size current.2.2 + (if current.2.1 then 1 else 0) = size state + 1
       cases hit : current.2.1 <;> simp [hit] at paid ⊢ <;> omega
 
+private theorem checkNamed_noLeaves (probe : GuardProbe κ σ) (row : Config) (keys : List κ) (state : σ) :
+    (checkNamed probe row keys state).2.1.leafChecks = 0 := by
+  induction keys generalizing state with
+  | nil => rfl
+  | cons key rest ih =>
+    simp only [checkNamed]
+    split
+    · exact ih _
+    · rfl
+
 @[inline] def GuardLayout.query {schedule : List Point} {keys : List κ} {support : κ → List Point}
     (layout : GuardLayout schedule keys support) (probe : GuardProbe κ σ) (row : Config) (state : σ) :
     Option Config × σ × PrefixWork :=
   let (answer,work,next) := runWith (fun depth config => checkNamed probe config (atDepth layout.buckets depth))
-    schedule 0 row state
+    (fun _ => true) schedule 0 row state
   (answer,next,work)
+
+private theorem GuardLayout.bucket_clauses {schedule : List Point} {keys : List κ} {support : κ → List Point}
+    (layout : GuardLayout schedule keys support) (tree : SeparatorTree Point)
+    (denote : κ → LocalClause Point) (ordered : tree.localClauses = keys.map denote)
+    (sites : ∀ key, support key = (denote key).sites) (depth : Nat) :
+    (atDepth layout.buckets depth).map denote = (PrefixPlan.compile tree schedule).guardsAt depth := by
+  rw [layout.exactAt,PrefixPlan.guardsAt_compile,ordered,List.filter_map]
+  simp only [guardDepth,Function.comp_def,sites]
 
 theorem GuardLayout.query_exact {schedule : List Point} {keys : List κ} {support : κ → List Point}
     (layout : GuardLayout schedule keys support) (probe : GuardProbe κ σ) (tree : SeparatorTree Point)
@@ -1349,13 +1440,85 @@ theorem GuardLayout.query_exact {schedule : List Point} {keys : List κ} {suppor
     found.1 = direct.1 ∧ found.2.2.trace = direct.2.trace := by
   apply runWith_exact
   intro depth config state
-  have same : (atDepth layout.buckets depth).map denote = (PrefixPlan.compile tree schedule).guardsAt depth := by
-    rw [layout.exactAt,PrefixPlan.guardsAt_compile,ordered,List.filter_map]
-    simp only [guardDepth,Function.comp_def,sites]
   change _ = (checkGuards config ((PrefixPlan.compile tree schedule).guardsAt depth)).1 ∧
     _ = (checkGuards config ((PrefixPlan.compile tree schedule).guardsAt depth)).2 ∧ _
-  rw [← same]
+  rw [← layout.bucket_clauses tree denote ordered sites depth]
   exact checkNamed_exact probe denote exactProbe config _ state
+
+/-- Retain the original depth of each guard while disabling individual
+writes. Disabled writes advance the depth without branching. -/
+@[inline] def GuardLayout.queryMasked {schedule : List Point} {keys : List κ} {support : κ → List Point}
+    (layout : GuardLayout schedule keys support) (enabled : Point → Bool) (probe : GuardProbe κ σ)
+    (row : Config) (state : σ) : Option Config × σ × PrefixWork :=
+  let (answer,work,next) := runWith (fun depth config => checkNamed probe config (atDepth layout.buckets depth))
+    enabled schedule 0 row state
+  (answer,next,work)
+
+theorem GuardLayout.queryMasked_first {schedule : List Point} {keys : List κ} {support : κ → List Point}
+    (layout : GuardLayout schedule keys support) (enabled : Point → Bool)
+    (probe : GuardProbe κ σ) (tree : SeparatorTree Point) (denote : κ → LocalClause Point)
+    (ordered : tree.localClauses = keys.map denote) (sites : ∀ key, support key = (denote key).sites)
+    (exactProbe : ∀ key row state, (probe key row state).1 = (denote key).accepts row)
+    (row : Config) (state : σ) :
+    (layout.queryMasked enabled probe row state).1 = firstSolution tree (schedule.filter enabled) row := by
+  refine runWith_mask_first (PrefixPlan.compile tree schedule) _ enabled ?_ schedule 0 row state
+    List.drop_zero.symm (fun _ before => (Nat.not_lt_zero _ before).elim)
+  intro depth config state
+  rw [← layout.bucket_clauses tree denote ordered sites depth]
+  exact (checkNamed_exact probe denote exactProbe config _ state).1
+
+theorem GuardLayout.queryMasked_entries {schedule : List Point} {keys : List κ} {support : κ → List Point}
+    (layout : GuardLayout schedule keys support) (enabled : Point → Bool)
+    (probe : GuardProbe κ σ) (size : σ → Nat)
+    (charge : ∀ key row state, let result := probe key row state
+      size result.2.2 = size state + (if result.2.1 then 0 else 1)) (row : Config) (state : σ) :
+    let found := layout.queryMasked enabled probe row state
+    size found.2.1 + found.2.2.cacheHits = size state + found.2.2.guardChecks :=
+  runWith_charge _ enabled size (fun depth config state => checkNamed_charge probe size charge config
+    (atDepth layout.buckets depth) state) schedule 0 row state
+
+private theorem runWith_terminal_failure (probe : CheckAt σ) (enabled : Point → Bool)
+    (zero : ∀ d row state, (probe d row state).2.1.leafChecks = 0)
+    (todo : List Point) (depth : Nat) (row : Config) (state : σ)
+    (early : ∀ d, depth ≤ d → d < depth + todo.length → ∀ row state, (probe d row state).1 = true)
+    (late : ∀ row state, (probe (depth + todo.length) row state).1 = false) :
+    let result := runWith probe enabled todo depth row state
+    result.1 = none ∧ result.2.1.leafChecks = 2 ^ (todo.filter enabled).length := by
+  induction todo generalizing depth row state with
+  | nil => simp [runWith,show (probe depth row state).1 = false by simpa using late row state]
+  | cons point rest ih =>
+    have pass := early depth (Nat.le_refl _) (by simp) row state
+    have nextEarly d (lo : depth+1 ≤ d) (hi : d < depth+1 + rest.length) :=
+      early d (by omega) (by simpa [List.length_cons,Nat.add_right_comm] using hi)
+    have nextLate : ∀ row state, (probe (depth+1 + rest.length) row state).1 = false := by
+      simpa [List.length_cons,Nat.add_right_comm] using late
+    simp only [runWith,pass,if_true]
+    by_cases active : enabled point = true
+    · rw [if_pos active]
+      let low := runWith probe enabled rest (depth+1) (write row point false) (probe depth row state).2.2
+      obtain ⟨emptyLow,countLow⟩ := ih (depth+1) (write row point false) (probe depth row state).2.2 nextEarly nextLate
+      obtain ⟨emptyHigh,countHigh⟩ := ih (depth+1) (write row point true) low.2.2 nextEarly nextLate
+      change low.1 = none at emptyLow
+      change low.2.1.leafChecks = _ at countLow
+      have lowEq : runWith probe enabled rest (depth+1) (write row point false) (probe depth row state).2.2 = low := rfl
+      simp [lowEq,emptyLow,emptyHigh,PrefixWork.plus,countLow,countHigh,zero,active,Nat.pow_succ,Nat.mul_two]
+    · rw [if_neg active]
+      obtain ⟨empty,count⟩ := ih (depth+1) row (probe depth row state).2.2 nextEarly nextLate
+      simp [empty,count,PrefixWork.plus,zero,active]
+
+/-- If postponing all failing checks leaves every earlier bucket passing,
+the masked search reaches every assignment to its enabled writes. -/
+theorem GuardLayout.queryMasked_terminal_failure {schedule : List Point} {keys : List κ} {support : κ → List Point}
+    (layout : GuardLayout schedule keys support) (enabled : Point → Bool)
+    (probe : GuardProbe κ σ) (row : Config) (state : σ)
+    (early : ∀ depth < schedule.length, ∀ row state,
+      (checkNamed probe row (atDepth layout.buckets depth) state).1 = true)
+    (late : ∀ row state, (checkNamed probe row (atDepth layout.buckets schedule.length) state).1 = false) :
+    let result := layout.queryMasked enabled probe row state
+    result.1 = none ∧ result.2.2.leafChecks = 2 ^ (schedule.filter enabled).length :=
+  runWith_terminal_failure _ enabled (fun depth row state => checkNamed_noLeaves probe row _ state) schedule 0 row state
+    (by simpa only [Nat.zero_add] using fun depth (_ : 0 ≤ depth) => early depth)
+    (by simpa only [Nat.zero_add] using late)
 
 theorem GuardLayout.query_entries {schedule : List Point} {keys : List κ} {support : κ → List Point}
     (layout : GuardLayout schedule keys support) (probe : GuardProbe κ σ) (size : σ → Nat)
@@ -1363,7 +1526,7 @@ theorem GuardLayout.query_entries {schedule : List Point} {keys : List κ} {supp
       size result.2.2 = size state + (if result.2.1 then 0 else 1)) (row : Config) (state : σ) :
     let found := layout.query probe row state
     size found.2.1 + found.2.2.cacheHits = size state + found.2.2.guardChecks :=
-  runWith_charge _ size (fun depth config state => checkNamed_charge probe size charge config
+  runWith_charge _ (fun _ => true) size (fun depth config state => checkNamed_charge probe size charge config
     (atDepth layout.buckets depth) state) schedule 0 row state
 
 /-- On a cache miss exactly one guard key is added. A hit leaves the size
@@ -1371,13 +1534,28 @@ unchanged, including hits encountered during a failed search. -/
 theorem PrefixMemo.query_entries {plan : PrefixPlan tree} (memo : PrefixMemo plan) (row : Config) :
     let result := memo.query row
     result.2.1.entries + result.2.2.cacheHits = memo.entries + result.2.2.guardChecks :=
-  runWith_charge (checkAt plan) entries
+  runWith_charge (checkAt plan) (fun _ => true) entries
     (fun depth config state => (check_spec plan depth config _ 0 List.drop_zero.symm state).2.2.2.2)
     plan.schedule 0 row memo
 
 def freeWrites (tree : SeparatorTree Point) (boundary : List Point) : List Point :=
   let pinned := TreeSet.ofList boundary
   tree.scope.filter fun point => !pinned.contains point
+
+theorem freeWrites_filter (before after : SeparatorTree Point) (outer inner : List Point)
+    (enabled : Point → Bool) (scope : before.scope.filter enabled = after.scope)
+    (boundary : ∀ p, p ∈ inner ↔ p ∈ outer ∧ enabled p = true) :
+    (before.freeWrites outer).filter enabled = after.freeWrites inner := by
+  simp only [freeWrites,← scope,List.filter_filter]
+  apply List.filter_congr
+  intro point _
+  have found : (TreeSet.ofList inner).contains point = ((TreeSet.ofList outer).contains point && enabled point) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [TreeSet.contains_ofList,List.contains_iff_mem,Bool.and_eq_true,boundary]
+  rw [found]
+  generalize (TreeSet.ofList outer).contains point = selected
+  generalize enabled point = allowed
+  cases selected <;> cases allowed <;> rfl
 
 private theorem mem_freeWrites (tree : SeparatorTree Point) (boundary : List Point) (point : Point) :
     point ∈ freeWrites tree boundary ↔ point ∈ tree.scope ∧ point ∉ boundary := by

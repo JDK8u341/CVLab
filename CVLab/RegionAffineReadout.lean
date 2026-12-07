@@ -28,6 +28,20 @@ theorem regionUnion_assoc {α : Type} [BEq α] [LawfulBEq α] (a b c : List α) 
   simp only [regionUnion,List.filter_append,List.append_assoc] at filterTwice ⊢
   rw [filterTwice]
 
+/-- Removing the same addresses from both sides commutes with the ordered
+union. A retained address keeps its original position relative to others. -/
+theorem regionUnion_filter {α : Type} [BEq α] [LawfulBEq α] (left right : List α) (keep : α → Bool) :
+    (regionUnion left right).filter keep = regionUnion (left.filter keep) (right.filter keep) := by
+  simp only [regionUnion,List.filter_append,List.filter_filter]
+  apply congrArg (left.filter keep ++ ·)
+  apply List.filter_congr
+  intro point _
+  have h : (left.filter keep).contains point = (left.contains point && keep point) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [List.contains_iff_mem,List.mem_filter,Bool.and_eq_true]
+  rw [h]
+  cases left.contains point <;> cases keep point <;> rfl
+
 private theorem append_distinct_regions {α : Type} (left right : List α) (lo : left.Nodup) (hi : right.Nodup)
     (separate : ∀ p ∈ left, p ∉ right) : (left++right).Nodup := by
   induction left with

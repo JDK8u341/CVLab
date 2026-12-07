@@ -491,6 +491,60 @@ private def pinnedPrefixBenchmark (rule : LocalPolynomialRule r) : IO Unit := do
   IO.println s!"Fixed edit reused {warmWork.cacheHits} of {warmWork.guardChecks} checks with {plan.choices} hidden bit."
   IO.println s!"Preparation {(endPrepare-startPrepare)/1000} μs. Edit {(endEdit-startEdit)/1000} μs. Warm {(endWarm-endEdit)/1000} μs. Cold {(endCold-endWarm)/1000} μs. Reference with compilation {(endDirect-endCold)/1000} μs."
 
+private def editablePrefixRegression (rule : LocalPolynomialRule r) : IO Unit := do
+  let a : Reading 15 := ⟨10,7,1,true⟩
+  let b : Reading 15 := ⟨9,7,0,false⟩
+  let far : Reading 15 := ⟨30,7,1,false⟩
+  let catalog := #v[far,a,b]
+  let shared := b.site
+  let fixed : List (Point × Bool) := [((6,9),true),((8,9),true),((6,10),true)]
+  let expose := ([a,b,far].flatMap coneSites).filter (· != shared)
+  let plan := EditablePinPrefix.prepare catalog rule fixed expose
+  let input : Config := fun _ => false
+  let (before,warm,baseWork) := plan.query (PinCheckCache.empty 15 rule) input
+  let fixedTrue := plan.setPin shared (some true)
+  let (rejected,afterFail,rejectWork) := fixedTrue.query warm input
+  let fixedFalse := fixedTrue.setPin shared (some false)
+  let (accepted,afterFixed,acceptWork) := fixedFalse.query afterFail input
+  let restored := fixedFalse.setPin shared none
+  let (again,_,restoreWork) := restored.query afterFixed input
+  let reads (answer : Option Config) :=
+    answer.map fun grid => (grid shared,agrees r [far,a,b] grid)
+  unless [plan.choices,fixedTrue.choices,fixedFalse.choices,restored.choices] == [1,0,0,1] &&
+      reads before == some (false,true) && reads before == reads (plan.reference input) &&
+      rejected.isNone && (fixedTrue.reference input).isNone &&
+      reads accepted == some (false,true) && reads accepted == reads (fixedFalse.reference input) &&
+      reads again == reads before && reads again == reads (restored.reference input) &&
+      baseWork.guardChecks == 3 && rejectWork.cacheHits == 1 && acceptWork.cacheHits == 1 &&
+      restoreWork.guardChecks == 3 && restoreWork.cacheHits == 3 do
+    throw (IO.userError "a fixed mask edit changed joint assignment identity or dropped an older result")
+  let exposed : Reading 15 := {b with value := true}
+  let port := EditablePinPrefix.prepare #v[exposed] rule [] [shared]
+  let imposed := port.setPin shared (some true)
+  let (forced,portWarm,_) := imposed.query afterFixed input
+  let (unforced,_,_) := (imposed.setPin shared none).query portWarm input
+  unless port.choices == 0 && imposed.choices == 0 && (port.reference input).isNone &&
+      forced.map (fun grid => grid shared) == some true && unforced.isNone do
+    throw (IO.userError "a newly fixed representative did not override its boundary value")
+  IO.println "Adding or removing a pin preserved the cold first witness and recovered prior checks."
+
+private def delayedMaskRejection (rule : LocalPolynomialRule r) (free : Nat) : IO Unit := do
+  let catalog : Vector (Reading 15) (free+1) := Vector.ofFn fun i =>
+    ⟨11*Int.ofNat i.val,7,if i.val == free then 0 else 1,i.val == free⟩
+  let late : Point := (7,11*Int.ofNat free)
+  let expose := (List.finRange (free+1)).flatMap fun i =>
+    let q := catalog.get i
+    (coneSites q).filter (· != q.site)
+  let plan := EditablePinPrefix.prepare catalog rule [(late,false)] expose
+  let compact := PinPrefix.prepare catalog rule [(late,false)] expose
+  let seed : Config := fun _ => false
+  let (answer,_,work) := plan.query (PinCheckCache.empty 15 rule) seed
+  let (ref,directWork) := compact.reference seed
+  unless plan.choices == free && compact.choices == free && answer.isNone && ref.isNone &&
+      work.leafChecks == 2^free && directWork.leafChecks == 0 && directWork.guardChecks == 1 do
+    throw (IO.userError "the late fixed guard did not expose the expected pruning gap")
+  IO.println s!"{free} free bits. Full layout reached {work.leafChecks} leaves. Recompiled layout checked one guard and reached none."
+
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
   let pins : List (Reading 15) :=
@@ -1231,6 +1285,12 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args == ["prefix-pin-mask"] then
+    editablePrefixRegression lifeLocalPolynomial
+    editablePrefixRegression highLifeLocalPolynomial
+    delayedMaskRejection lifeLocalPolynomial 8
+    delayedMaskRejection highLifeLocalPolynomial 8
+    return
   if args == ["prefix-pinned-search"] then
     pinnedPrefixEdit lifeLocalPolynomial
     pinnedPrefixEdit highLifeLocalPolynomial
@@ -1304,6 +1364,8 @@ def main (args : List String) : IO Unit := do
   indexedPinEdit highLifeLocalPolynomial
   pinnedPrefixEdit lifeLocalPolynomial
   pinnedPrefixEdit highLifeLocalPolynomial
+  editablePrefixRegression lifeLocalPolynomial
+  editablePrefixRegression highLifeLocalPolynomial
   prefixPhysical lifeLocalPolynomial 1
   prefixPhysical highLifeLocalPolynomial 1
   sharedKeyViews
