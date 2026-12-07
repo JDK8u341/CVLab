@@ -1,123 +1,46 @@
-import CVLab.MonotoneSearch
+import CVLab.SortedRanks
 import CVLab.PeriodicLifeBands
 
 namespace CVLab.PeriodicColumns
 
-/-- Sorted endpoints, including repeated occurrences. An index can be
-shared across clocks. The permutation records every original occurrence. -/
-structure LifeEndpointIndex (edges : List Int) where
-  entries : Array Int
-  sorted : entries.toList.Pairwise (· ≤ ·)
-  perm : entries.toList.Perm edges
+private def coordinateLE (a b : Int) : Bool := decide (a ≤ b)
+
+/-- The coordinate ordering retains repeated endpoints. -/
+abbrev LifeEndpointIndex (edges : List Int) := MonotoneSearch.SortedRanks coordinateLE edges
 
 def LifeEndpointIndex.prepare (edges : List Int) : LifeEndpointIndex edges :=
-  let sorted := edges.mergeSort (fun a b => decide (a ≤ b))
-  ⟨sorted.toArray,by
-    simpa using (List.sorted_mergeSort (le := fun a b : Int => decide (a ≤ b))
-      (by simp; exact fun _ _ _ => Int.le_trans) (by simp; exact Int.le_total) edges),
-    by simpa using (List.mergeSort_perm edges (fun a b => decide (a ≤ b)))⟩
+  MonotoneSearch.SortedRanks.prepare coordinateLE edges
+    (by simp [coordinateLE]; exact fun _ _ _ => Int.le_trans)
+    (by simp [coordinateLE]; exact Int.le_total)
 
-private def LifeEndpointIndex.above (index : LifeEndpointIndex edges) (x : Int) (i : Nat) : Bool :=
-  (index.entries[i]?.map fun y => decide (x < y)).getD true
-
-private theorem LifeEndpointIndex.above_at (index : LifeEndpointIndex edges) (x : Int) (i : Nat)
-    (within : i < index.entries.size) : index.above x i = decide (x < index.entries[i]) := by
-  simp [above,within]
-
-private theorem LifeEndpointIndex.above_mono (index : LifeEndpointIndex edges) (x : Int) (i j : Nat)
-    (forward : i ≤ j) (aboveI : index.above x i = true) : index.above x j = true := by
-  by_cases jIn : j < index.entries.size
-  · by_cases same : i = j
-    · rwa [← same]
-    · have iIn : i < index.entries.size := by omega
-      rw [above_at _ _ _ iIn,decide_eq_true_eq] at aboveI
-      rw [above_at _ _ _ jIn,decide_eq_true_eq]
-      have order := List.pairwise_iff_getElem.mp index.sorted i j
-        (by simpa using iIn) (by simpa using jIn) (by omega)
-      exact Int.lt_of_lt_of_le aboveI (by simpa using order)
-  · simp [above,Array.getElem?_eq_none (Nat.le_of_not_lt jIn)]
-
-/-- Number of endpoints at or before `x`, with the comparisons actually
-made by the search returned alongside it. -/
 def LifeEndpointIndex.rank (index : LifeEndpointIndex edges) (x : Int) : MonotoneSearch.Result :=
-  MonotoneSearch.search (index.above x) 0 index.entries.size
-
-private theorem count_prefix {α : Type} (xs : List α) (p : α → Bool) (n : Nat) (fits : n ≤ xs.length)
-    (left : ∀ i (h : i < xs.length), i < n → p xs[i] = true)
-    (right : ∀ i (h : i < xs.length), n ≤ i → p xs[i] = false) : xs.countP p = n := by
-  induction xs generalizing n with
-  | nil => simp at fits; simp [fits]
-  | cons a xs ih =>
-    cases n with
-    | zero =>
-      rw [List.countP_eq_zero]
-      intro y member
-      obtain ⟨i,bound,rfl⟩ := List.mem_iff_getElem.mp member
-      exact Bool.eq_false_iff.mp (right i bound (Nat.zero_le _))
-    | succ m =>
-      change m+1 ≤ xs.length+1 at fits
-      have first : p a = true := left 0 (by simp) (by omega)
-      rw [List.countP_cons,first,if_pos rfl,ih m (by omega)]
-      · intro i bound earlier
-        simpa using left (i+1) (by simpa using bound) (by omega)
-      · intro i bound later
-        simpa using right (i+1) (by simpa using bound) (by omega)
+  MonotoneSearch.SortedRanks.rank index x
 
 theorem LifeEndpointIndex.rank_exact (index : LifeEndpointIndex edges) (x : Int) :
-    (index.rank x).index = edges.countP (fun e => decide (e ≤ x)) := by
-  let p := fun e : Int => decide (e ≤ x)
-  have split := MonotoneSearch.search_spec (index.above x) (index.above_mono x)
-    0 index.entries.size (Nat.zero_le _)
-  change _ ∧ (index.rank x).index ≤ index.entries.size ∧ _ at split
-  have counted := count_prefix index.entries.toList p (index.rank x).index (by simpa using split.2.1)
-    (fun i bound earlier => by
-      have hit := split.2.2.1 i (Nat.zero_le _) earlier
-      rw [above_at _ _ _ (by simpa using bound),decide_eq_false_iff_not] at hit
-      simp [p,show index.entries[i]'(by simpa using bound) ≤ x by omega])
-    (fun i bound later => by
-      have hit := split.2.2.2 i later (by simpa using bound)
-      rw [above_at _ _ _ (by simpa using bound),decide_eq_true_eq] at hit
-      simp [p,show ¬ index.entries[i]'(by simpa using bound) ≤ x by omega])
-  rw [← counted,List.countP_eq_length_filter,List.countP_eq_length_filter]
-  exact (index.perm.filter p).length_eq
+    (index.rank x).index = edges.countP (fun e => decide (e ≤ x)) :=
+  MonotoneSearch.SortedRanks.rank_exact index x
 
 theorem LifeEndpointIndex.rank_comparisons (index : LifeEndpointIndex edges) (x : Int) :
-    (index.rank x).comparisons ≤ index.entries.size.log2+1 := by
-  apply MonotoneSearch.comparison_bound
-  by_cases empty : index.entries.size = 0
-  · simp [empty]
-  · simpa using (Nat.log2_lt empty).mp (Nat.lt_succ_self _)
+    (index.rank x).comparisons ≤ index.entries.size.log2+1 :=
+  MonotoneSearch.SortedRanks.rank_comparisons index x
 
-/-- Odd multiplicity in an inclusive signed interval, with the number
-of comparisons used by the two rank searches. -/
+/-- Odd multiplicity in an inclusive signed interval, with actual comparisons. -/
 def LifeEndpointIndex.readRange (index : LifeEndpointIndex edges) (lo hi : Int) : Bool × Nat :=
-  let before := index.rank (lo-1)
-  let through := index.rank hi
-  (decide ((through.index-before.index) % 2 = 1),before.comparisons+through.comparisons)
-
-private theorem count_through (edges : List Int) (lo hi : Int) (ordered : lo ≤ hi) :
-    edges.countP (fun e => decide (e ≤ hi)) =
-      edges.countP (fun e => decide (e ≤ lo-1)) + edges.countP (fun e => decide (lo ≤ e ∧ e ≤ hi)) := by
-  induction edges with
-  | nil => rfl
-  | cons e tail ih =>
-    rcases (show e ≤ lo-1 ∨ (lo ≤ e ∧ e ≤ hi) ∨ hi < e by omega) with low | mid | high
-    · simp [List.countP_cons,low,show e ≤ hi by omega,show ¬ lo ≤ e by omega,ih]
-      omega
-    · simp [List.countP_cons,mid,show ¬ e ≤ lo-1 by omega,ih,Nat.add_assoc]
-    · simp [List.countP_cons,show ¬ e ≤ hi by omega,show ¬ e ≤ lo-1 by omega,ih]
+  index.oddBetween (lo-1) hi
 
 theorem LifeEndpointIndex.readRange_exact (index : LifeEndpointIndex edges) (lo hi : Int)
     (ordered : lo ≤ hi) :
     (index.readRange lo hi).1 = decide (edges.countP (fun e => decide (lo ≤ e ∧ e ≤ hi)) % 2 = 1) := by
-  simp only [readRange,index.rank_exact,count_through edges lo hi ordered,Nat.add_sub_cancel_left]
+  rw [readRange,index.oddBetween_exact _ _ (by simp [coordinateLE]; omega)]
+  apply congrArg (fun n : Nat => decide (n%2 = 1))
+  apply List.countP_congr
+  intro e _
+  simp only [coordinateLE,Bool.and_eq_true,Bool.not_eq_true',decide_eq_false_iff_not,decide_eq_true_eq]
+  omega
 
 theorem LifeEndpointIndex.readRange_comparisons (index : LifeEndpointIndex edges) (lo hi : Int) :
-    (index.readRange lo hi).2 ≤ 2*(index.entries.size.log2+1) := by
-  have before := index.rank_comparisons (lo-1)
-  have through := index.rank_comparisons hi
-  change (index.rank (lo-1)).comparisons+(index.rank hi).comparisons ≤ _
-  omega
+    (index.readRange lo hi).2 ≤ 2*(index.entries.size.log2+1) :=
+  index.oddBetween_comparisons _ _
 
 private theorem readLifeBlock_all_ones (k : Nat) (d : Int) :
     readLifeBlock (2^k-1) d = decide (0 ≤ d ∧ d ≤ ((2^k-1 : Nat) : Int)) := by
@@ -227,31 +150,33 @@ theorem LifeMaskPlan.compile_shiftCount (mask : Nat) :
       change (compile (mask-top)).shiftCount+1 ≤ (mask+1).log2
       omega
 
-def LifeMaskPlan.query (index : LifeEndpointIndex edges) : LifeMaskPlan → Int → Bool × Nat
-  | .range width, j => index.readRange (j-width) j
+def LifeMaskPlan.queryWith (readRange : Int → Int → Bool × Nat) : LifeMaskPlan → Int → Bool × Nat
+  | .range width, j => readRange (j-width) j
   | .shiftXor delta lower, j =>
-    let first := lower.query index j
-    let second := lower.query index (j-delta)
+    let first := lower.queryWith readRange j
+    let second := lower.queryWith readRange (j-delta)
     (Bool.xor first.1 second.1,first.2+second.2)
 
-theorem LifeMaskPlan.query_comparisons (index : LifeEndpointIndex edges) (plan : LifeMaskPlan) (j : Int) :
-    (plan.query index j).2 ≤ plan.rangeCalls * (2*(index.entries.size.log2+1)) := by
+theorem LifeMaskPlan.queryWith_comparisons (readRange : Int → Int → Bool × Nat) (budget : Nat)
+    (bounded : ∀ lo hi, (readRange lo hi).2 ≤ budget) (plan : LifeMaskPlan) (j : Int) :
+    (plan.queryWith readRange j).2 ≤ plan.rangeCalls*budget := by
   induction plan generalizing j with
-  | range width => simpa [query,rangeCalls] using index.readRange_comparisons (j-width) j
+  | range width => simpa [queryWith,rangeCalls] using bounded (j-width) j
   | shiftXor delta lower ih =>
-    simpa only [query,rangeCalls,Nat.mul_assoc,Nat.two_mul,Nat.add_mul] using
+    simpa only [queryWith,rangeCalls,Nat.mul_assoc,Nat.two_mul,Nat.add_mul] using
       Nat.add_le_add (ih j) (ih (j-delta))
 
-/-- The shared plan computes exactly the original parity of the
-endpoint contributions, including at negative coordinates. -/
-theorem LifeMaskPlan.query_exact (index : LifeEndpointIndex edges) (mask : Nat) (j : Int) :
-    ((compile mask).query index j).1 =
-      decide (edges.countP (fun e => readLifeBlock mask (j-e)) % 2 = 1) := by
+/-- The same clock plan can read any certified range parity oracle. -/
+theorem LifeMaskPlan.queryWith_exact (edges : List Int) (readRange : Int → Int → Bool × Nat)
+    (readExact : ∀ lo hi, lo ≤ hi → (readRange lo hi).1 =
+      decide (edges.countP (fun e => decide (lo ≤ e ∧ e ≤ hi))%2 = 1)) (mask : Nat) (j : Int) :
+    ((compile mask).queryWith readRange j).1 =
+      decide (edges.countP (fun e => readLifeBlock mask (j-e))%2 = 1) := by
   induction mask using Nat.strongRecOn generalizing j with
   | ind mask ih =>
     rw [compile]
     by_cases flat : mask+1 = 2^(mask+1).log2
-    · rw [if_pos flat,query,index.readRange_exact _ _ (by omega)]
+    · rw [if_pos flat,queryWith,readExact _ _ (by omega)]
       apply congrArg (fun n : Nat => decide (n%2 = 1))
       apply List.countP_congr
       intro e _
@@ -260,13 +185,13 @@ theorem LifeMaskPlan.query_exact (index : LifeEndpointIndex edges) (mask : Nat) 
       rw [width,readLifeBlock_all_ones]
       simp only [decide_eq_true_eq]
       omega
-    · rw [if_neg flat,query]
+    · rw [if_neg flat,queryWith]
       let top := 2^mask.log2
       have nonzero := nonFlat_ne_zero flat
       have lower : mask-top < mask := Nat.sub_lt (Nat.pos_of_ne_zero nonzero) (Nat.two_pow_pos _)
       have split : mask-top+top = mask := Nat.sub_add_cancel (Nat.log2_self_le nonzero)
-      change Bool.xor (((compile (mask-top)).query index j).1)
-        (((compile (mask-top)).query index (j-top)).1) = _
+      change Bool.xor (((compile (mask-top)).queryWith readRange j).1)
+        (((compile (mask-top)).queryWith readRange (j-top)).1) = _
       rw [ih _ lower,ih _ lower,← countP_parity_xor]
       apply congrArg (fun n : Nat => decide (n%2 = 1))
       apply List.countP_congr
@@ -275,6 +200,18 @@ theorem LifeMaskPlan.query_exact (index : LifeEndpointIndex edges) (mask : Nat) 
       change readLifeBlock (mask-top+top) (j-e) = _ at expanded
       rw [split,show j-e-(top : Int) = j-top-e by omega] at expanded
       rw [expanded]
+
+def LifeMaskPlan.query (index : LifeEndpointIndex edges) (plan : LifeMaskPlan) (j : Int) : Bool × Nat :=
+  plan.queryWith index.readRange j
+
+theorem LifeMaskPlan.query_comparisons (index : LifeEndpointIndex edges) (plan : LifeMaskPlan) (j : Int) :
+    (plan.query index j).2 ≤ plan.rangeCalls * (2*(index.entries.size.log2+1)) :=
+  plan.queryWith_comparisons index.readRange _ index.readRange_comparisons j
+
+theorem LifeMaskPlan.query_exact (index : LifeEndpointIndex edges) (mask : Nat) (j : Int) :
+    ((compile mask).query index j).1 =
+      decide (edges.countP (fun e => readLifeBlock mask (j-e)) % 2 = 1) :=
+  queryWith_exact edges index.readRange index.readRange_exact mask j
 
 /-- At a fixed block clock, retain the chosen evaluator for reuse by
 many coordinates. The sorted endpoints stay in the shared seed index. -/
