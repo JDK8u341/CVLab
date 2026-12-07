@@ -212,6 +212,12 @@ theorem ElasticLifeBandProgram.toggle_work (program : ElasticLifeBandProgram dep
       program.delta.pathWork (fun root e => (ElasticSigned.toggle root e).2) depth edge :=
   program.delta.toggle_work depth edge
 
+theorem ElasticLifeBandProgram.toggle_work_height (program : ElasticLifeBandProgram depth) (edge : Int) :
+    (program.toggle edge).2 ≤ program.delta.pathWork
+      (fun root e => max 1 (root.side e).tree.height) depth edge := by
+  rw [toggle_work]
+  exact Residues.pathWork_mono _ _ _ ElasticSigned.toggle_work_height _ _
+
 theorem ElasticLifeBandProgram.toggle_work_le (program : ElasticLifeBandProgram depth) (edge : Int) :
     (program.toggle edge).2 ≤ program.delta.pathWork (fun root e =>
       let old := (root.side e).width

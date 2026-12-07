@@ -1,4 +1,5 @@
 import CVLab.PersistentEndpointParity
+import CVLab.CompressedEndpointParity
 
 namespace CVLab.PersistentEndpointParity
 
@@ -13,47 +14,53 @@ theorem addressWidth_le (i width : Nat) : addressWidth i ≤ width ↔ i < 2^wid
 
 structure ElasticRoot where
   width : Nat
-  tree : Root width
+  tree : Compressed.Index
+  within : tree.Within width 0
 
-def ElasticRoot.empty : ElasticRoot := ⟨0,Root.empty 0⟩
+def ElasticRoot.empty : ElasticRoot := ⟨0,Compressed.Index.empty,Compressed.Index.empty_within 0 0⟩
 
-def ElasticRoot.before (root : ElasticRoot) (stop : Nat) : Bool := root.tree.before stop
+def ElasticRoot.beforeWithWork (root : ElasticRoot) (stop : Nat) : Bool × Nat := root.tree.beforeWithWork stop
 
-def ElasticRoot.fold (root : ElasticRoot) (start : Nat) (read : Nat → Bool) : Bool := root.tree.fold start read
+def ElasticRoot.before (root : ElasticRoot) (stop : Nat) : Bool := (root.beforeWithWork stop).1
 
-def ElasticRoot.total (root : ElasticRoot) : Bool := root.tree.1
+def ElasticRoot.fold (root : ElasticRoot) (start : Nat) (read : Nat → Bool) : Bool :=
+  root.tree.fold (fun i => read (start+i))
 
+def ElasticRoot.total (root : ElasticRoot) : Bool := root.tree.total
+
+/-- Keep a fit bound for the address interval while the runtime tree
+branches only at occupied prefixes. The width never induces padding. -/
 def ElasticRoot.toggle (root : ElasticRoot) (i : Nat) : ElasticRoot × Nat :=
-  let extra := addressWidth i-root.width
-  let grown := root.tree.grow extra
-  let toggled := grown.1.toggle i
-  (⟨root.width+extra,toggled.1⟩,grown.2+toggled.2)
+  let width := max root.width (addressWidth i)
+  let updated := root.tree.toggle i
+  have address : i >>> width = 0 :=
+    Nat.shiftRight_eq_zero i width ((addressWidth_le i width).mp (Nat.le_max_right _ _))
+  (⟨width,updated.1,root.tree.toggle_within i width 0
+    (root.tree.widen root.width width root.within (Nat.le_max_left _ _)) address⟩,updated.2)
 
 theorem ElasticRoot.toggle_width (root : ElasticRoot) (i : Nat) :
-    (root.toggle i).1.width = max root.width (addressWidth i) := by
-  simp only [toggle]
-  omega
+    (root.toggle i).1.width = max root.width (addressWidth i) := rfl
+
+theorem ElasticRoot.toggle_work_height (root : ElasticRoot) (i : Nat) :
+    (root.toggle i).2 ≤ max 1 root.tree.height :=
+  root.tree.toggle_work_le i
 
 theorem ElasticRoot.toggle_work_le (root : ElasticRoot) (i : Nat) :
     (root.toggle i).2 ≤ max root.width (addressWidth i)+1+(addressWidth i-root.width) := by
-  have grow := root.tree.grow_bound (addressWidth i-root.width)
-  have changePath := (root.tree.grow (addressWidth i-root.width)).1.toggle_work i
-  simp only [toggle,changePath]
+  have height := root.tree.height_le_width root.width 0 root.within
+  have edits := root.toggle_work_height i
   omega
 
-private theorem depthFits (width i : Nat) : i < 2^(width+(addressWidth i-width)) :=
-  (addressWidth_le i _).mp (by omega)
-
-theorem ElasticRoot.toggle_total (root : ElasticRoot) (i : Nat) : (root.toggle i).1.total = !root.total := by
-  simp only [toggle,total,Root.toggle_total,Root.grow_total]
+theorem ElasticRoot.toggle_total (root : ElasticRoot) (i : Nat) : (root.toggle i).1.total = !root.total :=
+  root.tree.toggle_total i
 
 theorem ElasticRoot.toggle_before (root : ElasticRoot) (i stop : Nat) :
-    (root.toggle i).1.before stop = Bool.xor (root.before stop) (decide (i < stop)) := by
-  simp only [toggle,before,Root.before_toggle _ _ _ (depthFits _ _),Root.grow_before]
+    (root.toggle i).1.before stop = Bool.xor (root.before stop) (decide (i < stop)) :=
+  root.tree.toggle_before i stop
 
 theorem ElasticRoot.toggle_fold (root : ElasticRoot) (i start : Nat) (read : Nat → Bool) :
-    (root.toggle i).1.fold start read = Bool.xor (root.fold start read) (read (start+i)) := by
-  simp only [toggle,fold,Root.fold_toggle _ _ _ _ (depthFits _ _),Root.grow_fold]
+    (root.toggle i).1.fold start read = Bool.xor (root.fold start read) (read (start+i)) :=
+  root.tree.toggle_fold i (fun k => read (start+k))
 
 /-- The positive and negative ranges grow independently. -/
 structure ElasticSigned where
@@ -84,6 +91,11 @@ theorem ElasticSigned.toggle_negative_same (root : ElasticSigned) (e : Int) (sig
 theorem ElasticSigned.toggle_positive_same (root : ElasticSigned) (e : Int) (sign : e < 0) :
     (root.toggle e).1.positive = root.positive := by simp [toggle,Int.not_le.mpr sign]
 
+theorem ElasticSigned.toggle_work_height (root : ElasticSigned) (e : Int) :
+    (root.toggle e).2 ≤ max 1 (root.side e).tree.height := by
+  unfold toggle
+  split <;> exact ElasticRoot.toggle_work_height _ _
+
 theorem ElasticSigned.toggle_work_le (root : ElasticSigned) (e : Int) :
     let w := (root.side e).width
     let k := addressWidth (signedAddress e)
@@ -96,7 +108,8 @@ def ElasticSigned.before (root : ElasticSigned) (stop : Int) : Bool :=
     else root.negative.before (-stop).toNat)
 
 theorem ElasticSigned.empty_before (stop : Int) : empty.before stop = false := by
-  simp [before,empty,ElasticRoot.empty,ElasticRoot.total,ElasticRoot.before,Root.empty,Root.before]
+  simp [before,empty,ElasticRoot.empty,ElasticRoot.total,ElasticRoot.before,ElasticRoot.beforeWithWork,
+    Compressed.Index.empty,Compressed.Index.total,Compressed.Index.beforeWithWork]
 
 theorem ElasticSigned.toggle_before (root : ElasticSigned) (e stop : Int) :
     (root.toggle e).1.before stop = Bool.xor (root.before stop) (decide (e < stop)) := by

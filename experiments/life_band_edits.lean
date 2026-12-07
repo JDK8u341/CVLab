@@ -1,6 +1,7 @@
 import CVLab.PeriodicLifeBandEdits
 
 open CVLab CVLab.PeriodicColumns
+open CVLab.PersistentEndpointParity.Compressed (Index)
 
 private def applyEdits (program : EditedLifeBandProgram depth width) (edits : List Int) :
     Option (EditedLifeBandProgram depth width) :=
@@ -73,6 +74,22 @@ private def checkHuge : Option Bool := do
       mode view.base.clock == system && points.all fun j =>
         view.decode (-4,4*j-view.base.age+2) == direct.read q j))
 
+private def checkCompressed : Bool :=
+  let edits := [0,64,32,40,17,0,3,64,4,32,40,257,260,256,255,257,3,4,17,255,256,260]
+  let cuts := List.range 270
+  let states := edits.foldl (fun (snapshot,history,okay) i =>
+    let (next,work) := snapshot.toggle i
+    let history := i::history
+    let leaves := cuts.countP (fun key => history.count key % 2 == 1)
+    let reads := cuts.all fun stop =>
+      let (value,charge) := next.beforeWithWork stop
+      let expected := history.countP (fun key => decide (key < stop)) % 2 == 1
+      value == expected && decide (charge ≤ next.height)
+    (next,history,okay && reads && leaves == next.leafCount &&
+      next.nodeCount == 2*leaves-1 && decide (work ≤ max 1 snapshot.height)))
+    (Index.empty,[],true)
+  states.2.2 && states.1.nodeCount == 0
+
 set_option exponentiation.threshold 1024 in
 private def checkElastic : Bool × List Nat :=
   let near := (List.range 32768).reverse.map fun (i : Nat) => (i : Int)-16384
@@ -101,18 +118,26 @@ private def checkElastic : Bool × List Nat :=
   let widths := negative.delta.current.positive.width == 0 && negative.delta.current.negative.width == 400 &&
     positive.delta.current.positive.width == 401 && (positive.delta.locate 1 0).positive.width == 0 &&
     (positive.delta.locate 1 1).positive.width == 400
-  (same && widths && work == [20,3975,4386,20,421,3975],work)
+  let farTree := positive.delta.current.positive
+  let reclaimed := positiveNear.delta.current.positive
+  let compact := farTree.tree.nodeCount == 3 && farTree.beforeWithWork 1 == (true,2) &&
+    reclaimed.tree.nodeCount == 1 && reclaimed.beforeWithWork 1 == (false,1) &&
+    undone.delta.current.negative.tree.nodeCount == 0
+  (same && widths && compact && work == [20,20,20,20,21,20],work)
 
 def main : IO Unit := do
   unless checkSmall.getD false do
     throw (IO.userError "signed limits, branching, cancellation or direct replay disagreed")
   unless checkHuge.getD false do
     throw (IO.userError "large-clock reads, shared base or edit-work bound disagreed")
+  unless checkCompressed do
+    throw (IO.userError "compressed prefixes, active leaves, or work counts disagreed")
   let (elastic,work) := checkElastic
   unless elastic do
     throw (IO.userError s!"elastic growth, locality, or independent branches disagreed with the reference: {work}")
   IO.println "25,280 branched plane reads matched rebuilt seeds, and 2,700 matched direct scalar evolution."
   IO.println "Four snapshots of 65,539 base endpoints matched 160 large-clock reads across all reader modes."
   IO.println "Every accepted depth-9 edit at coordinate width 190 visited 1,920 coordinate and residue nodes."
+  IO.println "5,940 compressed prefix reads matched endpoint-history parity, including deletion to an empty root."
   IO.println "Seven elastic versions matched 280 reads with signed endpoints beyond 400 binary digits."
   IO.println s!"Elastic work for the near edit, far negative and positive forks, near edits on those forks, and a far undo: {work}."
