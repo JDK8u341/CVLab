@@ -2,7 +2,7 @@ import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundarySlidingGroups
 import CVLab.HighLifeBoundaryWindowForecast
-import CVLab.HighLifeBoundaryJoinOptimal
+import CVLab.HighLifeBoundaryJoinReuse
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1539,6 +1539,31 @@ private theorem matrixBits_depend_on_bracketing :
     ((a.join b).join c).matrixBits Fin.val = 8 ∧ (a.join (b.join c)).matrixBits Fin.val = 16 := by
   decide
 
+private theorem forcing_cached_pair_can_increase_minimum :
+    let base := identityPorts 2
+    let stays := identity_classes 2
+    let empty := ClassDirectory.empty base Fin.val
+    let left := empty.push stays (0,0)
+    let right := empty.push stays (1,1)
+    let a := (left.push stays (1,1)).occurrenceBlock
+    let b := left.occurrenceBlock
+    let c := right.occurrenceBlock
+    let bc := (b.join c stays (SourceMemo.empty _)).block
+    let fine := JoinPlan.minimizeMatrices (#v[⟨2,a⟩,⟨1,b⟩,⟨1,c⟩] : Vector (JoinPlan.Leaf base) 3) Fin.val
+    let coarse := JoinPlan.minimizeMatrices (#v[⟨2,a⟩,⟨2,bc⟩] : Vector (JoinPlan.Leaf base) 2) Fin.val
+    fine.value ≤ 8 ∧ coarse.value = 16 := by
+  intro base stays empty left right a b c bc fine coarse
+  let challenger := ((JoinPlan.leaf a).join (.leaf b)).join (.leaf c)
+  let forced := (JoinPlan.leaf a).join (.leaf bc)
+  have cheap : challenger.matrixBits Fin.val = 8 := by decide
+  have expensive : forced.matrixBits Fin.val = 16 := by decide
+  have forcedOrder : forced.inventory = coarse.plan.inventory := by
+    rw [coarse.ordered]
+    rfl
+  constructor
+  · exact cheap ▸ fine.minimal challenger rfl
+  · exact coarse.exactCost.trans ((forced.matrixBits_two_slots coarse.plan forcedOrder rfl).symm.trans expensive)
+
 private def enumerateBracketingCosts (price : Nat → Nat → Nat → Nat) (start : Nat) : Nat → List Nat
   | 0 => []
   | 1 => [0]
@@ -1579,7 +1604,38 @@ private def checkJoinPlan : IO Unit := do
           (left.probeKeys Fin.val).length == 8 && (right.probeKeys Fin.val).length == 8 do
         throw (IO.userError "one association lost a requested key or counted a direction twice")
       let memo : BridgeMemo base := SourceMemo.empty _
-      let reference := (forest.compileWindow 0 8 (by decide) stays built.memo).result.aligned.block
+      let full := (forest.compileWindow 0 8 (by decide) stays built.memo).result.aligned
+      let reference := full.block
+      let aDir := JoinPlan.Aligned.ofBlock (whole := fun _ => forest.edges) first
+      let bDir := JoinPlan.Aligned.ofBlock (whole := fun _ => forest.edges) middle
+      let cDir := JoinPlan.Aligned.ofBlock (whole := fun _ => forest.edges) last
+      let leftDir := (aDir.stitch bDir).stitch cDir
+      let rightDir := aDir.stitch (bDir.stitch cDir)
+      let before := (forest.compileWindow 0 6 (by decide) stays built.memo).result.aligned
+      let after := (forest.compileWindow 4 4 (by decide) stays built.memo).result.aligned
+      let cache := forest.emptyWindowCache
+      let leftReused := leftDir.reuseCached (cache.record before)
+      let rightReused := rightDir.reuseCached (cache.record after)
+      let allReused := leftDir.reuseCached ((cache.record before).record full)
+      let noneReused := leftDir.reuseCached cache
+      unless leftReused.visits == 2 && leftReused.hits == 1 &&
+          rightReused.visits == 2 && rightReused.hits == 1 &&
+          allReused.visits == 1 && allReused.hits == 1 &&
+          noneReused.visits == 2 && noneReused.hits == 0 do
+        throw (IO.userError "cache pruning visited the wrong joins")
+      unless (leftReused.reduced.footprint Fin.val).toList == [(1,1),(2,2)] &&
+          (rightReused.reduced.footprint Fin.val).toList == keys &&
+          (allReused.reduced.footprint Fin.val).isEmpty do
+        throw (IO.userError "cache pruning removed a shared surviving key or retained an unused key")
+      for (candidate,joins,reads,bits) in
+          [(leftReused.reduced,1,2,16),(rightReused.reduced,1,3,36),
+            (allReused.reduced,0,0,0),(noneReused.reduced,2,3,32)] do
+        let reused := candidate.compile stays memo
+        unless reused.work.joins == joins && reused.work.baseReads == reads && reused.work.bridgeBits == bits &&
+            (List.finRange 8).all (fun i => reused.block.ports.edge i == reference.ports.edge i &&
+              (List.finRange 8).all fun j => reused.block.closure.reaches i j == reference.closure.reaches i j) do
+          throw (IO.userError "a reused join plan changed work, endpoint order, or reachability")
+      IO.println "Exact subtree hits removed one of three cold keys on the left. On the right the removed join's key was still requested above it. A cached root took one lookup and no joins. All 256 path reads matched."
       for (starting,reads) in [(memo,3),((memo.batch [(2,2)]).next,2),((memo.batch keys).next,0)] do
         let older := left.compile stays starting
         let newer := right.compile stays starting

@@ -22,6 +22,26 @@ def cost (price : Nat → Nat → Nat → Nat) : {start length : Nat} → Interv
   | _, _, .leaf _ => 0
   | start, _, .join (left := l) (right := r) a b => a.cost price+b.cost price+price start l r
 
+theorem cost_one (price : Nat → Nat → Nat → Nat) (tree : IntervalBracketing start length)
+    (size : length = 1) : tree.cost price = 0 := by
+  cases tree with
+  | leaf => rfl
+  | join left right =>
+    have lp := left.positive
+    have rp := right.positive
+    omega
+
+theorem cost_two (price : Nat → Nat → Nat → Nat) (tree : IntervalBracketing start length)
+    (size : length = 2) : tree.cost price = price start 1 1 := by
+  cases tree with
+  | leaf => omega
+  | @join start a b left right =>
+    have lp := left.positive
+    have rp := right.positive
+    have smallA : a = 1 := by omega
+    have smallB : b = 1 := by omega
+    simp only [cost,cost_one price left smallA,cost_one price right smallB,Nat.zero_add,smallA,smallB]
+
 private def retag {a b c d : Nat} (tree : IntervalBracketing a b) (ha : a = c) (hb : b = d) :
     IntervalBracketing c d := ha ▸ hb ▸ tree
 

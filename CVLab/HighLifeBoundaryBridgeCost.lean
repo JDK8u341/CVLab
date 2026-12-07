@@ -104,6 +104,17 @@ theorem forecastReads_append (memo : SourceMemo read) (earlier later : List α) 
   rw [forecastReads_after memo _ earlier later (memo.batch earlier).membership] at count
   exact count
 
+/-- Dropping requests saves precisely the uncached keys absent from all remaining requests. -/
+theorem forecastReads_subset (memo : SourceMemo read) (kept original : List α)
+    (sub : ∀ key ∈ kept, key ∈ original) :
+    memo.forecastReads original = memo.forecastReads kept +
+      ((memo.coldKeys original).filter fun key => !(Std.TreeSet.ofList kept).contains key).length := by
+  rw [← memo.forecastReads_append kept original]
+  apply memo.forecastReads_congr
+  intro key
+  rw [List.mem_append]
+  exact ⟨Or.inr,fun member => member.elim (sub key) id⟩
+
 /-- A certified cache transition composes fresh-read counts for arbitrary batches with the same key sets. -/
 theorem FreshReads.append {memo middle : SourceMemo read} {earlier later : List α} {firstReads nextReads : Nat}
     (first : memo.FreshReads earlier firstReads) (next : middle.FreshReads later nextReads)

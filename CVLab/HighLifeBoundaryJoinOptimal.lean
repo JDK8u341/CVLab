@@ -275,6 +275,21 @@ def minimizeMatrices (leaves : Vector (Leaf base) (slots+1)) (classify : Fin k �
     MatrixMinimum leaves classify :=
   minimizeMatricesWith leaves classify (matrixPrices leaves classify)
 
+/-- With two fixed slots all possible bracketings have the same single root cost. -/
+theorem matrixBits_two_slots (first : JoinPlan base n) (second : JoinPlan base m) {classify : Fin k → Nat}
+    (same : first.inventory = second.inventory) (two : first.inventory.length = 2) :
+    first.matrixBits classify = second.matrixBits classify := by
+  let leaves : Vector (Leaf base) 2 := ⟨first.inventory.toArray,by simpa using two⟩
+  let prices := matrixPrices leaves classify
+  have written : leaves.toList = first.inventory := by simp [leaves]
+  have firstSlice : first.inventory = slice leaves.toList 0 first.inventory.length := by
+    simp only [slice,List.drop_zero,written,List.take_length]
+  have secondSlice : second.inventory = slice leaves.toList 0 second.inventory.length := by
+    simp only [slice,List.drop_zero,written,same,List.take_length]
+  have secondSize : second.inventory.length = 2 := same ▸ two
+  rw [← shape_cost prices first 0 (by omega) firstSlice,← shape_cost prices second 0 (by omega) secondSlice]
+  rw [IntervalBracketing.cost_two _ _ two,IntervalBracketing.cost_two _ _ secondSize]
+
 theorem MatrixMinimum.compile_minimal {leaves : Vector (Leaf base) slots} {classify : Fin k → Nat}
     (minimum : MatrixMinimum leaves classify) (other : JoinPlan base m) (same : other.inventory = leaves.toList)
     (stays : base.PreservesClasses classify) (memo : BridgeMemo base) :
