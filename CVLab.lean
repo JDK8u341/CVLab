@@ -156,6 +156,7 @@ import CVLab.GapRankCapacity
 import CVLab.PeriodicNinthWitness
 import CVLab.PeriodicNinthIndexed
 import CVLab.PeriodicUniformJumps
+import CVLab.PeriodTwoStripeProgram
 import CVLab.PeriodicLifeBands
 import CVLab.PeriodicLifeBandIndex
 import CVLab.PeriodicLifeBandResidue

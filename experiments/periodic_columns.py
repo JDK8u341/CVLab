@@ -642,6 +642,34 @@ def check_uniform_block_impulse(rule: Rule) -> int:
     return checked
 
 
+def check_stripe_triplets(rule: Rule) -> int:
+    reads = 0
+    for lane, (lo, hi) in product(range(2), ((-3, -2), (0, 0), (1, 4))):
+        plane = {
+            (x, 4 * block + delta)
+            for x in range(-13, 14) if x % 2 == lane
+            for block in range(lo, hi + 1)
+            for delta in (-1, 0, 1)
+        }
+        for age in range(10):
+            for x, y in product(range(-4, 5), range(-21, 22)):
+                if age == 0:
+                    block, level = divmod(y + 1, 4)
+                    expected = x % 2 == lane and level < 3 and lo <= block <= hi
+                elif rule is highlife_rule:
+                    rounds, phase = divmod(age - 1, 2)
+                    block, level = divmod(y + age - 1, 4)
+                    expected = level < (3 if phase else 1) and lo <= block <= hi + rounds
+                else:
+                    block, level = divmod(y, 4)
+                    expected = age == 1 and x % 2 == lane and level == 0 and lo <= block <= hi
+                assert ((x, y) in plane) == expected
+                reads += 1
+            if age < 9:
+                plane = step(plane, rule=rule)
+    return reads
+
+
 def check_ninth_run_expiry(rule: Rule) -> int:
     rng = Random(716)
     reads = 0
@@ -772,6 +800,8 @@ if __name__ == "__main__":
     check_fifth_disagreement_and_crossing()
     periods = (1, 2, 3, 5, 8)
     for rule, expected in ((local_rule, (3, 5, 8, 8, 8)), (highlife_rule, (2, 4, 6, 6, 6))):
+        print(f"{rule.__name__}: {check_stripe_triplets(rule)} alternating-column triplet reads "
+              "matched direct planar replay")
         degrees = []
         arrival_reads = 0
         for period in periods:

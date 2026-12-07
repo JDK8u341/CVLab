@@ -237,6 +237,7 @@ lake build CVLab.PeriodicNinthPiece CVLab.PeriodicNinthHighCut
 lake build CVLab.PeriodicNinthIndexed
 lake env lean --run experiments/periodic_ninth.lean
 lake env lean --run experiments/uniform_macro.lean
+lake env lean --run experiments/period_two_stripe.lean
 lake env lean --run experiments/life_bands.lean
 lake env lean --run experiments/life_band_index.lean
 lake env lean --run experiments/life_band_shared_residues.lean
