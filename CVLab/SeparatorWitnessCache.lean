@@ -1,3 +1,4 @@
+import CVLab.SeparatorWires
 import CVLab.SeparatorWitnessTable
 import CVLab.SeparatorGeometry
 import CVLab.SiteKeyView
@@ -1096,12 +1097,20 @@ private def leafCore (clause : LocalClause Point) (boundary unknowns : List Poin
       · cases hit⟩,(),tested.work⟩
 
 private structure PortSolver (tree : SeparatorTree Point) (boundary : List Point) (σ : Type) where
-  pull : Config → σ → Trial σ
-  correct : ∀ pin state, ValidAnswer tree boundary pin (pull pin state).answer
+  keys : List Point
+  byKey : SiteBits keys → σ → Trial σ
+  correct : ∀ pin state, ValidAnswer tree boundary pin (byKey (encodeSites keys pin) state).answer
+
+@[macro_inline] private def PortSolver.pull (port : PortSolver tree boundary σ) (pin : Config) : σ → Trial σ :=
+  port.byKey (encodeSites port.keys pin)
+
+private theorem PortSolver.pull_correct (port : PortSolver tree boundary σ) (pin : Config) (state : σ) :
+    ValidAnswer tree boundary pin (port.pull pin state).answer :=
+  port.correct pin state
 
 private def NodePlan.port (cache : NodePlan tree boundary) : PortSolver tree boundary (Entries tree cache.keys × cache.State) where
-  pull pin saved :=
-    let code := encodeSites cache.keys pin
+  keys := cache.keys
+  byKey code saved :=
     let result := memoize code saved.1 saved.2 (fun _ => cache.evaluate code saved.2)
     ⟨result.answer.val,result.next,result.work⟩
   correct pin saved := by
@@ -1114,15 +1123,19 @@ private def NodePlan.port (cache : NodePlan tree boundary) : PortSolver tree bou
 private abbrev Demand.port (cache : Demand tree boundary) : PortSolver tree boundary (Entries tree cache.keys × cache.State) :=
   cache.interface.plan.port
 
-private def joinTrialVia (geometry : WitnessScope) (lo : PortSolver left loBoundary σ)
-    (hi : PortSolver right hiBoundary τ) (fill : Config → Config) (row : Config) (prior : σ × τ) : Trial (σ × τ) :=
-  let ports := fill row
-  let a := lo.pull ports prior.1
+private def joinResponses (geometry : WitnessScope) (lo : σ → Trial σ) (hi : τ → Trial τ) (prior : σ × τ) :
+    Trial (σ × τ) :=
+  let a := lo prior.1
   match a.answer with
   | none => ⟨none,(a.next,prior.2),a.work⟩
   | some seedA =>
-    let b := hi.pull ports prior.2
+    let b := hi prior.2
     ⟨b.answer.map (Witness.merge geometry seedA),(a.next,b.next),a.work.plus b.work⟩
+
+private def joinTrialVia (geometry : WitnessScope) (lo : PortSolver left loBoundary σ)
+    (hi : PortSolver right hiBoundary τ) (fill : Config → Config) (row : Config) (prior : σ × τ) : Trial (σ × τ) :=
+  let ports := fill row
+  joinResponses geometry (fun state => lo.pull ports state) (fun state => hi.pull ports state) prior
 
 private abbrev joinTrial (geometry : WitnessScope) (boundary : List Point) (lo : PortSolver left loBoundary σ)
     (hi : PortSolver right hiBoundary τ) (pin : Config) : Config → σ × τ → Trial (σ × τ) :=
@@ -1137,9 +1150,9 @@ private theorem joinTrial_sound (left right : SeparatorTree Point) (geometry : W
     {seed : Witness} (found : (joinTrial geometry boundary lo hi pin row state).answer = some seed) :
     ValidAnswer (.join left right) boundary pin (some seed) := by
   let ports := pasteRegion boundary pin row
-  have checkedA := lo.correct ports state.1
-  have checkedB := hi.correct ports state.2
-  unfold joinTrial joinTrialVia at found
+  have checkedA := lo.pull_correct ports state.1
+  have checkedB := hi.pull_correct ports state.2
+  unfold joinTrial joinTrialVia joinResponses at found
   dsimp only at found
   rw [show pasteRegion boundary pin row = ports from rfl] at found
   cases atA : (lo.pull ports state.1).answer with
@@ -1197,20 +1210,58 @@ private theorem joinTrial_complete (left right : SeparatorTree Point) (geometry 
     obtain ⟨hb,known|ha⟩ := mem_childBoundary.mp found
     · exact .inl known
     · exact .inr ⟨ha,hb⟩
-  unfold joinTrial joinTrialVia
+  unfold joinTrial joinTrialVia joinResponses
   dsimp only
   cases atA : (lo.pull ports state.1).answer with
   | none =>
-    have no := lo.correct ports state.1
+    have no := lo.pull_correct ports state.1
     rw [atA] at no
     exact (no feasibleA).elim
   | some a =>
     cases atB : (hi.pull ports state.2).answer with
     | none =>
-      have no := hi.correct ports state.2
+      have no := hi.pull_correct ports state.2
       rw [atB] at no
       exact (no feasibleB).elim
     | some b => simp [ports,atA,atB]
+
+private structure JoinSearch (geometry : WitnessScope) (boundary unknowns : List Point) (lo : PortSolver left loBoundary σ)
+    (hi : PortSolver right hiBoundary τ) where
+  run : SiteBits boundary → σ × τ → Trial (σ × τ)
+  agree : ∀ code state, run code state =
+    search (joinTrial geometry boundary lo hi (decodeSites boundary code)) unknowns emptySeed state
+
+-- Keep the memoizing thunk intact when the compiler lifts the trial closure.
+@[noinline] private def delayedPortBase (keys : List Point) (fixed : Config) : Thunk (SiteBits keys) :=
+  Thunk.mk (fun _ => encodeSites keys fixed)
+
+private def JoinSearch.prepare (geometry : WitnessScope) (boundary unknowns : List Point)
+    (lo : PortSolver left loBoundary σ) (hi : PortSolver right hiBoundary τ)
+    (order : Option (BoundaryOrder boundary)) : JoinSearch geometry boundary unknowns lo hi :=
+  let ordinary : JoinSearch geometry boundary unknowns lo hi :=
+    ⟨fun code state => search (joinTrialVia geometry lo hi (boundaryPaste order code)) unknowns emptySeed state,by
+      intro code state
+      simp only [boundaryPaste_eq,joinTrial]⟩
+  match order with
+  | none => ordinary
+  | some indexed =>
+    if boundary.isEmpty || unknowns.isEmpty then ordinary else
+      let loWires := PortWires.compile indexed lo.keys
+      let hiWires := PortWires.compile indexed hi.keys
+      ⟨fun code state =>
+        let fixed := indexed.paste code emptySeed
+        let loBase := encodeSites lo.keys fixed
+        let hiBase := delayedPortBase hi.keys fixed
+        let test row := joinResponses geometry
+          (fun saved => lo.byKey (loWires.complete loBase row) saved)
+          (fun saved => hi.byKey (hiWires.complete hiBase.get row) saved)
+        search test unknowns emptySeed state,by
+        intro code state
+        dsimp only
+        congr 1
+        funext row current
+        simp only [indexed.paste_eq,delayedPortBase,Thunk.get,joinTrial,joinTrialVia,PortSolver.pull]
+        congr 1 <;> funext saved <;> congr 1 <;> exact PortWires.complete_eq _ _ _⟩
 
 private def joinCore (left right : SeparatorTree Point) (geometry : WitnessScope) (boundary unknowns : List Point)
     (leftAt : geometry.sites = left.scope) (correct : unknowns = freeSites (restrict left.scope right.scope) boundary)
@@ -1219,11 +1270,12 @@ private def joinCore (left right : SeparatorTree Point) (geometry : WitnessScope
     (lo : PortSolver left loBoundary σ) (hi : PortSolver right hiBoundary τ)
     (loEq : loBoundary = childBoundary boundary left.scope right.scope)
     (hiEq : hiBoundary = childBoundary boundary right.scope left.scope)
-    (order : Option (BoundaryOrder boundary)) (code : SiteBits boundary) (state : σ × τ) : Answered (.join left right) boundary code (σ × τ) :=
+    (route : JoinSearch geometry boundary unknowns lo hi) (code : SiteBits boundary) (state : σ × τ) :
+    Answered (.join left right) boundary code (σ × τ) :=
   let pin := decodeSites boundary code
-  let tested := search (joinTrialVia geometry lo hi (boundaryPaste order code)) unknowns emptySeed state
+  let tested := route.run code state
   ⟨⟨tested.answer,by
-    simp only [tested,boundaryPaste_eq]
+    simp only [tested,route.agree]
     let reference := search (joinTrial geometry boundary lo hi pin) unknowns emptySeed state
     change ValidAnswer (.join left right) boundary pin reference.answer
     cases found : reference.answer with
@@ -1254,6 +1306,7 @@ private def joinCore (left right : SeparatorTree Point) (geometry : WitnessScope
   let hiPlan := hi.plan
   let loPort := loPlan.port
   let hiPort := hiPlan.port
+  let route := JoinSearch.prepare loPlan.geometry boundary unknowns loPort hiPort order
   let loChildren := Eq.mp (congrArg (fun layout => ChildPlans left layout lo.inner.State) lo.inner.keys_eq.symm)
     lo.inner.children
   let hiChildren := Eq.mp (congrArg (fun layout => ChildPlans right layout hi.inner.State) hi.inner.keys_eq.symm)
@@ -1265,7 +1318,7 @@ private def joinCore (left right : SeparatorTree Point) (geometry : WitnessScope
   ⟨(Entries left loPlan.keys × loPlan.State) × (Entries right hiPlan.keys × hiPlan.State),
     ((lo.inner.entries,lo.inner.state),(hi.inner.entries,hi.inner.state)),boundary,rfl,Entries.empty _ _,fun code saved =>
       joinCore left right loPlan.geometry boundary unknowns loPlan.geometry_eq unknownsEq within
-        loBoundary hiBoundary loPort hiPort loEq hiEq order code saved,
+        loBoundary hiBoundary loPort hiPort loEq hiEq route code saved,
     children,geometry,geometryEq⟩
 
 /-- Prepare a new parent using the supplied child snapshots, which may
@@ -1358,11 +1411,11 @@ theorem Demand.join_hit_failure (left right : SeparatorTree Point) (boundary : L
   let trial := joinTrial lo.geometry boundary lo.port hi.port trialPin emptySeed
     ((lo.entries,lo.state),(hi.entries,hi.state))
   have tried : trial.answer = none ∧ trial.work = {hits := 1} := by
-    simp only [trial,joinTrial,joinTrialVia,← show ports = pasteRegion boundary trialPin emptySeed from rfl,hit.1,hit.2,and_self]
+    simp only [trial,joinTrial,joinTrialVia,joinResponses,← show ports = pasteRegion boundary trialPin emptySeed from rfl,hit.1,hit.2,and_self]
   have unknownEmpty : freeSites (restrict lo.geometry.sites hi.geometry.sites) boundary = [] := by
     simpa only [lo.geometry_eq,hi.geometry_eq] using noUnknown
   simp only [Demand.query,Demand.queryWitness,Demand.queryEncodedWitness,Demand.join,Demand.joinWith,Demand.joinKnown,memoize,Entries.empty,TreeMap.getElem?_emptyc,
-    joinCore,boundaryPaste,InterfaceSnapshot.plan,Demand.interface,unknownEmpty,search]
+    joinCore,JoinSearch.agree,InterfaceSnapshot.plan,Demand.interface,unknownEmpty,search]
   change trial.answer.map Witness.read = none ∧ { {trial.work with attempts := trial.work.attempts+1} with misses := trial.work.misses+1 } =
     {hits := 1,misses := 1,attempts := 1}
   rw [tried.1,tried.2]
@@ -1463,7 +1516,7 @@ private theorem ScopePlan.prepare_demandFromIndex_eq (tree : SeparatorTree Point
         dsimp only [plan] at *
         have loScope := (left.demand (childBoundary boundary left.scope right.scope) (childBoundary_subset _ _ _)).geometry_eq
         have hiScope := (right.demand (childBoundary boundary right.scope left.scope) (childBoundary_subset _ _ _)).geometry_eq
-        simp only [geometryEq,loScope,hiScope,freeSites,Demand.joinKnown,joinCore,boundaryPaste_eq]
+        simp only [geometryEq,loScope,hiScope,freeSites,Demand.joinKnown,joinCore,JoinSearch.agree]
     let ports := (ScopePlan.prepare left).indexedPortsFromOrder (ScopePlan.prepare right) boundary incoming order within
     exact align ports.ordered ports.loIndex ports.hiIndex ports.loOrder ports.hiOrder
 

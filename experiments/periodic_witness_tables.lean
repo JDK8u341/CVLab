@@ -210,6 +210,21 @@ private def readBenchmark (width rounds : Nat) (indexFirst : Bool) : IO Unit := 
     throw (IO.userError "the packed boundary read benchmark disagreed pointwise")
   IO.println s!"{rounds} reads at width {width}: list {listTime} μs, ranked tree {indexTime} μs."
 
+private def repeatedWireSlots : IO Unit := do
+  let a : Point := (4,0)
+  let b : Point := (-5,0)
+  let c : Point := (0,0)
+  let d : Point := (-3,0)
+  let parent := SeparatorTree.BoundaryOrder.ofList [a,c,a]
+  let child := [a,b,c,b,a,d]
+  let plan := SeparatorTree.PortWires.compile parent child
+  let encoded : SiteBits [a,c,a] := ⟨6,by decide⟩
+  let known := encodeSites child (parent.paste encoded (fun _ => false))
+  let read (point : Point) := (plan.complete known (fun p => p == point)).val
+  unless plan.openSlots == [(b,1),(b,3),(d,5)] &&
+      read a == 4 && read b == 14 && read c == 4 && read d == 36 do
+    throw (IO.userError "a wire changed duplicate output slots or ignored a fixed first occurrence")
+
 private def internalInterface : IO Unit := do
   let plan := tree 7
   let rule := lifeLocalPolynomial
@@ -479,6 +494,72 @@ private def coveredListAt {shape : SeparatorTree Point} : SeparatorTree.ScopePla
   let finish ← IO.monoNanosNow
   return ((finish-start)/1000,result)
 
+private def wireBenchmark (width rounds : Nat) (sparseFirst : Bool) : IO Unit := do
+  let fixed : List Point := (List.range width).map (fun i => (Int.ofNat i,3))
+  let openSites : List Point := (List.range 8).map (fun i => (-1-Int.ofNat i,3))
+  let child := fixed ++ openSites ++ openSites
+  let parent := SeparatorTree.BoundaryOrder.ofList fixed
+  let given := encodeSites fixed (fun point => point.1 % 3 == 0)
+  let (compileTime,plan) ← timeProjection (fun _ => SeparatorTree.PortWires.compile parent child)
+  let (prepackTime,base) ← timeProjection (fun _ => encodeSites child (parent.paste given (fun _ => false)))
+  let rows : List Config := (List.range rounds).map (fun i p => i.testBit (-p.1-1).toNat)
+  let reference (row : Config) := (encodeSites child (parent.paste given row)).val
+  let packed (row : Config) := (plan.complete base row).val
+  let measure (read : Config → Nat) := timeProjection (fun _ => rows.foldl (fun sum row => sum + read row) 0)
+  let ((listTime,a),(sparseTime,b)) ←
+    if sparseFirst then do
+      let sparse ← measure packed
+      let list ← measure reference
+      pure (list,sparse)
+    else do
+      let list ← measure reference
+      let sparse ← measure packed
+      pure (list,sparse)
+  unless a == b && plan.openSlots.length == 16 && rows.all (fun row => reference row == packed row) do
+    throw (IO.userError "split child keys differed from full re-encoding")
+  IO.println s!"{rounds} candidates at width {width+16}, 16 open slots. Compile {compileTime} μs, prepack {prepackTime} μs, full {listTime} μs, sparse {sparseTime} μs."
+
+private def wireJoinRegression : IO Unit := do
+  let hidden : List Point := (List.range 5).map (fun i => (-1-Int.ofNat i,0))
+  let leftSlots : List Point := (List.range 64).map (fun i => (Int.ofNat i,1))
+  let rightSlots : List Point := (List.range 64).map (fun i => (Int.ofNat i,2))
+  let clause (external : List Point) (value : Bool) : LocalClause Point :=
+    ⟨external ++ hidden,fun seed => hidden.all (fun p => seed p == value),fun a b same => by
+      apply Bool.eq_iff_iff.mpr
+      simp only [List.all_eq_true]
+      constructor
+      · intro good point occurs
+        rw [← same point (List.mem_append_right _ occurs)]
+        exact good point occurs
+      · intro good point occurs
+        rw [same point (List.mem_append_right _ occurs)]
+        exact good point occurs⟩
+  for want in [true,false] do
+    let left := SeparatorTree.leaf (clause leftSlots true)
+    let right := SeparatorTree.leaf (clause rightSlots want)
+    let tree := left.join right
+    let boundary := leftSlots ++ rightSlots
+    have within : ∀ p ∈ boundary, p ∈ tree.scope := by
+      intro p listed
+      apply (SeparatorTree.mem_join_scope left right p).mpr
+      rcases List.mem_append.mp listed with onLeft | onRight
+      · exact Or.inl (List.mem_append_left _ onLeft)
+      · exact Or.inr (List.mem_append_left _ onRight)
+    let original := tree.demand boundary within
+    let indexed := (SeparatorTree.ScopePlan.prepare tree).demand boundary within
+    let pins : Config := fun p => p.1 % 3 == 0
+    let (answer,warmed,work) := indexed.query pins
+    let (ref,_,refWork) := original.query pins
+    let (_,_,hit) := warmed.query pins
+    let counters (w : SeparatorTree.CacheWork) := (w.hits,w.misses,w.attempts)
+    unless answer.isSome == want && ref.isSome == want &&
+        counters work == counters refWork && work.attempts ≥ 32 && hit.hits == 1 && hit.attempts == 0 do
+      throw (IO.userError "the wired join changed search, admission, or cached work")
+    if let some witness := answer then
+      unless hidden.all witness && boundary.all (fun p => witness p == pins p) do
+        throw (IO.userError "the wired join lost the common assignment")
+    IO.println s!"Wide join with right phase {want}: {work.attempts} attempts and a warm replay without search."
+
 set_option exponentiation.threshold 1024 in
 private def geometryBenchmark (n : Nat) (indexFirst : Bool) : IO Unit := do
   let site (i : Nat) : Point := ((2*i : Nat),2^300)
@@ -651,6 +732,12 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args.head? == some "wires" then
+    let first := args == ["wires","sparse-first"]
+    wireBenchmark 256 32 first
+    wireBenchmark 1024 32 first
+    wireBenchmark 4096 32 first
+    return
   if args.head? == some "reads" then
     let first := args == ["reads","index-first"]
     readBenchmark 256 4096 first
@@ -672,7 +759,9 @@ def main (args : List String) : IO Unit := do
   verify lifeLocalPolynomial
   verify highLifeLocalPolynomial
   sharedKeyViews
+  repeatedWireSlots
   internalInterface
+  wireJoinRegression
   migration lifeLocalPolynomial
   migration highLifeLocalPolynomial
   orderChange
