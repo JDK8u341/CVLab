@@ -1,5 +1,5 @@
 import CVLab.HighLifeCompactWitnessCache
-import CVLab.HighLifeBoundaryIntervals
+import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1212,6 +1212,16 @@ private def checkIndexedHistory : IO Unit := do
         (List.finRange 7).all (fun i => (List.finRange 7).all fun j =>
           assembledNew.interval.block.closure.reaches i j == flatNew.interval.block.closure.reaches i j) do
       throw (IO.userError "overlapping suffixes did not reuse the common retained interval")
+    let hierarchy := ClassDirectory.History.IntervalTree.build full 4 wideStays 192 64 (by decide) warm
+    let selected := hierarchy.tree.query wideStays 5 50 (by decide) hierarchy.next
+    let reference := full.compileInterval 197 50 (by decide) wideStays hierarchy.next
+    unless hierarchy.tree.height == 4 && hierarchy.work.replayed == 64 && hierarchy.work.joins == 15 &&
+        selected.work.replayed == 6 && selected.work.reusedOccurrences == 44 &&
+        selected.work.visits ≤ 17 && selected.work.baseReads == 0 && selected.work.bridgeBits == 0 &&
+        (List.finRange 50).all (fun i => (List.finRange 50).all fun j =>
+          selected.interval.block.closure.reaches i j == reference.interval.block.closure.reaches i j) do
+      throw (IO.userError "the balanced interval query did not restore the requested range")
+    IO.println s!"A 50-edge request visited {selected.work.visits} nodes of a cached 64-edge hierarchy. It reused 44 occurrences, replayed six, and matched all 2500 direct path reads."
     IO.println "Two overlapping suffixes shared one retained six-occurrence block. Local replay used three appends instead of fifteen and 2 scheduled local probes instead of 98, with all 113 path reads matching."
     IO.println "A complete interval cache hit avoided all 12 appends and all 132 scheduled probes even with an empty physical memo."
     IO.println "Two sibling histories each resumed the cached interval with one append. A delayed refresh replayed exactly two edges. The siblings kept their distinct paths and unchanged ancestor snapshot."
@@ -1254,6 +1264,42 @@ private def checkIntervalReassociation : IO Unit := do
   unless agrees advanced.interval.block.closure.reaches extended.current.index.link do
     throw (IO.userError "advancing an already composite interval must preserve its old edges")
   IO.println "Two bracketings matched 128 cold full-range paths, and the shared-tail join matched 36 standalone paths. A route left the first interval and returned to a different original ordinal."
+
+private def checkIntervalTree : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let memo : BridgeMemo base := SourceMemo.empty _
+  let root := ClassDirectory.History.empty base Fin.val
+  let a := (root.push stays (0,1)).push stays (6,7)
+  let b := (a.push stays (1,2)).push stays (5,6)
+  let full := (((b.push stays (2,3)).push stays (3,5)).push stays (3,5)).push stays (7,0)
+  let odd := ClassDirectory.History.IntervalTree.build full 0 stays 0 7 (by decide) memo
+  let hierarchy := ClassDirectory.History.IntervalTree.build full 2 stays 0 8 (by decide) memo
+  let cached := hierarchy.tree.query stays 0 8 (by decide) (SourceMemo.empty _)
+  let shifted := hierarchy.tree.query stays 1 6 (by decide) hierarchy.next
+  unless odd.tree.height == 3 && odd.work.replayed == 7 && odd.work.joins == 6 &&
+      hierarchy.tree.height == 2 && hierarchy.work.replayed == 8 && hierarchy.work.joins == 3 &&
+      cached.work.visits == 1 && cached.work.reusedNodes == 1 &&
+      cached.work.baseReads == 0 && cached.work.joins == 0 && cached.next.size == 0 &&
+      shifted.work.bridgeBits > 0 do
+    throw (IO.userError "preparation or range lookup reported surprising replay or bridge work")
+  let mut checked := 0
+  let mut pairs := 0
+  for offset in List.finRange 9 do
+    for count in List.finRange (9-offset.val) do
+      let bound : offset.val+count.val ≤ 8 := by have lo := offset.isLt; have hi := count.isLt; omega
+      let found := hierarchy.tree.query stays offset.val count.val bound hierarchy.next
+      let ref := full.compileInterval offset.val count.val bound stays hierarchy.next
+      unless found.work.reusedOccurrences+found.work.replayed == count.val &&
+          found.work.visits ≤ 1+4*hierarchy.tree.height && found.work.replayed ≤ 4 &&
+          (List.finRange count.val).all (fun i =>
+            found.interval.block.ports.edge i == ref.interval.block.ports.edge i &&
+            (List.finRange count.val).all fun j =>
+              found.interval.block.closure.reaches i j == ref.interval.block.closure.reaches i j) do
+        throw (IO.userError "the automatic range cover changed an endpoint or a path")
+      checked := checked+1
+      pairs := pairs+count.val*count.val
+  IO.println s!"The hierarchy matched {checked} ranges, including empty ranges, and all {pairs} direct path reads. A shifted range compiled {shifted.work.bridgeBits} additional bridge bits."
 
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
@@ -1414,4 +1460,5 @@ def main : IO Unit := do
   checkProductResegmentation
   checkIndexedHistory
   checkIntervalReassociation
+  checkIntervalTree
   checkPriorPairMemo
