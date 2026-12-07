@@ -446,6 +446,14 @@ def check_wide_sixth_phases(rule: Rule) -> int:
     return count
 
 
+def check_eighth_highlife_witness() -> None:
+    seed = {(x, 0) for x in (*range(-11, -6), *range(-4, 0), *range(2, 14))}
+    assert (0, 0) not in seed
+    for _ in range(14):
+        seed = step(seed, rule=highlife_rule)
+    assert (0, -7) in seed and (0, 7) in seed
+
+
 def check_wide_seventh_phases(rule: Rule) -> tuple[int, int, int]:
     rng = Random(713)
     separated = phases = terminals = 0
@@ -615,6 +623,8 @@ if __name__ == "__main__":
         separated, phases, terminals = check_wide_seventh_phases(rule)
         print(f"{rule.__name__}: {separated} isolated seven-line snapshots, "
               f"{phases} direct phases and {terminals} terminal reductions matched planar replay")
+    check_eighth_highlife_witness()
+    print("HighLife: a seed hole was live on both eighth moving lines at generation fourteen")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),

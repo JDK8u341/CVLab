@@ -150,6 +150,7 @@ import CVLab.PeriodicFifthExpiry
 import CVLab.PeriodicFifthIndexed
 import CVLab.PeriodicSixthPiece
 import CVLab.PeriodicSeventhPiece
+import CVLab.PeriodicEighthWitness
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
 import CVLab.FiveInputRetreat
