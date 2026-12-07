@@ -319,6 +319,8 @@ structure ErasureWork where
   chosenReused : Bool
   checkedCells : Nat
   rebuilt : Bool
+  repairedCells : Nat := 0
+  splitPrices : Nat := 0
   deriving Repr
 
 /-- Return the exact new value, rebuilding only after a proved strict increase. -/
@@ -328,8 +330,8 @@ def Chart.valueAfterCheckingErasure {after : Nat → Nat → Prop} (chart : Char
     MinimumValue after price 0 (slots+1) × ErasureWork :=
   let checked := chart.checkErasure available s w
   if hit : checked.avoids = true then
-    (checked.retainedValue hit erases,⟨checked.chosenAvoids,checked.cells,false⟩)
-  else ((fallback ()).valueCertificate,⟨checked.chosenAvoids,checked.cells,true⟩)
+    (checked.retainedValue hit erases,{chosenReused := checked.chosenAvoids,checkedCells := checked.cells,rebuilt := false})
+  else ((fallback ()).valueCertificate,{chosenReused := checked.chosenAvoids,checkedCells := checked.cells,rebuilt := true})
 
 @[simp] theorem Chart.valueAfterCheckingErasure_chosen {after : Nat → Nat → Prop}
     (chart : Chart allowed price (slots+1)) (available : (s w : Nat) → Decidable (allowed s w))
@@ -349,14 +351,11 @@ theorem Chart.valueAfterCheckingErasure_rebuilt {after : Nat → Nat → Prop}
   have exact := checked.avoids_iff_value_eq (fallback ()) erases
   have monotone := chart.root.lowerBound_afterErase erases (fallback ()).tree
   rw [← (fallback ()).exactCost] at monotone
-  change ((if hit : checked.avoids = true then (checked.retainedValue hit erases,⟨checked.chosenAvoids,checked.cells,false⟩)
-    else ((fallback ()).valueCertificate,⟨checked.chosenAvoids,checked.cells,true⟩)) :
-      MinimumValue after price 0 (slots+1) × ErasureWork).2.rebuilt = true ↔ _
-  by_cases hit : checked.avoids = true
+  by_cases hit : (chart.checkErasure available s w).avoids = true
   · have same := exact.mp hit
-    simp [hit,same]
+    simp [valueAfterCheckingErasure,hit,same]
   · have different : (fallback ()).value ≠ chart.root.value := fun same => hit (exact.mpr same)
-    simp [hit,show chart.root.value < (fallback ()).value by omega]
+    simp [valueAfterCheckingErasure,hit,show chart.root.value < (fallback ()).value by omega]
 
 @[simp] theorem Chart.root_usesCache_cast {other : Nat → Nat → Nat → Nat} (same : price = other)
     (chart : Chart allowed price (slots+1)) (s w : Nat) :

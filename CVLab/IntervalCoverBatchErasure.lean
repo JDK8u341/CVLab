@@ -1,10 +1,12 @@
 import CVLab.IntervalCoverAvoidance
+import CVLab.IntervalCoverValues
 import CVLab.IntervalCacheLayout
 
 namespace CVLab.IntervalCover
 
 variable {keys : List (Nat × Nat)} {slots start length : Nat}
 variable {allowed after : Nat → Nat → Prop} {price : Nat → Nat → Nat → Nat}
+variable {α : Type}
 
 /-- A batch keeps exact offer identities and the first affected right end
 for each starting slot. A sentinel beyond the input gives an empty row. -/
@@ -92,75 +94,69 @@ private theorem ErasureBatch.avoids_early (batch : ErasureBatch keys slots)
   have ⟨begins,nonempty,ends⟩ := minimum.tree.cacheLeaves_within used
   exact (Nat.not_le_of_gt early) ((batch.offset_le_iff s positive fits).mpr ⟨x,y,blocked,nonempty,begins,ends⟩)
 
-private structure Column (chart : Chart allowed price slots) (batch : ErasureBatch keys slots)
+private structure CellRule (batch : ErasureBatch keys slots) (Valid : Nat → Nat → α → Prop) where
+  early : ∀ (s : Fin slots) w, 0 < w → s.val+w ≤ slots → w < batch.offset s → {a // Valid s.val w a}
+  next : ∀ (s : Fin slots) w, 0 < w → s.val+w ≤ slots →
+    (∀ t v, 0 < v → v < w → s.val ≤ t → t+v ≤ slots → {a // Valid t v a}) →
+    {a // Valid s.val w a} × PatchWork
+
+private structure Column (batch : ErasureBatch keys slots) (Valid : Nat → Nat → α → Prop)
     (s : Fin slots) (filled : Nat) where
-  answers : Vector Bool filled
-  exact : ∀ (i : Fin filled) (fits : s.val+(batch.offset s+i.val) ≤ slots),
-    answers.get i = true ↔ (chart.spanMinimum s.val (batch.offset s+i.val)
-      (by unfold ErasureBatch.offset; omega) fits).AvoidsWhere batch.reject
+  answers : Vector α filled
+  exact : ∀ (i : Fin filled), Valid s.val (batch.offset s+i.val) (answers.get i)
 
-private def Column.empty (chart : Chart allowed price slots) (batch : ErasureBatch keys slots)
-    (s : Fin slots) : Column chart batch s 0 := ⟨#v[],fun i => i.elim0⟩
+private def Column.empty (batch : ErasureBatch keys slots) (Valid : Nat → Nat → α → Prop)
+    (s : Fin slots) : Column batch Valid s 0 := ⟨#v[],fun i => i.elim0⟩
 
-private def Column.read {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    {s : Fin slots} (column : Column chart batch s filled) (w : Nat) (ready : w < batch.offset s+filled) : Bool :=
-  if early : w < batch.offset s then true else column.answers.get ⟨w-batch.offset s,by omega⟩
-
-private theorem Column.read_iff {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    {s : Fin slots} (column : Column chart batch s filled) (w : Nat) (positive : 0 < w)
-    (fits : s.val+w ≤ slots) (ready : w < batch.offset s+filled) :
-    column.read w ready = true ↔ (chart.spanMinimum s.val w positive fits).AvoidsWhere batch.reject := by
-  unfold read
-  split
-  · next early => simp [batch.avoids_early s w positive fits early]
-  · next early =>
+private def Column.read {batch : ErasureBatch keys slots} {Valid : Nat → Nat → α → Prop}
+    {s : Fin slots} (column : Column batch Valid s filled) (rule : CellRule batch Valid)
+    (w : Nat) (positive : 0 < w) (fits : s.val+w ≤ slots) (ready : w < batch.offset s+filled) :
+    {a // Valid s.val w a} :=
+  if early : w < batch.offset s then rule.early s w positive fits early else
     let i : Fin filled := ⟨w-batch.offset s,by omega⟩
     have width : batch.offset s+i.val = w := by dsimp [i]; omega
-    have same := chart.spanMinimum_congr (fun m => m.AvoidsWhere batch.reject)
-      (by unfold ErasureBatch.offset; omega) (by omega) positive fits rfl width
-    dsimp only at same
-    rw [← same]
-    exact column.exact i (by omega)
+    ⟨column.answers.get i,width ▸ column.exact i⟩
 
-private def Column.push {chart : Chart allowed price slots} {batch : ErasureBatch keys slots} {s : Fin slots}
-    (column : Column chart batch s filled) (answer : Bool) (fits : s.val+(batch.offset s+filled) ≤ slots)
-    (exactAnswer : answer = true ↔ (chart.spanMinimum s.val (batch.offset s+filled)
-      (by unfold ErasureBatch.offset; omega) fits).AvoidsWhere batch.reject) : Column chart batch s (filled+1) :=
-  ⟨column.answers.push answer,fun i valid => by
+private def Column.push {batch : ErasureBatch keys slots} {Valid : Nat → Nat → α → Prop}
+    {s : Fin slots} (column : Column batch Valid s filled) (answer : {a // Valid s.val (batch.offset s+filled) a}) :
+    Column batch Valid s (filled+1) :=
+  ⟨column.answers.push answer.val,fun i => by
     by_cases previous : i.val < filled
-    · change (column.answers.push answer)[i.val] = true ↔ _
+    · change Valid s.val (batch.offset s+i.val) (column.answers.push answer.val)[i.val]
       rw [Vector.getElem_push_lt previous]
-      exact column.exact ⟨i.val,previous⟩ valid
+      exact column.exact ⟨i.val,previous⟩
     · have same : i = ⟨filled,Nat.lt_succ_self filled⟩ := Fin.ext (by change i.val = filled; have := i.isLt; omega)
       subst i
-      change (column.answers.push answer)[filled] = true ↔ _
+      change Valid s.val (batch.offset s+filled) (column.answers.push answer.val)[filled]
       rw [Vector.getElem_push_eq]
-      exact exactAnswer⟩
+      exact answer.property⟩
 
 private def ErasureBatch.columnSize (batch : ErasureBatch keys slots) (s : Fin slots) : Nat :=
   slots+1-s.val-batch.offset s
 
-private structure Columns (chart : Chart allowed price slots) (batch : ErasureBatch keys slots) (filled : Nat) where
-  columns : Vector (Σ s : Fin slots, Column chart batch s (batch.columnSize s)) filled
+private structure Columns (batch : ErasureBatch keys slots) (Valid : Nat → Nat → α → Prop) (filled : Nat) where
+  columns : Vector (Σ s : Fin slots, Column batch Valid s (batch.columnSize s)) filled
   indexed : ∀ i : Fin filled, (columns.get i).1.val = slots-(i.val+1)
-  cells : Nat
+  work : PatchWork
 
-private def Columns.empty (chart : Chart allowed price slots) (batch : ErasureBatch keys slots) :
-    Columns chart batch 0 := ⟨#v[],fun i => i.elim0,0⟩
+private def Columns.empty (batch : ErasureBatch keys slots) (Valid : Nat → Nat → α → Prop) :
+    Columns batch Valid 0 := ⟨#v[],fun i => i.elim0,{}⟩
 
-private def Columns.column {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    (columns : Columns chart batch filled) (s : Fin slots) (built : slots-(s.val+1) < filled) :
-    Column chart batch s (batch.columnSize s) :=
+private def Columns.read {batch : ErasureBatch keys slots} {Valid : Nat → Nat → α → Prop}
+    (columns : Columns batch Valid filled) (rule : CellRule batch Valid) (s : Fin slots)
+    (built : slots-(s.val+1) < filled) (w : Nat) (positive : 0 < w) (fits : s.val+w ≤ slots) :
+    {a // Valid s.val w a} :=
   let i : Fin filled := ⟨slots-(s.val+1),built⟩
   have same : (columns.columns.get i).1 = s := Fin.ext ((columns.indexed i).trans (by
     have inside := s.isLt
     dsimp [i]
     omega))
-  same ▸ (columns.columns.get i).2
+  let column : Column batch Valid s (batch.columnSize s) := same ▸ (columns.columns.get i).2
+  column.read rule w positive fits (by unfold ErasureBatch.columnSize; omega)
 
-private def Columns.push {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    (columns : Columns chart batch filled) (s : Fin slots) (latest : s.val = slots-(filled+1))
-    (column : Column chart batch s (batch.columnSize s)) : Columns chart batch (filled+1) :=
+private def Columns.push {batch : ErasureBatch keys slots} {Valid : Nat → Nat → α → Prop}
+    (columns : Columns batch Valid filled) (s : Fin slots) (latest : s.val = slots-(filled+1))
+    (column : Column batch Valid s (batch.columnSize s)) (work : PatchWork) : Columns batch Valid (filled+1) :=
   ⟨columns.columns.push ⟨s,column⟩,fun i => by
     change (columns.columns.push ⟨s,column⟩)[i.val].1.val = _
     by_cases previous : i.val < filled
@@ -168,59 +164,57 @@ private def Columns.push {chart : Chart allowed price slots} {batch : ErasureBat
       exact columns.indexed ⟨i.val,previous⟩
     · have same : i.val = filled := by have := i.isLt; omega
       simpa only [same,Vector.getElem_push_eq] using latest,
-    columns.cells+batch.columnSize s⟩
+    columns.work.add work⟩
 
-private def Columns.read {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    (columns : Columns chart batch filled) (s : Fin slots) (built : slots-(s.val+1) < filled)
-    (w : Nat) (fits : s.val+w ≤ slots) : Bool :=
-  (columns.column s built).read w (by unfold ErasureBatch.columnSize; omega)
-
-private theorem Columns.read_iff {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    (columns : Columns chart batch filled) (s : Fin slots) (built : slots-(s.val+1) < filled)
-    (w : Nat) (positive : 0 < w) (fits : s.val+w ≤ slots) :
-    columns.read s built w fits = true ↔ (chart.spanMinimum s.val w positive fits).AvoidsWhere batch.reject :=
-  (columns.column s built).read_iff w positive fits _
-
-private def Columns.next {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    (columns : Columns chart batch filled) (available : (s w : Nat) → Decidable (allowed s w))
+private def Columns.fillColumn {batch : ErasureBatch keys slots} {Valid : Nat → Nat → α → Prop}
+    (columns : Columns batch Valid filled) (rule : CellRule batch Valid)
     (s : Fin slots) (latest : s.val = slots-(filled+1)) (more : filled < slots)
-    (column : Column chart batch s computed) (fits : s.val+(batch.offset s+computed) ≤ slots) :
-    Column chart batch s (computed+1) :=
-  let width := batch.offset s+computed
-  have positive : 0 < width := by unfold width ErasureBatch.offset; omega
-  let fromEarlier (t w : Nat) (p : 0 < w) (smaller : w < width) (lo : s.val ≤ t) (inside : t+w ≤ slots) :=
-    if atStart : t = s.val then column.read w (by omega)
-    else columns.read ⟨t,by omega⟩ (by change slots-(t+1) < filled; omega) w inside
-  have exactEarlier (t w : Nat) (p : 0 < w) (smaller : w < width) (lo : s.val ≤ t) (inside : t+w ≤ slots) :
-      fromEarlier t w p smaller lo inside = true ↔ (chart.spanMinimum t w p inside).AvoidsWhere batch.reject := by
-    unfold fromEarlier
-    split
-    · next equal => subst t; exact column.read_iff w p inside _
-    · exact columns.read_iff _ _ w p inside
-  let result := chart.tiedAlternatives available batch.reject s.val width positive fits fromEarlier
-  column.push result fits (chart.tiedAlternatives_iff available batch.reject s.val width positive fits fromEarlier exactEarlier)
-
-private def Columns.fillColumn {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    (columns : Columns chart batch filled) (available : (s w : Nat) → Decidable (allowed s w))
-    (s : Fin slots) (latest : s.val = slots-(filled+1)) (more : filled < slots)
-    (column : Column chart batch s computed) :
-    (remaining : Nat) → computed+remaining = batch.columnSize s → Column chart batch s (batch.columnSize s)
-  | 0, done => (by omega : computed = batch.columnSize s) ▸ column
+    (column : Column batch Valid s computed) (work : PatchWork) :
+    (remaining : Nat) → computed+remaining = batch.columnSize s → Column batch Valid s (batch.columnSize s) × PatchWork
+  | 0, done => ⟨(by omega : computed = batch.columnSize s) ▸ column,work⟩
   | n+1, left =>
-    have fits : s.val+(batch.offset s+computed) ≤ slots := by unfold ErasureBatch.columnSize at left; omega
-    fillColumn columns available s latest more (columns.next available s latest more column fits) n (by omega)
+    let width := batch.offset s+computed
+    have positive : 0 < width := by unfold width ErasureBatch.offset; omega
+    have fits : s.val+width ≤ slots := by unfold width; unfold ErasureBatch.columnSize at left; omega
+    let fromEarlier (t w : Nat) (p : 0 < w) (smaller : w < width) (lo : s.val ≤ t) (inside : t+w ≤ slots) :=
+      if atStart : t = s.val then atStart.symm ▸ column.read rule w p (atStart ▸ inside) (by omega)
+      else columns.read rule ⟨t,by omega⟩ (by change slots-(t+1) < filled; omega) w p inside
+    let (cell,spent) := rule.next s width positive fits fromEarlier
+    fillColumn columns rule s latest more (column.push cell) (work.add { spent with visited := 1 }) n (by omega)
 termination_by remaining => remaining
 
-private def Columns.finish {chart : Chart allowed price slots} {batch : ErasureBatch keys slots}
-    (available : (s w : Nat) → Decidable (allowed s w)) (columns : Columns chart batch filled) :
-    (remaining : Nat) → filled+remaining = slots → Columns chart batch slots
+private def Columns.finish {batch : ErasureBatch keys slots} {Valid : Nat → Nat → α → Prop}
+    (rule : CellRule batch Valid) (columns : Columns batch Valid filled) :
+    (remaining : Nat) → filled+remaining = slots → Columns batch Valid slots
   | 0, done => (by omega : filled = slots) ▸ columns
   | n+1, left =>
     let s : Fin slots := ⟨slots-(filled+1),by omega⟩
-    let column := columns.fillColumn available s rfl (by omega) (.empty chart batch s)
+    let (column,work) := columns.fillColumn rule s rfl (by omega) (.empty batch Valid s) {}
       (batch.columnSize s) (Nat.zero_add _)
-    finish available (columns.push s rfl column) n (by omega)
+    finish rule (columns.push s rfl column work) n (by omega)
 termination_by remaining => remaining
+
+private def avoidsSpec (chart : Chart allowed price slots) (batch : ErasureBatch keys slots)
+    (s w : Nat) (answer : Bool) : Prop :=
+  ∀ p f, answer = true ↔ (chart.spanMinimum s w p f).AvoidsWhere batch.reject
+
+private def avoidanceRule (chart : Chart allowed price slots) (batch : ErasureBatch keys slots)
+    (available : (s w : Nat) → Decidable (allowed s w)) : CellRule batch (avoidsSpec chart batch) where
+  early s w p f before := ⟨true,fun _ _ => by simp [batch.avoids_early s w p f before]⟩
+  next s w p f read :=
+    let earlier t v p h lo f := (read t v p h lo f).val
+    let answer := chart.tiedAlternatives available batch.reject s.val w p f earlier
+    ⟨⟨answer,fun _ _ => chart.tiedAlternatives_iff available batch.reject s.val w p f earlier
+      (fun t v p h lo f => (read t v p h lo f).property p f)⟩,{}⟩
+
+private def Chart.batchAvoidance (chart : Chart allowed price slots) (batch : ErasureBatch keys slots)
+    (available : (s w : Nat) → Decidable (allowed s w)) : Columns batch (avoidsSpec chart batch) slots :=
+  (Columns.empty batch (avoidsSpec chart batch)).finish (avoidanceRule chart batch available) slots (Nat.zero_add _)
+
+private def Chart.batchAvoidanceAt (chart : Chart allowed price slots) (batch : ErasureBatch keys slots)
+    (available : (s w : Nat) → Decidable (allowed s w)) (computed : Columns batch (avoidsSpec chart batch) slots)
+    (s : Fin slots) (w : Nat) (p : 0 < w) (f : s.val+w ≤ slots) : {a // avoidsSpec chart batch s.val w a} :=
+  computed.read (avoidanceRule chart batch available) s (by have := s.isLt; omega) w p f
 
 private def chosenAvoids (keys : List (Nat × Nat)) (tree : IntervalCover allowed start length) : Bool :=
   keys.all (fun (s,w) => !tree.usesCache s w)
@@ -260,12 +254,10 @@ def Chart.checkErasingBatch (chart : Chart allowed price (slots+1))
     have avoids : chart.root.AvoidsWhere batch.reject := ⟨chart.root.tree,chart.root.exactCost.symm,safe⟩
     ⟨true,true,0,by simp [avoids],by simp [safe]⟩
   else
-    let computed := (Columns.empty chart batch).finish available (slots+1) (Nat.zero_add _)
-    let s : Fin (slots+1) := ⟨0,by omega⟩
-    ⟨computed.read s (by dsimp [s]; omega) (slots+1) (by simp [s]),false,computed.cells,
-      by
-        have correct := computed.read_iff s (by dsimp [s]; omega) (slots+1) (by omega) (by simp [s])
-        simpa only [s,Chart.spanMinimum_root] using correct,
+    let computed := chart.batchAvoidance batch available
+    let answer := chart.batchAvoidanceAt batch available computed ⟨0,by omega⟩ (slots+1) (by omega) (by simp)
+    ⟨answer.val,false,computed.work.visited,
+      by simpa only [Chart.spanMinimum_root] using answer.property (by omega) (by simp),
       by rw [← chosenAvoids_iff chart.root.tree batch]; simp [chosen]⟩
 
 theorem Chart.checkErasingBatch_equiv (chart : Chart allowed price (slots+1))
@@ -319,8 +311,9 @@ def Chart.valueAfterErasingBatch (chart : Chart allowed price (slots+1))
     MinimumValue after price 0 (slots+1) × ErasureWork :=
   let checked := chart.checkErasingBatch available batch
   if hit : checked.avoids = true then
-    (chart.root.retainedAfterErasingWhere (checked.exact.mp hit) erases,⟨checked.chosenAvoids,checked.cells,false⟩)
-  else ((fallback ()).valueCertificate,⟨checked.chosenAvoids,checked.cells,true⟩)
+    (chart.root.retainedAfterErasingWhere (checked.exact.mp hit) erases,
+      {chosenReused := checked.chosenAvoids,checkedCells := checked.cells,rebuilt := false})
+  else ((fallback ()).valueCertificate,{chosenReused := checked.chosenAvoids,checkedCells := checked.cells,rebuilt := true})
 
 theorem Chart.valueAfterErasingBatch_rebuilt (chart : Chart allowed price (slots+1))
     (available : (s w : Nat) → Decidable (allowed s w)) (batch : ErasureBatch keys (slots+1))
@@ -337,5 +330,77 @@ theorem Chart.valueAfterErasingBatch_rebuilt (chart : Chart allowed price (slots
   · simp [hit,exact.mp hit]
   · have different : (fallback ()).value ≠ chart.root.value := fun same => hit (exact.mpr same)
     simp [hit,show chart.root.value < (fallback ()).value by omega]
+
+private theorem Minimum.requiresSplit (minimum : Minimum allowed price start length)
+    (erases : ErasesWhere allowed after reject) (blocked : ¬minimum.AvoidsWhere reject) :
+    1 < length ∧ ¬after start length := by
+  have tiedIfZero (tree : IntervalCover allowed start length) (zero : tree.cost price = 0) :
+      tree.cost price = minimum.value := by
+    have bound := minimum.minimal tree
+    omega
+  constructor
+  · have positive := minimum.tree.positive
+    by_cases single : length = 1
+    · subst length
+      exact (blocked ⟨.leaf start,tiedIfZero (.leaf start) rfl,by simp [Admits,cacheLeaves]⟩).elim
+    · omega
+  · intro permitted
+    have ⟨original,safe⟩ := (erases start length).mp permitted
+    let tree : IntervalCover allowed start length := .cached minimum.tree.positive original
+    apply blocked
+    refine ⟨tree,tiedIfZero tree rfl,fun s w listed => ?_⟩
+    simp only [tree,cacheLeaves,List.mem_singleton,Prod.mk.injEq] at listed
+    obtain ⟨rfl,rfl⟩ := listed
+    exact safe
+
+private def repairRule (chart : Chart allowed price slots) (batch : ErasureBatch keys slots)
+    (available : (s w : Nat) → Decidable (allowed s w)) (erases : ErasesWhere allowed after batch.reject)
+    (checked : Columns batch (avoidsSpec chart batch) slots) : CellRule batch (IsMinimumValue after price) where
+  early s w p f before :=
+    let old := chart.spanMinimum s.val w p f
+    let saved := old.retainedAfterErasingWhere (batch.avoids_early s w p f before old) erases
+    ⟨saved.value,saved.isMinimum⟩
+  next s w p f read :=
+    let permits := chart.batchAvoidanceAt batch available checked s w p f
+    let old := chart.spanMinimum s.val w p f
+    if yes : permits.val = true then
+      let saved := old.retainedAfterErasingWhere ((permits.property p f).mp yes) erases
+      (⟨saved.value,saved.isMinimum⟩,{reused := 1})
+    else
+      have mustSplit := old.requiresSplit erases (fun hit => yes ((permits.property p f).mpr hit))
+      let d := w-2
+      have size : d+2 = w := by dsimp [d]; have := mustSplit.1; omega
+      let children (i : Fin (d+1)) :=
+        have bound := i.isLt
+        (read s.val (i.val+1) (by omega) (by omega) (by omega) (by omega),
+         read (s.val+(i.val+1)) (d-i.val+1) (by omega) (by omega) (by omega) (by omega))
+      let best := minimumFromSplits price s.val d children (size.symm ▸ mustSplit.2)
+      (⟨best.val,size ▸ best.property⟩,{refreshed := 1,splitPrices := d+1})
+
+/-- Repair the exact root value using the original chart and the same sparse
+schedule as the joint avoidance check. Only cells with no surviving optimum
+are repriced. -/
+def Chart.valueAfterUpdatingBatch (chart : Chart allowed price (slots+1))
+    (available : (s w : Nat) → Decidable (allowed s w)) (batch : ErasureBatch keys (slots+1))
+    (erases : ErasesWhere allowed after batch.reject) : MinimumValue after price 0 (slots+1) × ErasureWork :=
+  if chosen : chosenAvoids keys chart.root.tree = true then
+    have safe := (chosenAvoids_iff chart.root.tree batch).mp chosen
+    have hit : chart.root.AvoidsWhere batch.reject := ⟨chart.root.tree,chart.root.exactCost.symm,safe⟩
+    (chart.root.retainedAfterErasingWhere hit erases,{chosenReused := true,checkedCells := 0,rebuilt := false})
+  else
+    let checked := chart.batchAvoidance batch available
+    let s : Fin (slots+1) := ⟨0,by omega⟩
+    let root := chart.batchAvoidanceAt batch available checked s (slots+1) (by omega) (by simp [s])
+    let work : ErasureWork := {chosenReused := false,checkedCells := checked.work.visited,rebuilt := false}
+    if yes : root.val = true then
+      have hit : chart.root.AvoidsWhere batch.reject := by
+        simpa only [s,Chart.spanMinimum_root] using (root.property (by omega) (by simp [s])).mp yes
+      (chart.root.retainedAfterErasingWhere hit erases,work)
+    else
+      let rule := repairRule chart batch available erases checked
+      let repaired := (Columns.empty batch (IsMinimumValue after price)).finish rule (slots+1) (Nat.zero_add _)
+      let answer := repaired.read rule s (by dsimp [s]; omega) (slots+1) (by omega) (by simp [s])
+      (MinimumValue.ofIsMinimum answer.val answer.property,
+        {work with repairedCells := repaired.work.refreshed,splitPrices := repaired.work.splitPrices})
 
 end CVLab.IntervalCover

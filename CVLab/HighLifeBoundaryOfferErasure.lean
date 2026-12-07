@@ -20,7 +20,7 @@ theorem CacheOffers.erases {leaves : Vector (Leaf base) slots} (offers : CacheOf
     exact ⟨fun hit => ⟨hit,same⟩,And.left⟩
 
 /-- The two optimal bound values after an offer is removed, with separate
-accounting for reuse of the selected tree, tied-split checks, and rebuilding. -/
+accounting for reuse of the selected tree, tied-split checks, and repricing. -/
 structure ErasedRootValues {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
     (available : Nat → Nat → Prop) (memo : BridgeMemo base) where
   lower : IntervalCover.MinimumValue available (table.price memo.cachedTrue) 0 slots
@@ -85,7 +85,7 @@ theorem CacheOffers.available_withoutEntries {leaves : Vector (Leaf base) slots}
     rw [ih,offers.erases x y s w]
     simp only [List.mem_cons,not_or,and_assoc,ne_eq]
 
-/-- Check both price bounds against the same batch of forbidden identities.
+/-- Repair both price bounds against the same batch of forbidden identities.
 Actual deletion of the offers is only part of the result's availability type. -/
 def BoundCharts.rootValuesAfterEraseMany {leaves : Vector (Leaf base) (slots+1)}
     {table : SpanProbeTable leaves classify} {offers : CacheOffers leaves} {memo : BridgeMemo base}
@@ -95,17 +95,13 @@ def BoundCharts.rootValuesAfterEraseMany {leaves : Vector (Leaf base) (slots+1)}
   have erases (i j : Nat) :
       (offers.withoutEntries keys).available i j ↔ offers.available i j ∧ batch.reject i j = false := by
     rw [offers.available_withoutEntries,batch.reject_false_iff]
-  let available (i j : Nat) :=
-    decidable_of_iff ((offers.lookup i j).isSome = true ∧ batch.reject i j = false) (erases i j).symm
   let original (i j : Nat) := inferInstanceAs (Decidable ((offers.lookup i j).isSome = true))
   let lp := charts.lowerTerms.price_eq table
   let up := charts.upperTerms.price_eq table
   let lower := (lp.symm ▸ charts.lower : IntervalCover.Chart offers.available (charts.lowerTerms.price table) (slots+1))
-    |>.valueAfterErasingBatch original batch erases
-      (fun _ => IntervalCover.minimize (charts.lowerTerms.price table) available slots)
+    |>.valueAfterUpdatingBatch original batch erases
   let upper := (up.symm ▸ charts.upper : IntervalCover.Chart offers.available (charts.upperTerms.price table) (slots+1))
-    |>.valueAfterErasingBatch original batch erases
-      (fun _ => IntervalCover.minimize (charts.upperTerms.price table) available slots)
+    |>.valueAfterUpdatingBatch original batch erases
   ⟨lp ▸ lower.1,up ▸ upper.1,lower.2,upper.2⟩
 
 theorem BoundCharts.rootValuesAfterEraseMany_eq {leaves : Vector (Leaf base) (slots+1)}
