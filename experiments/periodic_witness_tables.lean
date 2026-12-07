@@ -113,15 +113,34 @@ private def prefixRepeatedWrite : IO Unit := do
     dsimp only
     rw [same a (by simp),same b (by simp)]⟩
   let two : LocalClause Point := ⟨[c],fun row => row c,fun _ _ same => same c (by simp)⟩
-  let raw := SeparatorTree.join (.leaf one) (.leaf two)
+  let three : LocalClause Point := ⟨[c],fun _ => true,fun _ _ _ => rfl⟩
+  let raw := SeparatorTree.join (.leaf one) (.join (.leaf two) (.leaf three))
   let schedule := [a,b,a,c]
   let plan := SeparatorTree.PrefixPlan.compile raw schedule
+  let first := SeparatorTree.PrefixPlan.compile (.leaf one) schedule
+  let second := SeparatorTree.PrefixPlan.compile (.leaf two) schedule
+  let third := SeparatorTree.PrefixPlan.compile (.leaf three) schedule
+  let composed := first.join (second.join third rfl) rfl
+  let regrouped := (first.join second rfl).join third rfl
   let (picked,work) := plan.search (fun _ => false)
   let ref := raw.firstSolution schedule (fun _ => false)
   let compare (answer : Option Config) := answer.map fun row => [a,b,c].map row
-  unless ((List.range 5).map fun depth => (plan.guardsAt depth).length) == [0,0,0,1,1] &&
-      compare picked == compare ref && compare picked == some [true,false,true] && work.rejectedPrefixes == 1 do
+  unless ((List.range 5).map fun depth => (plan.guardsAt depth).length) == [0,0,0,1,2] &&
+      compare picked == compare ref && compare picked == some [true,false,true] &&
+      work.rejectedPrefixes == 1 && work.guardChecks == 5 && work.leafChecks == 2 do
     throw (IO.userError "a guard ran before the last write to a repeated address")
+  let counts (cost : SeparatorTree.PrefixWork) := (cost.guardChecks,cost.rejectedPrefixes,cost.leafChecks)
+  let joined := composed.search (fun _ => false)
+  let associated := regrouped.search (fun _ => false)
+  unless compare joined.1 == compare picked && compare associated.1 == compare picked &&
+      counts joined.2 == counts work && counts associated.2 == counts work do
+    throw (IO.userError "composition changed the order of checks at a shared depth")
+  let closed := SeparatorTree.PrefixPlan.compile (.leaf two) []
+  let pass := closed.search (fun p => p == c)
+  let fail := closed.search (fun _ => false)
+  unless compare pass.1 == some [false,false,true] && fail.1.isNone &&
+      counts pass.2 == (1,0,1) && counts fail.2 == (1,0,1) do
+    throw (IO.userError "depth zero failed to check a complete assignment")
 
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
@@ -145,6 +164,26 @@ private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit :=
     unless ref.isNone do
       throw (IO.userError "the cached periodic solver disagreed with the rejected prefix")
   IO.println s!"{prepared.choices} write steps: {work.rejectedPrefixes} rejected prefixes, {work.guardChecks} guard checks, {work.leafChecks} full candidates. Prepare {(ready-start)/1000} μs; query {(finished-ready)/1000} μs."
+
+@[noinline] private def prefixAccepted (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
+  let observation (i : Nat) : Reading 15 := ⟨10+5*Int.ofNat i,7,1,false⟩
+  let readings := (List.range (n-1)).foldl
+    (fun tree i => ReadingTree.join tree (.leaf (observation (i+1)))) (.leaf (observation 0))
+  let ready := readings.preparePrefix rule []
+  let mut checks := 0
+  let mut complete := 0
+  let start ← IO.monoNanosNow
+  for i in [:6] do
+    let (answer,work) := ready.query (fun (p : Point) => p.2 == Int.ofNat i)
+    unless answer.isSome && work.rejectedPrefixes == 0 do
+      throw (IO.userError "the dead plane must supply the first witness")
+    checks := checks + work.guardChecks
+    complete := complete + work.leafChecks
+  let endTime ← IO.monoNanosNow
+  unless checks == 6*n && complete == 6 &&
+      ((ready.query (fun _ => false)).1.map (agrees r readings.requests)).getD false do
+    throw (IO.userError "the complete assignment replayed old checks or lost its witness")
+  IO.println s!"{n} readings: six queries took {(endTime-start)/1000} μs; {checks} guard checks and {complete} complete assignments."
 
 private def sharedKeyViews : IO Unit := do
   let a : Point := (5,0)
@@ -843,6 +882,12 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args.head? == some "accepted-prefix" then
+    prefixAccepted lifeLocalPolynomial 32
+    prefixAccepted highLifeLocalPolynomial 32
+    prefixAccepted lifeLocalPolynomial 64
+    prefixAccepted highLifeLocalPolynomial 64
+    return
   if args.head? == some "prefix" then
     prefixPhysical lifeLocalPolynomial 128
     prefixPhysical highLifeLocalPolynomial 128

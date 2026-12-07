@@ -13,6 +13,15 @@ private def leavesInto (tail : List (LocalClause Point)) : SeparatorTree Point �
 def localClauses (tree : SeparatorTree Point) : List (LocalClause Point) :=
   leavesInto [] tree
 
+theorem localClauses_join (left right : SeparatorTree Point) :
+    (left.join right).localClauses = left.localClauses ++ right.localClauses := by
+  have append (tree : SeparatorTree Point) (rest more : List (LocalClause Point)) :
+      leavesInto (rest ++ more) tree = leavesInto rest tree ++ more := by
+    induction tree generalizing rest with
+    | leaf clause => rfl
+    | join lo hi ihLo ihHi => simp only [leavesInto,ihHi,ihLo]
+  exact append left [] right.localClauses
+
 private theorem accepts_leaves (tree : SeparatorTree Point) (tail : List (LocalClause Point)) (row : Config) :
     (∀ q ∈ leavesInto tail tree, q.accepts row = true) ↔
       tree.accepts row = true ∧ ∀ q ∈ tail, q.accepts row = true := by
@@ -126,36 +135,93 @@ private abbrev Buckets := TreeMap Nat (List (LocalClause Point))
 private def atDepth (buckets : Buckets) (depth : Nat) : List (LocalClause Point) :=
   (buckets[depth]?).getD []
 
+private def extendBucket (buckets : Buckets) (depth : Nat) (qs : List (LocalClause Point)) : Buckets :=
+  buckets.insert depth (atDepth buckets depth ++ qs)
+
+private theorem atDepth_extendBucket (buckets : Buckets) (selected depth : Nat) (qs : List (LocalClause Point)) :
+    atDepth (extendBucket buckets selected qs) depth =
+      atDepth buckets depth ++ (if selected = depth then qs else []) := by
+  simp only [extendBucket,atDepth,TreeMap.getElem?_insert,compare_eq_iff_eq]
+  split <;> simp_all
+
+private def mergeBuckets (left right : Buckets) : Buckets :=
+  right.foldl extendBucket left
+
+private theorem atDepth_mergeBuckets (left right : Buckets) (depth : Nat) :
+    atDepth (mergeBuckets left right) depth = atDepth left depth ++ atDepth right depth := by
+  have flatten (entries : List (Nat × List (LocalClause Point))) (base : Buckets) :
+      atDepth (entries.foldl (fun acc entry => extendBucket acc entry.1 entry.2) base) depth =
+        atDepth base depth ++ entries.flatMap (fun entry => if entry.1 = depth then entry.2 else []) := by
+    induction entries generalizing base with
+    | nil => simp
+    | cons head tail ih =>
+      rw [List.foldl_cons,ih,atDepth_extendBucket,List.flatMap_cons,List.append_assoc]
+  have select (entries : List (Nat × List (LocalClause Point)))
+      (distinct : entries.Pairwise (fun a b => a.1 ≠ b.1)) :
+      entries.flatMap (fun entry => if entry.1 = depth then entry.2 else []) =
+        ((entries.find? fun entry => entry.1 == depth).map Prod.snd).getD [] := by
+    induction entries with
+    | nil => rfl
+    | cons head tail ih =>
+      obtain ⟨separate,tailDistinct⟩ := List.pairwise_cons.mp distinct
+      by_cases same : head.1 = depth
+      · have empty : tail.flatMap (fun entry => if entry.1 = depth then entry.2 else []) = [] := by
+          apply List.eq_nil_iff_forall_not_mem.mpr
+          intro clause member
+          obtain ⟨entry,listed,used⟩ := List.mem_flatMap.mp member
+          have away : entry.1 ≠ depth := fun eq => separate _ listed (same.trans eq.symm)
+          simp [away] at used
+        simp [same,empty]
+      · have no : (head.1 == depth) = false := Bool.eq_false_iff.mpr fun eq => same (beq_iff_eq.mp eq)
+        simpa [same,no] using ih tailDistinct
+  have distinct : right.toList.Pairwise (fun a b => a.1 ≠ b.1) :=
+    (TreeMap.distinct_keys_toList (t := right)).imp (fun apart eq => apart (compare_eq_iff_eq.mpr eq))
+  rw [mergeBuckets,TreeMap.foldl_eq_foldl_toList,flatten,select _ distinct]
+  apply congrArg (atDepth left depth ++ ·)
+  unfold atDepth
+  have predicate : (fun (entry : Nat × List (LocalClause Point)) => (entry.1 == depth)) =
+      (fun entry => compare entry.1 depth == .eq) := by
+    funext entry
+    apply Bool.eq_iff_iff.mpr
+    simp [compare_eq_iff_eq]
+  rw [predicate]
+  cases hit : right[depth]? with
+  | none =>
+    have absent : depth ∉ right := by
+      simp [TreeMap.mem_iff_isSome_getElem?,hit]
+    rw [TreeMap.find?_toList_eq_none_iff_not_mem.mpr absent]
+    rfl
+  | some qs =>
+    have same := TreeMap.find?_toList_eq_some_iff_getKey?_eq_some_and_getElem?_eq_some
+      (t := right) (k := depth) (k' := depth) (v := qs)
+    have found := same.mpr ⟨TreeMap.getKey?_eq_some (by simp [TreeMap.mem_iff_isSome_getElem?,hit]),hit⟩
+    rw [found]
+    rfl
+
 private def bucket (last : TreeMap Point Nat) (q : LocalClause Point) (buckets : Buckets) : Buckets :=
   let depth := readyAt last q
   buckets.insert depth (q :: atDepth buckets depth)
 
-private theorem inBucket (last : TreeMap Point Nat) (bucketed : List (LocalClause Point))
-    (depth : Nat) (q : LocalClause Point) :
-    q ∈ atDepth (bucketed.foldr (bucket last) ∅) depth ↔ q ∈ bucketed ∧ readyAt last q = depth := by
-  induction bucketed with
-  | nil => simp [atDepth]
+private theorem atDepth_bucketed (last : TreeMap Point Nat) (qs : List (LocalClause Point))
+    (base : Buckets) (depth : Nat) :
+    atDepth (qs.foldr (bucket last) base) depth =
+      qs.filter (fun q => decide (readyAt last q = depth)) ++ atDepth base depth := by
+  induction qs with
+  | nil => rfl
   | cons head tail ih =>
     rw [List.foldr_cons]
     simp only [bucket,atDepth,TreeMap.getElem?_insert,compare_eq_iff_eq]
-    by_cases same : readyAt last head = depth
-    · rw [if_pos same,Option.getD_some,List.mem_cons,same]
-      change (q = head ∨ q ∈ atDepth (tail.foldr (bucket last) ∅) depth) ↔ _
-      rw [ih]
-      constructor
-      · rintro (rfl | ⟨present,ready⟩)
-        · exact ⟨List.mem_cons_self,same⟩
-        · exact ⟨List.mem_cons_of_mem _ present,ready⟩
-      · rintro ⟨present,ready⟩
-        exact (List.mem_cons.mp present).elim Or.inl (fun later => .inr ⟨later,ready⟩)
-    · rw [if_neg same]
-      change q ∈ atDepth (tail.foldr (bucket last) ∅) depth ↔ _
-      rw [ih]
-      constructor
-      · rintro ⟨present,ready⟩
-        exact ⟨List.mem_cons_of_mem _ present,ready⟩
-      · rintro ⟨present,ready⟩
-        exact ⟨(List.mem_cons.mp present).resolve_left (fun equal => same (equal ▸ ready)),ready⟩
+    by_cases scheduled : readyAt last head = depth
+    · rw [if_pos scheduled,Option.getD_some,scheduled]
+      simpa [scheduled] using congrArg (head :: ·) ih
+    · rw [if_neg scheduled]
+      simpa [scheduled] using ih
+
+private theorem inBucket (last : TreeMap Point Nat) (bucketed : List (LocalClause Point))
+    (depth : Nat) (q : LocalClause Point) :
+    q ∈ atDepth (bucketed.foldr (bucket last) ∅) depth ↔ q ∈ bucketed ∧ readyAt last q = depth := by
+  rw [atDepth_bucketed]
+  simp [atDepth]
 
 /-- An ordered Boolean search with guards that are already determined at
 the indicated depth. Each guard is an original local constraint. -/
@@ -165,9 +231,36 @@ structure PrefixPlan (tree : SeparatorTree Point) where
   private buckets : Buckets
   private safe : ∀ depth q, q ∈ atDepth buckets depth →
     q ∈ tree.localClauses ∧ ∀ p ∈ q.sites, p ∉ schedule.drop depth
+  private covered : ∀ q ∈ tree.localClauses, ∃ depth ≤ schedule.length, q ∈ atDepth buckets depth
 
 def PrefixPlan.guardsAt (plan : PrefixPlan tree) (depth : Nat) : List (LocalClause Point) :=
   atDepth plan.buckets depth
+
+/-- Compose plans for a common schedule. The constraint buckets are
+combined without recomputing their dependency or readiness information. -/
+def PrefixPlan.join (left : PrefixPlan lo) (right : PrefixPlan hi) (schedule : left.schedule = right.schedule) :
+    PrefixPlan (.join lo hi) :=
+  ⟨left.schedule,mergeBuckets left.buckets right.buckets,by
+    intro depth clause present
+    rw [atDepth_mergeBuckets,List.mem_append] at present
+    rw [localClauses_join,List.mem_append]
+    rcases present with inLeft | inRight
+    · obtain ⟨listed,stable⟩ := left.safe depth clause inLeft
+      exact ⟨.inl listed,stable⟩
+    · obtain ⟨listed,stable⟩ := right.safe depth clause inRight
+      exact ⟨.inr listed,schedule.symm ▸ stable⟩,by
+    intro clause present
+    rw [localClauses_join,List.mem_append] at present
+    rcases present with inLeft | inRight
+    · obtain ⟨depth,bound,listed⟩ := left.covered clause inLeft
+      exact ⟨depth,bound,by rw [atDepth_mergeBuckets,List.mem_append]; exact .inl listed⟩
+    · obtain ⟨depth,bound,listed⟩ := right.covered clause inRight
+      exact ⟨depth,schedule.symm ▸ bound,by rw [atDepth_mergeBuckets,List.mem_append]; exact .inr listed⟩⟩
+
+theorem PrefixPlan.guardsAt_join (left : PrefixPlan lo) (right : PrefixPlan hi)
+    (schedule : left.schedule = right.schedule) (depth : Nat) :
+    (left.join right schedule).guardsAt depth = left.guardsAt depth ++ right.guardsAt depth :=
+  atDepth_mergeBuckets _ _ _
 
 /-- Schedule a leaf after the last write to any address it reads. A leaf
 whose entire support is fixed can be used before the first choice. -/
@@ -176,7 +269,19 @@ def PrefixPlan.compile (tree : SeparatorTree Point) (schedule : List Point) : Pr
   ⟨schedule,tree.localClauses.foldr (bucket last) ∅,by
     intro depth q selected
     obtain ⟨listed,ready⟩ := (inBucket _ _ _ _).mp selected
-    exact ⟨listed,(ready_iff schedule q depth).mp (Nat.le_of_eq ready)⟩⟩
+    exact ⟨listed,(ready_iff schedule q depth).mp (Nat.le_of_eq ready)⟩,by
+    intro q listed
+    have beforeEnd := (ready_iff schedule q schedule.length).mpr (by simp)
+    exact ⟨readyAt last q,beforeEnd,(inBucket _ _ _ _).mpr ⟨listed,rfl⟩⟩⟩
+
+/-- Compiling after composition gives the same ordered checks at each
+depth as joining the two compiled plans. -/
+theorem PrefixPlan.guardsAt_compile_join (left right : SeparatorTree Point) (schedule : List Point) (depth : Nat) :
+    (compile (.join left right) schedule).guardsAt depth =
+      ((compile left schedule).join (compile right schedule) rfl).guardsAt depth := by
+  rw [guardsAt_join]
+  simp only [guardsAt,compile,atDepth_bucketed,localClauses_join,List.filter_append]
+  simp [atDepth]
 
 /-- A bucket contains exactly the leaves for which this is the first
 depth with no remaining writes to their declared support. -/
@@ -262,8 +367,11 @@ private theorem firstSolution_complete (tree : SeparatorTree Point) (todo : List
       | true => simpa [bit,Option.orElse] using accepted
 
 structure PrefixWork where
+  /-- Calls to local constraints, including the final bucket. -/
   guardChecks : Nat := 0
+  /-- Rejections before assigning the final write. -/
   rejectedPrefixes : Nat := 0
+  /-- Complete assignments reached, including rejected final buckets. -/
   leafChecks : Nat := 0
   deriving Repr
 
@@ -285,71 +393,156 @@ private theorem check_exact (row : Config) (qs : List (LocalClause Point)) :
   | cons q rest ih =>
     by_cases good : q.accepts row = true <;> simp [check,good,ih]
 
-private def run (tree : SeparatorTree Point) (buckets : Buckets) :
+private def run (buckets : Buckets) :
     List Point → Nat → Config → Option Config × PrefixWork
-  | [], _, row => (if tree.accepts row then some row else none,{leafChecks := 1})
+  | [], depth, row =>
+    let guard := check row (atDepth buckets depth)
+    (if guard.1 then some row else none,{guardChecks := guard.2,leafChecks := 1})
   | point::rest, depth, row =>
     let guard := check row (atDepth buckets depth)
     if guard.1 then
-      let low := run tree buckets rest (depth+1) (write row point false)
+      let low := run buckets rest (depth+1) (write row point false)
       let lowWork := low.2.plus {guardChecks := guard.2}
       match low.1 with
       | some grid => (some grid,lowWork)
       | none =>
-        let high := run tree buckets rest (depth+1) (write row point true)
+        let high := run buckets rest (depth+1) (write row point true)
         (high.1,lowWork.plus high.2)
     else (none,{guardChecks := guard.2,rejectedPrefixes := 1})
 
+-- The proof of these earlier checks is erased. Runtime only needs the
+-- current assignment and the bucket for the current depth.
+private def Passed (plan : PrefixPlan tree) (depth : Nat) (row : Config) : Prop :=
+  ∀ earlier < depth, ∀ q ∈ plan.guardsAt earlier, q.accepts row = true
+
+private theorem Passed.advance (plan : PrefixPlan tree) (depth : Nat) (row : Config)
+    (past : Passed plan depth row) (current : ∀ q ∈ plan.guardsAt depth, q.accepts row = true)
+    (point : Point) (pending : point ∈ plan.schedule.drop depth) (value : Bool) :
+    Passed plan (depth+1) (write row point value) := by
+  intro earlier beforeNext q listed
+  have before : earlier ≤ depth := by omega
+  have passed : q.accepts row = true := by
+    rcases Nat.eq_or_lt_of_le before with same | strict
+    · subst earlier
+      exact current q listed
+    · exact past earlier strict q listed
+  apply (q.localCongr _ _ ?_).trans passed
+  intro site used
+  have pendingEarlier : point ∈ plan.schedule.drop earlier := by
+    have extend : earlier + (depth-earlier) = depth := by omega
+    rw [← extend,← List.drop_drop] at pending
+    exact List.mem_of_mem_drop pending
+  have different : site ≠ point := by
+    intro same
+    exact (plan.safe earlier q listed).2 site used (same.symm ▸ pendingEarlier)
+  exact if_neg different
+
+private theorem accepts_terminal (plan : PrefixPlan tree) (depth : Nat) (row : Config)
+    (past : Passed plan depth row) (done : plan.schedule.length ≤ depth) :
+    (check row (plan.guardsAt depth)).1 = true ↔ tree.accepts row = true := by
+  rw [check_exact]
+  constructor
+  · intro current
+    apply ((accepts_leaves tree [] row).mp ?_).1
+    intro q listed
+    obtain ⟨atStep,within,scheduled⟩ := plan.covered q listed
+    rcases Nat.eq_or_lt_of_le (Nat.le_trans within done) with same | earlier
+    · subst atStep
+      exact current q scheduled
+    · exact past atStep earlier q scheduled
+  · intro good q listed
+    exact ((accepts_leaves tree [] row).mpr ⟨good,by simp⟩) q (plan.safe depth q listed).1
+
+private theorem reject_prefix (plan : PrefixPlan tree) (todo : List Point) (depth : Nat) (row : Config)
+    (tail : todo = plan.schedule.drop depth) (failed : (check row (plan.guardsAt depth)).1 ≠ true) :
+    firstSolution tree todo row = none := by
+  cases result : firstSolution tree todo row with
+  | none => rfl
+  | some grid =>
+    obtain ⟨good,outside⟩ := firstSolution_sound tree _ row grid result
+    apply (failed ((check_exact ..).mpr ?_)).elim
+    intro q listed
+    obtain ⟨original,stable⟩ := plan.safe depth q listed
+    have accepted := ((accepts_leaves tree [] grid).mpr ⟨good,by simp⟩) q original
+    exact (q.localCongr row grid fun site used => (outside site (tail.symm ▸ stable site used)).symm).trans accepted
+
 private theorem run_first (plan : PrefixPlan tree) (todo : List Point) (depth : Nat) (row : Config)
-    (tail : todo = plan.schedule.drop depth) :
-    (run tree plan.buckets todo depth row).1 = firstSolution tree todo row := by
+    (tail : todo = plan.schedule.drop depth) (past : Passed plan depth row) :
+    (run plan.buckets todo depth row).1 = firstSolution tree todo row := by
   induction todo generalizing depth row with
-  | nil => rfl
+  | nil =>
+    have left := congrArg List.length tail
+    simp only [List.length_nil,List.length_drop] at left
+    have terminal := accepts_terminal plan depth row past (by omega)
+    change (if (check row (plan.guardsAt depth)).1 = true then some row else none) =
+      (if tree.accepts row = true then some row else none)
+    by_cases good : tree.accepts row = true
+    · simp only [if_pos good,if_pos (terminal.mpr good)]
+    · simp only [if_neg good,if_neg (fun yes => good (terminal.mp yes))]
   | cons point rest ih =>
     have next : rest = plan.schedule.drop (depth+1) := by
       rw [← List.drop_drop,← tail]
       rfl
     rw [run]
-    let guard := check row (atDepth plan.buckets depth)
+    let guard := check row (plan.guardsAt depth)
     change ((if guard.1 = true then _ else _) : Option Config × PrefixWork).1 = _
     by_cases passed : guard.1 = true
-    · rw [if_pos passed]
-      rw [firstSolution]
-      have low := ih (depth+1) (write row point false) next
-      have high := ih (depth+1) (write row point true) next
-      cases atLow : (run tree plan.buckets rest (depth+1) (write row point false)).1 with
+    · rw [if_pos passed,firstSolution]
+      have current := (check_exact ..).mp passed
+      have future (bit : Bool) := past.advance plan depth row current point (tail ▸ List.mem_cons_self) bit
+      have low := ih (depth+1) (write row point false) next (future false)
+      have high := ih (depth+1) (write row point true) next (future true)
+      cases atLow : (run plan.buckets rest (depth+1) (write row point false)).1 with
       | none => simp [← low,atLow,high,Option.orElse]
       | some grid => simp [← low,atLow,Option.orElse]
-    · rw [if_neg passed]
-      cases answer : firstSolution tree (point::rest) row with
-      | none => rfl
-      | some grid =>
-        obtain ⟨good,outside⟩ := firstSolution_sound tree _ row grid answer
-        have all := ((accepts_leaves tree [] grid).mpr ⟨good,by simp⟩)
-        have checkOK : (check row (atDepth plan.buckets depth)).1 = true := by
-          apply (check_exact ..).mpr
-          intro q member
-          obtain ⟨listed,stable⟩ := plan.safe depth q member
-          apply Eq.trans (q.localCongr row grid ?_) (all q listed)
-          intro p appears
-          exact (outside p (tail.symm ▸ stable p appears)).symm
-        exact (passed checkOK).elim
+    · rw [if_neg passed,reject_prefix plan _ depth row tail passed]
 
 /-- Search using only guards whose required addresses will never be
 overwritten on the remainder of that branch. -/
 def PrefixPlan.search (plan : PrefixPlan tree) (row : Config) : Option Config × PrefixWork :=
-  run tree plan.buckets plan.schedule 0 row
+  run plan.buckets plan.schedule 0 row
+
+private theorem run_congr (left right : Buckets) (same : ∀ depth, atDepth left depth = atDepth right depth)
+    (todo : List Point) (depth : Nat) (row : Config) :
+    run left todo depth row = run right todo depth row := by
+  induction todo generalizing depth row with
+  | nil => simp only [run,same]
+  | cons point rest ih => simp only [run,same,ih]
+
+theorem PrefixPlan.search_congr (left : PrefixPlan lo) (right : PrefixPlan hi)
+    (schedule : left.schedule = right.schedule) (guards : ∀ depth, left.guardsAt depth = right.guardsAt depth)
+    (row : Config) : left.search row = right.search row := by
+  unfold search
+  rw [schedule]
+  exact run_congr _ _ guards _ _ _
+
+theorem PrefixPlan.search_compile_join (left right : SeparatorTree Point) (schedule : List Point) (row : Config) :
+    (compile (.join left right) schedule).search row =
+      ((compile left schedule).join (compile right schedule) rfl).search row :=
+  search_congr (compile (.join left right) schedule)
+    ((compile left schedule).join (compile right schedule) rfl) rfl (guardsAt_compile_join left right schedule) row
+
+/-- Rebracketing joins on one shared schedule preserves both the result
+and the order-sensitive counters. -/
+theorem PrefixPlan.search_join_assoc (left : PrefixPlan a) (middle : PrefixPlan b) (right : PrefixPlan c)
+    (leftMiddle : left.schedule = middle.schedule) (middleRight : middle.schedule = right.schedule) (row : Config) :
+    ((left.join middle leftMiddle).join right (leftMiddle.trans middleRight)).search row =
+      (left.join (middle.join right middleRight) leftMiddle).search row := by
+  refine search_congr ((left.join middle leftMiddle).join right (leftMiddle.trans middleRight))
+    (left.join (middle.join right middleRight) leftMiddle) rfl ?_ row
+  intro depth
+  simp only [guardsAt_join,List.append_assoc]
 
 theorem PrefixPlan.search_first (plan : PrefixPlan tree) (row : Config) :
     (plan.search row).1 = firstSolution tree plan.schedule row :=
-  run_first plan plan.schedule 0 row List.drop_zero.symm
+  run_first plan plan.schedule 0 row List.drop_zero.symm (fun _ before => (Nat.not_lt_zero _ before).elim)
 
 theorem PrefixPlan.leafChecks_le (plan : PrefixPlan tree) (row : Config) :
     (plan.search row).2.leafChecks ≤ 2 ^ plan.schedule.length := by
   have bound (todo : List Point) (depth : Nat) (base : Config) :
-      (run tree plan.buckets todo depth base).2.leafChecks ≤ 2 ^ todo.length := by
+      (run plan.buckets todo depth base).2.leafChecks ≤ 2 ^ todo.length := by
     induction todo generalizing depth base with
-    | nil => exact Nat.le_refl 1
+    | nil => simp [run]
     | cons point rest ih =>
       rw [run]
       split
