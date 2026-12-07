@@ -70,17 +70,22 @@ def CacheOffer.fromCache {leaves : Vector (Leaf base) slots} {whole : Unit → L
       rw [OccurrenceBlock.edgeList,funext same,edges_inventory,sameSlots]
       rfl⟩
 
-/-- Fixed cache offers and a certified upper bound on the number of
-original slots one offered leaf can cover. -/
-structure CacheOffers (leaves : Vector (Leaf base) slots) where
-  lookup : (start length : Nat) → Option (CacheOffer leaves start length)
-  atomCap : Nat
-  capPositive : 0 < atomCap
-  capSound : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → w ≤ atomCap
-  spans : List (Nat × Nat)
-  listed : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → ∃ a b, (a,b) ∈ spans ∧ a ≤ s ∧ s+w ≤ b
-  recordsExact : Bool
-  exactListed : recordsExact = true → ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → (s,s+w) ∈ spans
+private abbrev OfferTable {slots : Nat} (leaves : Vector (Leaf base) slots) :=
+  Std.DTreeMap (Nat × Nat) (fun key => CacheOffer leaves key.2 key.1)
+
+/-- Registered offers use a persistent table keyed by width and start.
+An arbitrary lookup retains only a certified capacity bound. -/
+inductive CacheOffers (leaves : Vector (Leaf base) slots) where
+  | registered (entries : OfferTable leaves)
+  | lookupOnly (lookup : (start length : Nat) → Option (CacheOffer leaves start length))
+      (cap : Nat) (positive : 0 < cap)
+      (sound : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → w ≤ cap)
+
+def CacheOffers.lookup {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (s w : Nat) : Option (CacheOffer leaves s w) :=
+  match offers with
+  | .registered entries => entries.get? (w,s)
+  | .lookupOnly lookup _ _ _ => lookup s w
 
 instance {leaves : Vector (Leaf base) slots} :
     CoeFun (CacheOffers leaves) (fun _ => (start length : Nat) → Option (CacheOffer leaves start length)) where
@@ -89,57 +94,160 @@ instance {leaves : Vector (Leaf base) slots} :
 def CacheOffers.available {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) (start length : Nat) :
     Prop := (offers start length).isSome = true
 
+def CacheOffers.atomCap {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) : Nat :=
+  match offers with
+  | .registered entries => max 1 ((entries.maxKey?.map Prod.fst).getD 0)
+  | .lookupOnly _ cap _ _ => cap
+
+theorem CacheOffers.capPositive {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) :
+    0 < offers.atomCap := by
+  cases offers with
+  | registered entries => exact Nat.lt_of_lt_of_le (by decide) (Nat.le_max_left ..)
+  | lookupOnly _ _ positive _ => exact positive
+
+theorem CacheOffers.capSound {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (s w : Nat) (fits : s+w ≤ slots) (hit : offers.available s w) : w ≤ offers.atomCap := by
+  cases offers with
+  | lookupOnly lookup cap _ sound => exact sound s w fits hit
+  | registered entries =>
+    have found : (w,s) ∈ entries := Std.DTreeMap.mem_iff_isSome_get?.mpr hit
+    cases last : entries.maxKey? with
+    | none =>
+      have someKey := Std.DTreeMap.isSome_maxKey?_of_mem found
+      simp [last] at someKey
+    | some key =>
+      have order := (Std.DTreeMap.maxKey?_eq_some_iff_mem_and_forall.mp last).2 (w,s) found
+      have width : w ≤ key.1 := by
+        by_cases tooLong : key.1 < w
+        · have greater : compare w key.1 = .gt := Nat.compare_eq_gt.mpr tooLong
+          change ((compare w key.1).then (compare s key.2)).isLE = true at order
+          simp [greater,Ordering.then] at order
+        · omega
+      simpa only [atomCap,last,Option.map_some,Option.getD_some] using
+        Nat.le_trans width (Nat.le_max_right 1 key.1)
+
+private def slotSpan (key : Nat × Nat) : Nat × Nat := (key.2,key.2+key.1)
+
+def CacheOffers.spans {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) : List (Nat × Nat) :=
+  match offers with
+  | .registered entries => (entries.keys.filter fun (w,s) => s+w ≤ slots).map slotSpan
+  | .lookupOnly _ _ _ _ => [(0,slots)]
+
+def CacheOffers.recordsExact {leaves : Vector (Leaf base) slots} : CacheOffers leaves → Bool
+  | .registered _ => true
+  | .lookupOnly _ _ _ _ => false
+
+theorem CacheOffers.span_iff {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (exactLog : offers.recordsExact = true) (s w : Nat) :
+    (s,s+w) ∈ offers.spans ↔ s+w ≤ slots ∧ offers.available s w := by
+  cases offers with
+  | lookupOnly => contradiction
+  | registered entries =>
+    simp only [spans,List.mem_map,List.mem_filter,Std.DTreeMap.mem_keys,decide_eq_true_eq,available,lookup]
+    constructor
+    · rintro ⟨⟨width,start⟩,⟨present,fits⟩,same⟩
+      have coordinates := Prod.mk.inj same
+      change start = s ∧ start+width = s+w at coordinates
+      have widths : width = w := by omega
+      obtain ⟨rfl,_⟩ := coordinates
+      exact ⟨by simpa [widths] using fits,
+        Std.DTreeMap.mem_iff_isSome_get?.mp (by simpa [widths] using present)⟩
+    · rintro ⟨fits,present⟩
+      exact ⟨(w,s),⟨Std.DTreeMap.mem_iff_isSome_get?.mpr present,fits⟩,rfl⟩
+
+theorem CacheOffers.spans_nodup {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) :
+    offers.spans.Nodup := by
+  cases offers with
+  | lookupOnly => simp [spans]
+  | registered entries =>
+    apply List.pairwise_map.mpr
+    exact (Std.DTreeMap.distinct_keys (t := entries) |>.filter _).imp (fun distinct eq => by
+      have pos := congrArg Prod.fst eq
+      have right := congrArg Prod.snd eq
+      exact distinct (Std.compare_eq_iff_eq.mpr (Prod.ext (by change _ = _; simp only [slotSpan] at pos right; omega) pos)))
+
+theorem CacheOffers.exactListed {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (exactLog : offers.recordsExact = true) (s w : Nat) (fits : s+w ≤ slots) (hit : offers.available s w) :
+    (s,s+w) ∈ offers.spans :=
+  (offers.span_iff exactLog s w).mpr ⟨fits,hit⟩
+
+theorem CacheOffers.listed {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (s w : Nat) (fits : s+w ≤ slots) (hit : offers.available s w) :
+    ∃ a b, (a,b) ∈ offers.spans ∧ a ≤ s ∧ s+w ≤ b := by
+  cases offers with
+  | lookupOnly => exact ⟨0,slots,by simp [spans],Nat.zero_le _,fits⟩
+  | registered entries =>
+    exact ⟨s,s+w,(CacheOffers.registered entries).exactListed rfl s w fits hit,Nat.le_refl _,Nat.le_refl _⟩
+
 /-- An arbitrary lookup has the full input width as a safe capacity. -/
 def CacheOffers.ofFn {leaves : Vector (Leaf base) slots}
     (lookup : (start length : Nat) → Option (CacheOffer leaves start length)) : CacheOffers leaves :=
-  ⟨lookup,max 1 slots,by omega,fun _ _ fits _ => by omega,
-    [(0,slots)],(fun s w fits _ => ⟨0,slots,by simp,Nat.zero_le _,fits⟩),false,fun impossible => by contradiction⟩
+  .lookupOnly lookup (max 1 slots) (by omega) fun _ _ fits _ => by omega
 
-def CacheOffers.empty (leaves : Vector (Leaf base) slots) : CacheOffers leaves :=
-  ⟨fun _ _ => none,1,by decide,fun _ _ _ impossible => by contradiction,
-    [],(fun _ _ _ impossible => by contradiction),true,fun _ _ _ _ impossible => by contradiction⟩
+/-- Retain the lookup and its capacity without passing exact coordinates
+to the planner. -/
+def CacheOffers.forgetPositions {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) :
+    CacheOffers leaves :=
+  .lookupOnly offers.lookup offers.atomCap offers.capPositive offers.capSound
+
+def CacheOffers.empty (leaves : Vector (Leaf base) slots) : CacheOffers leaves := .registered ∅
 
 def CacheOffers.withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
     (start length : Nat) (candidate : Option (CacheOffer leaves start length)) : CacheOffers leaves :=
-  let lookup (s w : Nat) :=
-    if h : s = start ∧ w = length then h.1.symm ▸ h.2.symm ▸ candidate
-    else offers s w
-  let add := candidate.isSome && decide (start+length ≤ slots)
-  let cap := if add then max offers.atomCap length else offers.atomCap
-  let spans := if add then (start,start+length) :: offers.spans else offers.spans
-  have staysListed (span : Nat × Nat) (listed : span ∈ offers.spans) : span ∈ spans := by
-    unfold spans
-    split
-    · exact List.mem_cons_of_mem _ listed
-    · exact listed
-  ⟨lookup,cap,by have := offers.capPositive; dsimp [cap]; split <;> omega,
-    (fun s w fits present => by
-      change (lookup s w).isSome = true at present
+  match offers with
+  | .registered entries => .registered <| match candidate with
+    | none => entries.erase (length,start)
+    | some entry => entries.insert (length,start) entry
+  | .lookupOnly lookup oldCap positive sound =>
+    let get (s w : Nat) := if h : s = start ∧ w = length then h.1.symm ▸ h.2.symm ▸ candidate else lookup s w
+    let cap := if candidate.isSome && decide (start+length ≤ slots) then max oldCap length else oldCap
+    .lookupOnly get cap (by dsimp [cap]; split <;> omega) (fun s w fits present => by
       by_cases same : s = start ∧ w = length
       · obtain ⟨rfl,rfl⟩ := same
-        have candidatePresent : candidate.isSome = true := by simpa [lookup] using present
-        simpa [cap,add,candidatePresent,fits] using Nat.le_max_right offers.atomCap w
-      · simp only [lookup,dif_neg same] at present
-        have kept := offers.capSound s w fits present
+        have candidatePresent : candidate.isSome = true := by simpa [get] using present
+        simpa [cap,candidatePresent,fits] using Nat.le_max_right oldCap w
+      · have prior : (lookup s w).isSome = true := by simpa only [get,same,dif_neg] using present
+        have value := sound s w fits prior
         dsimp [cap]
-        split <;> omega),
-    spans,(fun s w fits present => by
-      change (lookup s w).isSome = true at present
-      by_cases same : s = start ∧ w = length
-      · obtain ⟨rfl,rfl⟩ := same
-        have candidatePresent : candidate.isSome = true := by simpa [lookup] using present
-        exact ⟨s,s+w,by simp [spans,add,candidatePresent,fits],Nat.le_refl _,Nat.le_refl _⟩
-      · simp only [lookup,dif_neg same] at present
-        obtain ⟨a,b,listed,lo,hi⟩ := offers.listed s w fits present
-        exact ⟨a,b,staysListed (a,b) listed,lo,hi⟩),
-    offers.recordsExact,fun precise s w fits present => by
-      change (lookup s w).isSome = true at present
-      by_cases same : s = start ∧ w = length
-      · obtain ⟨rfl,rfl⟩ := same
-        have candidatePresent : candidate.isSome = true := by simpa [lookup] using present
-        simp [spans,add,candidatePresent,fits]
-      · simp only [lookup,dif_neg same] at present
-        exact staysListed (s,s+w) (offers.exactListed precise s w fits present)⟩
+        split <;> omega)
+
+@[simp] theorem CacheOffers.lookup_withEntry_same {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (s w : Nat) (candidate : Option (CacheOffer leaves s w)) :
+    (offers.withEntry s w candidate).lookup s w = candidate := by
+  cases offers with
+  | lookupOnly => simp [withEntry,lookup]
+  | registered entries => cases candidate <;> simp [withEntry,lookup]
+
+theorem CacheOffers.lookup_withEntry_other {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (s w t v : Nat) (candidate : Option (CacheOffer leaves s w))
+    (different : t ≠ s ∨ v ≠ w) :
+    (offers.withEntry s w candidate).lookup t v = offers.lookup t v := by
+  have pair : (w,s) ≠ (v,t) := by
+    intro eq
+    obtain ⟨width,start⟩ := Prod.mk.inj eq
+    exact different.elim (fun bad => bad start.symm) (fun bad => bad width.symm)
+  have notSame : ¬ (t = s ∧ v = w) := fun same => different.elim (fun bad => bad same.1) (fun bad => bad same.2)
+  cases offers with
+  | lookupOnly => simp [withEntry,lookup,notSame]
+  | registered entries =>
+    have unequal : compare (w,s) (v,t) ≠ .eq := fun equal => pair (Std.compare_eq_iff_eq.mp equal)
+    cases candidate <;> simp [withEntry,lookup,Std.DTreeMap.get?_insert,Std.DTreeMap.get?_erase,unequal]
+
+@[simp] theorem CacheOffers.recordsExact_withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (s w : Nat) (candidate : Option (CacheOffer leaves s w)) :
+    (offers.withEntry s w candidate).recordsExact = offers.recordsExact := by
+  cases offers with
+  | lookupOnly => rfl
+  | registered entries => cases candidate <;> rfl
+
+/-- Removing a registered offer removes its exact span from the planner log. -/
+theorem CacheOffers.not_mem_spans_after_erase {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
+    (exactLog : offers.recordsExact = true) (s w : Nat) :
+    (s,s+w) ∉ (offers.withEntry s w none).spans := by
+  intro member
+  have recorded : (offers.withEntry s w none).recordsExact = true := by simpa using exactLog
+  have hit := ((offers.withEntry s w none).span_iff recorded s w).mp member
+  simpa [available] using hit.2
 
 structure Covered (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat)
     (start length : Nat) (price : Nat) where

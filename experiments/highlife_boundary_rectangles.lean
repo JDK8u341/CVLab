@@ -1906,12 +1906,7 @@ private def checkCachedLayoutPremium : IO Unit := do
   let original := JoinPlan.CacheOffers.empty leaves
   let localOffers := original.withEntry 0 6 (some first)
   let enclosingOffers := original.withEntry 4 6 (some second)
-  let coarseOffers : JoinPlan.CacheOffers leaves :=
-    { localOffers with
-      spans := [(0,10)]
-      listed := fun _ _ fits _ => ⟨0,10,by simp,Nat.zero_le _,fits⟩
-      recordsExact := false
-      exactListed := fun impossible => by contradiction }
+  let coarseOffers := localOffers.forgetPositions
   let cold : BridgeMemo base := SourceMemo.empty _
   let key : Edge 2 := (1,1)
   let probe := cold.batch [key]
@@ -2018,6 +2013,36 @@ private def checkWindowScopedPremium : IO Unit := do
           (next.upper.get d s).value == (rebuilt.upper.get d s).value) do
       throw (IO.userError s!"window eligibility lost a cache or changed the optimum: {repr work}")
   IO.println "The whole-window cache remained usable at the root. Its five affected strict subwindows needed 5 cut prices with the scoped index versus 26 with the conservative lookup, with identical rebuilt entries."
+
+  let smallBlock := (((empty.push stays (0,0)).push stays (0,0)).push stays (1,1)).occurrenceBlock
+  let small : JoinPlan.CacheOffer leaves 0 3 := ⟨3,smallBlock,rfl⟩
+  let both := indexed.withEntry 0 3 (some small)
+  let replaced := both.withEntry 0 8 (some offer)
+  let removed := replaced.withEntry 0 8 none
+  let removedTwice := removed.withEntry 0 8 none
+  let restored := removed.withEntry 0 8 (some offer)
+  let unregistered := replaced.forgetPositions.withEntry 0 8 none
+  let oldReach := WindowCacheReach.build replaced.spans 8
+  let newReach := WindowCacheReach.build removed.spans 8
+  unless replaced.recordsExact && replaced.spans.length == 2 && replaced.atomCap == 8 &&
+      (replaced.lookup 0 8).isSome && removed.recordsExact && (removed.lookup 0 8).isNone &&
+      (removed.lookup 0 3).isSome && removed.spans == [(0,3)] && removed.atomCap == 3 &&
+      removedTwice.spans == removed.spans && removedTwice.atomCap == 3 &&
+      restored.spans == replaced.spans && restored.atomCap == 8 &&
+      (restored.lookup 0 8).isSome && (unregistered.lookup 0 8).isNone && (unregistered.lookup 0 3).isSome &&
+      oldReach.query 0 2 8 == 8 && newReach.query 0 2 8 == 3 do
+    throw (IO.userError "editing exact cache offers lost a key, left a stale span, or changed an old snapshot")
+  for (offers,early,priced) in [(removed,6,6),(removed.forgetPositions,0,33)] do
+    let chart := JoinPlan.BoundCharts.build table offers cold
+    let (next,work) := chart.advance key probe rfl
+    let rebuilt := JoinPlan.BoundCharts.buildDirect table offers probe.next
+    unless work.visited == 6 && work.early == early && work.splitPrices == priced &&
+        next.lower.root.value == 4 &&
+        (List.finRange 8).all (fun d => (List.finRange (8-d.val)).all fun s =>
+          (next.lower.get d s).value == (rebuilt.lower.get d s).value &&
+          (next.upper.get d s).value == (rebuilt.upper.get d s).value) do
+      throw (IO.userError s!"erasing the cache offer gave an incorrect chart or bound: {repr work}")
+  IO.println "Replacement kept two exact registrations. Deletion dropped the capacity from eight to three, and the old reach index still reached eight. The edited chart evaluated six cut prices versus 33 with the same surviving lookup and capacity but without the exact positions."
 
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
