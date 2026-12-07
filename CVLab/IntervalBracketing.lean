@@ -162,16 +162,14 @@ private def Table.push (table : Table total allowed price filled) (row : Row tot
 private def baseRow : Row total allowed price 0 := .ofFn fun i =>
   ⟨⟨.leaf i.val,0,rfl⟩,fun other => Nat.zero_le (other.cost price)⟩
 
-private def splitCell (table : Table total allowed price (depth+1))
-    (start : Fin (total-(depth+1))) (absent : ¬ allowed start.val (depth+2)) : Minimum allowed price start.val (depth+2) :=
-  let option (i : Fin (depth+1)) : Priced allowed price start.val (depth+2) :=
-    have valid := start.isLt
-    have cut := i.isLt
-    let left := table.get i ⟨start.val,by omega⟩
-    let rightDepth : Fin (depth+1) := ⟨depth-i.val,by omega⟩
-    let right := table.get rightDepth ⟨start.val+(i.val+1),by dsimp [rightDepth]; omega⟩
-    let combined : Priced allowed price start.val ((i.val+1)+(depth-i.val+1)) :=
-      ⟨.join left.tree right.tree,left.value+right.value+price start.val (i.val+1) (depth-i.val+1),by
+private def splitCell (start depth : Nat)
+    (children : (i : Fin (depth+1)) →
+      Minimum allowed price start (i.val+1) × Minimum allowed price (start+(i.val+1)) (depth-i.val+1))
+    (absent : ¬ allowed start (depth+2)) : Minimum allowed price start (depth+2) :=
+  let option (i : Fin (depth+1)) : Priced allowed price start (depth+2) :=
+    let (left,right) := children i
+    let combined : Priced allowed price start ((i.val+1)+(depth-i.val+1)) :=
+      ⟨.join left.tree right.tree,left.value+right.value+price start (i.val+1) (depth-i.val+1),by
         change left.value+right.value+_ = left.tree.cost price+right.tree.cost price+_
         rw [left.exactCost,right.exactCost]⟩
     combined.retag (by omega)
@@ -179,11 +177,10 @@ private def splitCell (table : Table total allowed price (depth+1))
   let others := (List.finRange depth).map Fin.succ
   let best := others.foldl (fun result i => result.prefer (option i)) (option first)
   ⟨best,fun other => by
-    have totalHere : start.val + (depth+2) ≤ total := by have := start.isLt; omega
     -- Describe the root split without changing the fixed vector access proofs.
     have all (l r : Nat) (proper : l+r = depth+2)
-        (left : IntervalCover allowed start.val l) (right : IntervalCover allowed (start.val+l) r) :
-        best.value ≤ left.cost price+right.cost price+price start.val l r := by
+        (left : IntervalCover allowed start l) (right : IntervalCover allowed (start+l) r) :
+        best.value ≤ left.cost price+right.cost price+price start l r := by
       have lp := left.positive
       have rp := right.positive
       have spanLeft : l-1+1 = l := by omega
@@ -205,18 +202,17 @@ private def splitCell (table : Table total allowed price (depth+1))
         cases h
         rfl
       simp only [option,noRetag]
-      let older := table.get i ⟨start.val,by omega⟩
-      let rightDepth : Fin (depth+1) := ⟨depth-i.val,by omega⟩
-      let newer := table.get rightDepth ⟨start.val+(i.val+1),by dsimp [rightDepth]; omega⟩
+      let older := (children i).1
+      let newer := (children i).2
       have leftBound := older.minimal (left.retag rfl spanLeft.symm)
-      have rightBound := newer.minimal (right.retag (congrArg (start.val+·) spanLeft.symm) spanRight.symm)
+      have rightBound := newer.minimal (right.retag (congrArg (start+·) spanLeft.symm) spanRight.symm)
       simp only [cost_retag] at leftBound rightBound
-      change older.value+newer.value+price start.val (i.val+1) (depth-i.val+1) ≤ _
-      have samePrice : price start.val (i.val+1) (depth-i.val+1) = price start.val l r :=
-        congr (congrArg (price start.val) spanLeft) spanRight
+      change older.value+newer.value+price start (i.val+1) (depth-i.val+1) ≤ _
+      have samePrice : price start (i.val+1) (depth-i.val+1) = price start l r :=
+        congr (congrArg (price start) spanLeft) spanRight
       rw [samePrice]
       exact Nat.add_le_add_right (Nat.add_le_add leftBound rightBound) _
-    have allTrees {size : Nat} (tree : IntervalCover allowed start.val size) (same : size = depth+2) :
+    have allTrees {size : Nat} (tree : IntervalCover allowed start size) (same : size = depth+2) :
         best.value ≤ tree.cost price := by
       cases tree with
       | leaf => omega
@@ -224,13 +220,22 @@ private def splitCell (table : Table total allowed price (depth+1))
       | join a b => exact all _ _ same a b
     exact allTrees other rfl⟩
 
+private def Table.children (table : Table total allowed price (depth+1))
+    (start : Fin (total-(depth+1))) (i : Fin (depth+1)) :
+    Minimum allowed price start.val (i.val+1) ×
+      Minimum allowed price (start.val+(i.val+1)) (depth-i.val+1) :=
+  have valid := start.isLt
+  have cut := i.isLt
+  ⟨table.get i ⟨start.val,by omega⟩,
+    table.get ⟨depth-i.val,by omega⟩ ⟨start.val+(i.val+1),by simp; omega⟩⟩
+
 private def nextCell (table : Table total allowed price (depth+1))
     (available : (s w : Nat) → Decidable (allowed s w)) (start : Fin (total-(depth+1))) :
     Minimum allowed price start.val (depth+2) :=
   letI : Decidable (allowed start.val (depth+2)) := available start.val (depth+2)
   if hit : allowed start.val (depth+2) then
     ⟨⟨.cached (by omega) hit,0,rfl⟩,fun other => Nat.zero_le (other.cost price)⟩
-  else splitCell table start hit
+  else splitCell start.val depth (table.children start) hit
 
 private def fill (available : (s w : Nat) → Decidable (allowed s w)) {filled : Nat} (table : Table total allowed price (filled+1)) :
     (remaining : Nat) → Table total allowed price (filled+1+remaining)
@@ -243,15 +248,18 @@ termination_by remaining => remaining
 
 /-- The certified minima for all nonempty subintervals of the same input. -/
 structure Chart (allowed : Nat → Nat → Prop) (price : Nat → Nat → Nat → Nat) (slots : Nat) where
-  private table : Table slots allowed price slots
+  get : (depth : Fin slots) → (start : Fin (slots-depth.val)) →
+    Minimum allowed price start.val (depth.val+1)
 
 def Chart.build (price : Nat → Nat → Nat → Nat) (available : (s w : Nat) → Decidable (allowed s w))
     (slots : Nat) : Chart allowed price (slots+1) :=
   let initial : Table (slots+1) allowed price 1 := Table.empty.push baseRow
-  ⟨(by omega : 1+slots = slots+1) ▸ fill available initial slots⟩
+  let table : Table (slots+1) allowed price (slots+1) :=
+    (by omega : 1+slots = slots+1) ▸ fill available initial slots
+  ⟨table.get⟩
 
 def Chart.root (chart : Chart allowed price (slots+1)) : Minimum allowed price 0 (slots+1) :=
-  chart.table.get ⟨slots,by omega⟩ ⟨0,by omega⟩
+  chart.get ⟨slots,by omega⟩ ⟨0,by omega⟩
 
 /-- Fill shorter intervals first and retain a certified minimizer for each interval. -/
 def minimize (price : Nat → Nat → Nat → Nat) (available : (s w : Nat) → Decidable (allowed s w))
@@ -294,7 +302,7 @@ private theorem cost_single (tree : IntervalCover allowed start length) (price :
 private def Chart.singleRow {old next : Nat → Nat → Nat → Nat} (source : Chart allowed old (slots+1)) :
     Row (slots+1) allowed next 0 :=
   .ofFn fun i =>
-    let kept := source.table.get ⟨0,by omega⟩ i
+    let kept := source.get ⟨0,by omega⟩ i
     have valueZero : kept.value = 0 := kept.exactCost.trans (cost_single kept.tree old rfl)
     ⟨⟨kept.tree,kept.value,valueZero.trans (cost_single kept.tree next rfl).symm⟩,fun other => by
       rw [valueZero]
@@ -304,10 +312,11 @@ structure PatchWork where
   reused : Nat := 0
   refreshed : Nat := 0
   splitPrices : Nat := 0
+  visited : Nat := 0
   deriving Repr
 
 def PatchWork.add (a b : PatchWork) : PatchWork :=
-  ⟨a.reused+b.reused,a.refreshed+b.refreshed,a.splitPrices+b.splitPrices⟩
+  ⟨a.reused+b.reused,a.refreshed+b.refreshed,a.splitPrices+b.splitPrices,a.visited+b.visited⟩
 
 private def patchCell {old next : Nat → Nat → Nat → Nat}
     (source : Chart allowed old total) (patch : PricePatch old next total)
@@ -317,19 +326,19 @@ private def patchCell {old next : Nat → Nat → Nat → Nat}
   if marked : patch.affected start.val (depth+2) then
     letI : Decidable (allowed start.val (depth+2)) := available start.val (depth+2)
     if hit : allowed start.val (depth+2) then
-      ⟨⟨⟨.cached (by omega) hit,0,rfl⟩,fun other => Nat.zero_le (other.cost next)⟩,{refreshed := 1}⟩
-    else ⟨splitCell table start hit,{refreshed := 1,splitPrices := depth+1}⟩
+      ⟨⟨⟨.cached (by omega) hit,0,rfl⟩,fun other => Nat.zero_le (other.cost next)⟩,{refreshed := 1,visited := 1}⟩
+    else ⟨splitCell start.val depth (table.children start) hit,{refreshed := 1,splitPrices := depth+1,visited := 1}⟩
   else
-    let kept := source.table.get ⟨depth+1,processed⟩ start
+    let kept := source.get ⟨depth+1,processed⟩ start
     ⟨kept.reprice (patch.stable start.val (depth+2) (by have bound := start.isLt; omega)
-        (Bool.eq_false_iff.mpr marked)),{reused := 1}⟩
+        (Bool.eq_false_iff.mpr marked)),{reused := 1,visited := 1}⟩
 
 private def patchRows {old next : Nat → Nat → Nat → Nat}
     (source : Chart allowed old total) (patch : PricePatch old next total)
     (available : (s w : Nat) → Decidable (allowed s w)) {filled : Nat}
     (table : Table total allowed next (filled+1)) (work : PatchWork) :
     (remaining : Nat) → filled+1+remaining = total → Chart allowed next total × PatchWork
-  | 0, done => ⟨⟨done ▸ table⟩,work⟩
+  | 0, done => ⟨⟨(done ▸ table : Table total allowed next total).get⟩,work⟩
   | remaining+1, fits =>
     let row : Vector (Σ s, Minimum allowed next s (filled+2) × PatchWork) (total-(filled+1)) :=
       Vector.ofFn fun i => ⟨i.val,patchCell source patch table (by omega) available i⟩
@@ -350,12 +359,163 @@ def Chart.update {old next : Nat → Nat → Nat → Nat} (source : Chart allowe
     (patch : PricePatch old next (slots+1)) (available : (s w : Nat) → Decidable (allowed s w)) :
     Chart allowed next (slots+1) × PatchWork :=
   let initial : Table (slots+1) allowed next 1 := Table.empty.push source.singleRow
-  patchRows source patch available initial {reused := slots+1} slots (by omega)
+  patchRows source patch available initial {reused := slots+1,visited := slots+1} slots (by omega)
 
 theorem Chart.update_value_eq {old next : Nat → Nat → Nat → Nat} (source : Chart allowed old (slots+1))
     (patch : PricePatch old next (slots+1)) (available : (s w : Nat) → Decidable (allowed s w)) :
     (source.update patch available).1.root.value = (minimize next available slots).value :=
   (source.update patch available).1.root.value_eq _
+
+/-- A row of potentially changed cells starts at a single exclusive right
+boundary. Before that boundary every split in the interval is stable. -/
+structure RightPricePatch (old next : Nat → Nat → Nat → Nat) (slots : Nat) where
+  firstEnds : Vector Nat slots
+  stable : ∀ (start : Fin slots) (stop : Nat), stop ≤ slots → stop < firstEnds.get start.rev →
+    ∀ s l r, start.val ≤ s → s+l+r ≤ stop → old s l r = next s l r
+
+private def RightPricePatch.offset {old next} (patch : RightPricePatch old next total) (s : Fin total) :
+    Nat :=
+  max 1 (patch.firstEnds.get s.rev-(s.val+1))
+
+private def Chart.keptCell {old next} (source : Chart allowed old total) (patch : RightPricePatch old next total)
+    (s : Fin total) (d : Fin (total-s.val)) (before : d.val < patch.offset s) :
+    Minimum allowed next s.val (d.val+1) :=
+  let kept := source.get ⟨d.val,by have := d.isLt; omega⟩ ⟨s.val,by change s.val < total-d.val; have := d.isLt; omega⟩
+  if single : d.val = 0 then
+    have same : d.val+1 = 1 := by omega
+    have zero := kept.exactCost.trans (cost_single kept.tree old same)
+    ⟨⟨kept.tree,kept.value,zero.trans (cost_single kept.tree next same).symm⟩,fun other =>
+      zero ▸ Nat.zero_le _⟩
+  else
+    have last : d.val+s.val+1 ≤ total := by have := d.isLt; omega
+    have early : s.val+(d.val+1) < patch.firstEnds.get s.rev := by
+      unfold RightPricePatch.offset at before
+      omega
+    kept.reprice (patch.stable s (s.val+(d.val+1)) (by omega) early)
+
+private structure PatchSuffix (allowed : Nat → Nat → Prop) (price : Nat → Nat → Nat → Nat)
+    (start offset count : Nat) where
+  cells : Vector (Σ d, Minimum allowed price start (d+1)) count
+  indexed : ∀ i : Fin count, (cells.get i).1 = offset+i.val
+
+private def PatchSuffix.empty : PatchSuffix allowed price s offset 0 := ⟨#v[],fun i => i.elim0⟩
+
+private def PatchSuffix.push (row : PatchSuffix allowed price s offset count)
+    (new : Minimum allowed price s (offset+count+1)) : PatchSuffix allowed price s offset (count+1) :=
+  ⟨row.cells.push ⟨offset+count,new⟩,fun i => by
+    change (row.cells.push ⟨offset+count,new⟩)[i.val].1 = _
+    by_cases older : i.val < count
+    · rw [Vector.getElem_push_lt older]
+      exact row.indexed ⟨i.val,older⟩
+    · have same : i.val = count := by have bound := i.isLt; omega
+      simp only [same,Vector.getElem_push_eq]⟩
+
+private def PatchSuffix.get {old next} (source : Chart allowed old total) (patch : RightPricePatch old next total)
+    (s : Fin total) (row : PatchSuffix allowed next s.val (patch.offset s) count)
+    (d : Fin (total-s.val)) (built : d.val < patch.offset s+count) :
+    Minimum allowed next s.val (d.val+1) :=
+  if before : d.val < patch.offset s then source.keptCell patch s d before else
+    let i : Fin count := ⟨d.val-patch.offset s,by omega⟩
+    have depth : (row.cells.get i).1 = d.val := (row.indexed i).trans (by dsimp [i]; omega)
+    depth ▸ (row.cells.get i).2
+
+private structure PatchRows (allowed : Nat → Nat → Prop) {old next}
+    (patch : RightPricePatch old next total) (filled : Nat) where
+  rows : Vector (Σ s : Fin total, PatchSuffix allowed next s.val (patch.offset s)
+    (total-s.val-patch.offset s)) filled
+  indexed : ∀ i : Fin filled, (rows.get i).1.val = total-(i.val+1)
+
+private def PatchRows.read {old next} {patch : RightPricePatch old next total} (rows : PatchRows allowed patch filled)
+    (source : Chart allowed old total) (s : Fin total) (d : Fin (total-s.val))
+    (built : total-(s.val+1) < filled) : Minimum allowed next s.val (d.val+1) :=
+  let i : Fin filled := ⟨total-(s.val+1),built⟩
+  have start : (rows.rows.get i).1 = s := Fin.ext ((rows.indexed i).trans (by
+    have valid := s.isLt
+    dsimp [i]
+    omega))
+  let row : PatchSuffix allowed next s.val (patch.offset s) (total-s.val-patch.offset s) := start ▸ (rows.rows.get i).2
+  row.get source patch s d (by have valid := d.isLt; omega)
+
+private def PatchRows.push {old next} {patch : RightPricePatch old next total}
+    (rows : PatchRows allowed patch filled) (s : Fin total) (pos : s.val = total-(filled+1))
+    (row : PatchSuffix allowed next s.val (patch.offset s) (total-s.val-patch.offset s)) :
+    PatchRows allowed patch (filled+1) :=
+  ⟨rows.rows.push ⟨s,row⟩,fun i => by
+    change (rows.rows.push ⟨s,row⟩)[i.val].1.val = _
+    by_cases older : i.val < filled
+    · rw [Vector.getElem_push_lt older]
+      exact rows.indexed ⟨i.val,older⟩
+    · have index : i.val = filled := by have bound := i.isLt; omega
+      simpa only [index,Vector.getElem_push_eq] using pos⟩
+
+private def patchNextCell {old next} {patch : RightPricePatch old next total}
+    (rows : PatchRows allowed patch filled) (source : Chart allowed old total)
+    (available : (s w : Nat) → Decidable (allowed s w)) (s : Fin total)
+    (pos : s.val = total-(filled+1)) (more : filled < total)
+    (row : PatchSuffix allowed next s.val (patch.offset s) count)
+    (fits : patch.offset s+count < total-s.val) :
+    Minimum allowed next s.val (patch.offset s+count+1) × Nat :=
+  let d := patch.offset s+count-1
+  have positive : 1 ≤ patch.offset s := by
+    unfold RightPricePatch.offset
+    omega
+  have width : d+2 = patch.offset s+count+1 := by omega
+  letI := available s.val (d+2)
+  let result : Minimum allowed next s.val (d+2) × Nat :=
+    if hit : allowed s.val (d+2) then
+      ⟨⟨⟨.cached (by omega) hit,0,rfl⟩,fun other => Nat.zero_le (other.cost next)⟩,0⟩
+    else
+      let children (i : Fin (d+1)) :
+          Minimum allowed next s.val (i.val+1) × Minimum allowed next (s.val+(i.val+1)) (d-i.val+1) :=
+        have small := i.isLt
+        let t : Fin total := ⟨s.val+(i.val+1),by omega⟩
+        ⟨row.get source patch s ⟨i.val,by omega⟩ (by change i.val < _; omega),rows.read source t ⟨d-i.val,by dsimp [t]; omega⟩
+          (by dsimp [t]; omega)⟩
+      ⟨splitCell s.val d children hit,d+1⟩
+  ⟨width ▸ result.1,result.2⟩
+
+private def buildPatchSuffix {old next} {patch : RightPricePatch old next total}
+    (rows : PatchRows allowed patch filled) (source : Chart allowed old total)
+    (available : (s w : Nat) → Decidable (allowed s w)) (s : Fin total)
+    (pos : s.val = total-(filled+1)) (more : filled < total)
+    (target : Nat) (size : target = total-s.val-patch.offset s) {count : Nat}
+    (row : PatchSuffix allowed next s.val (patch.offset s) count) (work : PatchWork) :
+    (remaining : Nat) → count+remaining = target →
+    PatchSuffix allowed next s.val (patch.offset s) target × PatchWork
+  | 0, done => ⟨(by omega : count = target) ▸ row,work⟩
+  | remaining+1, fits =>
+    let (item,prices) := patchNextCell rows source available s pos more row (by omega)
+    buildPatchSuffix rows source available s pos more target size (row.push item)
+      (work.add {refreshed := 1,splitPrices := prices,visited := 1}) remaining (by omega)
+termination_by remaining => remaining
+
+private def buildPatchRows {old next} {patch : RightPricePatch old next total}
+    (source : Chart allowed old total) (available : (s w : Nat) → Decidable (allowed s w)) {filled : Nat}
+    (rows : PatchRows allowed patch filled) (work : PatchWork) :
+    (remaining : Nat) → filled+remaining = total → Chart allowed next total × PatchWork
+  | 0, done =>
+    let complete : PatchRows allowed patch total := (by omega : filled = total) ▸ rows
+    ⟨⟨fun d s => complete.read source ⟨s.val,by have := s.isLt; omega⟩
+      ⟨d.val,by have := s.isLt; dsimp; omega⟩ (by have := d.isLt; dsimp; omega)⟩,work⟩
+  | remaining+1, fits =>
+    let s : Fin total := ⟨total-(filled+1),by omega⟩
+    let count := total-s.val-patch.offset s
+    let kept := min (total-s.val) (patch.offset s)
+    let (row,costs) := buildPatchSuffix rows source available s rfl (by omega) count rfl .empty
+      (work.add {reused := kept}) count (by omega)
+    buildPatchRows source available (rows.push s rfl row) costs remaining (by omega)
+termination_by remaining => remaining
+
+/-- Visit just the suffix of each start row that might change. The left
+child is earlier in this row and the right child has an already built row. -/
+def Chart.updateRight {old next} (source : Chart allowed old total) (patch : RightPricePatch old next total)
+    (available : (s w : Nat) → Decidable (allowed s w)) : Chart allowed next total × PatchWork :=
+  buildPatchRows (patch := patch) source available ⟨#v[],fun i => i.elim0⟩ {} total (by omega)
+
+theorem Chart.updateRight_value_eq {old next} (source : Chart allowed old (slots+1))
+    (patch : RightPricePatch old next (slots+1)) (available : (s w : Nat) → Decidable (allowed s w)) :
+    (source.updateRight patch available).1.root.value = (minimize next available slots).value :=
+  (source.updateRight patch available).1.root.value_eq _
 
 end IntervalCover
 

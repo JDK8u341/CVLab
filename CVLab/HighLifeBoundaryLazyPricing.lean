@@ -43,7 +43,7 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
       simpa only [next,verified] using memo.singleton_upper_same key truth
     let patch := table.pricePatch key memo.cachedTrue next.cachedTrue (fun other differs =>
       by simpa only [next,verified] using (memo.singleton_other key other differs).1)
-    let (lower,work) := charts.lower.update patch available
+    let (lower,work) := charts.lower.updateRight patch available
     ⟨⟨lower,same.symm ▸ charts.upper⟩,work⟩
   else
     have falsity : base.reaches key.1 key.2 = false := by
@@ -53,7 +53,7 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
       simpa only [next,verified] using memo.singleton_lower_same key falsity
     let patch := table.pricePatch key memo.cachedPossible next.cachedPossible (fun other differs =>
       by simpa only [next,verified] using (memo.singleton_other key other differs).2)
-    let (upper,work) := charts.upper.update patch available
+    let (upper,work) := charts.upper.updateRight patch available
     ⟨⟨same.symm ▸ charts.lower,upper⟩,work⟩
 
 def BoundCharts.bounds {leaves : Vector (Leaf base) (slots+1)} {table : SpanProbeTable leaves classify}

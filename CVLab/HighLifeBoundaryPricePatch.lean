@@ -1,4 +1,5 @@
 import CVLab.HighLifeBoundaryJoinOptimal
+import CVLab.IntervalDistinctPair
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
@@ -90,62 +91,129 @@ namespace JoinPlan
 variable {k slots : Nat} {base : ClosedView k} {classify : Fin k → Nat}
 variable {leaves : Vector (Leaf base) slots}
 
-private theorem slice_included {α : Type} (xs : List α) {start width within length : Nat}
-    (begins : start ≤ within) (ends : within+length ≤ start+width) {elt : α}
-    (member : elt ∈ slice xs within length) : elt ∈ slice xs start width := by
-  have size : width = ((within-start)+length)+(start+width-within-length) := by omega
-  have offset : start+(within-start) = within := by omega
-  rw [size,slice_split,slice_split,offset]
-  exact List.mem_append.mpr (.inl (List.mem_append.mpr (.inr member)))
+private theorem mem_slice_index (leaves : Vector (Leaf base) slots) {item : Leaf base}
+    {start width : Nat} (fits : start+width ≤ slots) :
+    item ∈ slice leaves.toList start width ↔
+      ∃ i : Fin slots, start ≤ i.val ∧ i.val < start+width ∧ leaves.get i = item := by
+  simp only [slice,List.mem_iff_getElem,List.length_take,List.length_drop,Vector.length_toList]
+  constructor
+  · rintro ⟨i,hi,entry⟩
+    have both := (Nat.lt_min.mp hi)
+    exact ⟨⟨start+i,by omega⟩,by change start ≤ start+i; omega,by change start+i < _; omega,by
+      simpa only [List.getElem_take,List.getElem_drop,Vector.getElem_toList] using entry⟩
+  · rintro ⟨i,lo,hi,entry⟩
+    let j := i.val-start
+    have same : start+j = i.val := by dsimp [j]; omega
+    refine ⟨j,Nat.lt_min.mpr ⟨by dsimp [j]; omega,by have := i.isLt; dsimp [j]; omega⟩,?_⟩
+    simpa only [List.getElem_take,List.getElem_drop,Vector.getElem_toList,same] using entry
 
-private theorem summarized_starts {first second : List (Leaf base)}
-    (included : ∀ leaf ∈ first, leaf ∈ second) (x : Fin k)
-    (member : x ∈ (summarize first).starts) : x ∈ (summarize second).starts := by
-  simp only [summarize,Std.TreeSet.mem_toList,Std.TreeSet.mem_ofList,List.contains_iff_mem,List.mem_flatMap] at member ⊢
-  obtain ⟨leaf,inside,hit⟩ := member
-  exact ⟨leaf,included leaf inside,hit⟩
+private def endAt (leaves : Vector (Leaf base) slots) (x : Fin k) (i : Nat) : Bool :=
+  if fits : i < slots then (leaves.get ⟨i,fits⟩).endpoints.ends.contains x else false
 
-private theorem summarized_ends {first second : List (Leaf base)}
-    (included : ∀ leaf ∈ first, leaf ∈ second) (x : Fin k)
-    (member : x ∈ (summarize first).ends) : x ∈ (summarize second).ends := by
-  simp only [summarize,Std.TreeSet.mem_toList,Std.TreeSet.mem_ofList,List.contains_iff_mem,List.mem_flatMap] at member ⊢
-  obtain ⟨leaf,inside,hit⟩ := member
-  exact ⟨leaf,included leaf inside,hit⟩
+private def startAt (leaves : Vector (Leaf base) slots) (x : Fin k) (i : Nat) : Bool :=
+  if fits : i < slots then (leaves.get ⟨i,fits⟩).endpoints.starts.contains x else false
 
-/-- A span may be affected only if it has both physical endpoints of the changed
-ordered key. This is a conservative check and avoids generating its cut candidates. -/
-def SpanProbeTable.mayAffect (table : SpanProbeTable leaves classify) (key : Edge k) (start width : Nat) : Bool :=
-  let directory := table.directory start width
-  (classify key.1 == classify key.2) && directory.ends.contains key.1 && directory.starts.contains key.2
+private theorem mem_span_end (leaves : Vector (Leaf base) slots) (x : Fin k) {start width : Nat}
+    (fits : start+width ≤ slots) :
+    x ∈ (summarize (slice leaves.toList start width)).ends ↔
+      ∃ i, start ≤ i ∧ i < start+width ∧ endAt leaves x i = true := by
+  simp only [summarize,Std.TreeSet.mem_toList,Std.TreeSet.mem_ofList,List.contains_iff_mem,
+    List.mem_flatMap,mem_slice_index leaves fits]
+  constructor
+  · rintro ⟨_,⟨i,lo,hi,rfl⟩,seen⟩
+    exact ⟨i.val,lo,hi,by simpa only [endAt,i.isLt,dif_pos,List.contains_iff_mem] using seen⟩
+  · rintro ⟨i,lo,hi,seen⟩
+    have valid : i < slots := by omega
+    exact ⟨leaves.get ⟨i,valid⟩,⟨⟨i,valid⟩,lo,hi,rfl⟩,by
+      simpa only [endAt,valid,dif_pos,List.contains_iff_mem] using seen⟩
 
-private theorem SpanProbeTable.required_by_span (table : SpanProbeTable leaves classify) (key : Edge k)
-    {start width s l r : Nat} (valid : start+width ≤ slots) (begins : start ≤ s)
-    (ends : s+l+r ≤ start+width) (member : key ∈ table.keys s l r) :
-    table.mayAffect key start width = true := by
+private theorem mem_span_start (leaves : Vector (Leaf base) slots) (x : Fin k) {start width : Nat}
+    (fits : start+width ≤ slots) :
+    x ∈ (summarize (slice leaves.toList start width)).starts ↔
+      ∃ i, start ≤ i ∧ i < start+width ∧ startAt leaves x i = true := by
+  simp only [summarize,Std.TreeSet.mem_toList,Std.TreeSet.mem_ofList,List.contains_iff_mem,
+    List.mem_flatMap,mem_slice_index leaves fits]
+  constructor
+  · rintro ⟨_,⟨i,lo,hi,rfl⟩,seen⟩
+    exact ⟨i.val,lo,hi,by simpa only [startAt,i.isLt,dif_pos,List.contains_iff_mem] using seen⟩
+  · rintro ⟨i,lo,hi,seen⟩
+    have valid : i < slots := by omega
+    exact ⟨leaves.get ⟨i,valid⟩,⟨⟨i,valid⟩,lo,hi,rfl⟩,by
+      simpa only [startAt,valid,dif_pos,List.contains_iff_mem] using seen⟩
+
+private theorem mem_cut (table : SpanProbeTable leaves classify) (key : Edge k) {s l r : Nat}
+    (fits : s+l+r ≤ slots) :
+    key ∈ table.keys s l r ↔ classify key.1 = classify key.2 ∧ ∃ a b,
+      endAt leaves key.1 a = true ∧ startAt leaves key.2 b = true ∧
+        ((s ≤ a ∧ a < s+l ∧ s+l ≤ b ∧ b < s+l+r) ∨
+         (s ≤ b ∧ b < s+l ∧ s+l ≤ a ∧ a < s+l+r)) := by
   rcases key with ⟨x,y⟩
-  rw [table.exactKeys s l r (by omega)] at member
-  simp only [spanKeys,List.mem_append,mem_productProbeKeysFrom] at member
-  simp only [mayAffect,table.exactDirectory start width valid,Bool.and_eq_true,List.contains_iff_mem,beq_iff_eq]
-  rcases member with ⟨source,target,same⟩ | ⟨source,target,same⟩
-  · exact ⟨⟨same,summarized_ends (fun _ => slice_included leaves.toList begins (by omega)) x source⟩,
-      summarized_starts (fun _ => slice_included leaves.toList (by omega) ends) y target⟩
-  · exact ⟨⟨same,summarized_ends (fun _ => slice_included leaves.toList (by omega) ends) x source⟩,
-      summarized_starts (fun _ => slice_included leaves.toList begins (by omega)) y target⟩
+  rw [table.exactKeys s l r fits]
+  simp only [spanKeys,List.mem_append,mem_productProbeKeysFrom,
+    mem_span_start leaves y (by omega : s+l ≤ slots),mem_span_start leaves y fits,
+    mem_span_end leaves x (by omega : s+l ≤ slots),mem_span_end leaves x fits]
+  constructor
+  · rintro (⟨⟨a,la,ha,pa⟩,⟨b,lb,hb,pb⟩,same⟩ | ⟨⟨a,la,ha,pa⟩,⟨b,lb,hb,pb⟩,same⟩)
+    · exact ⟨same,a,b,pa,pb,.inl ⟨la,ha,lb,hb⟩⟩
+    · exact ⟨same,a,b,pa,pb,.inr ⟨lb,hb,la,ha⟩⟩
+  · rintro ⟨same,a,b,pa,pb,h⟩
+    rcases h with ⟨la,ha,lb,hb⟩ | ⟨lb,hb,la,ha⟩
+    · exact .inl ⟨⟨a,la,ha,pa⟩,⟨b,lb,hb,pb⟩,same⟩
+    · exact .inr ⟨⟨a,la,ha,pa⟩,⟨b,lb,hb,pb⟩,same⟩
 
-/-- Any change limited to a single ordered key can reuse all provably stable cells. -/
+/-- First exclusive right boundary that can expose this ordered key at an
+internal cut. Distinct slots are necessary even when both endpoints coincide. -/
+def keyEndDirectory (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat) (key : Edge k) :
+    Vector Nat slots :=
+  if classify key.1 == classify key.2 then
+    (IntervalDistinctPair.build (endAt leaves key.1) (startAt leaves key.2) slots).ends
+  else Vector.replicate slots (slots+1)
+
+theorem firstKeyEnd_iff (table : SpanProbeTable leaves classify) (key : Edge k)
+    (start : Fin slots) (stop : Nat) (fits : stop ≤ slots) :
+    (keyEndDirectory leaves classify key).get start.rev ≤ stop ↔
+      ∃ s l r, start.val ≤ s ∧ s+l+r ≤ stop ∧ key ∈ table.keys s l r := by
+  unfold keyEndDirectory
+  split
+  · next same =>
+    rw [(IntervalDistinctPair.build (endAt leaves key.1) (startAt leaves key.2) slots).exactEnd start stop fits]
+    have cls := beq_iff_eq.mp same
+    constructor
+    · rintro ⟨a,b,la,ha,lb,hb,distinct,pa,pb⟩
+      by_cases order : a < b
+      · refine ⟨a,b-a,1,la,by omega,(mem_cut table key (by omega)).mpr ?_⟩
+        exact ⟨cls,a,b,pa,pb,.inl ⟨by omega,by omega,by omega,by omega⟩⟩
+      · refine ⟨b,a-b,1,lb,by omega,(mem_cut table key (by omega)).mpr ?_⟩
+        exact ⟨cls,a,b,pa,pb,.inr ⟨by omega,by omega,by omega,by omega⟩⟩
+    · rintro ⟨s,l,r,lo,hi,hit⟩
+      obtain ⟨_,a,b,pa,pb,order⟩ := (mem_cut table key (by omega)).mp hit
+      rcases order with ⟨la,ha,lb,hb⟩ | ⟨lb,hb,la,ha⟩
+      · exact ⟨a,b,by omega,by omega,by omega,by omega,by omega,pa,pb⟩
+      · exact ⟨a,b,by omega,by omega,by omega,by omega,by omega,pa,pb⟩
+  · next different =>
+    constructor
+    · intro impossible
+      change (Vector.replicate slots (slots+1))[start.rev.val] ≤ stop at impossible
+      simp only [Vector.getElem_replicate] at impossible
+      omega
+    · rintro ⟨s,l,r,_,hi,hit⟩
+      exact (different (beq_iff_eq.mpr ((mem_cut table key (by omega)).mp hit).1)).elim
+
+/-- Compile the physical key to a sparse chart update. Only intervals
+whose internal cuts can contain the key need to be recomputed. -/
 def SpanProbeTable.pricePatch (table : SpanProbeTable leaves classify) (key : Edge k)
     (previous next : Edge k → Bool) (unchanged : ∀ other, other ≠ key → previous other = next other) :
-    IntervalCover.PricePatch (table.price previous) (table.price next) slots :=
-  ⟨table.mayAffect key,fun start width valid stable s l r begins ends => by
+    IntervalCover.RightPricePatch (table.price previous) (table.price next) slots :=
+  let directory := keyEndDirectory leaves classify key
+  ⟨directory,fun start stop fits before s l r begins ends => by
     have count : (table.keys s l r).countP previous = (table.keys s l r).countP next := by
       apply List.countP_congr
       intro other seen
       have distinct : other ≠ key := by
         intro same
         subst other
-        have marked := table.required_by_span key valid begins ends seen
-        rw [stable] at marked
-        contradiction
+        have present := (firstKeyEnd_iff table key start stop fits).mpr ⟨s,l,r,begins,ends,seen⟩
+        exact (Nat.not_le_of_lt before) present
       exact Bool.eq_iff_iff.mp (unchanged other distinct)
     exact congrArg (fun count => count*count) count⟩
 

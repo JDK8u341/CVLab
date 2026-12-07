@@ -1742,9 +1742,10 @@ private def checkBoundedPricing : IO Unit := do
         unless prepared.pricedReads == pricing && prepared.refinements == steps && prepared.fallback == fallback &&
             prepared.remainingReads == 0 && actual.work.baseReads == 0 && actual.work.bridgeBits == full.minimum.value do
           throw (IO.userError s!"bounded pricing reported an unexpected result at limit {fuel} and cache size {memo.size}")
-        unless prepared.patchWork.reused == 3*steps && prepared.patchWork.refreshed == 3*steps &&
-            prepared.patchWork.splitPrices == 3*steps do
-          throw (IO.userError "a single true read should refresh only the lower chart in this fixture")
+        let (reused,refreshed,splits) := [(0,0,0),(5,1,2),(8,4,5)][steps]!
+        unless prepared.patchWork.reused == reused && prepared.patchWork.refreshed == refreshed &&
+            prepared.patchWork.splitPrices == splits && prepared.patchWork.visited == refreshed do
+          throw (IO.userError s!"unexpected work at limit {fuel}: {repr prepared.patchWork}")
         if width : result.width = 8 then
           let block := cast (congrArg (OccurrenceBlock base) width) actual.block
           unless (List.finRange 8).all (fun i => block.ports.edge i == ref.ports.edge i &&
@@ -1752,7 +1753,7 @@ private def checkBoundedPricing : IO Unit := do
             throw (IO.userError "bounded pricing changed an occurrence or path")
         else
           throw (IO.userError "bounded pricing changed the width")
-      IO.println "Adaptive pricing closed [0,16] after two physical reads and avoided the remaining baseline key. The two updates evaluated six split prices across the lower chart. A warm input closed [16,16] with zero reads. Two forced fallbacks kept the baseline total of three reads. All 256 paths matched."
+      IO.println "Adaptive pricing closed [0,16] after two physical reads and avoided the remaining baseline key. The two sparse updates evaluated five split prices across the lower chart. A warm input closed [16,16] with zero reads. Two forced fallbacks kept the baseline total of three reads. All 256 paths matched."
     | _,_,_ => throw (IO.userError "bounded pricing could not locate its aligned leaf slots")
   else
     throw (IO.userError "the bounded pricing fixture has the wrong width")
@@ -1774,12 +1775,72 @@ private def checkSparsePricePatch : IO Unit := do
   let probe := cold.batch [key]
   let (updated,work) := charts.advance key probe rfl
   let incremental := updated.bounds prices
-  let fresh := JoinPlan.mixedBounds table prices offers probe.next
+  let rebuilt := JoinPlan.BoundCharts.build table offers probe.next
+  let fresh := rebuilt.bounds prices
+  let sameCells := (List.finRange 8).all fun d =>
+    (List.finRange (8-d.val)).all fun s =>
+      (updated.lower.get d s).value == (rebuilt.lower.get d s).value &&
+      (updated.upper.get d s).value == (rebuilt.upper.get d s).value
   unless probe.values == [false] && work.reused == 35 && work.refreshed == 1 && work.splitPrices == 7 &&
-      incremental.lower == fresh.lower && incremental.upper == fresh.upper &&
+      work.visited == 1 && sameCells && incremental.lower == fresh.lower && incremental.upper == fresh.upper &&
       charts.lower.root.value == updated.lower.root.value do
-    throw (IO.userError "the sparse false-key update disagreed with a fresh chart or refreshed extra intervals")
-  IO.println "One false key marked only the full span of an eight-slot chart. The lower chart was retained, and the upper reused 35 cells and re-priced seven root cuts. Both bounds matched complete rebuilding."
+    throw (IO.userError "the sparse false-key update disagreed with a fresh chart or visited extra cells")
+  let loop : Edge (2^129) := (3,3)
+  let loopProbe := probe.next.batch [loop]
+  let (loopCharts,loopWork) := updated.advance loop loopProbe rfl
+  let loopFresh := JoinPlan.BoundCharts.build table offers loopProbe.next
+  unless loopProbe.values == [true] && loopWork.reused == 36 && loopWork.visited == 0 &&
+      loopWork.refreshed == 0 && loopWork.splitPrices == 0 &&
+      loopCharts.lower.root.value == loopFresh.lower.root.value &&
+      loopCharts.upper.root.value == loopFresh.upper.root.value do
+    throw (IO.userError "a physical endpoint pair confined to one slot should affect no cut")
+  IO.println "The (0,7) update scheduled one of 36 interval cells and evaluated seven root cuts. Every cell in both charts agreed with rebuilding. The (3,3) true read was confined to one slot and scheduled no cells."
+
+private def checkKeyEndDirectory : IO Unit := do
+  let base := identityPorts 3
+  let classify (_ : Fin 3) : Nat := 0
+  let directory := ClassDirectory.empty base classify
+  have stays : base.PreservesClasses classify := fun _ _ _ => rfl
+  let ports : Vector (Fin 3) 6 := #v[0,1,0,2,1,0]
+  let leaves : Vector (JoinPlan.Leaf base) 6 := Vector.ofFn fun i =>
+    let p := ports.get i
+    ⟨1,(directory.push stays (p,p)).occurrenceBlock⟩
+  for classify in [classify,Fin.val] do
+    let table := JoinPlan.spanProbeTable leaves classify
+    for x in List.finRange 3 do
+      for y in List.finRange 3 do
+        let key : Edge 3 := (x,y)
+        let ends := JoinPlan.keyEndDirectory leaves classify key
+        for start in List.finRange 6 do
+          for width in List.range (6-start.val+1) do
+            let exposed := (List.range (width+1)).any fun left =>
+              (table.keys start.val left (width-left)).contains key
+            unless decide (ends.get start.rev ≤ start.val+width) == exposed do
+              throw (IO.userError "the right boundary disagreed with explicit cut candidates")
+  let table := JoinPlan.spanProbeTable leaves classify
+  let offers := JoinPlan.CacheOffers.empty leaves
+  let rec checkUpdates (keys : List (Edge 3)) (memo : BridgeMemo base) (charts : JoinPlan.BoundCharts table offers memo) :
+      IO Unit := do
+    match keys with
+    | [] => pure ()
+    | key :: rest =>
+      let probe := memo.batch [key]
+      let (next,work) := charts.advance key probe rfl
+      let reference := JoinPlan.BoundCharts.build table offers probe.next
+      let ends := JoinPlan.keyEndDirectory leaves classify key
+      let dirty := (List.finRange 6).foldl (fun sum s =>
+        sum + ((List.range (6-s.val)).filter fun d =>
+          0 < d && ends.get s.rev ≤ s.val+d+1).length) 0
+      unless work.visited == dirty && work.refreshed == dirty && work.reused + work.visited == 21 &&
+          (List.finRange 6).all (fun d => (List.finRange (6-d.val)).all fun s =>
+            (next.lower.get d s).value == (reference.lower.get d s).value &&
+            (next.upper.get d s).value == (reference.upper.get d s).value) do
+        throw (IO.userError "successive overlays disagreed with full rebuilding or the affected cell count")
+      checkUpdates rest probe.next next
+  let empty : BridgeMemo base := SourceMemo.empty _
+  let keys := (List.finRange 3).flatMap fun x => (List.finRange 3).map fun y => (x,y)
+  checkUpdates keys empty (JoinPlan.BoundCharts.build table offers empty)
+  IO.println "The endpoint directory matched 486 explicit span/key checks, including repeated endpoints, both cut orders and incompatible classes. Nine cumulative updates matched all 378 rebuilt chart entries."
 
 private def checkWindowJoinCache : IO Unit := do
   let base := identityPorts 2
@@ -2186,6 +2247,7 @@ def main : IO Unit := do
   checkJoinPlan
   checkBoundedPricing
   checkSparsePricePatch
+  checkKeyEndDirectory
   checkWindowJoinCache
   checkSlidingOverlap
   checkSlidingGroups
