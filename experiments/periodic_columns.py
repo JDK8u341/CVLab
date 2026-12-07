@@ -730,6 +730,40 @@ def check_oscillator_signal() -> int:
     return reads
 
 
+def check_overlapping_oscillator_signals() -> int:
+    reads = 0
+    for mask, first_bit in product(range(8), (False, True)):
+        packets = ((0, 4, first_bit, 0), (4, 3, False, 1), (7, 0, True, 0))
+        plane = set()
+        for x, y in product(range(-4, 6), range(11)):
+            requested = set()
+            for origin, time, bit, offset in packets:
+                if not origin <= y <= origin + 2 * time:
+                    continue
+                index, level = divmod(y - origin, 4)
+                label = bool(mask & (1 << ((index + offset) % 3)))
+                requested.add(
+                    (level == 3) or (level == 1 and x % 2 == label)
+                    or (level == 2 and x % 2 != label) or (y == origin and bit)
+                )
+            assert len(requested) <= 1
+            if True in requested:
+                plane.add((x, y))
+        for age in range(5):
+            for origin, time, bit, offset in packets:
+                if time != age:
+                    continue
+                block, level = divmod(time, 4)
+                label = bool(mask & (1 << ((block + offset) % 3)))
+                lane = 0 if level == 0 else int(label ^ (level == 2))
+                actual = (lane, origin + time) in plane
+                assert (actual ^ (level in (1, 2))) == bit
+                reads += 1
+            if age < 4:
+                plane = step(plane, rule=highlife_rule)
+    return reads
+
+
 def check_ninth_run_expiry(rule: Rule) -> int:
     rng = Random(716)
     reads = 0
@@ -860,6 +894,7 @@ if __name__ == "__main__":
     check_fifth_disagreement_and_crossing()
     print(f"HighLife: {check_stripe_oscillator()} cells of oriented blocks matched direct planar replay")
     print(f"HighLife: {check_oscillator_signal()} signal edge and exterior cells matched direct planar replay")
+    print(f"HighLife: {check_overlapping_oscillator_signals()} receivers shared initial rows in direct planar replay")
     periods = (1, 2, 3, 5, 8)
     for rule, expected in ((local_rule, (3, 5, 8, 8, 8)), (highlife_rule, (2, 4, 6, 6, 6))):
         print(f"{rule.__name__}: {check_stripe_triplets(rule)} alternating-column triplet reads "

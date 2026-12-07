@@ -276,6 +276,18 @@ theorem signal_same_off_guard (send : Bool) (labels : Int → Bool) (x y : Int) 
     signal send labels (x,y) = cut true labels (x,y) := by
   cases send <;> simp [signal,injectedRows,cut,phasedPlane,place,outside]
 
+/-- Within a right-going certificate, the launch row carries the bit
+and all later initial rows are those of the phase-zero oscillator. -/
+theorem signal_initial_right (send : Bool) (labels : Int → Bool) (x y : Int) (nonneg : 0 ≤ y) :
+    signal send labels (x,y) = if y = 0 then send else plane false labels (x,y) := by
+  by_cases guard : y = 0
+  · subst y
+    cases send <;> rfl
+  · rw [if_neg guard,signal_same_off_guard send labels x y guard]
+    have block : ¬ y/4 < 0 := by omega
+    change phasedRows (cutPhase true) labels y (residue 1 x) = phasedRows (fun _ => false) labels y (residue 1 x)
+    simp [phasedRows,cutPhase,block]
+
 private theorem evolve_quiet_right (labels : Int → Bool) (n : Nat) (x y : Int) (outside : (n : Int) ≤ y) :
     evolve highLife n (signal false labels) (x,y) = plane (n%2 == 1) labels (x,y) := by
   have agrees : agreeWithin n (x,y) (signal false labels) (plane false labels) := by

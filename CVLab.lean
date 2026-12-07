@@ -160,6 +160,7 @@ import CVLab.PeriodTwoStripeProgram
 import CVLab.PeriodTwoOscillator
 import CVLab.PeriodTwoPhaseSeam
 import CVLab.PeriodTwoSignalSchedule
+import CVLab.PeriodTwoSignalOverlap
 import CVLab.PeriodicLifeBands
 import CVLab.PeriodicLifeBandIndex
 import CVLab.PeriodicLifeBandResidue
