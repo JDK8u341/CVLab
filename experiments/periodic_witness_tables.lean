@@ -162,6 +162,49 @@ private def prefixMemoIdentity : IO Unit := do
       still.entries == 3 && empty.entries == 0 && other.entries == 3 && forkWork.cacheHits == 0 do
     throw (IO.userError "local memo lost a failed branch, an occurrence identity, or an older version")
 
+private def prefixMemoReindex : IO Unit := do
+  let a : Point := (1,0)
+  let b : Point := (2,0)
+  let on : LocalClause Point := ⟨[a,a],fun row => row a,fun _ _ close => close a (by simp)⟩
+  let off : LocalClause Point := ⟨[b],fun row => !row b,fun _ _ close => by
+    dsimp only
+    rw [close b (by simp)]⟩
+  let raw := SeparatorTree.join (.leaf on) (.join (.leaf off) (.leaf on))
+  let source := SeparatorTree.PrefixPlan.compile raw [a,b]
+  let target := SeparatorTree.PrefixPlan.compile raw [b,a]
+  have sourceOne : source.guardsAt 1 = [on,on] := by
+    rw [SeparatorTree.PrefixPlan.guardsAt_compile]
+    rfl
+  have targetOne : target.guardsAt 1 = [off] := by
+    rw [SeparatorTree.PrefixPlan.guardsAt_compile]
+    rfl
+  have sourceTwo : source.guardsAt 2 = [off] := by
+    rw [SeparatorTree.PrefixPlan.guardsAt_compile]
+    rfl
+  have targetTwo : target.guardsAt 2 = [on,on] := by
+    rw [SeparatorTree.PrefixPlan.guardsAt_compile]
+    rfl
+  let base := (SeparatorTree.GuardMoves.empty source target).link (1,0) (2,0) (by rw [sourceOne,targetTwo])
+  let offMove : (source.guardsAt 2)[0]? = (target.guardsAt 1)[0]? := by rw [sourceTwo,targetOne]
+  let complete := (base.link (1,1) (2,1) (by rw [sourceOne,targetTwo])).link (2,0) (1,0) offMove
+  let colliding := (base.link (1,1) (2,0) (by rw [sourceOne,targetTwo]; rfl)).link (2,0) (1,0) offMove
+  let initial : Config := fun _ => false
+  let (_,warm,_) := source.memo.query initial
+  let all := warm.reindex complete
+  let partialCache := warm.reindex colliding
+  let (allAnswer,allNext,allWork) := all.query initial
+  let (someAnswer,someNext,someWork) := partialCache.query initial
+  let (reference,refWork) := target.search initial
+  let bits (answer : Option Config) := answer.map fun row => [a,b].map row
+  unless bits allAnswer == some [true,false] && bits allAnswer == bits reference &&
+      bits someAnswer == bits allAnswer && allWork.trace == refWork.trace &&
+      someWork.trace == refWork.trace && warm.entries == 4 && all.entries == 4 &&
+      partialCache.entries == 3 && allNext.entries == 4 && someNext.entries == 4 &&
+      allWork.cacheHits == 4 && someWork.cacheHits == 3 &&
+      warm.cached (1,0) initial == some false && partialCache.cached (2,0) initial == some false &&
+      partialCache.cached (2,1) initial == none do
+    throw (IO.userError "guard migration lost a moved hit or conflated destination occurrences")
+
 private def prefixCacheEdit (rule : LocalPolynomialRule r) (n age : Nat) (benchmark : Bool)
     (directFirst : Bool := false) : IO Unit := do
   let reading (i : Nat) : Reading 15 := ⟨10+11*Int.ofNat i,7,age,false⟩
@@ -175,17 +218,28 @@ private def prefixCacheEdit (rule : LocalPolynomialRule r) (n age : Nat) (benchm
   let (original,warm,first) := empty.query (input 0)
   let (changed,edited,second) := warm.query (input 1)
   let (reference,refWork) := prepared.query (input 1)
+  let rotated := warm.reassociatePrefix n
+  let rotatedPlan := (plan.rotatePrefix n).preparePrefix rule expose
+  let (repeated,afterRotate,replayed) := rotated.query (input 0)
+  let (rotatedChanged,rotatedEdited,editedWork) := afterRotate.query (input 1)
+  let (rotatedRef,rotatedRefWork) := rotatedPlan.query (input 1)
   let observes (a : Option Config) := (a.map fun grid => (grid (7,10),agrees r observations grid))
   unless prepared.choices == 0 && observes original == some (false,true) &&
       observes changed == some (true,true) && observes changed == observes reference &&
       first.guardChecks == n && first.cacheHits == 0 && second.cacheHits == n-1 &&
       second.trace == refWork.trace && empty.entries == 0 && warm.entries == n && edited.entries == n+1 do
     throw (IO.userError "one edited pin did not isolate exactly one periodic observation")
+  unless rotated.entries == n && afterRotate.entries == n && replayed.cacheHits == n &&
+      replayed.trace == first.trace && observes repeated == observes original &&
+      observes rotatedChanged == observes rotatedRef && observes rotatedChanged == observes changed &&
+      editedWork.cacheHits == n-1 && editedWork.trace == rotatedRefWork.trace &&
+      rotatedEdited.entries == n+1 do
+    throw (IO.userError "rotating the request tree changed its cached answers or local dependencies")
   if benchmark then
     let rounds := 8
     let warmQueries : IO Nat := do
       let mut hits := 0
-      let mut state := edited
+      let mut state := rotatedEdited
       for i in [:rounds] do
         let (answer,next,work) := state.query (input i)
         if !answer.isSome then
@@ -217,7 +271,8 @@ private def prefixCacheEdit (rule : LocalPolynomialRule r) (n age : Nat) (benchm
         pure (warm,direct)
     unless hits == rounds*n && checked == hits do
       throw (IO.userError "the cache benchmark changed the guard traversal")
-    IO.println s!"{n} age-{age} observations: {hits} hits in {rounds} queries. Warm {warmTime} μs; direct {directTime} μs."
+    IO.println s!"{n} age-{age} observations: rotation kept {rotated.entries} entries, {replayed.cacheHits} hits on replay, {editedWork.cacheHits} after one edit."
+    IO.println s!"{hits} hits in {rounds} queries after rotation and warmup. Warm {warmTime} μs; direct {directTime} μs."
 
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
@@ -1008,6 +1063,7 @@ def main (args : List String) : IO Unit := do
   verify highLifeLocalPolynomial
   prefixRepeatedWrite
   prefixMemoIdentity
+  prefixMemoReindex
   prefixCacheEdit lifeLocalPolynomial 3 2 false
   prefixCacheEdit highLifeLocalPolynomial 3 2 false
   prefixPhysical lifeLocalPolynomial 1

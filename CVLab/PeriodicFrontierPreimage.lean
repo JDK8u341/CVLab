@@ -1175,6 +1175,65 @@ private theorem ReadingTree.rotatePrefix_localTree (steps : Nat) (tree : Reading
       | leaf _ => rfl
       | join a b => exact ih (a.join (b.join right))
 
+private theorem rotatePrefix_localClauses (steps : Nat) (tree : SeparatorTree Point) :
+    (tree.rotatePrefix steps).localClauses = tree.localClauses := by
+  induction steps generalizing tree with
+  | zero => rfl
+  | succ n ih =>
+    cases tree with
+    | leaf _ => rfl
+    | join left right =>
+      cases left with
+      | leaf _ => rfl
+      | join a b =>
+        simp only [SeparatorTree.rotatePrefix,ih,SeparatorTree.localClauses_join,List.append_assoc]
+
+private theorem ReadingTree.rotatePrefix_clauses (tree : ReadingTree p) (rule : LocalPolynomialRule r)
+    (steps : Nat) : (tree.rotatePrefix steps).clauses rule = (tree.clauses rule).rotatePrefix steps := by
+  simp only [clauses,rotatePrefix_requests,rotatePrefix_localTree]
+
+/-- Change the request tree along its left spine while keeping the
+compiled write schedule, ordered checks and fixed input addresses. -/
+def ReadingTree.Prefix.reassociatePrefix {tree : ReadingTree p} {rule : LocalPolynomialRule r}
+    {expose : List Point} (source : tree.Prefix rule expose) (steps : Nat) :
+    (tree.rotatePrefix steps).Prefix rule expose :=
+  have raw := tree.rotatePrefix_clauses rule steps
+  have clauses : (tree.clauses rule).localClauses = ((tree.rotatePrefix steps).clauses rule).localClauses := by
+    rw [raw,rotatePrefix_localClauses]
+  have scope : (tree.clauses rule).scope = ((tree.rotatePrefix steps).clauses rule).scope := by
+    rw [raw,SeparatorTree.rotatePrefix_scope]
+  ⟨source.pins,source.boundary,source.plan.retarget clauses,
+    source.pins_eq.trans (congrArg collectPins (tree.rotatePrefix_requests steps).symm),by
+      simp only [source.boundary_eq,ReadingTree.boundary,exposedSites,scope],by
+      rw [source.plan_eq,SeparatorTree.PrefixPlan.retarget_withBoundary _ clauses scope]⟩
+
+theorem ReadingTree.Prefix.reassociatePrefix_query {tree : ReadingTree p} {rule : LocalPolynomialRule r}
+    {expose : List Point} (source : tree.Prefix rule expose) (steps : Nat) (pin : Config) :
+    (source.reassociatePrefix steps).query pin = source.query pin :=
+  rfl
+
+/-- Preserve both successful and failed guard results across reassociation.
+The underlying ordered map is shared without traversing its entries. -/
+def ReadingTree.PrefixCache.reassociatePrefix {tree : ReadingTree p} {rule : LocalPolynomialRule r}
+    {expose : List Point} {source : tree.Prefix rule expose} (memo : tree.PrefixCache source)
+    (steps : Nat) : (tree.rotatePrefix steps).PrefixCache (source.reassociatePrefix steps) :=
+  ⟨memo.inner.retarget (fun _ => rfl)⟩
+
+theorem ReadingTree.PrefixCache.reassociatePrefix_entries {tree : ReadingTree p} {rule : LocalPolynomialRule r}
+    {expose : List Point} {source : tree.Prefix rule expose} (memo : tree.PrefixCache source) (steps : Nat) :
+    (memo.reassociatePrefix steps).entries = memo.entries :=
+  rfl
+
+theorem ReadingTree.PrefixCache.reassociatePrefix_query {tree : ReadingTree p} {rule : LocalPolynomialRule r}
+    {expose : List Point} {source : tree.Prefix rule expose} (memo : tree.PrefixCache source)
+    (steps : Nat) (pin : Config) :
+    ((memo.reassociatePrefix steps).query pin).1 = (memo.query pin).1 ∧
+      ((memo.reassociatePrefix steps).query pin).2.2.trace = (memo.query pin).2.2.trace := by
+  obtain ⟨afterAnswer,afterTrace⟩ := (memo.reassociatePrefix steps).query_exact pin
+  obtain ⟨beforeAnswer,beforeTrace⟩ := memo.query_exact pin
+  rw [source.reassociatePrefix_query steps pin] at afterAnswer afterTrace
+  exact ⟨afterAnswer.trans beforeAnswer.symm,afterTrace.trans beforeTrace.symm⟩
+
 /-- Compile the local constraints once and rotate the prepared cache at
 most the given number of times. -/
 def ReadingTree.Sparse.reassociatePrefix {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}

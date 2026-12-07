@@ -236,6 +236,17 @@ structure PrefixPlan (tree : SeparatorTree Point) where
 def PrefixPlan.guardsAt (plan : PrefixPlan tree) (depth : Nat) : List (LocalClause Point) :=
   atDepth plan.buckets depth
 
+/-- A new tree with the same ordered clauses can reuse the schedule and
+guard buckets verbatim. -/
+@[inline] def PrefixPlan.retarget (plan : PrefixPlan lo) (same : lo.localClauses = hi.localClauses) :
+    PrefixPlan hi :=
+  ⟨plan.schedule,plan.buckets,by
+    intro depth q found
+    obtain ⟨listed,safe⟩ := plan.safe depth q found
+    exact ⟨same ▸ listed,safe⟩,by
+    intro q listed
+    exact plan.covered q (same.symm ▸ listed)⟩
+
 /-- Compose plans for a common schedule. The constraint buckets are
 combined without recomputing their dependency or readiness information. -/
 def PrefixPlan.join (left : PrefixPlan lo) (right : PrefixPlan hi) (schedule : left.schedule = right.schedule) :
@@ -273,6 +284,16 @@ def PrefixPlan.compile (tree : SeparatorTree Point) (schedule : List Point) : Pr
     intro q listed
     have beforeEnd := (ready_iff schedule q schedule.length).mpr (by simp)
     exact ⟨readyAt last q,beforeEnd,(inBucket _ _ _ _).mpr ⟨listed,rfl⟩⟩⟩
+
+/-- The depth selected by the compiler for a guard. -/
+def guardDepth (schedule : List Point) (q : LocalClause Point) : Nat :=
+  readyAt (lastWrites schedule 0) q
+
+theorem PrefixPlan.guardsAt_compile (tree : SeparatorTree Point) (schedule : List Point) (depth : Nat) :
+    (compile tree schedule).guardsAt depth =
+      tree.localClauses.filter (fun q => decide (guardDepth schedule q = depth)) := by
+  simp only [guardsAt,compile,atDepth_bucketed,guardDepth]
+  simp [atDepth]
 
 /-- Compiling after composition gives the same ordered checks at each
 depth as joining the two compiled plans. -/
@@ -631,6 +652,174 @@ def PrefixPlan.memo (plan : PrefixPlan tree) : PrefixMemo plan :=
 
 def PrefixMemo.entries (memo : PrefixMemo plan) : Nat := memo.rows.size
 
+/-- Reuse the ordered map without visiting its entries. Both plans must
+attach the same ordered clauses to each depth. -/
+def PrefixMemo.retarget {source : PrefixPlan lo} {target : PrefixPlan hi} (memo : PrefixMemo source)
+    (same : ∀ depth, source.guardsAt depth = target.guardsAt depth) : PrefixMemo target :=
+  ⟨memo.rows,fun d j q found => memo.valid d j q ((same d).symm ▸ found)⟩
+
+theorem PrefixMemo.retarget_entries {source : PrefixPlan lo} {target : PrefixPlan hi}
+    (memo : PrefixMemo source) (same : ∀ depth, source.guardsAt depth = target.guardsAt depth) :
+    (memo.retarget same).entries = memo.entries :=
+  rfl
+
+/-- A partial map between guard occurrences. An entry certifies that
+the destination uses the same clause, including its ordered support. -/
+structure GuardMoves (source : PrefixPlan lo) (target : PrefixPlan hi) where
+  private mk ::
+  private targets : TreeMap (Nat × Nat) (Nat × Nat)
+  private exactAt : ∀ (src dst : Nat × Nat), targets[src]? = some dst →
+    (source.guardsAt src.1)[src.2]? = (target.guardsAt dst.1)[dst.2]?
+
+def GuardMoves.empty (source : PrefixPlan lo) (target : PrefixPlan hi) : GuardMoves source target :=
+  ⟨∅,by simp⟩
+
+def GuardMoves.link {source : PrefixPlan lo} {target : PrefixPlan hi} (moves : GuardMoves source target)
+    (src dst : Nat × Nat)
+    (same : (source.guardsAt src.1)[src.2]? = (target.guardsAt dst.1)[dst.2]?) : GuardMoves source target :=
+  ⟨moves.targets.insert src dst,by
+    intro old new found
+    rw [TreeMap.getElem?_insert] at found
+    split at found
+    · rename_i eq
+      cases compare_eq_iff_eq.mp eq
+      cases Option.some.inj found
+      exact same
+    · exact moves.exactAt old new found⟩
+
+def GuardMoves.destination {source : PrefixPlan lo} {target : PrefixPlan hi} (moves : GuardMoves source target)
+    (src : Nat × Nat) : Option (Nat × Nat) :=
+  moves.targets[src]?
+
+private abbrev GuardRows := TreeMap GuardKey Bool
+
+private def moveRow {source : PrefixPlan lo} {target : PrefixPlan hi} (moves : GuardMoves source target)
+    (kept : GuardRows) (key : GuardKey) (value : Bool) : GuardRows :=
+  match moves.targets[(key.1,key.2.1)]? with
+  | none => kept
+  | some dst => kept.insert (dst.1,dst.2,key.2.2) value
+
+private theorem moveRows_origin {source : PrefixPlan lo} {target : PrefixPlan hi}
+    (moves : GuardMoves source target) (todo : List (GuardKey × Bool)) (kept : GuardRows)
+    (depth slot bits : Nat) (value : Bool)
+    (hit : (todo.foldl (fun acc entry => moveRow moves acc entry.1 entry.2) kept)[(depth,slot,bits)]? =
+      some value) :
+    kept[(depth,slot,bits)]? = some value ∨
+      ∃ srcDepth srcSlot, ((srcDepth,srcSlot,bits),value) ∈ todo ∧
+        moves.targets[(srcDepth,srcSlot)]? = some (depth,slot) := by
+  induction todo generalizing kept with
+  | nil => exact .inl hit
+  | cons entry rest ih =>
+    rcases ih _ hit with previous | ⟨srcDepth,srcSlot,present,moved⟩
+    · obtain ⟨⟨srcDepth,srcSlot,srcBits⟩,answer⟩ := entry
+      simp only [moveRow,Prod.fst,Prod.snd] at previous
+      split at previous
+      · exact .inl previous
+      · rename_i dst moved
+        rw [TreeMap.getElem?_insert] at previous
+        split at previous
+        · rename_i equal
+          have parts := Prod.mk.inj (compare_eq_iff_eq.mp equal)
+          have more := Prod.mk.inj parts.2
+          have dstEq : dst = (depth,slot) := Prod.ext parts.1 more.1
+          exact .inr ⟨srcDepth,srcSlot,List.mem_cons.mpr (.inl
+            (show ((srcDepth,srcSlot,bits),value) = ((srcDepth,srcSlot,srcBits),answer) by
+              rw [more.2,Option.some.inj previous])),
+            dstEq ▸ moved⟩
+        · exact .inl previous
+    · exact .inr ⟨srcDepth,srcSlot,List.mem_cons_of_mem _ present,moved⟩
+
+/-- Move saved rows to certified target positions. Unmapped rows are
+discarded. Several old positions may map to one target position. -/
+def PrefixMemo.reindex {source : PrefixPlan lo} {target : PrefixPlan hi} (memo : PrefixMemo source)
+    (moves : GuardMoves source target) : PrefixMemo target :=
+  ⟨memo.rows.foldl (moveRow moves) ∅,by
+    intro depth slot q atTarget row value found
+    rw [TreeMap.foldl_eq_foldl_toList] at found
+    rcases moveRows_origin moves memo.rows.toList ∅ depth slot (encodeSites q.sites row).val value found with
+      empty | ⟨srcDepth,srcSlot,listed,moved⟩
+    · simp at empty
+    · exact memo.valid srcDepth srcSlot q
+        ((moves.exactAt _ _ moved).trans atTarget) row value
+        (TreeMap.mem_toList_iff_getElem?_eq_some.mp listed)⟩
+
+theorem PrefixMemo.reindex_entries {source : PrefixPlan lo} {target : PrefixPlan hi} (memo : PrefixMemo source)
+    (moves : GuardMoves source target) : (memo.reindex moves).entries ≤ memo.entries := by
+  have bound (todo : List (GuardKey × Bool)) (acc : GuardRows) :
+      (todo.foldl (fun kept entry => moveRow moves kept entry.1 entry.2) acc).size ≤
+        acc.size + todo.length := by
+    induction todo generalizing acc with
+    | nil => simp
+    | cons entry rest ih =>
+      have before : (moveRow moves acc entry.1 entry.2).size ≤ acc.size + 1 := by
+        unfold moveRow
+        split
+        · omega
+        · exact TreeMap.size_insert_le
+      have after := ih (moveRow moves acc entry.1 entry.2)
+      simp only [List.foldl_cons,List.length_cons]
+      omega
+  simpa [entries,reindex,TreeMap.foldl_eq_foldl_toList] using
+    bound memo.rows.toList (∅ : GuardRows)
+
+/-- Look up a guard value without exploring any candidate configurations. -/
+def PrefixMemo.cached {plan : PrefixPlan tree} (memo : PrefixMemo plan) (position : Nat × Nat) (row : Config) :
+    Option Bool :=
+  (plan.guardsAt position.1)[position.2]?.bind fun q => memo.rows[guardKey position.1 position.2 q row]?
+
+private theorem moveRows_contains {source : PrefixPlan lo} {target : PrefixPlan hi}
+    (moves : GuardMoves source target) (todo : List (GuardKey × Bool)) (kept : GuardRows)
+    (key : GuardKey)
+    (present : key ∈ kept ∨ ∃ old answer dst, (old,answer) ∈ todo ∧
+      moves.destination (old.1,old.2.1) = some dst ∧ (dst.1,dst.2,old.2.2) = key) :
+    key ∈ todo.foldl (fun acc entry => moveRow moves acc entry.1 entry.2) kept := by
+  have keeps (base : GuardRows) (old : GuardKey) (value : Bool) (found : key ∈ base) :
+      key ∈ moveRow moves base old value := by
+    unfold moveRow
+    split
+    · exact found
+    · exact TreeMap.mem_insert.mpr (.inr found)
+  induction todo generalizing kept with
+  | nil => simpa using present
+  | cons head rest ih =>
+    rw [List.foldl_cons]
+    apply ih
+    rcases present with found | ⟨old,answer,dst,listed,moved,same⟩
+    · exact .inl (keeps kept head.1 head.2 found)
+    · rcases List.mem_cons.mp listed with rfl | tail
+      · left
+        rw [moveRow,show moves.targets[(old.1,old.2.1)]? = some dst from moved]
+        change key ∈ kept.insert (dst.1,dst.2,old.2.2) answer
+        rw [same]
+        exact TreeMap.mem_insert_self
+      · exact .inr ⟨old,answer,dst,tail,moved,same⟩
+
+/-- Every saved result at a linked occurrence is still accessible at the
+destination, even if another linked occurrence uses the same slot. -/
+theorem PrefixMemo.reindex_cached {source : PrefixPlan lo} {target : PrefixPlan hi} (memo : PrefixMemo source)
+    (moves : GuardMoves source target) (src dst : Nat × Nat) (moved : moves.destination src = some dst)
+    (row : Config) (value : Bool) (hit : memo.cached src row = some value) :
+    (memo.reindex moves).cached dst row = some value := by
+  unfold cached at hit ⊢
+  cases atSource : (source.guardsAt src.1)[src.2]? with
+  | none => simp [atSource] at hit
+  | some q =>
+    have into := (moves.exactAt src dst moved).symm.trans atSource
+    have oldHit : memo.rows[guardKey src.1 src.2 q row]? = some value := by
+      rw [atSource] at hit
+      exact hit
+    rw [into]
+    change (memo.reindex moves).rows[guardKey dst.1 dst.2 q row]? = some value
+    have contains : guardKey dst.1 dst.2 q row ∈ (memo.reindex moves).rows := by
+      change _ ∈ memo.rows.foldl (moveRow moves) ∅
+      rw [TreeMap.foldl_eq_foldl_toList]
+      exact moveRows_contains moves _ _ _ (.inr
+        ⟨guardKey src.1 src.2 q row,value,dst,TreeMap.mem_toList_iff_getElem?_eq_some.mpr oldHit,moved,rfl⟩)
+    obtain ⟨answer,found⟩ := Option.isSome_iff_exists.mp (TreeMap.mem_iff_isSome_getElem?.mp contains)
+    exact found.trans (congrArg some
+      (((memo.reindex moves).valid _ _ q into row answer found).symm.trans
+        (memo.valid _ _ q atSource row value oldHit)))
+
 private def PrefixMemo.put (memo : PrefixMemo plan) (depth slot : Nat) (q : LocalClause Point)
     (identity : (plan.guardsAt depth)[slot]? = some q) (row : Config) (answer : Bool)
     (correct : q.accepts row = answer) (key : GuardKey) (keyExact : key = guardKey depth slot q row) : PrefixMemo plan :=
@@ -852,6 +1041,12 @@ private theorem mem_freeWrites (tree : SeparatorTree Point) (boundary : List Poi
 a fixed value and allowing writes only to free addresses. -/
 def PrefixPlan.withBoundary (tree : SeparatorTree Point) (boundary : List Point) : PrefixPlan tree :=
   compile tree (freeWrites tree boundary)
+
+theorem PrefixPlan.retarget_withBoundary {lo hi : SeparatorTree Point} (boundary : List Point)
+    (clauses : lo.localClauses = hi.localClauses) (scope : lo.scope = hi.scope) :
+    (withBoundary lo boundary).retarget clauses = withBoundary hi boundary := by
+  unfold withBoundary compile retarget freeWrites
+  simp only [clauses,scope]
 
 theorem PrefixPlan.withBoundary_sound (tree : SeparatorTree Point) (boundary : List Point)
     (pins grid : Config)
