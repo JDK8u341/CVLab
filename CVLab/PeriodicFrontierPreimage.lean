@@ -5,6 +5,7 @@ import CVLab.PackedBitRouting
 import CVLab.SupportComponents
 import CVLab.SeparatorWitnessTable
 import CVLab.SeparatorWitnessCache
+import CVLab.SeparatorPrefixSearch
 
 namespace CVLab.PeriodicColumns.FrontierPreimage
 
@@ -847,6 +848,49 @@ theorem ReadingTree.realizes_iff (tree : ReadingTree p) (rule : LocalPolynomialR
   · rintro ⟨seed,period,fit,fixed⟩
     have same := place_rows_of_fits period fit
     exact ⟨seed,(tree.localTree_exact rule _ seed).mpr (same.symm ▸ fit),fixed⟩
+
+/-- A reusable plan for periodic queries with prefix rejection. -/
+structure ReadingTree.Prefix (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) where
+  private mk ::
+  private pins : Pins
+  private boundary : List Point
+  private plan : SeparatorTree.PrefixPlan (tree.clauses rule)
+  private pins_eq : pins = collectPins tree.requests
+  private boundary_eq : boundary = tree.boundary rule expose
+  private plan_eq : plan = SeparatorTree.PrefixPlan.withBoundary (tree.clauses rule) boundary
+
+def ReadingTree.preparePrefix (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) :
+    tree.Prefix rule expose :=
+  let pins := collectPins tree.requests
+  let raw := tree.localTree rule pins
+  let boundary := exposedSites raw expose
+  ⟨pins,boundary,SeparatorTree.PrefixPlan.withBoundary raw boundary,rfl,rfl,rfl⟩
+
+def ReadingTree.Prefix.query {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Prefix rule expose) (pin : Config) : Option Config × SeparatorTree.PrefixWork :=
+  let result := prepared.plan.search (pasteRegion prepared.boundary pin (fun _ => false))
+  (result.1.map (fun seed => place (rows p prepared.pins seed)),result.2)
+
+def ReadingTree.Prefix.choices {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Prefix rule expose) : Nat :=
+  prepared.plan.schedule.length
+
+theorem ReadingTree.Prefix.query_sound {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Prefix rule expose) (pin grid : Config) (found : (prepared.query pin).1 = some grid) :
+    Periodic p grid ∧ Fits r tree.requests grid ∧ ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
+  obtain ⟨seed,hit,decoded⟩ := Option.map_eq_some'.mp found
+  rw [prepared.plan_eq,prepared.boundary_eq] at hit
+  obtain ⟨accepted,fixed⟩ := SeparatorTree.PrefixPlan.withBoundary_sound _ _ _ _ hit
+  rw [prepared.pins_eq] at decoded
+  rw [← decoded]
+  exact tree.physical_sound rule expose pin seed accepted fixed
+
+theorem ReadingTree.Prefix.query_exact {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Prefix rule expose) (pin : Config) : (prepared.query pin).1.isSome = true ↔
+      ∃ grid : Config, Periodic p grid ∧ Fits r tree.requests grid ∧
+        ∀ point ∈ tree.boundary rule expose, grid point = pin point := by
+  simp only [query,Option.isSome_map',prepared.plan_eq,prepared.boundary_eq,
+    SeparatorTree.PrefixPlan.withBoundary_exact,tree.realizes_iff]
 
 theorem ReadingTree.decode_sound (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point)
     (table : tree.Prepared rule expose) (pin grid : Config)
