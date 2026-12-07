@@ -253,7 +253,7 @@ theorem unhiddenPair_iff (index : WindowMarks layout mark) {s w : Nat} (fits : s
   simpa only [unhiddenPair,true_implies] using
     index.findPair_iff (fun _ => True) layout.rightEnds.get (fun _ => allReach layout) fits
 
-private theorem windowReach (reach : WindowCacheReach spans slots) (s w : Nat)
+private theorem windowReach (reach : WindowCacheReach.Reader spans slots) (s w : Nat)
     (fits : s+w ≤ slots) (i : Fin slots) (stop : Nat) :
     reach.query s i.val (s+w) ≤ stop ↔
       ∀ span ∈ spans, (s ≤ span.1 ∧ span.2 ≤ s+w) → span.1 ≤ i.val → span.2 ≤ stop := by
@@ -264,20 +264,30 @@ private theorem windowReach (reach : WindowCacheReach spans slots) (s w : Nat)
   · intro h span listed lo upper hi
     exact h span listed ⟨lo,hi⟩ upper
 
-/-- Find a pair that cannot be hidden by any logged span entirely within
-the requested window, using the right-end version for this window. -/
-def unhiddenPairWithin (index : WindowMarks layout mark) (reach : WindowCacheReach spans slots) (s w : Nat) :
+/-- Find a pair that no logged span within the requested window can hide. -/
+def unhiddenPairWithinUsing (index : WindowMarks layout mark) (reach : WindowCacheReach.Reader spans slots) (s w : Nat) :
     Option (UnhiddenPair (spans := spans) mark s w (fun span => s ≤ span.1 ∧ span.2 ≤ s+w)) :=
   index.findPair s w (fun span => s ≤ span.1 ∧ span.2 ≤ s+w)
     (fun i => reach.query s i.val (s+w)) (windowReach reach s w)
+
+def unhiddenPairWithin (index : WindowMarks layout mark) (reach : WindowCacheReach spans slots) (s w : Nat) :
+    Option (UnhiddenPair (spans := spans) mark s w (fun span => s ≤ span.1 ∧ span.2 ≤ s+w)) :=
+  index.unhiddenPairWithinUsing reach.reader s w
+
+theorem unhiddenPairWithinUsing_iff (index : WindowMarks layout mark) (reach : WindowCacheReach.Reader spans slots)
+    {s w : Nat} (fits : s+w ≤ slots) :
+    (index.unhiddenPairWithinUsing reach s w).isSome = true ↔
+      ∃ a b, s ≤ a ∧ a < b ∧ b < s+w ∧ mark a = true ∧ mark b = true ∧
+        ∀ span ∈ spans, (s ≤ span.1 ∧ span.2 ≤ s+w) → span.1 ≤ a → span.2 ≤ b :=
+  index.findPair_iff (fun span => s ≤ span.1 ∧ span.2 ≤ s+w)
+    (fun i => reach.query s i.val (s+w)) (windowReach reach s w) fits
 
 theorem unhiddenPairWithin_iff (index : WindowMarks layout mark) (reach : WindowCacheReach spans slots)
     {s w : Nat} (fits : s+w ≤ slots) :
     (index.unhiddenPairWithin reach s w).isSome = true ↔
       ∃ a b, s ≤ a ∧ a < b ∧ b < s+w ∧ mark a = true ∧ mark b = true ∧
         ∀ span ∈ spans, (s ≤ span.1 ∧ span.2 ≤ s+w) → span.1 ≤ a → span.2 ≤ b :=
-  index.findPair_iff (fun span => s ≤ span.1 ∧ span.2 ≤ s+w)
-    (fun i => reach.query s i.val (s+w)) (windowReach reach s w) fits
+  index.unhiddenPairWithinUsing_iff reach.reader fits
 
 end WindowMarks
 end CVLab.IntervalCacheLayout

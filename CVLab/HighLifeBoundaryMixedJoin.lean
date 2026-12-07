@@ -1,3 +1,4 @@
+import CVLab.EditableWindowReach
 import CVLab.HighLifeBoundaryJoinReuse
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
@@ -73,10 +74,79 @@ def CacheOffer.fromCache {leaves : Vector (Leaf base) slots} {whole : Unit → L
 private abbrev OfferTable {slots : Nat} (leaves : Vector (Leaf base) slots) :=
   Std.DTreeMap (Nat × Nat) (fun key => CacheOffer leaves key.2 key.1)
 
+private def OfferTable.change {leaves : Vector (Leaf base) slots} (entries : OfferTable leaves)
+    (s w : Nat) (candidate : Option (CacheOffer leaves s w)) : OfferTable leaves :=
+  match candidate with
+  | none => entries.erase (w,s)
+  | some offer => entries.insert (w,s) offer
+
+private theorem OfferTable.mem_change {leaves : Vector (Leaf base) slots} (entries : OfferTable leaves)
+    (s w : Nat) (candidate : Option (CacheOffer leaves s w)) (t v : Nat) :
+    (v,t) ∈ entries.change s w candidate ↔ if (w,s) = (v,t) then candidate.isSome = true else (v,t) ∈ entries := by
+  by_cases same : (w,s) = (v,t)
+  · obtain ⟨rfl,rfl⟩ := Prod.mk.inj same
+    cases candidate <;> simp [OfferTable.change]
+  · have unequal : compare (w,s) (v,t) ≠ .eq := fun eq => same (Std.compare_eq_iff_eq.mp eq)
+    cases candidate <;> simp [OfferTable.change,same,Std.DTreeMap.mem_iff_isSome_get?,
+      Std.DTreeMap.get?_erase,Std.DTreeMap.get?_insert,unequal]
+
+private def slotSpan (key : Nat × Nat) : Nat × Nat := (key.2,key.2+key.1)
+
+private def OfferTable.spans {leaves : Vector (Leaf base) slots} (entries : OfferTable leaves) : List (Nat × Nat) :=
+  (entries.keys.filter fun (w,s) => s+w ≤ slots).map slotSpan
+
+private theorem OfferTable.span_iff {leaves : Vector (Leaf base) slots} (entries : OfferTable leaves) (s e : Nat) :
+    (s,e) ∈ entries.spans ↔ (s ≤ e ∧ e ≤ slots) ∧ (e-s,s) ∈ entries := by
+  simp only [OfferTable.spans,List.mem_map,List.mem_filter,Std.DTreeMap.mem_keys,decide_eq_true_eq]
+  constructor
+  · rintro ⟨⟨w,t⟩,⟨present,valid⟩,same⟩
+    have coords := Prod.mk.inj same
+    change t = s ∧ t+w = e at coords
+    have fits : s ≤ e ∧ e ≤ slots := by change t+w ≤ slots at valid; omega
+    have width : e-s = w := by omega
+    exact ⟨fits,by rw [width,← coords.1]; exact present⟩
+  · rintro ⟨⟨lo,hi⟩,found⟩
+    have endAt : s+(e-s) = e := by omega
+    exact ⟨(e-s,s),⟨found,by change s+(e-s) ≤ slots; omega⟩,Prod.ext rfl endAt⟩
+
+private structure RegisteredOffers (leaves : Vector (Leaf base) slots) where
+  entries : OfferTable leaves
+  reach : EditableWindowReach slots
+  exactSpans : ∀ s e, reach.Recorded s e ↔ (s,e) ∈ entries.spans
+
+private def RegisteredOffers.change {leaves : Vector (Leaf base) slots} (before : RegisteredOffers leaves)
+    (s w : Nat) (candidate : Option (CacheOffer leaves s w)) : RegisteredOffers leaves :=
+  let entries := before.entries.change s w candidate
+  let after := before.reach.edit s (s+w) candidate.isSome
+  ⟨entries,after,fun t e => by
+    rw [entries.span_iff]
+    have outside : ¬ (s+w ≤ slots) → after = before.reach := by
+      intro impossible
+      unfold after EditableWindowReach.edit
+      rw [dif_neg (fun h => impossible h.2)]
+    by_cases valid : s+w ≤ slots
+    · have changed := before.reach.recorded_edit s (s+w) t e candidate.isSome ⟨by omega,valid⟩
+      change after.Recorded t e ↔ _ at changed
+      rw [changed,before.exactSpans t e,before.entries.span_iff,OfferTable.mem_change]
+      by_cases legitimate : t ≤ e ∧ e ≤ slots
+      · have same : (w,s) = (e-t,t) ↔ s = t ∧ s+w = e := by
+          simp only [Prod.mk.injEq]
+          omega
+        simp only [same,legitimate,true_and]
+      · have disjoint : ¬ (s = t ∧ s+w = e) := by omega
+        simp only [legitimate,false_and,disjoint,if_false]
+    · rw [outside valid,before.exactSpans t e,before.entries.span_iff,OfferTable.mem_change]
+      by_cases legitimate : t ≤ e ∧ e ≤ slots
+      · have different : (w,s) ≠ (e-t,t) := by
+          simp only [ne_eq,Prod.mk.injEq]
+          omega
+        simp only [different,if_false]
+      · simp only [legitimate,false_and]⟩
+
 /-- Registered offers use a persistent table keyed by width and start.
 An arbitrary lookup retains only a certified capacity bound. -/
 inductive CacheOffers (leaves : Vector (Leaf base) slots) where
-  | registered (entries : OfferTable leaves)
+  | registered (table : RegisteredOffers leaves)
   | lookupOnly (lookup : (start length : Nat) → Option (CacheOffer leaves start length))
       (cap : Nat) (positive : 0 < cap)
       (sound : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → w ≤ cap)
@@ -84,7 +154,7 @@ inductive CacheOffers (leaves : Vector (Leaf base) slots) where
 def CacheOffers.lookup {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
     (s w : Nat) : Option (CacheOffer leaves s w) :=
   match offers with
-  | .registered entries => entries.get? (w,s)
+  | .registered table => table.entries.get? (w,s)
   | .lookupOnly lookup _ _ _ => lookup s w
 
 instance {leaves : Vector (Leaf base) slots} :
@@ -96,7 +166,7 @@ def CacheOffers.available {leaves : Vector (Leaf base) slots} (offers : CacheOff
 
 def CacheOffers.atomCap {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) : Nat :=
   match offers with
-  | .registered entries => max 1 ((entries.maxKey?.map Prod.fst).getD 0)
+  | .registered table => max 1 ((table.entries.maxKey?.map Prod.fst).getD 0)
   | .lookupOnly _ cap _ _ => cap
 
 theorem CacheOffers.capPositive {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) :
@@ -109,13 +179,15 @@ theorem CacheOffers.capSound {leaves : Vector (Leaf base) slots} (offers : Cache
     (s w : Nat) (fits : s+w ≤ slots) (hit : offers.available s w) : w ≤ offers.atomCap := by
   cases offers with
   | lookupOnly lookup cap _ sound => exact sound s w fits hit
-  | registered entries =>
+  | registered table =>
+    let entries := table.entries
     have found : (w,s) ∈ entries := Std.DTreeMap.mem_iff_isSome_get?.mpr hit
     cases last : entries.maxKey? with
     | none =>
       have someKey := Std.DTreeMap.isSome_maxKey?_of_mem found
       simp [last] at someKey
     | some key =>
+      have actual : table.entries.maxKey? = some key := last
       have order := (Std.DTreeMap.maxKey?_eq_some_iff_mem_and_forall.mp last).2 (w,s) found
       have width : w ≤ key.1 := by
         by_cases tooLong : key.1 < w
@@ -123,14 +195,12 @@ theorem CacheOffers.capSound {leaves : Vector (Leaf base) slots} (offers : Cache
           change ((compare w key.1).then (compare s key.2)).isLE = true at order
           simp [greater,Ordering.then] at order
         · omega
-      simpa only [atomCap,last,Option.map_some,Option.getD_some] using
+      simpa only [atomCap,actual,Option.map_some,Option.getD_some] using
         Nat.le_trans width (Nat.le_max_right 1 key.1)
-
-private def slotSpan (key : Nat × Nat) : Nat × Nat := (key.2,key.2+key.1)
 
 def CacheOffers.spans {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) : List (Nat × Nat) :=
   match offers with
-  | .registered entries => (entries.keys.filter fun (w,s) => s+w ≤ slots).map slotSpan
+  | .registered table => table.entries.spans
   | .lookupOnly _ _ _ _ => [(0,slots)]
 
 def CacheOffers.recordsExact {leaves : Vector (Leaf base) slots} : CacheOffers leaves → Bool
@@ -142,26 +212,17 @@ theorem CacheOffers.span_iff {leaves : Vector (Leaf base) slots} (offers : Cache
     (s,s+w) ∈ offers.spans ↔ s+w ≤ slots ∧ offers.available s w := by
   cases offers with
   | lookupOnly => contradiction
-  | registered entries =>
-    simp only [spans,List.mem_map,List.mem_filter,Std.DTreeMap.mem_keys,decide_eq_true_eq,available,lookup]
-    constructor
-    · rintro ⟨⟨width,start⟩,⟨present,fits⟩,same⟩
-      have coordinates := Prod.mk.inj same
-      change start = s ∧ start+width = s+w at coordinates
-      have widths : width = w := by omega
-      obtain ⟨rfl,_⟩ := coordinates
-      exact ⟨by simpa [widths] using fits,
-        Std.DTreeMap.mem_iff_isSome_get?.mp (by simpa [widths] using present)⟩
-    · rintro ⟨fits,present⟩
-      exact ⟨(w,s),⟨Std.DTreeMap.mem_iff_isSome_get?.mpr present,fits⟩,rfl⟩
+  | registered table =>
+    have idx := table.entries.span_iff s (s+w)
+    simpa [spans,available,lookup,Nat.add_sub_cancel_left,Std.DTreeMap.mem_iff_isSome_get?] using idx
 
 theorem CacheOffers.spans_nodup {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) :
     offers.spans.Nodup := by
   cases offers with
   | lookupOnly => simp [spans]
-  | registered entries =>
+  | registered table =>
     apply List.pairwise_map.mpr
-    exact (Std.DTreeMap.distinct_keys (t := entries) |>.filter _).imp (fun distinct eq => by
+    exact (Std.DTreeMap.distinct_keys (t := table.entries) |>.filter _).imp (fun distinct eq => by
       have pos := congrArg Prod.fst eq
       have right := congrArg Prod.snd eq
       exact distinct (Std.compare_eq_iff_eq.mpr (Prod.ext (by change _ = _; simp only [slotSpan] at pos right; omega) pos)))
@@ -179,6 +240,16 @@ theorem CacheOffers.listed {leaves : Vector (Leaf base) slots} (offers : CacheOf
   | registered entries =>
     exact ⟨s,s+w,(CacheOffers.registered entries).exactListed rfl s w fits hit,Nat.le_refl _,Nat.le_refl _⟩
 
+/-- Use the window reader already carried by the registered snapshot. -/
+def CacheOffers.windowReader {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) :
+    Option (Subtype (fun _ : WindowCacheReach.Reader offers.spans slots => offers.recordsExact = true)) :=
+  match offers with
+  | .registered table =>
+    -- The list belongs to the certificate only. Constructing the executable
+    -- query here avoids evaluating the list of all spans to obtain a reader.
+    some ⟨⟨table.reach.query,table.reach.query_le_of_exact table.exactSpans⟩,rfl⟩
+  | .lookupOnly _ _ _ _ => none
+
 /-- An arbitrary lookup has the full input width as a safe capacity. -/
 def CacheOffers.ofFn {leaves : Vector (Leaf base) slots}
     (lookup : (start length : Nat) → Option (CacheOffer leaves start length)) : CacheOffers leaves :=
@@ -190,14 +261,15 @@ def CacheOffers.forgetPositions {leaves : Vector (Leaf base) slots} (offers : Ca
     CacheOffers leaves :=
   .lookupOnly offers.lookup offers.atomCap offers.capPositive offers.capSound
 
-def CacheOffers.empty (leaves : Vector (Leaf base) slots) : CacheOffers leaves := .registered ∅
+def CacheOffers.empty (leaves : Vector (Leaf base) slots) : CacheOffers leaves :=
+  .registered ⟨∅,EditableWindowReach.empty slots,fun s e => by
+    rw [OfferTable.span_iff]
+    simp [EditableWindowReach.not_recorded_empty]⟩
 
 def CacheOffers.withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
     (start length : Nat) (candidate : Option (CacheOffer leaves start length)) : CacheOffers leaves :=
   match offers with
-  | .registered entries => .registered <| match candidate with
-    | none => entries.erase (length,start)
-    | some entry => entries.insert (length,start) entry
+  | .registered table => .registered (table.change start length candidate)
   | .lookupOnly lookup oldCap positive sound =>
     let get (s w : Nat) := if h : s = start ∧ w = length then h.1.symm ▸ h.2.symm ▸ candidate else lookup s w
     let cap := if candidate.isSome && decide (start+length ≤ slots) then max oldCap length else oldCap
@@ -216,7 +288,7 @@ def CacheOffers.withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOff
     (offers.withEntry s w candidate).lookup s w = candidate := by
   cases offers with
   | lookupOnly => simp [withEntry,lookup]
-  | registered entries => cases candidate <;> simp [withEntry,lookup]
+  | registered table => cases candidate <;> simp [withEntry,RegisteredOffers.change,OfferTable.change,lookup]
 
 theorem CacheOffers.lookup_withEntry_other {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
     (s w t v : Nat) (candidate : Option (CacheOffer leaves s w))
@@ -231,7 +303,7 @@ theorem CacheOffers.lookup_withEntry_other {leaves : Vector (Leaf base) slots} (
   | lookupOnly => simp [withEntry,lookup,notSame]
   | registered entries =>
     have unequal : compare (w,s) (v,t) ≠ .eq := fun equal => pair (Std.compare_eq_iff_eq.mp equal)
-    cases candidate <;> simp [withEntry,lookup,Std.DTreeMap.get?_insert,Std.DTreeMap.get?_erase,unequal]
+    cases candidate <;> simp [withEntry,RegisteredOffers.change,OfferTable.change,lookup,Std.DTreeMap.get?_insert,Std.DTreeMap.get?_erase,unequal]
 
 @[simp] theorem CacheOffers.recordsExact_withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
     (s w : Nat) (candidate : Option (CacheOffer leaves s w)) :

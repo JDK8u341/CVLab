@@ -65,24 +65,24 @@ private theorem Root.get_leaf (root : Root 0) (i : Nat) : root.get i = root.1 :=
   rcases root with ⟨_,tree⟩
   cases tree <;> rfl
 
-/-- Raise one slot to at least `value`, sharing the untouched branches. -/
-def Root.raise : {d : Nat} → Root d → Nat → Nat → Root d
-  | 0, root, _, value => ⟨_,.leaf (max root.1 value)⟩
-  | d+1, root, i, value =>
+/-- Change one slot and share the untouched branches. -/
+def Root.modify : {d : Nat} → Root d → Nat → (Nat → Nat) → Root d
+  | 0, root, _, f => ⟨_,.leaf (f root.1)⟩
+  | d+1, root, i, f =>
     let (left,right) := root.children
-    if i < 2^d then (left.raise i value).join right
-    else left.join (right.raise (i-2^d) value)
+    if i < 2^d then (left.modify i f).join right
+    else left.join (right.modify (i-2^d) f)
 
-theorem Root.get_raise {d : Nat} (root : Root d) (i j value : Nat) (placed : i < 2^d) (read : j < 2^d) :
-    (root.raise i value).get j = if i = j then max (root.get j) value else root.get j := by
+theorem Root.get_modify {d : Nat} (root : Root d) (i j : Nat) (f : Nat → Nat) (placed : i < 2^d) (read : j < 2^d) :
+    (root.modify i f).get j = if i = j then f (root.get j) else root.get j := by
   induction d generalizing i j with
   | zero =>
     have eqI : i = 0 := by simpa using placed
     have eqJ : j = 0 := by simpa using read
-    simp [Root.raise,Root.get_leaf,eqI,eqJ]
+    simp [Root.modify,Root.get_leaf,eqI,eqJ]
   | succ d ih =>
     rw [length_succ] at placed read
-    simp only [Root.raise,Root.get_children root]
+    simp only [Root.modify,Root.get_children root]
     by_cases goesLeft : i < 2^d
     · rw [if_pos goesLeft,Root.get_join]
       by_cases readLeft : j < 2^d
@@ -97,6 +97,13 @@ theorem Root.get_raise {d : Nat} (root : Root d) (i j value : Nat) (placed : i <
       · rw [if_neg readLeft,ih root.children.2 (i-2^d) (j-2^d) (by omega) (by omega)]
         have same : (i-2^d = j-2^d) ↔ i = j := by omega
         simp only [readLeft,if_false,same]
+
+/-- Raise one slot to at least `value`, sharing the untouched branches. -/
+def Root.raise (root : Root d) (i value : Nat) : Root d := root.modify i (fun old => max old value)
+
+theorem Root.get_raise {d : Nat} (root : Root d) (i j value : Nat) (placed : i < 2^d) (read : j < 2^d) :
+    (root.raise i value).get j = if i = j then max (root.get j) value else root.get j :=
+  root.get_modify i j _ placed read
 
 /-- Maximum over the half-open range, returning at once for a covered,
 disjoint or zero subtree. -/
@@ -161,5 +168,106 @@ theorem Root.query_le {d : Nat} (root : Root d) (s e bound : Nat) :
               have beyond : ¬ 2^d+i < 2^d := by omega
               have same : 2^d+i-2^d = i := by omega
               simpa only [Root.get_children,beyond,if_false,same] using all
+
+structure LastPositive (root : Root d) (cap : Nat) where
+  index : Option Nat
+  sound : ∀ i, index = some i → i < 2^d ∧ i ≤ cap ∧ 0 < root.get i
+  ceiling : ∀ i, i < 2^d → i ≤ cap → 0 < root.get i → ∃ j, index = some j ∧ i ≤ j
+
+/-- Search the upper child first. The maximum stored at a node certifies
+that a zero subtree can be skipped. -/
+def Root.lastPositive : {d : Nat} → (root : Root d) → (cap : Nat) → LastPositive root cap
+  | d, root, cap =>
+    if empty : root.1 = 0 then
+      ⟨none,fun _ no => by contradiction,fun i fits _ positive => by
+        have nil := (root.2.peak_le 0).mp (by omega) i fits
+        change root.get i ≤ 0 at nil
+        omega⟩
+    else match d with
+      | 0 =>
+        ⟨some 0,fun i eq => by
+          have zero : i = 0 := (Option.some.inj eq).symm
+          subst i
+          simp [Root.get_leaf]
+          omega,
+          fun i fits _ _ => ⟨0,rfl,by simpa using fits⟩⟩
+      | child+1 =>
+        let branches := root.children
+        let half := 2^child
+        if prefixOnly : cap < half then
+          let left := branches.1.lastPositive cap
+          ⟨left.index,fun i eq => by
+            obtain ⟨fits,limit,positive⟩ := left.sound i eq
+            have leftPos : root.get i = branches.1.get i := by rw [Root.get_children,if_pos fits]
+            exact ⟨by rw [length_succ]; omega,limit,leftPos.symm ▸ positive⟩,
+            fun i _ limit positive => by
+              have fits : i < half := by omega
+              rw [Root.get_children,if_pos fits] at positive
+              exact left.ceiling i fits limit positive⟩
+        else
+          let right := branches.2.lastPositive (cap-half)
+          match seen : right.index with
+          | some j =>
+            let atRoot := half+j
+            have point := right.sound j seen
+            ⟨some atRoot,fun i hit => by
+              have same := Option.some.inj hit
+              subst i
+              have bounds : atRoot < 2^(child+1) ∧ atRoot ≤ cap := by
+                rw [length_succ]
+                dsimp [atRoot,half] at *
+                omega
+              have inRight : ¬ atRoot < half := by dsimp [atRoot]; omega
+              have offset : atRoot-2^child = j := by dsimp [atRoot,half]; omega
+              exact ⟨bounds.1,bounds.2,by
+                rw [Root.get_children,if_neg inRight,offset]
+                exact point.2.2⟩,
+              fun i within limit positive => by
+                refine ⟨atRoot,rfl,?_⟩
+                by_cases early : i < half
+                · dsimp [atRoot]; omega
+                · rw [Root.get_children,if_neg early] at positive
+                  obtain ⟨last,eq,bound⟩ := right.ceiling (i-half) (by
+                    rw [length_succ] at within
+                    dsimp [half] at *
+                    omega) (by omega) positive
+                  have same := Option.some.inj (seen.symm.trans eq)
+                  dsimp [atRoot]
+                  omega⟩
+          | none =>
+            let left := branches.1.lastPositive (half-1)
+            ⟨left.index,fun i eq => by
+              obtain ⟨fits,_,positive⟩ := left.sound i eq
+              have leftPos : root.get i = branches.1.get i := by rw [Root.get_children,if_pos fits]
+              exact ⟨by rw [length_succ]; omega,by omega,leftPos.symm ▸ positive⟩,
+              fun i within limit positive => by
+                by_cases early : i < half
+                · rw [Root.get_children,if_pos early] at positive
+                  exact left.ceiling i early (by omega) positive
+                · rw [Root.get_children,if_neg early] at positive
+                  obtain ⟨j,eq,_⟩ := right.ceiling (i-half) (by
+                    rw [length_succ] at within
+                    dsimp [half] at *
+                    omega) (by omega) positive
+                  rw [seen] at eq
+                  contradiction⟩
+
+def Root.endAtMost (root : Root d) (cap : Nat) : Nat := (root.lastPositive cap).index.getD 0
+
+theorem Root.endAtMost_le (root : Root d) (cap bound : Nat) :
+    root.endAtMost cap ≤ bound ↔ ∀ i, i < 2^d → i ≤ cap → 0 < root.get i → i ≤ bound := by
+  let result := root.lastPositive cap
+  change result.index.getD 0 ≤ bound ↔ _
+  constructor
+  · intro maxBound i fits limit positive
+    obtain ⟨j,eq,below⟩ := result.ceiling i fits limit positive
+    rw [eq,Option.getD_some] at maxBound
+    exact Nat.le_trans below maxBound
+  · intro limits
+    cases eq : result.index with
+    | none => simp
+    | some i =>
+      obtain ⟨fits,limit,positive⟩ := result.sound i eq
+      exact limits i fits limit positive
 
 end CVLab.PersistentRangeMaximum

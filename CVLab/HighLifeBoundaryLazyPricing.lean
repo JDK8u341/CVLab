@@ -19,15 +19,11 @@ structure MixedBounds (allowed : Nat → Nat → Prop) (price : Nat → Nat → 
   upperValid : conservative.cost price ≤ upper
 
 private abbrev ScopedReach {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) :=
-  Subtype (fun _ : WindowCacheReach offers.spans slots => offers.recordsExact = true)
+  Subtype (fun _ : WindowCacheReach.Reader offers.spans slots => offers.recordsExact = true)
 
-private def buildScopedReach {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
-    (spans : List (Nat × Nat)) (same : spans = offers.spans) : Option (ScopedReach offers) :=
-  if 1 < offers.atomCap then
-    if recorded : offers.recordsExact then
-      some ⟨same ▸ WindowCacheReach.build spans slots,recorded⟩
-    else none
-  else none
+private def buildScopedReach {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) :
+    Option (ScopedReach offers) :=
+  if 1 < offers.atomCap then offers.windowReader else none
 
 structure BoundCharts {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
     (offers : CacheOffers leaves) (memo : BridgeMemo base) where
@@ -44,7 +40,8 @@ def BoundCharts.buildDirect {leaves : Vector (Leaf base) (slots+1)} (table : Spa
   let available (s l : Nat) := inferInstanceAs (Decidable ((offers s l).isSome = true))
   ⟨IntervalCover.Chart.build (table.price memo.cachedTrue) available slots,
     IntervalCover.Chart.build (table.price memo.cachedPossible) available slots,
-    CutCounting.build memo false,CutCounting.build memo true,IntervalCacheLayout.build spans (slots+1),buildScopedReach offers spans rfl⟩
+    CutCounting.build memo false,CutCounting.build memo true,
+    IntervalCacheLayout.build spans (slots+1),buildScopedReach offers⟩
 
 /-- Initialize exact bounds from observed-key terms and class counts, with
 direct product enumeration available for small candidate sets. -/
@@ -55,7 +52,8 @@ def BoundCharts.build {leaves : Vector (Leaf base) (slots+1)} (table : SpanProbe
   let lower := CutCounting.build memo false
   let upper := CutCounting.build memo true
   ⟨(lower.price_eq table) ▸ IntervalCover.Chart.build (lower.price table) available slots,
-    (upper.price_eq table) ▸ IntervalCover.Chart.build (upper.price table) available slots,lower,upper,IntervalCacheLayout.build spans (slots+1),buildScopedReach offers spans rfl⟩
+    (upper.price_eq table) ▸ IntervalCover.Chart.build (upper.price table) available slots,lower,upper,
+    IntervalCacheLayout.build spans (slots+1),buildScopedReach offers⟩
 
 private theorem lowerPrice_le_after {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
     (memo : BridgeMemo base) (key : Edge k) (probe : memo.Batch [key]) (verified : probe = memo.batch [key])
@@ -86,7 +84,7 @@ private def separatedPriceRise {leaves : Vector (Leaf base) slots} (table : Span
   let scopedPair (s w : Nat) :=
     match windowIndex with
     | none => false
-    | some ready => (index.unhiddenPairWithin ready.val s w).isSome
+    | some ready => (index.unhiddenPairWithinUsing ready.val s w).isSome
   let bonus (s w : Nat) :=
     let groups := index.query s w
     if 1 < groups then 4*(groups-1)
@@ -157,7 +155,7 @@ private def separatedPriceRise {leaves : Vector (Leaf base) slots} (table : Span
         | none => simpa [scopedPair,scopedFound] using baseline
         | some ready =>
           simp only [scopedPair,scopedFound]
-          cases found : index.unhiddenPairWithin ready.val s w with
+          cases found : index.unhiddenPairWithinUsing ready.val s w with
           | none => simpa [found] using baseline
           | some pair =>
             simp only [found,Option.isSome_some,if_true]

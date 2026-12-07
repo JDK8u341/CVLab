@@ -1957,6 +1957,37 @@ private def checkWindowGroupCounts : IO Unit := do
     throw (IO.userError "the window lost its first occupied group after excluding the global representative")
   IO.println "The persistent reach index matched 1764 direct maxima. Group counts and both unhidden-pair searches matched 10752 explicit window checks. A partial first group added its local mark when the global representative was outside the window."
 
+private def checkEditableWindowReach : IO Unit := do
+  let keys := (List.range 7).flatMap fun e => (List.range (e+1)).map fun s => (s,e)
+  let edits := keys.map (fun key => (key,true)) ++
+    [((1,6),true),((0,6),false),((0,6),false),((0,6),true)] ++
+    keys.reverse.map (fun key => (key,false))
+  let mut active := []
+  let mut reach := EditableWindowReach.empty 6
+  let mut snapshots := [(active,reach)]
+  for ((s,e),present) in edits do
+    active := if present then if active.contains (s,e) then active else (s,e) :: active else active.erase (s,e)
+    reach := reach.edit s e present
+    snapshots := (active,reach) :: snapshots
+  for (spans,snapshot) in snapshots do
+    let sweep := WindowCacheReach.build spans 6
+    for left in List.range 7 do
+      for mark in List.range 6 do
+        for stop in List.range 7 do
+          let expected := spans.foldl (fun best (s,e) =>
+            if left ≤ s && s ≤ mark && e ≤ stop then max best e else best) 0
+          unless snapshot.query left mark stop == expected && sweep.query left mark stop == expected do
+            throw (IO.userError s!"editable reach disagreed with the reference at ({left},{mark},{stop}): {repr spans}")
+  let huge := 2^80
+  let first := (EditableWindowReach.empty huge).edit 1 huge true
+  let both := first.edit (huge-1) huge true
+  let second := both.edit 1 huge false
+  unless first.query 0 1 huge == huge && second.query 0 1 huge == 0 &&
+      second.query 0 (huge-1) huge == huge && second.query 0 (huge-1) (huge-1) == 0 &&
+      (second.edit (huge-1) huge false).query 0 (huge-1) huge == 0 do
+    throw (IO.userError "sparse large-coordinate snapshots lost one of the shared right endpoints")
+  IO.println "61 editable snapshots matched 17934 direct and sweep queries. Two registrations at the same right endpoint remained independent even at the 2^80 boundary."
+
 private def checkOverlappingCacheGroupLimit : IO Unit := do
   let base := identityPorts 2
   let stays := identity_classes 2
@@ -2024,13 +2055,17 @@ private def checkWindowScopedPremium : IO Unit := do
   let unregistered := replaced.forgetPositions.withEntry 0 8 none
   let oldReach := WindowCacheReach.build replaced.spans 8
   let newReach := WindowCacheReach.build removed.spans 8
+  let some oldEditable := replaced.windowReader | throw (IO.userError "the old snapshot lost its window reader")
+  let some newEditable := removed.windowReader | throw (IO.userError "the new snapshot lost its window reader")
   unless replaced.recordsExact && replaced.spans.length == 2 && replaced.atomCap == 8 &&
       (replaced.lookup 0 8).isSome && removed.recordsExact && (removed.lookup 0 8).isNone &&
       (removed.lookup 0 3).isSome && removed.spans == [(0,3)] && removed.atomCap == 3 &&
       removedTwice.spans == removed.spans && removedTwice.atomCap == 3 &&
       restored.spans == replaced.spans && restored.atomCap == 8 &&
       (restored.lookup 0 8).isSome && (unregistered.lookup 0 8).isNone && (unregistered.lookup 0 3).isSome &&
-      oldReach.query 0 2 8 == 8 && newReach.query 0 2 8 == 3 do
+      oldReach.query 0 2 8 == 8 && newReach.query 0 2 8 == 3 &&
+      oldEditable.val.query 0 2 8 == 8 && newEditable.val.query 0 2 8 == 3 &&
+      unregistered.windowReader.isNone do
     throw (IO.userError "editing exact cache offers lost a key, left a stale span, or changed an old snapshot")
   for (offers,early,priced) in [(removed,6,6),(removed.forgetPositions,0,33)] do
     let chart := JoinPlan.BoundCharts.build table offers cold
@@ -2534,6 +2569,7 @@ def main : IO Unit := do
   checkRisingPricePremium
   checkCachedLayoutPremium
   checkWindowGroupCounts
+  checkEditableWindowReach
   checkOverlappingCacheGroupLimit
   checkWindowScopedPremium
   checkKeyEndDirectory

@@ -177,5 +177,23 @@ theorem query_le (index : WindowCacheReach spans slots) (start mark stop bound :
     intro span listed same ends
     exact all span listed (same ▸ lo) (same ▸ (show i ≤ mark by omega)) ends
 
+/-- A certified reader can use a right-boundary sweep or an editable index. -/
+structure Reader (spans : List (Nat × Nat)) (slots : Nat) where
+  query : Nat → Nat → Nat → Nat
+  query_le : ∀ s a e bound, a < slots → e ≤ slots →
+    (query s a e ≤ bound ↔
+      ∀ span ∈ spans, s ≤ span.1 → span.1 ≤ a → span.2 ≤ e → span.2 ≤ bound)
+
+theorem Reader.query_eq (left right : Reader spans slots) (s a e : Nat)
+    (mark : a < slots) (fits : e ≤ slots) : left.query s a e = right.query s a e := by
+  apply Nat.le_antisymm
+  · rw [left.query_le s a e _ mark fits,← right.query_le s a e _ mark fits]
+    exact Nat.le_refl _
+  · rw [right.query_le s a e _ mark fits,← left.query_le s a e _ mark fits]
+    exact Nat.le_refl _
+
+def reader (index : WindowCacheReach spans slots) : Reader spans slots :=
+  ⟨index.query,index.query_le⟩
+
 end WindowCacheReach
 end CVLab
