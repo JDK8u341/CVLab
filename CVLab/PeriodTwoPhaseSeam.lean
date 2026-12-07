@@ -4,13 +4,13 @@ import CVLab.PlanarCutLowerBounds
 
 namespace CVLab.PeriodicColumns.HighLifeStripeOscillator
 
-private def rowStep (below center above : Row 1) (lane : Fin 2) : Bool :=
+def rowStep (below center above : Row 1) (lane : Fin 2) : Bool :=
   gateTwo true (fun j =>
     let d := smallTwo[j]
     let source := if d.2 = -1 then below else if d.2 = 0 then center else above
     source (translate 1 lane d.1))
 
-private theorem tick_rowStep (rows : Signal 1) (y : Int) (lane : Fin 2) :
+theorem tick_rowStep (rows : Signal 1) (y : Int) (lane : Fin 2) :
     tick (encoding true) rows y lane = rowStep (rows (y-1)) (rows y) (rows (y+1)) lane := by
   change readOut true y lane (fun q => rows q.1 q.2) = _
   rw [readOut_two,rowStep]

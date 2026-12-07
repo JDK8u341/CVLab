@@ -1,6 +1,7 @@
 import CVLab.PeriodTwoProjectedPreimage
 import CVLab.FrontierWitness
 import CVLab.ColumnSweep
+import CVLab.PeriodTwoConeMemo
 
 namespace CVLab.PeriodicColumns.ReceiverPreimage
 
@@ -161,6 +162,34 @@ theorem compileOrderedFrontier_exact (base : Int) (word : List (List (Reading k)
     (compileOrderedFrontier base word).isSome = true ↔
       ∃ seed : Config, Periodic 1 seed ∧ Fits base word seed := by
   rw [compileOrderedFrontier_same_admission,compileFrontier_exact]
+
+private def memoClause (pins : List (Point × Bool)) (request : Located k) :
+    FrontierWitness.CachedClause (ConeMemo.Cache capacity) where
+  clause := locatedClause pins request
+  accept seed cache :=
+    let (row,updated) := cache.readRow (frontierRows pins seed) (rowOf request) request.2.age.val
+    (row.at request.2.lane == request.2.value,updated)
+  exact seed cache := by
+    change ((cache.readRow (frontierRows pins seed) (rowOf request) request.2.age.val).1.at request.2.lane ==
+      request.2.value) = (readCell (frontierRows pins seed) (rowOf request) request.2.age.val request.2.lane ==
+      request.2.value)
+    rw [ConeMemo.Cache.readRow_exact,readCell_exact]
+
+/-- Row-ordered search sharing cone computations across candidates and
+requests. The outgoing cache can be used in another search. -/
+def compileMemoFrontier (cache : ConeMemo.Cache capacity) (base : Int) (word : List (List (Reading k))) :
+    Option FrontierProgram × ConeMemo.Cache capacity :=
+  let pins := fixedSites base word
+  let requests := byRow (locate base word)
+  let (witness,updated) := FrontierWitness.solveCached cache (requests.map (memoClause pins))
+  (witness.map (fun found => ⟨pins,found⟩),updated)
+
+theorem compileMemoFrontier_exact (cache : ConeMemo.Cache capacity) (base : Int) (word : List (List (Reading k))) :
+    (compileMemoFrontier cache base word).1 = compileOrderedFrontier base word := by
+  unfold compileMemoFrontier compileOrderedFrontier compileClauses orderedClauses
+  dsimp only
+  rw [FrontierWitness.solveCached_exact,List.map_map]
+  rfl
 
 /-- For each request, count the bits carried in and the bits newly
 introduced. These counts exclude age-zero fixed sites. -/

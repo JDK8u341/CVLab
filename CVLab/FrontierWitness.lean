@@ -400,6 +400,69 @@ theorem solve_admission_perm {a b : List (LocalClause Point)} (order : a.Perm b)
   exact ⟨fun ⟨seed,good⟩ => ⟨seed,fun q member => good q (order.mem_iff.mpr member)⟩,
     fun ⟨seed,good⟩ => ⟨seed,fun q member => good q (order.mem_iff.mp member)⟩⟩
 
+/-- A stateful evaluator whose answer agrees with its underlying local
+clause for every candidate and every legal cache. -/
+structure CachedClause (σ : Type) where
+  clause : LocalClause Point
+  accept : Config → σ → Bool × σ
+  exact : ∀ candidate cache, (accept candidate cache).1 = clause.accepts candidate
+
+private def recordCached {σ : Type} (request : CachedClause σ) (fresh carry : List Point)
+    (prior : Witness) (bits : SiteBits fresh) (state : Pool × σ) : Pool × σ :=
+  let candidate := overwrite fresh (decodeSites fresh bits) prior
+  let (accepted,cache) := request.accept (read candidate) state.2
+  let pool := if accepted then state.1.insert (key carry (read candidate)) candidate else state.1
+  (pool,cache)
+
+private def advanceCached {σ : Type} (request : CachedClause σ) (fresh carry : List Point)
+    (pool : Pool) (cache : σ) : Pool × σ :=
+  let choices := List.finRange (2^fresh.length)
+  pool.toList.foldr (fun entry out => choices.foldr (recordCached request fresh carry entry.2) out) (∅,cache)
+
+private theorem advanceCached_exact {σ : Type} (request : CachedClause σ) (fresh carry : List Point)
+    (pool : Pool) (cache : σ) : (advanceCached request fresh carry pool cache).1 =
+      advance request.clause fresh carry pool := by
+  symm
+  unfold advanceCached advance
+  dsimp only
+  apply List.foldr_hom (fun state : Pool × σ => state.1) (init := ((∅ : Pool),cache))
+  intro entry state
+  apply List.foldr_hom (fun state : Pool × σ => state.1) (init := state)
+  intro bits next
+  simp only [record,recordCached,request.exact]
+
+private def runCached {σ : Type} (active : List Point) (pool : Pool) (cache : σ) :
+    List (CachedClause σ) → List Layer → Option Witness × σ
+  | request::requests, layer::layers =>
+    if pool.isEmpty then (none,cache) else
+      let carry := preparedCarry active layer
+      let (next,updated) := advanceCached request (freshSites active layer.1) carry pool cache
+      runCached carry next updated requests layers
+  | _,_ => (pool.toList.head?.map Prod.snd,cache)
+
+private theorem runCached_exact {σ : Type} (active : List Point) (pool : Pool) (cache : σ)
+    (requests : List (CachedClause σ)) :
+    (runCached active pool cache requests (prepare (requests.map CachedClause.clause)).2).1 =
+      runPrepared active pool (prepare (requests.map CachedClause.clause)).2 := by
+  induction requests generalizing active pool cache with
+  | nil => rfl
+  | cons q rest ih =>
+    let layer : Layer := (q.clause,(prepare (rest.map CachedClause.clause)).1)
+    let layers := (prepare (rest.map CachedClause.clause)).2
+    change (runCached active pool cache (q::rest) (layer::layers)).1 = runPrepared active pool (layer::layers)
+    rw [runCached,runPrepared]
+    by_cases empty : pool.isEmpty = true
+    · simp only [empty,if_true]
+    · simp only [if_neg empty]
+      rw [ih,advanceCached_exact]
+
+def solveCached {σ : Type} (cache : σ) (requests : List (CachedClause σ)) : Option Witness × σ :=
+  runCached [] ((∅ : Pool).insert 0 ∅) cache requests (prepare (requests.map CachedClause.clause)).2
+
+theorem solveCached_exact {σ : Type} (cache : σ) (requests : List (CachedClause σ)) :
+    (solveCached cache requests).1 = solve (requests.map CachedClause.clause) :=
+  runCached_exact _ _ cache requests
+
 private def profilePrepared (active : List Point) : List Layer → List (Nat × Nat)
   | [] => []
   | layer::rest =>
