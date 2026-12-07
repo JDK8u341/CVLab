@@ -1,5 +1,4 @@
-import CVLab.HighLifeBoundarySlidingSchedule
-import CVLab.SlidingWindowPartition
+import CVLab.HighLifeBoundarySlidingCosts
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
@@ -7,16 +6,19 @@ variable {k n start width requests : Nat}
 variable {base : ClosedView k} {classify : Fin k → Nat}
 variable {forest : OccurrenceForest base n}
 
-/-- A group can use either independent windows or their shared common interval. -/
-def OccurrenceForest.slidingGroupPrice (forest : OccurrenceForest base n) (start width requests : Nat)
-    (prices : WindowPrices) (remaining moves : Nat) : Nat :=
-  (forest.slidingEstimate (start+(requests-remaining)) width moves).chosenCost prices
-
 /-- Program only over the request coordinates and the forest ranks. -/
 def OccurrenceForest.partitionSliding (forest : OccurrenceForest base n) (start width requests : Nat)
     (positive : 0 < width) (prices : WindowPrices) :
     SlidingPartition.Minimum width (forest.slidingGroupPrice start width requests prices) requests :=
-  SlidingPartition.minimize width positive (forest.slidingGroupPrice start width requests prices) requests
+  SlidingPartition.minimizeWith width positive (forest.slidingGroupPrice start width requests prices) requests
+    (forest.slidingPriceSource start width requests prices)
+
+/-- Reusing geometry counts preserves the exact optimum and the chosen partition. -/
+theorem OccurrenceForest.partitionSliding_eq_independentPrices (forest : OccurrenceForest base n)
+    (start width requests : Nat) (positive : 0 < width) (prices : WindowPrices) :
+    forest.partitionSliding start width requests positive prices =
+      SlidingPartition.minimize width positive (forest.slidingGroupPrice start width requests prices) requests := by
+  apply SlidingPartition.minimizeWith_eq_minimize
 
 /-- A consecutive list of compiled plans. The indices track exactly the
 offset of each group and the number of window requests it covers. -/

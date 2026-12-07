@@ -1637,6 +1637,15 @@ private def checkSlidingGroups : IO Unit := do
   let built := runForest base stays (List.replicate 63 (0,0))
   if h : built.result.1 = 63 then
     let forest := cast (congrArg (OccurrenceForest base) h) built.result.2
+    for (start,width,requests) in [(3,17,22),(0,1,16),(5,8,11),(3,23,33),(0,17,0),(0,31,1)] do
+      for prices in ([⟨0,0,0⟩,⟨1,1,1⟩,⟨1,1,10⟩] : List WindowPrices) do
+        if positive : 0 < width then
+          let reference := SlidingPartition.minimize width positive
+            (forest.slidingGroupPrice start width requests prices) requests
+          let rolling := forest.partitionSliding start width requests positive prices
+          unless rolling.value == reference.value && rolling.partition.groups == reference.partition.groups do
+            throw (IO.userError s!"price reuse changed an optimum or tie at {start}, {width}, {requests}")
+    IO.println "Rolling price rows matched independent estimates in 18 runs, including ties, empty requests, and width one."
     let prices : WindowPrices := ⟨1,1,10⟩
     let (groups,value,direct,shared) ← compareGroupedRun forest stays built.memo 3 17 22 (by decide) (by decide) prices
     let fixed := forest.slidingGroupPrice 3 17 22 prices 22 16 +
