@@ -63,9 +63,9 @@ def update(left: tuple[int, ...], middle: tuple[int, ...], right: tuple[int, ...
     )
 
 
-def check_cut_layer(age: int, depth: int, width: int) -> tuple[int, int]:
+def check_cut_layer(age: int, depth: int, width: int, start: int = 0) -> tuple[int, int]:
     time = age - 1
-    left, right = time - 1, time + width - 2
+    left, right = time - 1 - start, time + start + width - 2
     seed, lanes = packed_inputs(left, right)
     columns = [(bit, bit, bit) + (0,) * (depth - 2) for bit in seed]
     for _ in range(time):
@@ -79,3 +79,5 @@ if __name__ == "__main__":
     for age, depth, width in ((16, 7, 2), (17, 8, 1)):
         pairs, lanes = check_cut_layer(age, depth, width)
         print(f"Generation {age}, line {depth + 1}: {pairs} legal input pairs, {lanes} packed lanes, all blank")
+    pairs, lanes = check_cut_layer(16, 7, 1, start=1)
+    print(f"Generation 16, neighbor only: {pairs} legal input pairs, {lanes} packed lanes, all blank")

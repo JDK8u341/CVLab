@@ -8,13 +8,15 @@ namespace CVLab.PeriodicColumns
 def NinthSeedChecks (high : Bool) (last : Nat) : Prop :=
   ∀ d, 1 ≤ d → d ≤ last → ∃ l r a b, ninthCutCheck high d l r a b
 
+def NinthSeedReadout (high : Bool) (d : Nat) : Prop :=
+  ∀ (row : Int → Bool) (origin z x : Int), row z = false → z ≤ x → x ≤ z+(8-d : Nat) →
+    evolve (planarRule high) (ninthCutClock high d) (rowSeed origin row)
+      (x,origin-ninthCutClock high d+d) = false
+
 /-- A check of the nonnegative half of each patch is enough.
 The reflected seed supplies the same certificate on the other half. -/
 def NinthSeedReadouts (high : Bool) : Prop :=
-  ∀ d, 1 ≤ d → d ≤ 8 → ∀ (row : Int → Bool) (origin z x : Int),
-    row z = false → z ≤ x → x ≤ z+(8-d : Nat) →
-    evolve (planarRule high) (ninthCutClock high d) (rowSeed origin row)
-      (x,origin-ninthCutClock high d+d) = false
+  ∀ d, 1 ≤ d → d ≤ 8 → NinthSeedReadout high d
 
 theorem ninthCut_of_readouts (high : Bool) (checks : NinthSeedReadouts high)
     (row : Int → Bool) (origin z : Int) (hole : row z = false) :

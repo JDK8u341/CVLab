@@ -1,4 +1,4 @@
-import CVLab.ShortGapWords
+import CVLab.GapRankMasks
 import CVLab.PeriodicErodedInput
 
 namespace CVLab.PeriodicColumns
@@ -60,21 +60,11 @@ theorem gapLane_sample (row : Int → Bool) (a : Int) (width : Nat) :
   simp only [gapLaneWord,List.getD_eq_getElem?_getD,List.getElem?_eq_getElem fit,Option.getD_some,
     eq,word,erodedWord,List.getElem?_ofFn,dif_pos inside,Fin.val_mk]
 
-/-- Pack the same coordinate from each legal word into a bit column. -/
-private def gapBitColumn (width i : Nat) : BitVec ((gapWords .clear width).length) :=
-  (BitVec.ofBoolListLE ((gapWords .clear width).map fun word => word.getD i false)).cast (List.length_map _)
-
-private theorem gapBitColumn_read (width i j : Nat) :
-    (gapBitColumn width i).getLsbD j = (gapLaneWord width j).getD i false := by
-  simp only [gapBitColumn,BitVec.getLsbD_cast,BitVec.getLsb_ofBoolListLE,gapLaneWord,
-    List.getD_eq_getElem?_getD,List.getElem?_map]
-  cases (gapWords .clear width)[j]? <;> rfl
-
 /-- One rectangle of rank pairs. Each side can use a distinct block
 size, and the selected blocks need not start at rank zero. -/
 def gapInputBlock (width bit leftBits rightBits offset : Nat) (left : Bool) :
     BitVec (2^rightBits * 2^leftBits) :=
-  let word := gapBitColumn width bit
+  let word := gapRankMask .clear width bit
   if left then repeatLanes (word.extractLsb' offset (2^leftBits)) rightBits
   else tabulateBlocks word.getLsbD offset (2^leftBits) rightBits
 
@@ -84,12 +74,12 @@ theorem gapInputBlock_read (width bit leftBits rightBits offset : Nat) (left : B
       (gapLaneWord width (offset + if left then lane % 2^leftBits else lane / 2^leftBits)).getD bit false := by
   have positive : 0 < 2^leftBits := Nat.two_pow_pos _
   cases left
-  · change (tabulateBlocks (gapBitColumn width bit).getLsbD offset (2^leftBits) rightBits).getLsbD lane = _
-    rw [tabulateBlocks_read _ _ _ _ _ positive fit,gapBitColumn_read]
+  · change (tabulateBlocks (gapRankMask .clear width bit).getLsbD offset (2^leftBits) rightBits).getLsbD lane = _
+    rw [tabulateBlocks_read _ _ _ _ _ positive fit,gapRankMask_read]
     rfl
-  · change (repeatLanes ((gapBitColumn width bit).extractLsb' offset (2^leftBits)) rightBits).getLsbD lane = _
+  · change (repeatLanes ((gapRankMask .clear width bit).extractLsb' offset (2^leftBits)) rightBits).getLsbD lane = _
     rw [repeatLanes_read _ _ _ fit]
     simp only [BitVec.getLsbD_extractLsb',decide_eq_true (Nat.mod_lt lane positive),Bool.true_and,
-      gapBitColumn_read,if_true]
+      gapRankMask_read,gapLaneWord,if_true]
 
 end CVLab.PeriodicColumns

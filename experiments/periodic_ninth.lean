@@ -1,20 +1,22 @@
 import CVLab.PeriodicNinthPiece
+import CVLab.GapRankSelection
 
 open CVLab CVLab.PeriodicColumns
 
-private def checkPiece (width mask : Nat) : Bool :=
+private def checkPiece (high : Bool) (width mask : Nat) : Bool :=
+  let clock := ninthCutClock high 8
   let a : Int := -6
   let seed (x : Int) :=
     (x != a-1 && x != a+width) &&
       (x < a || a+width ≤ x || mask.testBit (x-a).toNat)
-  let localSeed (x : Int) := (a-14 ≤ x && x < a+width+14) && seed x
-  (compileNinthLifePiece (fun _ => true) a width).isNone &&
-    match compileNinthLifePiece localSeed a width with
+  let localSeed (x : Int) := (a-clock ≤ x && x < a+width+clock) && seed x
+  (compileNinthPiece high (fun _ => true) a width).isNone &&
+    match compileNinthPiece high localSeed a width with
     | none => false
     | some cut =>
       (List.range 8).all fun elapsed =>
-        let t := 13+elapsed
-        let expected := runColumnWindow (layerColumnStep false) width t
+        let t := clock-1+elapsed
+        let expected := runColumnWindow (layerColumnStep high) width t
           (Vector.ofFn fun i => erodedLayers 9 false (rowErode seed (a-t+i.val)))
         let one := cut.advance elapsed
         let two := (cut.advance (elapsed/2)).advance (elapsed-elapsed/2)
@@ -39,10 +41,38 @@ private def checkCentered (high : Bool) : Bool :=
         let expected := directCentered high left right
         expected == directCentered high right left && expected == block.getLsbD lane
 
+private def checkRankMasks (memory : GapMemory) (width : Nat) : Bool :=
+  let words := gapWords memory width
+  (List.range (width+1)).all fun i =>
+    let mask := gapRankMask memory width i
+    (List.range (words.length+1)).all fun j =>
+      mask.getLsbD j == (words.getD j []).getD i false
+
+private def checkRanks (memory : GapMemory) (width : Nat) : Bool :=
+  let words := gapWords memory width
+  (List.range (words.length+2)).all fun rank =>
+    let decoded := gapUnrank memory width rank
+    decide (decoded = words[rank]?) &&
+      (decoded.all fun word => decide (gapRank memory word = some rank))
+
+private def checkLargeRank : Bool :=
+  match gapUnrank .clear 4096 (2^2048) with
+  | none => false
+  | some word =>
+    word.length == 4096 && gapWordCheck .clear word &&
+      decide (gapRank .clear word = some (2^2048)) && (gapRank .clear [true,false,true]).isNone
+
 def main : IO Unit := do
-  unless [0,3,6,11].all (fun width => [0,719,2047].all (checkPiece width)) do
-    throw (IO.userError "the compiled ninth-line Life piece disagrees with direct replay")
-  IO.println "96 ninth-line Life snapshots agreed with direct replay and nested advance."
+  unless [false,true].all (fun high => [0,3,6,11].all (fun width => [0,719,2047].all (checkPiece high width))) do
+    throw (IO.userError "the compiled ninth-line piece disagrees with direct replay")
+  IO.println "192 ninth-line snapshots agreed with direct replay and nested advance across Life and HighLife."
   unless [false,true].all checkCentered do
     throw (IO.userError "the oriented block disagrees with direct or reflected replay")
   IO.println "128 oriented lanes agreed with direct and reflected replay."
+  unless [.clear,.live,.oneDead,.twoDead].all (fun m => (List.range 10).all (checkRankMasks m)) do
+    throw (IO.userError "the recursive rank masks disagreed with the reference word list")
+  IO.println "Rank masks matched all four grammar states at widths zero through nine."
+  unless [.clear,.live,.oneDead,.twoDead].all (fun m => (List.range 10).all (checkRanks m)) &&
+      checkLargeRank do
+    throw (IO.userError "the rank decoder disagreed with the grammar")
+  IO.println "Rank encoding and decoding matched the reference at widths zero through nine and round-tripped rank 2^2048 at width 4096."
