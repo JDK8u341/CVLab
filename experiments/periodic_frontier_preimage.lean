@@ -31,8 +31,12 @@ private def checkOracle (p : Nat) (rule : LocalPolynomialRule r) : IO Unit := do
     let request := cases ++ basePins
     let (answer,work) := compilePacked rule request
     let plain := compile rule request
-    unless answer.isSome == expected && plain.isSome == expected && work.materialized ≤ work.checked do
+    let (grouped,groupWork) := compileComponents rule request
+    unless answer.isSome == expected && plain.isSome == expected && grouped.isSome == expected &&
+      work.materialized ≤ work.checked && groupWork.materialized ≤ groupWork.checked do
       throw (IO.userError s!"period {p+1} target {goal} gave the wrong admission decision")
+    unless (grouped.map (fun program => planarFits r request program.decode)).getD true do
+      throw (IO.userError "independent witnesses did not combine into a common planar witness")
     if let some program := answer then
       let some reference := plain | throw (IO.userError "original solver omitted the witness")
       let sites : List Point := (List.range 7).flatMap fun (i : Nat) =>
@@ -70,17 +74,49 @@ private def checkScopes : IO Unit := do
     throw (IO.userError "period-four clipping gave the wrong frontier profile")
   let conflict : List (Reading 4) := [⟨-4,4,0,true⟩,⟨-4,4,0,false⟩,⟨-4,0,100,true⟩]
   let (rejected,work) := compilePacked lifeLocalPolynomial conflict
+  let (grouped,groupWork) := compileComponents lifeLocalPolynomial conflict
   unless rejected.isNone && work.checked == 2 && work.materialized == 1 do
     throw (IO.userError "conflicting absolute pins did not short circuit")
+  unless grouped.isNone && groupWork.checked == 2 && groupWork.materialized == 1 do
+    throw (IO.userError "grouping hid a conflict between fixed cells")
   IO.println "Period-four clipping cut the example's candidate bound from 12288 to 2048. Conflicting pins cancelled a later age-100 check."
 
 private def checkInterleaved : IO Unit := do
   let lanes := (List.finRange 24).filter fun lane => lane.val%3 == 1
   let row (y : Int) := lanes.map fun lane => (⟨y,lane,1,true⟩ : Reading 23)
-  let counts := profile lifeLocalPolynomial (row 0 ++ row 1)
+  let requests := row 0 ++ row 1
+  let counts := profile lifeLocalPolynomial requests
   unless counts[8]? == some (48,3) && (counts.map fun (held,fresh) => held+fresh).foldl max 0 == 51 do
     throw (IO.userError "expected live dependencies from eight disjoint groups at the row cut")
-  IO.println "Eight interleaved column pairs at period 24 reached 51 carried plus fresh bits, despite nine sites per cone."
+  let groups := componentProfiles lifeLocalPolynomial requests
+  unless groups == List.replicate 8 [(0,9),(6,3)] &&
+      FrontierWitness.candidateBound counts == 4575085335741440 &&
+      (groups.map FrontierWitness.candidateBound).sum == 8192 do
+    throw (IO.userError "independent overlapping pairs did not stay together")
+  let (found,work) := compileComponents lifeLocalPolynomial requests
+  let some program := found | throw (IO.userError "lost independently satisfiable components")
+  unless planarFits life requests program.decode && work.checked == 7424 do
+    throw (IO.userError "interleaved grouped witness disagreed with planar replay")
+  IO.println s!"Eight interleaved column pairs: width 51 to 9, candidate bound 4575085335741440 to 8192, {work.checked} actual checks."
+
+private def checkBridge : IO Unit := do
+  let seed : Config := place (fun y (lane : Fin 12) => y == 0 && lane.val%2 == 0)
+  let request (lane : Fin 12) : Reading 11 := ⟨0,lane,1,step highLife seed (lane.val,0)⟩
+  let requests := [request 1,request 11,request 3]
+  let pins : List (Reading 11) := [-1,0,1].map fun y => ⟨y,0,0,seed (0,y)⟩
+  let grouped := componentProfiles highLifeLocalPolynomial requests
+  let pinned := componentProfiles highLifeLocalPolynomial (requests++pins)
+  unless grouped.map List.length == [3] && (pinned.map List.length).mergeSort == [1,1,1,1,2] do
+    throw (IO.userError "transitive seam connection or removal of pinned dependencies was wrong")
+  for word in [requests,requests++pins] do
+    let (result,_) := compileComponents highLifeLocalPolynomial word
+    let some program := result | throw (IO.userError "lost a seam bridge witness")
+    unless planarFits highLife word program.decode do
+      throw (IO.userError "seam bridge witness did not replay")
+  let contradiction := { request 11 with value := !(request 11).value }
+  unless (compileComponents highLifeLocalPolynomial (contradiction::requests)).1.isNone do
+    throw (IO.userError "connected contradictory receiver conditions were accepted")
+  IO.println "One wrapped bridge linked three HighLife requests. Fixing its shared column reduced them to two independent groups."
 
 set_option exponentiation.threshold 1024 in
 private def checkHuge : IO Unit := do
@@ -115,4 +151,5 @@ def main : IO Unit := do
   checkRules
   checkScopes
   checkInterleaved
+  checkBridge
   checkHuge

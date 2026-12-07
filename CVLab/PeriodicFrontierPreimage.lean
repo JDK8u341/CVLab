@@ -2,6 +2,7 @@ import CVLab.PeriodicColumns
 import CVLab.ColumnSweep
 import CVLab.FrontierWitness
 import CVLab.PackedBitRouting
+import CVLab.SupportComponents
 
 namespace CVLab.PeriodicColumns.FrontierPreimage
 
@@ -417,6 +418,61 @@ theorem compilePacked_eq (rule : LocalPolynomialRule r) (requests : List (Readin
 theorem compilePacked_exact (rule : LocalPolynomialRule r) (requests : List (Reading p)) :
     (compilePacked rule requests).1.isSome = true ↔ ∃ seed : Config, Periodic p seed ∧ Fits r requests seed := by
   rw [compilePacked_eq,compile_exact]
+
+/-- Use a single table of fixed cells for the entire problem. Only shared
+unknown addresses link requests, so equal pins need no search connection. -/
+def compileComponents (rule : LocalPolynomialRule r) (requests : List (Reading p)) :
+    Option (Program p) × FrontierWitness.SearchWork :=
+  let pins := collectPins requests
+  let (witness,work) := SupportComponents.solve (keyed rule pins) ordered requests
+  (witness.map (Program.mk pins),work)
+
+private theorem component_accepts (rule : LocalPolynomialRule r) (requests : List (Reading p))
+    (pins : Pins) (seed : Config) : SupportComponents.Accepts (keyed rule pins) requests seed ↔
+    Fits r requests (place (rows p pins seed)) := by
+  have perm := ColumnSweep.orderBy_perm Reading.row requests
+  rw [← clauses_fit rule requests pins]
+  constructor
+  · intro all c listed
+    obtain ⟨q,inOrder,rfl⟩ := List.mem_map.mp listed
+    exact all q (perm.mem_iff.mp inOrder)
+  · intro all q listed
+    exact all _ (List.mem_map_of_mem (perm.mem_iff.mpr listed))
+
+theorem compileComponents_sound (rule : LocalPolynomialRule r) (requests : List (Reading p))
+    {program : Program p} (found : (compileComponents rule requests).1 = some program) : Fits r requests program.decode := by
+  let pins := collectPins requests
+  change ((SupportComponents.solve (keyed rule pins) ordered requests).1.map (Program.mk pins)) = some program at found
+  cases result : (SupportComponents.solve (keyed rule pins) ordered requests).1 with
+  | none => simp [result] at found
+  | some witness =>
+    have same : Program.mk pins witness = program := by simpa [result] using found
+    subst program
+    exact (component_accepts rule requests pins _).mp
+      (SupportComponents.solve_sound _ _ (ColumnSweep.orderBy_perm Reading.row) _ result)
+
+theorem compileComponents_exact (rule : LocalPolynomialRule r) (requests : List (Reading p)) :
+    (compileComponents rule requests).1.isSome = true ↔ ∃ seed : Config, Periodic p seed ∧ Fits r requests seed := by
+  constructor
+  · intro admitted
+    cases found : (compileComponents rule requests).1 with
+    | none => simp [found] at admitted
+    | some program => exact ⟨_,program.periodic,compileComponents_sound rule requests found⟩
+  · rintro ⟨seed,period,fits⟩
+    change ((SupportComponents.solve (keyed rule (collectPins requests)) ordered requests).1.map _).isSome = true
+    rw [Option.isSome_map',SupportComponents.solve_exact _ ordered (ColumnSweep.orderBy_perm Reading.row)]
+    exact ⟨seed,(component_accepts rule requests _ seed).mpr ((place_rows_of_fits period fits).symm ▸ fits)⟩
+
+theorem compileComponents_same_admission (rule : LocalPolynomialRule r) (requests : List (Reading p)) :
+    (compileComponents rule requests).1.isSome = (compilePacked rule requests).1.isSome :=
+  Bool.eq_iff_iff.mpr ((compileComponents_exact rule requests).trans (compilePacked_exact rule requests).symm)
+
+/-- Counts for each group, with the globally collected fixed cells. -/
+def componentProfiles (rule : LocalPolynomialRule r) (requests : List (Reading p)) : List (List (Nat × Nat)) :=
+  let pins := collectPins requests
+  let make := keyed rule pins
+  (SupportComponents.partition (SupportComponents.sites make) requests).map fun group =>
+    FrontierWitness.profile ((ordered group.items).map (clause rule pins))
 
 def profile (rule : LocalPolynomialRule r) (requests : List (Reading p)) : List (Nat × Nat) :=
   FrontierWitness.profile ((ordered requests).map (clause rule (collectPins requests)))
