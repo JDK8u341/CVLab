@@ -128,6 +128,25 @@ theorem SpanProbeTable.price_increase_at (table : SpanProbeTable leaves classify
   exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_right a (Nat.le_of_lt grows))
     (Nat.mul_lt_mul_of_pos_left grows (Nat.lt_of_le_of_lt (Nat.zero_le a) grows))
 
+/-- A slot supplying both roles on each side makes a newly enabled
+key contribute two groups, increasing the squared price by at least four. -/
+theorem SpanProbeTable.price_add_four_of_marks (table : SpanProbeTable leaves classify) (key : Edge k)
+    (cls : classify key.1 = classify key.2)
+    (before after : Edge k → Bool) (same : ∀ other, other ≠ key → before other = after other)
+    (oldBit : before key = false) (newBit : after key = true) {s l r : Nat} (fits : s+l+r ≤ slots)
+    (left : 0 < IntervalMarkCounts.count (keyMark leaves key) s l)
+    (right : 0 < IntervalMarkCounts.count (keyMark leaves key) (s+l) r) :
+    table.price before s l r+4 ≤ table.price after s l r := by
+  obtain ⟨leftEnd,leftStart⟩ := table.mark_contains_endpoints key (by omega) left
+  obtain ⟨rightEnd,rightStart⟩ := table.mark_contains_endpoints key fits right
+  have groups := table.cutCount_delta key before after same fits
+  simp only [cutMultiplicity,oldBit,newBit,cls,beq_self_eq_true,ite_true,Bool.false_eq_true,ite_false,
+    leftEnd,leftStart,rightEnd,rightStart,Bool.and_self,Bool.toNat_true,Nat.add_zero] at groups
+  unfold SpanProbeTable.price
+  rw [← groups]
+  simp only [Nat.mul_add,Nat.add_mul]
+  omega
+
 /-- The size of the two directional products, computed from endpoint class sizes. -/
 def cutCapacity (classify : Fin k → Nat) (a b : LeafPorts k) : Nat :=
   productProbeCountFrom classify a.ends b.starts + productProbeCountFrom classify b.ends a.starts

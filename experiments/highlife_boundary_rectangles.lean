@@ -1811,7 +1811,8 @@ private def checkRisingPriceShortcut : IO Unit := do
   let cold : BridgeMemo base := SourceMemo.empty _
   let key : Edge 8 := (1,1)
   let probe := cold.batch [key]
-  for (offers,early,priced,expected) in [(cachedOffers,1,1,0),(original,0,13,4)] do
+  let opaqueOffers := JoinPlan.CacheOffers.ofFn original.lookup
+  for (offers,early,priced,expected) in [(cachedOffers,1,1,0),(original,2,2,4),(opaqueOffers,0,13,4)] do
     let old := JoinPlan.BoundCharts.build table offers cold
     let (next,work) := old.advance key probe rfl
     let reference := JoinPlan.BoundCharts.buildDirect table offers probe.next
@@ -1821,7 +1822,63 @@ private def checkRisingPriceShortcut : IO Unit := do
           (next.lower.get d s).value == (reference.lower.get d s).value &&
           (next.upper.get d s).value == (reference.upper.get d s).value) do
       throw (IO.userError s!"old cut witness failed to match the rebuilt chart: {repr work}")
-  IO.println "The old root cut certified the minimum after one pricing instead of seven when its right child was cached. With the same leaves and no cached child, the minimum rose, both affected cells took the full comparison, and all entries matched reconstruction."
+  IO.println "The old root cut certified the unchanged minimum after one pricing with a cached right child. With no cached child and capacity one, the proved premium made both affected cells stop after one cut even though the root rose to four. An arbitrary lookup used the full-width capacity and evaluated all thirteen cuts."
+
+private def checkRisingPricePremium : IO Unit := do
+  let diagonal := identityPorts 1
+  let stays := identity_classes 1
+  let leaf := (ClassDirectory.empty diagonal Fin.val |>.push stays (0,0)).occurrenceBlock
+  let leaves : Vector (JoinPlan.Leaf diagonal) 16 := Vector.replicate 16 ⟨1,leaf⟩
+  let offers := JoinPlan.CacheOffers.empty leaves
+  let table := JoinPlan.spanProbeTable leaves Fin.val
+  let cold : BridgeMemo diagonal := SourceMemo.empty _
+  let charts := JoinPlan.BoundCharts.build table offers cold
+  let probe := cold.batch [(0,0)]
+  let (next,work) := charts.advance (0,0) probe rfl
+  let reference := JoinPlan.BoundCharts.buildDirect table offers probe.next
+  unless work.visited == 120 && work.early == 105 && work.splitPrices == 120 && next.lower.root.value == 60 &&
+      (List.finRange 16).all (fun d => (List.finRange (16-d.val)).all fun s =>
+        (next.lower.get d s).value == 4*d.val &&
+        (next.lower.get d s).value == (reference.lower.get d s).value) do
+    throw (IO.userError s!"the repeated-pair premium did not certify every eligible cut: {repr work}")
+  let leaves : Vector (JoinPlan.Leaf diagonal) 4 := Vector.replicate 4 ⟨1,leaf⟩
+  let pair := ((ClassDirectory.empty diagonal Fin.val |>.push stays (0,0)).push stays (0,0)).occurrenceBlock
+  let leftOffer : JoinPlan.CacheOffer leaves 0 2 := ⟨2,pair,rfl⟩
+  let rightOffer : JoinPlan.CacheOffer leaves 2 2 := ⟨2,pair,rfl⟩
+  let offers := ((JoinPlan.CacheOffers.empty leaves).withEntry 0 2 (some leftOffer)).withEntry 2 2 (some rightOffer)
+  let table := JoinPlan.spanProbeTable leaves Fin.val
+  let charts := JoinPlan.BoundCharts.build table offers cold
+  let (next,work) := charts.advance (0,0) probe rfl
+  let reference := JoinPlan.BoundCharts.buildDirect table offers probe.next
+  unless offers.atomCap == 2 && work.visited == 6 && work.early == 1 && work.splitPrices == 7 &&
+      next.lower.root.value == 4 &&
+      (List.finRange 4).all (fun d => (List.finRange (4-d.val)).all fun s =>
+        (next.lower.get d s).value == (reference.lower.get d s).value) do
+    throw (IO.userError s!"the capacity-two chart failed to find the better split: {repr work}")
+  let ordered : ClosedView 2 :=
+    { identityPorts 2 with
+      reaches := fun x y => decide (x.val ≤ y.val)
+      refl := fun _ => by simp
+      trans := fun ab bc => decide_eq_true (Nat.le_trans (of_decide_eq_true ab) (of_decide_eq_true bc))
+      propagateOn := by intro _ _ bad _; contradiction
+      propagateOff := by intro _ _ bad _; contradiction }
+  let classify (_ : Fin 2) : Nat := 0
+  have stays : ordered.PreservesClasses classify := fun _ _ _ => rfl
+  let leaves : Vector (JoinPlan.Leaf ordered) 8 := Vector.ofFn fun i =>
+    let p : Fin 2 := if i.val = 0 then 0 else 1
+    ⟨1,((ClassDirectory.empty ordered classify).push stays (p,p)).occurrenceBlock⟩
+  let table := JoinPlan.spanProbeTable leaves classify
+  let offers := JoinPlan.CacheOffers.empty leaves
+  let cold : BridgeMemo ordered := SourceMemo.empty _
+  let charts := JoinPlan.BoundCharts.build table offers cold
+  let probe := cold.batch [(0,1)]
+  let (next,work) := charts.advance (0,1) probe rfl
+  let reference := JoinPlan.BoundCharts.buildDirect table offers probe.next
+  unless work.visited == 7 && work.early == 6 && work.splitPrices == 7 && next.lower.root.value == 1 &&
+      (List.finRange 8).all (fun d => (List.finRange (8-d.val)).all fun s =>
+        (next.lower.get d s).value == (reference.lower.get d s).value) do
+    throw (IO.userError s!"the one-directional premium disagreed with the rebuilt chart: {repr work}")
+  IO.println "A sixteen-slot repeated loop lowered the split count from 680 to 120, and an eight-slot directional key lowered it from 28 to 7. A capacity-two chart fell back at the root and chose the better cut. Every new lower cell matched direct reconstruction."
 
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
@@ -2310,6 +2367,7 @@ def main : IO Unit := do
   checkBoundedPricing
   checkSparsePricePatch
   checkRisingPriceShortcut
+  checkRisingPricePremium
   checkKeyEndDirectory
   checkCutCounting
   checkWindowJoinCache

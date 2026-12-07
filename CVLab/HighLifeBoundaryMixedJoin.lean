@@ -70,21 +70,46 @@ def CacheOffer.fromCache {leaves : Vector (Leaf base) slots} {whole : Unit → L
       rw [OccurrenceBlock.edgeList,funext same,edges_inventory,sameSlots]
       rfl⟩
 
-/-- The offered leaves are a fixed snapshot. Callers can supply selected entries
-from a window cache, in slot coordinates. -/
-abbrev CacheOffers (leaves : Vector (Leaf base) slots) :=
-  (start length : Nat) → Option (CacheOffer leaves start length)
+/-- Fixed cache offers and a certified upper bound on the number of
+original slots one offered leaf can cover. -/
+structure CacheOffers (leaves : Vector (Leaf base) slots) where
+  lookup : (start length : Nat) → Option (CacheOffer leaves start length)
+  atomCap : Nat
+  capPositive : 0 < atomCap
+  capSound : ∀ s w, s+w ≤ slots → (lookup s w).isSome = true → w ≤ atomCap
+
+instance {leaves : Vector (Leaf base) slots} :
+    CoeFun (CacheOffers leaves) (fun _ => (start length : Nat) → Option (CacheOffer leaves start length)) where
+  coe := CacheOffers.lookup
 
 def CacheOffers.available {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves) (start length : Nat) :
     Prop := (offers start length).isSome = true
 
-def CacheOffers.empty (leaves : Vector (Leaf base) slots) : CacheOffers leaves := fun _ _ => none
+/-- An arbitrary lookup has the full input width as a safe capacity. -/
+def CacheOffers.ofFn {leaves : Vector (Leaf base) slots}
+    (lookup : (start length : Nat) → Option (CacheOffer leaves start length)) : CacheOffers leaves :=
+  ⟨lookup,max 1 slots,by omega,fun _ _ fits _ => by omega⟩
+
+def CacheOffers.empty (leaves : Vector (Leaf base) slots) : CacheOffers leaves :=
+  ⟨fun _ _ => none,1,by decide,fun _ _ _ impossible => by contradiction⟩
 
 def CacheOffers.withEntry {leaves : Vector (Leaf base) slots} (offers : CacheOffers leaves)
     (start length : Nat) (candidate : Option (CacheOffer leaves start length)) : CacheOffers leaves :=
-  fun s count =>
-    if h : s = start ∧ count = length then h.1.symm ▸ h.2.symm ▸ candidate
-    else offers s count
+  let lookup (s w : Nat) :=
+    if h : s = start ∧ w = length then h.1.symm ▸ h.2.symm ▸ candidate
+    else offers s w
+  let cap := if candidate.isSome && decide (start+length ≤ slots) then max offers.atomCap length else offers.atomCap
+  ⟨lookup,cap,by have := offers.capPositive; dsimp [cap]; split <;> omega,
+    fun s w fits present => by
+      change (lookup s w).isSome = true at present
+      by_cases same : s = start ∧ w = length
+      · obtain ⟨rfl,rfl⟩ := same
+        have candidatePresent : candidate.isSome = true := by simpa [lookup] using present
+        simpa [cap,candidatePresent,fits] using Nat.le_max_right offers.atomCap w
+      · simp only [lookup,dif_neg same] at present
+        have kept := offers.capSound s w fits present
+        dsimp [cap]
+        split <;> omega⟩
 
 structure Covered (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat)
     (start length : Nat) (price : Nat) where

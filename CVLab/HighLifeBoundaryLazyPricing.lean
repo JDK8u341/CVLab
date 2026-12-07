@@ -1,5 +1,6 @@
 import CVLab.HighLifeBoundaryMixedJoin
 import CVLab.HighLifeBoundaryCutCounts
+import CVLab.IntervalCoverPremium
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 namespace JoinPlan
@@ -56,6 +57,69 @@ private theorem lowerPrice_le_after {leaves : Vector (Leaf base) slots} (table :
       exact priceSame.symm.trans hit
   exact Nat.mul_le_mul groups groups
 
+private def lowerPriceRise {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
+    (offers : CacheOffers leaves) (memo : BridgeMemo base) (key : Edge k) (probe : memo.Batch [key])
+    (verified : probe = memo.batch [key]) (truth : base.reaches key.1 key.2 = true)
+    (ends : Vector Nat slots) (exactEnds : ends = keyEndDirectory leaves classify key) :
+    IntervalCover.PriceRise offers.available (table.price memo.cachedTrue) (table.price probe.next.cachedTrue) slots :=
+  let monotone (s l r : Nat) := lowerPrice_le_after table memo key probe verified truth s l r
+  if enabled : memo.contains key = false ∧ classify key.1 = classify key.2 ∧ offers.atomCap < slots then
+    let mark := keyMark leaves key
+    let marks := IntervalMarkCounts.build mark slots
+    let paired (s w : Nat) := 4*((marks.query s w-1)/offers.atomCap)
+    let exposed (s w : Nat) :=
+      if inside : s < slots then
+        offers.atomCap == 1 && decide (ends.get (Fin.rev ⟨s,inside⟩) ≤ s+w)
+      else false
+    ⟨fun s w => max (paired s w) (exposed s w).toNat,fun {s w} fits tree => by
+      have stable (other : Edge k) (different : other ≠ key) :
+          memo.cachedTrue other = probe.next.cachedTrue other := by
+        simpa only [verified] using (memo.singleton_other key other different).1
+      have oldBit := memo.cachedTrue_of_absent key enabled.1
+      have known := (probe.membership key).mpr (.inr (by simp))
+      have newBit := (probe.next.cachedTrue_of_present key known).trans truth
+      have baseline := tree.cost_mono _ _ fits (fun s l r _ => monotone s l r)
+      have pairedBound : tree.cost (table.price memo.cachedTrue)+paired s w ≤ tree.cost (table.price probe.next.cachedTrue) := by
+        unfold paired
+        rw [marks.query_eq fits]
+        apply tree.cost_add_of_bounded_marked_leaves (IntervalMarkCounts.count mark) _ _ _ _ offers.capPositive fits
+        · exact fun s l r _ => IntervalMarkCounts.count_split mark s l r
+        · exact fun s _ => Nat.le_trans (IntervalMarkCounts.count_le_width mark s 1) offers.capPositive
+        · exact fun s w fits hit => Nat.le_trans (IntervalMarkCounts.count_le_width mark s w) (offers.capSound s w fits hit)
+        · intro s l r fits
+          split
+          · next both => exact table.price_add_four_of_marks key enabled.2.1 _ _ stable oldBit newBit fits both.1 both.2
+          · simpa only [Nat.add_zero] using monotone s l r
+      have exposedBound :
+          tree.cost (table.price memo.cachedTrue)+(exposed s w).toNat ≤ tree.cost (table.price probe.next.cachedTrue) := by
+        cases hits : exposed s w with
+        | false => simpa only [Bool.toNat_false,Nat.add_zero] using baseline
+        | true =>
+          have inside : s < slots := by
+            by_cases inside : s < slots
+            · exact inside
+            · simp [exposed,inside] at hits
+          have pair := Bool.and_eq_true_iff.mp (show
+              (offers.atomCap == 1 && decide (ends.get (Fin.rev ⟨s,inside⟩) ≤ s+w)) = true by
+            simpa only [exposed,inside,dif_pos] using hits)
+          have capOne := beq_iff_eq.mp pair.1
+          have seen := of_decide_eq_true pair.2
+          rw [exactEnds] at seen
+          have internal := (firstKeyEnd_iff table key ⟨s,inside⟩ (s+w) fits).mp seen
+          simp only [Bool.toNat_true]
+          apply table.cost_add_le_of_unhidden_key key tree fits internal ?_ _ _ 1
+            (fun s l r _ => monotone s l r)
+            (fun s l r _ hit => table.price_increase_at key _ _ stable oldBit newBit hit)
+          intro t width begins ends hidden legal
+          obtain ⟨h,l,r,lo,hi,hit⟩ := hidden
+          have positive := table.cut_width_at_least_two key (by omega) hit
+          have cap := offers.capSound t width (by omega) legal
+          omega
+      dsimp only
+      omega⟩
+  else ⟨fun _ _ => 0,fun fits tree => by
+    simpa only [Nat.add_zero] using tree.cost_mono _ _ fits (fun s l r _ => monotone s l r)⟩
+
 /-- A new true bit can only change the lower chart, and a new false bit can
 only change the upper chart. The other chart is retained by equality. -/
 def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanProbeTable leaves classify}
@@ -77,8 +141,8 @@ def BoundCharts.advance {leaves : Vector (Leaf base) (slots+1)} {table : SpanPro
     have priceSame := lowerTerms.price_eq table
     let fastPatch : IntervalCover.RightPricePatch (table.price memo.cachedTrue) (lowerTerms.price table) (slots+1) :=
       priceSame.symm ▸ patch
-    let rise : IntervalCover.PriceRise (table.price memo.cachedTrue) (lowerTerms.price table) (slots+1) :=
-      ⟨fun s l r _ => by rw [priceSame]; exact lowerPrice_le_after table memo key probe verified truth s l r⟩
+    let rise : IntervalCover.PriceRise offers.available (table.price memo.cachedTrue) (lowerTerms.price table) (slots+1) :=
+      priceSame.symm ▸ lowerPriceRise table offers memo key probe verified truth patch.firstEnds rfl
     let (lower,work) := charts.lower.updateRight fastPatch available (some rise)
     ⟨⟨priceSame ▸ lower,same.symm ▸ charts.upper,lowerTerms,upperTerms⟩,work⟩
   else

@@ -424,10 +424,11 @@ private def RightPricePatch.offset {old next} (patch : RightPricePatch old next 
     Nat :=
   max 1 (patch.firstEnds.get s.rev-(s.val+1))
 
-/-- A pointwise increase in split prices gives a lower bound from every
-old interval minimum, even when some of its subtrees must change. -/
-structure PriceRise (old next : Nat → Nat → Nat → Nat) (slots : Nat) : Type where
-  monotone : ∀ s l r, s+l+r ≤ slots → old s l r ≤ next s l r
+/-- A certified lower bound on the increase paid by every plan in a span. -/
+structure PriceRise (allowed : Nat → Nat → Prop) (old next : Nat → Nat → Nat → Nat) (slots : Nat) where
+  bonus : Nat → Nat → Nat
+  sound : ∀ {s w}, s+w ≤ slots → ∀ tree : IntervalCover allowed s w,
+    tree.cost old+bonus s w ≤ tree.cost next
 
 private def rootLeft : IntervalCover allowed start length → Nat
   | .join (left := l) _ _ => l
@@ -446,7 +447,7 @@ private theorem rootLeft_range (tree : IntervalCover allowed start length)
     omega
 
 private def splitCellAfterRise {old next : Nat → Nat → Nat → Nat}
-    (s d : Nat) (fits : s+d+2 ≤ total) (rise : PriceRise old next total)
+    (s d : Nat) (fits : s+d+2 ≤ total) (rise : PriceRise allowed old next total)
     (prior : Minimum allowed old s (d+2))
     (children : (i : Fin (d+1)) →
       Minimum allowed next s (i.val+1) × Minimum allowed next (s+(i.val+1)) (d-i.val+1))
@@ -454,9 +455,12 @@ private def splitCellAfterRise {old next : Nat → Nat → Nat → Nat}
   let range := rootLeft_range prior.tree (by omega) absent
   let i : Fin (d+1) := ⟨rootLeft prior.tree-1,by have := range.2; omega⟩
   let candidate := splitOption s d children i
-  if same : candidate.value = prior.value then
-    ⟨⟨candidate,fun other => same ▸ Nat.le_trans (prior.minimal other)
-      (other.cost_mono old next fits rise.monotone)⟩,{splitPrices := 1,early := 1}⟩
+  let floor := prior.value+rise.bonus s (d+2)
+  if same : candidate.value = floor then
+    ⟨⟨candidate,fun other => by
+      rw [same]
+      exact Nat.le_trans (Nat.add_le_add_right (prior.minimal other) _) (rise.sound (s := s) (w := d+2) (by omega) other)⟩,
+      {splitPrices := 1,early := 1}⟩
   else
     let option (j : Fin (d+1)) := if i = j then candidate else splitOption s d children j
     have option_eq (j : Fin (d+1)) : option j = splitOption s d children j := by
@@ -539,7 +543,7 @@ private def PatchRows.push {old next} {patch : RightPricePatch old next total}
 private def patchNextCell {old next} {patch : RightPricePatch old next total}
     (rows : PatchRows allowed patch filled) (source : Chart allowed old total)
     (available : (s w : Nat) → Decidable (allowed s w)) (s : Fin total)
-    (pos : s.val = total-(filled+1)) (more : filled < total) (rise : Option (PriceRise old next total))
+    (pos : s.val = total-(filled+1)) (more : filled < total) (rise : Option (PriceRise allowed old next total))
     (row : PatchSuffix allowed next s.val (patch.offset s) count)
     (fits : patch.offset s+count < total-s.val) :
     Minimum allowed next s.val (patch.offset s+count+1) × PatchWork :=
@@ -572,7 +576,7 @@ private def patchNextCell {old next} {patch : RightPricePatch old next total}
 private def buildPatchSuffix {old next} {patch : RightPricePatch old next total}
     (rows : PatchRows allowed patch filled) (source : Chart allowed old total)
     (available : (s w : Nat) → Decidable (allowed s w)) (s : Fin total)
-    (pos : s.val = total-(filled+1)) (more : filled < total) (rise : Option (PriceRise old next total))
+    (pos : s.val = total-(filled+1)) (more : filled < total) (rise : Option (PriceRise allowed old next total))
     (target : Nat) (size : target = total-s.val-patch.offset s) {count : Nat}
     (row : PatchSuffix allowed next s.val (patch.offset s) count) (work : PatchWork) :
     (remaining : Nat) → count+remaining = target →
@@ -586,7 +590,7 @@ termination_by remaining => remaining
 
 private def buildPatchRows {old next} {patch : RightPricePatch old next total}
     (source : Chart allowed old total) (available : (s w : Nat) → Decidable (allowed s w))
-    (rise : Option (PriceRise old next total)) {filled : Nat}
+    (rise : Option (PriceRise allowed old next total)) {filled : Nat}
     (rows : PatchRows allowed patch filled) (work : PatchWork) :
     (remaining : Nat) → filled+remaining = total → Chart allowed next total × PatchWork
   | 0, done =>
@@ -605,13 +609,13 @@ termination_by remaining => remaining
 /-- Visit just the suffix of each start row that might change. The left
 child is earlier in this row and the right child has an already built row. -/
 def Chart.updateRight {old next} (source : Chart allowed old total) (patch : RightPricePatch old next total)
-    (available : (s w : Nat) → Decidable (allowed s w)) (rise : Option (PriceRise old next total) := none) :
+    (available : (s w : Nat) → Decidable (allowed s w)) (rise : Option (PriceRise allowed old next total) := none) :
     Chart allowed next total × PatchWork :=
   buildPatchRows (patch := patch) source available rise ⟨#v[],fun i => i.elim0⟩ {} total (by omega)
 
 theorem Chart.updateRight_value_eq {old next} (source : Chart allowed old (slots+1))
     (patch : RightPricePatch old next (slots+1)) (available : (s w : Nat) → Decidable (allowed s w))
-    (rise : Option (PriceRise old next (slots+1)) := none) :
+    (rise : Option (PriceRise allowed old next (slots+1)) := none) :
     (source.updateRight patch available rise).1.root.value = (minimize next available slots).value :=
   (source.updateRight patch available rise).1.root.value_eq _
 

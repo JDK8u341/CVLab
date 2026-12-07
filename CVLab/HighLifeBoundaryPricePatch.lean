@@ -1,5 +1,6 @@
 import CVLab.HighLifeBoundaryJoinOptimal
 import CVLab.IntervalDistinctPair
+import CVLab.IntervalMarkCounts
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 
@@ -141,6 +142,20 @@ private theorem mem_span_start (leaves : Vector (Leaf base) slots) (x : Fin k) {
     exact ⟨leaves.get ⟨i,valid⟩,⟨⟨i,valid⟩,lo,hi,rfl⟩,by
       simpa only [startAt,valid,dif_pos,List.contains_iff_mem] using seen⟩
 
+/-- Mark the slots that supply both roles for the same ordered key. -/
+def keyMark (leaves : Vector (Leaf base) slots) (key : Edge k) (slot : Nat) : Bool :=
+  endAt leaves key.1 slot && startAt leaves key.2 slot
+
+theorem SpanProbeTable.mark_contains_endpoints (table : SpanProbeTable leaves classify) (key : Edge k)
+    {s w : Nat} (fits : s+w ≤ slots) (positive : 0 < IntervalMarkCounts.count (keyMark leaves key) s w) :
+    (table.directory s w).ends.contains key.1 = true ∧
+      (table.directory s w).starts.contains key.2 = true := by
+  obtain ⟨i,lo,hi,hit⟩ := (IntervalMarkCounts.count_positive (keyMark leaves key) s w).mp positive
+  obtain ⟨source,target⟩ := Bool.and_eq_true_iff.mp hit
+  rw [table.exactDirectory s w fits,List.contains_iff_mem,List.contains_iff_mem,
+    mem_span_end leaves key.1 fits,mem_span_start leaves key.2 fits]
+  exact ⟨⟨i,lo,hi,source⟩,⟨i,lo,hi,target⟩⟩
+
 private theorem mem_cut (table : SpanProbeTable leaves classify) (key : Edge k) {s l r : Nat}
     (fits : s+l+r ≤ slots) :
     key ∈ table.keys s l r ↔ classify key.1 = classify key.2 ∧ ∃ a b,
@@ -160,6 +175,11 @@ private theorem mem_cut (table : SpanProbeTable leaves classify) (key : Edge k) 
     rcases h with ⟨la,ha,lb,hb⟩ | ⟨lb,hb,la,ha⟩
     · exact .inl ⟨⟨a,la,ha,pa⟩,⟨b,lb,hb,pb⟩,same⟩
     · exact .inr ⟨⟨a,la,ha,pa⟩,⟨b,lb,hb,pb⟩,same⟩
+
+theorem SpanProbeTable.cut_width_at_least_two (table : SpanProbeTable leaves classify) (key : Edge k)
+    {s l r : Nat} (fits : s+l+r ≤ slots) (hit : key ∈ table.keys s l r) : 2 ≤ l+r := by
+  obtain ⟨_,a,b,_,_,cross⟩ := (mem_cut table key fits).mp hit
+  rcases cross with ⟨la,ha,lb,hb⟩ | ⟨lb,hb,la,ha⟩ <;> omega
 
 /-- First exclusive right boundary that can expose this ordered key at an
 internal cut. Distinct slots are necessary even when both endpoints coincide. -/
