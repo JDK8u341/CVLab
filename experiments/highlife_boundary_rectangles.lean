@@ -2,7 +2,7 @@ import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundarySlidingGroups
 import CVLab.HighLifeBoundaryWindowForecast
-import CVLab.HighLifeBoundaryJoinReuse
+import CVLab.HighLifeBoundaryMixedJoin
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1564,14 +1564,17 @@ private theorem forcing_cached_pair_can_increase_minimum :
   · exact cheap ▸ fine.minimal challenger rfl
   · exact coarse.exactCost.trans ((forced.matrixBits_two_slots coarse.plan forcedOrder rfl).symm.trans expensive)
 
-private def enumerateBracketingCosts (price : Nat → Nat → Nat → Nat) (start : Nat) : Nat → List Nat
+private def enumerateBracketingCosts (price : Nat → Nat → Nat → Nat) (available : Nat → Nat → Bool)
+    (start : Nat) : Nat → List Nat
   | 0 => []
   | 1 => [0]
-  | size+2 => (List.finRange (size+1)).flatMap fun cut =>
-    let left := cut.val+1
-    let right := size+1-cut.val
-    (enumerateBracketingCosts price start left).flatMap fun a =>
-      (enumerateBracketingCosts price (start+left) right).map fun b => a+b+price start left right
+  | size+2 =>
+    (if available start (size+2) then [0] else []) ++
+      ((List.finRange (size+1)).flatMap fun cut =>
+        let left := cut.val+1
+        let right := size+1-cut.val
+        (enumerateBracketingCosts price available start left).flatMap fun a =>
+          (enumerateBracketingCosts price available (start+left) right).map fun b => a+b+price start left right)
 termination_by total => total
 decreasing_by all_goals have := cut.isLt; omega
 
@@ -1579,10 +1582,14 @@ private def checkBracketingMinimum : IO Unit := do
   for size in List.finRange 8 do
     for seed in List.finRange 7 do
       let price (offset left right : Nat) := (offset*13 + left^2*7 + right^2*11 + seed.val*10) % (7+seed.val)
+      let available (start count : Nat) := (start+2*count+seed.val) % 5 == 0
       let chosen := IntervalBracketing.minimize price size.val
-      unless (enumerateBracketingCosts price 0 (size.val+1)).min? == some chosen.value do
+      let mixed := IntervalCover.minimize (allowed := fun start count => available start count = true) price
+        (fun _ _ => inferInstance) size.val
+      unless (enumerateBracketingCosts price (fun _ _ => false) 0 (size.val+1)).min? == some chosen.value &&
+          (enumerateBracketingCosts price available 0 (size.val+1)).min? == some mixed.value do
         throw (IO.userError s!"interval bracketing disagreed with enumeration for {size.val+1} slots")
-  IO.println "All 56 small price tables agreed with exhaustive ordered bracketing."
+  IO.println "All 56 small price tables agreed with exhaustive ordered bracketing, both with and without optional cached spans."
 
 private def checkJoinPlan : IO Unit := do
   checkBracketingMinimum
@@ -1636,6 +1643,34 @@ private def checkJoinPlan : IO Unit := do
               (List.finRange 8).all fun j => reused.block.closure.reaches i j == reference.closure.reaches i j) do
           throw (IO.userError "a reused join plan changed work, endpoint order, or reachability")
       IO.println "Exact subtree hits removed one of three cold keys on the left. On the right the removed join's key was still requested above it. A cached root took one lookup and no joins. All 256 path reads matched."
+      let empty := JoinPlan.CacheOffers.empty leaves
+      let same : right.inventory = leaves.toList := rfl
+      let leftOffer : Option (JoinPlan.CacheOffer leaves 0 2) :=
+        JoinPlan.CacheOffer.fromCache (aDir.stitch bDir) (by rfl) (cache.record before)
+      let rightOffer : Option (JoinPlan.CacheOffer leaves 1 2) :=
+        JoinPlan.CacheOffer.fromCache (bDir.stitch cDir) (by rfl) (cache.record after)
+      let rootOffer : Option (JoinPlan.CacheOffer leaves 0 3) :=
+        JoinPlan.CacheOffer.fromCache rightDir (by rfl) (cache.record full)
+      unless leftOffer.isSome && rightOffer.isSome && rootOffer.isSome do
+        throw (IO.userError "a recorded aligned offer was unavailable")
+      for (offers,bits,selectedReads,pricingReads) in
+          [(empty,32,3,3),(empty.withEntry 1 2 rightOffer,32,3,3),(empty.withEntry 0 2 leftOffer,16,2,3),
+            ((empty.withEntry 1 2 rightOffer).withEntry 0 2 leftOffer,16,2,3),
+            (empty.withEntry 0 3 rootOffer,0,0,0)] do
+        let prepared := JoinPlan.prepareMixed leaves Fin.val offers right same memo
+        let chosen := prepared.minimum.result.plan
+        let compiled := chosen.compile stays prepared.next
+        unless prepared.reads == pricingReads && chosen.forecastReads Fin.val memo == selectedReads &&
+            prepared.minimum.value == bits && compiled.work.bridgeBits == bits && compiled.work.baseReads == 0 do
+          throw (IO.userError s!"mixed planning selected the wrong matrix or read budget for expected {bits} entries")
+        if width : prepared.minimum.result.width = 8 then
+          let actual := cast (congrArg (OccurrenceBlock base) width) compiled.block
+          unless (List.finRange 8).all (fun i => actual.ports.edge i == reference.ports.edge i &&
+              (List.finRange 8).all fun j => actual.closure.reaches i j == reference.closure.reaches i j) do
+            throw (IO.userError "mixed planning displaced an edge or altered a path")
+        else
+          throw (IO.userError "mixed planning changed the width")
+      IO.println "Five cache snapshots chose 32, 32, 16, 16, and zero matrix entries. The right-only offer was declined. All 320 path reads matched. The exact selected cold budgets were 3, 3, 2, 2, and zero. Common prewarming used three reads per root miss and zero on a root hit."
       for (starting,reads) in [(memo,3),((memo.batch [(2,2)]).next,2),((memo.batch keys).next,0)] do
         let older := left.compile stays starting
         let newer := right.compile stays starting

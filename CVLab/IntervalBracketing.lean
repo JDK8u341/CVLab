@@ -42,45 +42,70 @@ theorem cost_two (price : Nat → Nat → Nat → Nat) (tree : IntervalBracketin
     have smallB : b = 1 := by omega
     simp only [cost,cost_one price left smallA,cost_one price right smallB,Nat.zero_add,smallA,smallB]
 
-private def retag {a b c d : Nat} (tree : IntervalBracketing a b) (ha : a = c) (hb : b = d) :
-    IntervalBracketing c d := ha ▸ hb ▸ tree
+end IntervalBracketing
 
-@[simp] private theorem cost_retag {a b c d : Nat} (tree : IntervalBracketing a b) (ha : a = c) (hb : b = d)
+/-- An order-preserving tree with optional zero-cost leaves for available spans. -/
+inductive IntervalCover (allowed : Nat → Nat → Prop) : Nat → Nat → Type where
+  | leaf (start : Nat) : IntervalCover allowed start 1
+  | cached {start length : Nat} (positive : 0 < length) (available : allowed start length) :
+      IntervalCover allowed start length
+  | join {start left right : Nat} : IntervalCover allowed start left →
+      IntervalCover allowed (start+left) right → IntervalCover allowed start (left+right)
+
+namespace IntervalCover
+
+theorem positive (tree : IntervalCover allowed start length) : 0 < length := by
+  induction tree with
+  | leaf => decide
+  | cached positive _ => exact positive
+  | join _ _ ihLeft ihRight => omega
+
+def cost (price : Nat → Nat → Nat → Nat) : {start length : Nat} → IntervalCover allowed start length → Nat
+  | _, _, .leaf _ => 0
+  | _, _, .cached _ _ => 0
+  | start, _, .join (left := l) (right := r) a b => a.cost price+b.cost price+price start l r
+
+variable {allowed : Nat → Nat → Prop} {start length total : Nat}
+
+private def retag {a b c d : Nat} (tree : IntervalCover allowed a b) (ha : a = c) (hb : b = d) :
+    IntervalCover allowed c d := ha ▸ hb ▸ tree
+
+@[simp] private theorem cost_retag {a b c d : Nat} (tree : IntervalCover allowed a b) (ha : a = c) (hb : b = d)
     (price : Nat → Nat → Nat → Nat) : (tree.retag ha hb).cost price = tree.cost price := by
   cases ha
   cases hb
   rfl
 
-structure Priced (price : Nat → Nat → Nat → Nat) (start length : Nat) where
-  tree : IntervalBracketing start length
+structure Priced (allowed : Nat → Nat → Prop) (price : Nat → Nat → Nat → Nat) (start length : Nat) where
+  tree : IntervalCover allowed start length
   value : Nat
   exactCost : value = tree.cost price
 
-structure Minimum (price : Nat → Nat → Nat → Nat) (start length : Nat) extends Priced price start length where
-  minimal : ∀ other : IntervalBracketing start length, value ≤ other.cost price
+structure Minimum (allowed : Nat → Nat → Prop) (price : Nat → Nat → Nat → Nat) (start length : Nat) extends Priced allowed price start length where
+  minimal : ∀ other : IntervalCover allowed start length, value ≤ other.cost price
 
 variable {price : Nat → Nat → Nat → Nat}
 
-private def Priced.prefer (a b : Priced price start length) : Priced price start length :=
+private def Priced.prefer (a b : Priced allowed price start length) : Priced allowed price start length :=
   if b.value < a.value then b else a
 
-private theorem Priced.prefer_value (a b : Priced price start length) :
+private theorem Priced.prefer_value (a b : Priced allowed price start length) :
     (a.prefer b).value = min a.value b.value := by
   unfold prefer
   split
   · next less => exact (Nat.min_eq_right (Nat.le_of_lt less)).symm
   · next noLess => exact (Nat.min_eq_left (Nat.le_of_not_gt noLess)).symm
 
-private theorem Priced.fold_le_initial {α : Type} (xs : List α) (f : α → Priced price start length)
-    (initial : Priced price start length) :
+private theorem Priced.fold_le_initial {α : Type} (xs : List α) (f : α → Priced allowed price start length)
+    (initial : Priced allowed price start length) :
     (xs.foldl (fun best i => best.prefer (f i)) initial).value ≤ initial.value := by
   induction xs generalizing initial with
   | nil => exact Nat.le_refl _
   | cons a xs ih =>
     exact Nat.le_trans (ih (initial.prefer (f a))) (by rw [prefer_value]; exact Nat.min_le_left ..)
 
-private theorem Priced.fold_le_member {α : Type} (xs : List α) (f : α → Priced price start length)
-    (initial : Priced price start length) {i : α} (member : i ∈ xs) :
+private theorem Priced.fold_le_member {α : Type} (xs : List α) (f : α → Priced allowed price start length)
+    (initial : Priced allowed price start length) {i : α} (member : i ∈ xs) :
     (xs.foldl (fun best j => best.prefer (f j)) initial).value ≤ (f i).value := by
   induction xs generalizing initial with
   | nil => simp at member
@@ -89,31 +114,31 @@ private theorem Priced.fold_le_member {α : Type} (xs : List α) (f : α → Pri
     · exact Nat.le_trans (fold_le_initial xs f _) (by rw [prefer_value]; exact Nat.min_le_right ..)
     · exact ih _ member
 
-private def Priced.retag (item : Priced price start length) (same : length = total) : Priced price start total :=
+private def Priced.retag (item : Priced allowed price start length) (same : length = total) : Priced allowed price start total :=
   same ▸ item
 
-private structure Row (total : Nat) (price : Nat → Nat → Nat → Nat) (depth : Nat) where
-  cells : Vector (Σ start, Minimum price start (depth+1)) (total-depth)
+private structure Row (total : Nat) (allowed : Nat → Nat → Prop) (price : Nat → Nat → Nat → Nat) (depth : Nat) where
+  cells : Vector (Σ start, Minimum allowed price start (depth+1)) (total-depth)
   indexed : ∀ i : Fin (total-depth), (cells.get i).1 = i.val
 
-private def Row.ofFn (entry : (i : Fin (total-depth)) → Minimum price i.val (depth+1)) : Row total price depth :=
+private def Row.ofFn (entry : (i : Fin (total-depth)) → Minimum allowed price i.val (depth+1)) : Row total allowed price depth :=
   ⟨Vector.ofFn (fun i => ⟨i.val,entry i⟩),fun i => by
-    change (Vector.ofFn (fun j => (⟨j.val,entry j⟩ : Σ s, Minimum price s (depth+1))))[i.val].1 = i.val
+    change (Vector.ofFn (fun j => (⟨j.val,entry j⟩ : Σ s, Minimum allowed price s (depth+1))))[i.val].1 = i.val
     rw [Vector.getElem_ofFn]⟩
 
-private structure Table (total : Nat) (price : Nat → Nat → Nat → Nat) (filled : Nat) where
-  rows : Vector (Σ depth, Row total price depth) filled
+private structure Table (total : Nat) (allowed : Nat → Nat → Prop) (price : Nat → Nat → Nat → Nat) (filled : Nat) where
+  rows : Vector (Σ depth, Row total allowed price depth) filled
   indexed : ∀ i : Fin filled, (rows.get i).1 = i.val
 
-private def Table.get (table : Table total price filled) (depth : Fin filled) (start : Fin (total-depth.val)) :
-    Minimum price start.val (depth.val+1) :=
-  let row : Row total price depth.val := table.indexed depth ▸ (table.rows.get depth).2
+private def Table.get (table : Table total allowed price filled) (depth : Fin filled) (start : Fin (total-depth.val)) :
+    Minimum allowed price start.val (depth.val+1) :=
+  let row : Row total allowed price depth.val := table.indexed depth ▸ (table.rows.get depth).2
   row.indexed start ▸ (row.cells.get start).2
 
-private def Table.empty : Table total price 0 := ⟨#v[],fun i => i.elim0⟩
+private def Table.empty : Table total allowed price 0 := ⟨#v[],fun i => i.elim0⟩
 
-private def Table.push (table : Table total price filled) (row : Row total price filled) :
-    Table total price (filled+1) :=
+private def Table.push (table : Table total allowed price filled) (row : Row total allowed price filled) :
+    Table total allowed price (filled+1) :=
   ⟨table.rows.push ⟨filled,row⟩,fun i => by
     change ((table.rows.push ⟨filled,row⟩)[i.val]).1 = i.val
     by_cases old : i.val < filled
@@ -122,18 +147,18 @@ private def Table.push (table : Table total price filled) (row : Row total price
     · have last : i.val = filled := by have bound := i.isLt; omega
       simp only [last,Vector.getElem_push_eq]⟩
 
-private def baseRow : Row total price 0 := .ofFn fun i =>
+private def baseRow : Row total allowed price 0 := .ofFn fun i =>
   ⟨⟨.leaf i.val,0,rfl⟩,fun other => Nat.zero_le (other.cost price)⟩
 
-private def nextCell (table : Table total price (depth+1))
-    (start : Fin (total-(depth+1))) : Minimum price start.val (depth+2) :=
-  let option (i : Fin (depth+1)) : Priced price start.val (depth+2) :=
+private def splitCell (table : Table total allowed price (depth+1))
+    (start : Fin (total-(depth+1))) (absent : ¬ allowed start.val (depth+2)) : Minimum allowed price start.val (depth+2) :=
+  let option (i : Fin (depth+1)) : Priced allowed price start.val (depth+2) :=
     have valid := start.isLt
     have cut := i.isLt
     let left := table.get i ⟨start.val,by omega⟩
     let rightDepth : Fin (depth+1) := ⟨depth-i.val,by omega⟩
     let right := table.get rightDepth ⟨start.val+(i.val+1),by dsimp [rightDepth]; omega⟩
-    let combined : Priced price start.val ((i.val+1)+(depth-i.val+1)) :=
+    let combined : Priced allowed price start.val ((i.val+1)+(depth-i.val+1)) :=
       ⟨.join left.tree right.tree,left.value+right.value+price start.val (i.val+1) (depth-i.val+1),by
         change left.value+right.value+_ = left.tree.cost price+right.tree.cost price+_
         rw [left.exactCost,right.exactCost]⟩
@@ -145,7 +170,7 @@ private def nextCell (table : Table total price (depth+1))
     have totalHere : start.val + (depth+2) ≤ total := by have := start.isLt; omega
     -- Describe the root split without changing the fixed vector access proofs.
     have all (l r : Nat) (proper : l+r = depth+2)
-        (left : IntervalBracketing start.val l) (right : IntervalBracketing (start.val+l) r) :
+        (left : IntervalCover allowed start.val l) (right : IntervalCover allowed (start.val+l) r) :
         best.value ≤ left.cost price+right.cost price+price start.val l r := by
       have lp := left.positive
       have rp := right.positive
@@ -164,7 +189,7 @@ private def nextCell (table : Table total price (depth+1))
             omega
           exact Priced.fold_le_member others option (option first) listed
       apply Nat.le_trans chosen
-      have noRetag {s t u : Nat} (a : Priced price s t) (h : t = u) : (a.retag h).value = a.value := by
+      have noRetag {s t u : Nat} (a : Priced allowed price s t) (h : t = u) : (a.retag h).value = a.value := by
         cases h
         rfl
       simp only [option,noRetag]
@@ -179,26 +204,75 @@ private def nextCell (table : Table total price (depth+1))
         congr (congrArg (price start.val) spanLeft) spanRight
       rw [samePrice]
       exact Nat.add_le_add_right (Nat.add_le_add leftBound rightBound) _
-    have allTrees {size : Nat} (tree : IntervalBracketing start.val size) (same : size = depth+2) :
+    have allTrees {size : Nat} (tree : IntervalCover allowed start.val size) (same : size = depth+2) :
         best.value ≤ tree.cost price := by
       cases tree with
       | leaf => omega
+      | cached _ hit => exact (absent (same ▸ hit)).elim
       | join a b => exact all _ _ same a b
     exact allTrees other rfl⟩
 
-private def fill {filled : Nat} (table : Table total price (filled+1)) :
-    (remaining : Nat) → Table total price (filled+1+remaining)
+private def nextCell (table : Table total allowed price (depth+1))
+    (available : (s w : Nat) → Decidable (allowed s w)) (start : Fin (total-(depth+1))) :
+    Minimum allowed price start.val (depth+2) :=
+  letI : Decidable (allowed start.val (depth+2)) := available start.val (depth+2)
+  if hit : allowed start.val (depth+2) then
+    ⟨⟨.cached (by omega) hit,0,rfl⟩,fun other => Nat.zero_le (other.cost price)⟩
+  else splitCell table start hit
+
+private def fill (available : (s w : Nat) → Decidable (allowed s w)) {filled : Nat} (table : Table total allowed price (filled+1)) :
+    (remaining : Nat) → Table total allowed price (filled+1+remaining)
   | 0 => table
   | remaining+1 =>
-    let next := table.push (.ofFn (nextCell table))
+    let next := table.push (.ofFn (nextCell table available))
     have size : (filled+1)+1+remaining = (filled+1)+(remaining+1) := by omega
-    size ▸ fill next remaining
+    size ▸ fill available next remaining
 termination_by remaining => remaining
 
 /-- Fill shorter intervals first and retain a certified minimizer for each interval. -/
+def minimize (price : Nat → Nat → Nat → Nat) (available : (s w : Nat) → Decidable (allowed s w)) (slots : Nat) : Minimum allowed price 0 (slots+1) :=
+  let initial : Table (slots+1) allowed price 1 := Table.empty.push baseRow
+  (fill available initial slots).get ⟨slots,by omega⟩ ⟨0,by omega⟩
+
+end IntervalCover
+
+namespace IntervalBracketing
+
+def toCover (allowed : Nat → Nat → Prop) : {s n : Nat} → IntervalBracketing s n → IntervalCover allowed s n
+  | _, _, .leaf start => .leaf start
+  | _, _, .join a b => .join (toCover allowed a) (toCover allowed b)
+
+theorem toCover_cost (allowed : Nat → Nat → Prop) (tree : IntervalBracketing s n) (price : Nat → Nat → Nat → Nat) :
+    (tree.toCover allowed).cost price = tree.cost price := by
+  induction tree with
+  | leaf => rfl
+  | join _ _ a b => simp only [toCover,IntervalCover.cost,cost,a,b]
+
+private def fromCover : {s n : Nat} → IntervalCover (fun _ _ => False) s n → IntervalBracketing s n
+  | _, _, .leaf start => .leaf start
+  | _, _, .cached _ impossible => impossible.elim
+  | _, _, .join a b => .join (fromCover a) (fromCover b)
+
+private theorem fromCover_cost (tree : IntervalCover (fun _ _ => False) s n) (price : Nat → Nat → Nat → Nat) :
+    (fromCover tree).cost price = tree.cost price := by
+  induction tree with
+  | leaf => rfl
+  | cached _ impossible => exact impossible.elim
+  | join _ _ a b => simp only [fromCover,cost,IntervalCover.cost,a,b]
+
+structure Priced (price : Nat → Nat → Nat → Nat) (start length : Nat) where
+  tree : IntervalBracketing start length
+  value : Nat
+  exactCost : value = tree.cost price
+
+structure Minimum (price : Nat → Nat → Nat → Nat) (start length : Nat) extends Priced price start length where
+  minimal : ∀ other : IntervalBracketing start length, value ≤ other.cost price
+
+/-- Recover the original ordered binary bracketing solver with cache leaves disabled. -/
 def minimize (price : Nat → Nat → Nat → Nat) (slots : Nat) : Minimum price 0 (slots+1) :=
-  let initial : Table (slots+1) price 1 := Table.empty.push baseRow
-  (fill initial slots).get ⟨slots,by omega⟩ ⟨0,by omega⟩
+  let best := IntervalCover.minimize (allowed := fun _ _ => False) price (fun _ _ => isFalse id) slots
+  ⟨⟨fromCover best.tree,best.value,best.exactCost.trans (fromCover_cost best.tree price).symm⟩,
+    fun other => by simpa only [toCover_cost] using best.minimal (other.toCover (fun _ _ => False))⟩
 
 end IntervalBracketing
 end CVLab

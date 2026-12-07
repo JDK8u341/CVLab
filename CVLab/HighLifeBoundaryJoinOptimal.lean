@@ -14,7 +14,7 @@ def inventory : {n : Nat} → JoinPlan base n → List (Leaf base)
   | _, .leaf block => [⟨_,block⟩]
   | _, .join left right => left.inventory ++ right.inventory
 
-private def Leaf.endpoints (leaf : Leaf base) : LeafPorts k :=
+def Leaf.endpoints (leaf : Leaf base) : LeafPorts k :=
   ⟨leaf.2.ports.startPorts,leaf.2.ports.endPorts⟩
 
 theorem leafPorts_inventory (plan : JoinPlan base n) : plan.leafPorts = plan.inventory.map Leaf.endpoints := by
@@ -28,13 +28,11 @@ theorem edges_inventory (plan : JoinPlan base n) :
   | leaf => simp [ports,inventory,OccurrenceBlock.edgeList]
   | join _ _ left right => simp only [ports,OccurrencePorts.append_edgeList,inventory,List.flatMap_append,left,right]
 
-theorem compile_inventory_paths (first : JoinPlan base n) (second : JoinPlan base m)
-    (same : first.inventory = second.inventory) {classify : Fin k → Nat}
+theorem compile_edge_paths (first : JoinPlan base n) (second : JoinPlan base m)
+    (edges : List.ofFn first.ports.edge = List.ofFn second.ports.edge) {classify : Fin k → Nat}
     (stays : base.PreservesClasses classify) (firstMemo secondMemo : BridgeMemo base) :
     ∃ width : n = m, ∀ i j : Fin n, (first.compile stays firstMemo).block.closure.reaches i j =
       (second.compile stays secondMemo).block.closure.reaches (i.cast width) (j.cast width) := by
-  have edges : List.ofFn first.ports.edge = List.ofFn second.ports.edge := by
-    rw [edges_inventory,edges_inventory,same]
   have width : n = m := by simpa using congrArg List.length edges
   refine ⟨width,fun i j => OccurrenceBlock.sameReader width ?_ i j⟩
   intro t
@@ -43,7 +41,14 @@ theorem compile_inventory_paths (first : JoinPlan base n) (second : JoinPlan bas
   have bound : t.val < m := width ▸ t.isLt
   exact Option.some.inj (by simpa only [List.getElem?_ofFn,t.isLt,bound,dif_pos] using entry)
 
-private def slice (leaves : List α) (start length : Nat) : List α := (leaves.drop start).take length
+theorem compile_inventory_paths (first : JoinPlan base n) (second : JoinPlan base m)
+    (same : first.inventory = second.inventory) {classify : Fin k → Nat}
+    (stays : base.PreservesClasses classify) (firstMemo secondMemo : BridgeMemo base) :
+    ∃ width : n = m, ∀ i j : Fin n, (first.compile stays firstMemo).block.closure.reaches i j =
+      (second.compile stays secondMemo).block.closure.reaches (i.cast width) (j.cast width) :=
+  first.compile_edge_paths second (by rw [edges_inventory,edges_inventory,same]) stays firstMemo secondMemo
+
+def slice (leaves : List α) (start length : Nat) : List α := (leaves.drop start).take length
 
 private theorem take_split (leaves : List α) (l r : Nat) :
     leaves.take (l+r) = leaves.take l ++ (leaves.drop l).take r := by
@@ -54,12 +59,12 @@ private theorem take_split (leaves : List α) (l r : Nat) :
     | nil => simp
     | cons a as => simp only [Nat.succ_add,List.take_succ_cons,List.drop_succ_cons,List.cons_append,ih as]
 
-private theorem slice_split (leaves : List α) (start l r : Nat) :
+theorem slice_split (leaves : List α) (start l r : Nat) :
     slice leaves start (l+r) = slice leaves start l ++ slice leaves (start+l) r := by
   unfold slice
   rw [take_split,List.drop_drop]
 
-private theorem slice_leaf (leaves : Vector α slots) (i : Fin slots) :
+theorem slice_leaf (leaves : Vector α slots) (i : Fin slots) :
     slice leaves.toList i.val 1 = [leaves.get i] := by
   apply List.ext_getElem
   · have valid := i.isLt
@@ -71,7 +76,7 @@ private theorem slice_leaf (leaves : Vector α slots) (i : Fin slots) :
     simp only [slice,List.getElem_take,List.getElem_drop,Nat.add_zero,Vector.getElem_toList,List.getElem_cons_zero]
     rfl
 
-private def summarize (leaves : List (Leaf base)) : LeafPorts k :=
+def summarize (leaves : List (Leaf base)) : LeafPorts k :=
   ⟨(Std.TreeSet.ofList (leaves.flatMap fun leaf => leaf.endpoints.starts)).toList,
     (Std.TreeSet.ofList (leaves.flatMap fun leaf => leaf.endpoints.ends)).toList⟩
 
@@ -109,7 +114,7 @@ private def summaryTable (leaves : Vector (Leaf base) slots) : Vector (Vector (L
     let suffix := ordered.drop start.val
     .ofFn fun width => summarize (suffix.take width.val)
 
-private def spanKeys (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat) (start left right : Nat) :
+def spanKeys (leaves : Vector (Leaf base) slots) (classify : Fin k → Nat) (start left right : Nat) :
     List (Edge k) :=
   let a := summarize (slice leaves.toList start left)
   let b := summarize (slice leaves.toList (start+left) right)
@@ -301,7 +306,7 @@ theorem MatrixMinimum.compile_minimal {leaves : Vector (Leaf base) slots} {class
   · apply compile_reads_congr _ stays memo
     rw [leafPorts_inventory,leafPorts_inventory,minimum.ordered,same]
 
-private theorem spanKeys_subset {leaves : Vector (Leaf base) slots} (baseline : JoinPlan base n)
+theorem spanKeys_subset {leaves : Vector (Leaf base) slots} (baseline : JoinPlan base n)
     (same : baseline.inventory = leaves.toList) (classify : Fin k → Nat) (s l r : Nat) (key : Edge k) :
     key ∈ spanKeys leaves classify s l r → key ∈ baseline.probeKeys classify := by
   classical
