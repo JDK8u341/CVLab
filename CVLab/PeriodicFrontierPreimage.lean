@@ -950,6 +950,8 @@ and fixed cells. -/
 structure IndexedSeed (p : Nat) where
   private mk ::
   private index : SeparatorTree.Witness.PointIndex
+  writes : Nat
+  prefixChecks : Nat
 
 def IndexedSeed.read (seed : IndexedSeed p) : Config :=
   place (p := p) fun y column => seed.index.read (column.val,y)
@@ -957,13 +959,14 @@ def IndexedSeed.read (seed : IndexedSeed p) : Config :=
 def IndexedSeed.entries (seed : IndexedSeed p) : Nat := seed.index.entries
 
 private def IndexedSeed.ofWitness (p : Nat) (pins : Pins) (witness : SeparatorTree.Witness) : IndexedSeed p :=
-  ⟨witness.index.overlay pins⟩
+  let build := witness.indexShared
+  ⟨build.index.overlay pins,build.writes + pins.length,build.prefixChecks⟩
 
 private theorem IndexedSeed.ofWitness_read (p : Nat) (pins : Pins) (witness : SeparatorTree.Witness) :
     (ofWitness p pins witness).read = place (rows p pins witness.read) := by
   funext point
   simp only [ofWitness,read,place,rows,readSite,pinned]
-  rw [SeparatorTree.Witness.PointIndex.overlay_read,SeparatorTree.Witness.index_read]
+  rw [SeparatorTree.Witness.PointIndex.overlay_read,SeparatorTree.Witness.indexShared_read]
   rfl
 
 /-- Prepare a read index for a cached success. The two outer cases
@@ -972,9 +975,14 @@ def ReadingTree.Sparse.indexCached {tree : ReadingTree p} {rule : LocalPolynomia
     (prepared : tree.Sparse rule expose) (pin : Config) : Option (Option (IndexedSeed p)) :=
   (prepared.cache.cachedWitness pin).map (Option.map (IndexedSeed.ofWitness p prepared.pins))
 
-/-- Count index insertions for one cached success, including repeated
-addresses and the fixed values. -/
+/-- Obtain the actual insertion count. Keep the prepared index when both
+the count and subsequent point queries are needed. -/
 def ReadingTree.Sparse.cachedIndexWrites {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
+    (prepared : tree.Sparse rule expose) (pin : Config) : Option Nat :=
+  ((prepared.indexCached pin).bind id).map IndexedSeed.writes
+
+/-- Count the insertion calls of the reference construction. -/
+def ReadingTree.Sparse.cachedUnsharedIndexWrites {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (prepared : tree.Sparse rule expose) (pin : Config) : Option Nat :=
   ((prepared.cache.cachedWitness pin).bind id).map fun witness =>
     witness.indexWrites + prepared.pins.length
@@ -997,11 +1005,20 @@ theorem ReadingTree.Sparse.indexCached_entries_le {tree : ReadingTree p} {rule :
     {expose : List Point} (prepared : tree.Sparse rule expose) (pin : Config) (seed : IndexedSeed p)
     (found : prepared.indexCached pin = some (some seed)) :
     ∃ writes, prepared.cachedIndexWrites pin = some writes ∧ seed.entries ≤ writes := by
+  refine ⟨seed.writes,by simp [cachedIndexWrites,found],?_⟩
+  obtain ⟨_,_,selected⟩ := Option.map_eq_some'.mp found
+  obtain ⟨witness,_,rfl⟩ := Option.map_eq_some'.mp selected
+  exact Nat.le_trans (witness.indexShared.index.overlay_entries_le prepared.pins)
+    (Nat.add_le_add_right witness.indexShared_cost.1 _)
+
+theorem ReadingTree.Sparse.indexCached_writes_le {tree : ReadingTree p} {rule : LocalPolynomialRule r}
+    {expose : List Point} (prepared : tree.Sparse rule expose) (pin : Config) (seed : IndexedSeed p)
+    (found : prepared.indexCached pin = some (some seed)) :
+    ∃ reference, prepared.cachedUnsharedIndexWrites pin = some reference ∧ seed.writes ≤ reference := by
   obtain ⟨prior,hit,selected⟩ := Option.map_eq_some'.mp found
   obtain ⟨witness,rfl,rfl⟩ := Option.map_eq_some'.mp selected
-  refine ⟨witness.indexWrites + prepared.pins.length,by simp [cachedIndexWrites,hit],?_⟩
-  exact Nat.le_trans (witness.index.overlay_entries_le prepared.pins)
-    (Nat.add_le_add_right witness.index_entries_le _)
+  exact ⟨witness.indexWrites + prepared.pins.length,by simp [cachedUnsharedIndexWrites,hit],
+    Nat.add_le_add_right witness.indexShared_cost.2 _⟩
 
 theorem ReadingTree.Sparse.indexCached_sound {tree : ReadingTree p} {rule : LocalPolynomialRule r} {expose : List Point}
     (prepared : tree.Sparse rule expose) (pin : Config) (seed : IndexedSeed p)

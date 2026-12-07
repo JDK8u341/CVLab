@@ -185,6 +185,198 @@ theorem Witness.index_hasOverride (witness : Witness) (point : Point) :
     · simp [inside]
     · simpa only [if_neg inside,false_or,inside] using ih
 
+private def prefixTail : List Point → List Point → Nat → Option (List Point) × Nat
+  | [], longer, checked => (some longer,checked)
+  | a::as, b::bs, checked => if a = b then prefixTail as bs (checked+1) else (none,checked+1)
+  | _::_, [], checked => (none,checked)
+
+private theorem prefixTail_split (first whole rest : List Point) (checked : Nat)
+    (found : (prefixTail first whole checked).1 = some rest) :
+    whole = first ++ rest := by
+  induction first generalizing whole checked with
+  | nil => exact Option.some.inj found
+  | cons site tail ih =>
+    cases whole with
+    | nil => cases found
+    | cons other more =>
+      simp only [prefixTail] at found
+      split at found
+      · rename_i eq
+        rw [eq,List.cons_append,ih more _ found]
+      · cases found
+
+private theorem prefixTail_checks (first whole : List Point) (checked : Nat) :
+    (prefixTail first whole checked).2 ≤ checked + whole.length := by
+  induction first generalizing whole checked with
+  | nil => exact Nat.le_add_right _ _
+  | cons a as ih =>
+    cases whole with
+    | nil => exact Nat.le_refl _
+    | cons b bs =>
+      simp only [prefixTail,List.length_cons]
+      split
+      · have bound := ih bs (checked+1)
+        omega
+      · dsimp only
+        omega
+
+/-- A prepared point index with the number of calls to map insertion.
+An optional address list records the whole domain when it is already
+available from a join or leaf. -/
+structure Witness.IndexBuild where
+  private mk ::
+  index : Witness.PointIndex
+  writes : Nat
+  prefixChecks : Nat
+  private layout : Option (List Point)
+  private layout_exact : ∀ list, layout = some list →
+    ∀ point, index.overrides[point]?.isSome = true ↔ point ∈ list
+
+private def Witness.IndexBuild.rebuild (left right : Witness.IndexBuild) (sites : List Point) : Witness.IndexBuild :=
+  let result : Witness.PointIndex := ⟨install sites left.index.read right.index.overrides,right.index.fallback⟩
+  ⟨result,left.writes+right.writes+sites.length,left.prefixChecks+right.prefixChecks,
+    if right.index.overrides.isEmpty then some sites else none,by
+    intro list listed point
+    split at listed
+    · rename_i empty
+      cases listed
+      change (install sites left.index.read right.index.overrides)[point]?.isSome = true ↔ point ∈ sites
+      rw [install_get,TreeMap.getElem?_of_isEmpty empty]
+      by_cases inside : point ∈ sites <;> simp [inside]
+    · cases listed⟩
+
+private def Witness.IndexBuild.extend (left right : Witness.IndexBuild) (sites before suffix : List Point)
+    (layout : left.layout = some before) (whole : sites = before ++ suffix) : Witness.IndexBuild :=
+  let result : Witness.PointIndex := ⟨install suffix left.index.read left.index.overrides,right.index.fallback⟩
+  ⟨result,left.writes+right.writes+suffix.length,left.prefixChecks+right.prefixChecks,some sites,by
+    intro list listed point
+    cases listed
+    change (install suffix left.index.read left.index.overrides)[point]?.isSome = true ↔ point ∈ sites
+    rw [install_get,whole,List.mem_append]
+    by_cases inside : point ∈ suffix
+    · simp [inside]
+    · simp [inside,left.layout_exact before layout point]⟩
+
+private theorem Witness.IndexBuild.rebuild_read (left right : Witness.IndexBuild) (sites : List Point) :
+    (left.rebuild right sites).index.read = pasteRegion sites left.index.read right.index.read := by
+  funext point
+  simp only [rebuild,PointIndex.read,install_get,pasteRegion]
+  by_cases inside : point ∈ sites <;> simp [inside]
+
+private theorem Witness.IndexBuild.extend_read (left right : Witness.IndexBuild) (sites before suffix : List Point)
+    (layout : left.layout = some before) (whole : sites = before ++ suffix)
+    (empty : right.index.overrides.isEmpty = true) :
+    (left.extend right sites before suffix layout whole).index.read = pasteRegion sites left.index.read right.index.read := by
+  funext point
+  simp only [extend,PointIndex.read,install_get,pasteRegion,whole,List.mem_append,TreeMap.getElem?_of_isEmpty empty]
+  by_cases appended : point ∈ suffix
+  · simp [appended]
+  · cases hit : left.index.overrides[point]? with
+    | none =>
+      have absent : point ∉ before := by
+        intro included
+        have yes := (left.layout_exact before layout point).mpr included
+        simp [hit] at yes
+      simp [appended,absent,hit]
+    | some bit =>
+      have present : point ∈ before := (left.layout_exact before layout point).mp (by simp [hit])
+      simp [appended,present,hit]
+
+private def Witness.IndexBuild.combine (left right : Witness.IndexBuild) (sites : List Point) : Witness.IndexBuild :=
+  if right.index.overrides.isEmpty then
+    match layout : left.layout with
+    | some before =>
+      let checked := prefixTail before sites 0
+      let result := match split : checked.1 with
+        | some suffix => left.extend right sites before suffix layout (prefixTail_split _ _ _ _ split)
+        | none => left.rebuild right sites
+      { result with prefixChecks := result.prefixChecks + checked.2 }
+    | none => left.rebuild right sites
+  else left.rebuild right sites
+
+private theorem Witness.IndexBuild.combine_read (left right : Witness.IndexBuild) (sites : List Point) :
+    (left.combine right sites).index.read = pasteRegion sites left.index.read right.index.read := by
+  unfold combine
+  split
+  · rename_i empty
+    split
+    · dsimp only
+      split
+      · exact extend_read _ _ _ _ _ _ _ empty
+      · exact rebuild_read _ _ _
+    · exact rebuild_read _ _ _
+  · exact rebuild_read _ _ _
+
+/-- Use the left map directly when it accounts for a prefix and there
+are no right overrides. Other joins use the general overlay. -/
+@[nospecialize] def Witness.indexShared : Witness → Witness.IndexBuild
+  | .leaf seed => ⟨⟨∅,seed⟩,0,0,some [],by simp [TreeMap.getElem?_emptyc]⟩
+  | .join sites left right => left.indexShared.combine right.indexShared sites
+
+theorem Witness.indexShared_read (witness : Witness) : witness.indexShared.index.read = witness.read := by
+  induction witness with
+  | leaf _ =>
+    funext point
+    simp only [indexShared,PointIndex.read,TreeMap.getElem?_emptyc,read]
+  | join sites left right hl hr =>
+    simp only [indexShared,IndexBuild.combine_read,hl,hr,read_join]
+
+private theorem Witness.IndexBuild.combine_cost (left right : Witness.IndexBuild) (sites : List Point)
+    (hl : left.index.entries ≤ left.writes) (hr : right.index.entries ≤ right.writes) :
+    (left.combine right sites).index.entries ≤ (left.combine right sites).writes ∧
+      (left.combine right sites).writes ≤ left.writes + right.writes + sites.length := by
+  have rebuild : (left.rebuild right sites).index.entries ≤ right.index.entries + sites.length :=
+    install_size sites left.index.read right.index.overrides
+  unfold combine
+  split
+  · split
+    · dsimp only
+      split
+      · rename_i before _ suffix located
+        have whole := prefixTail_split before sites suffix 0 located
+        have len : sites.length = before.length + suffix.length := by rw [whole,List.length_append]
+        have reused := install_size suffix left.index.read left.index.overrides
+        change (install suffix left.index.read left.index.overrides).size ≤ left.index.entries + suffix.length at reused
+        simp only [extend,PointIndex.entries]
+        omega
+      · simp only [IndexBuild.rebuild] at rebuild ⊢
+        omega
+    · simp only [IndexBuild.rebuild] at rebuild ⊢
+      omega
+  · simp only [IndexBuild.rebuild] at rebuild ⊢
+    omega
+
+theorem Witness.indexShared_cost (witness : Witness) :
+    witness.indexShared.index.entries ≤ witness.indexShared.writes ∧
+      witness.indexShared.writes ≤ witness.indexWrites := by
+  induction witness with
+  | leaf _ => exact ⟨Nat.le_refl _,Nat.le_refl _⟩
+  | join sites left right hl hr =>
+    simp only [indexShared,indexWrites]
+    obtain ⟨cap,writes⟩ := IndexBuild.combine_cost left.indexShared right.indexShared sites hl.1 hr.1
+    have leftBound := hl.2
+    have rightBound := hr.2
+    exact ⟨cap,by omega⟩
+
+theorem Witness.indexShared_prefixChecks_le (witness : Witness) :
+    witness.indexShared.prefixChecks ≤ witness.indexWrites := by
+  induction witness with
+  | leaf _ => exact Nat.le_refl _
+  | join sites left right hl hr =>
+    rw [indexWrites]
+    unfold indexShared IndexBuild.combine
+    split
+    · split
+      · rename_i before _
+        have bound := prefixTail_checks before sites 0
+        dsimp only
+        split <;> simp only [IndexBuild.extend,IndexBuild.rebuild]
+        all_goals omega
+      · simp only [IndexBuild.rebuild]
+        omega
+    · simp only [IndexBuild.rebuild]
+      omega
+
 private def ValidAnswer (tree : SeparatorTree Point) (boundary : List Point) (pin : Config) :
     Option Witness → Prop
   | none => ¬ tree.realizes boundary pin
