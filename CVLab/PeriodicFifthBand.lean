@@ -1,4 +1,5 @@
 import CVLab.PeriodicFourthBand
+import CVLab.PeriodicColumnCone
 
 namespace CVLab.PeriodicColumns
 
@@ -75,44 +76,17 @@ theorem fifthTick_column (rule : Rule) (band : FifthRows) (x : Int) :
       FifthColumn.next rule (FifthRows.column band (x-1)) (FifthRows.column band x)
         (FifthRows.column band (x+1)) := rfl
 
-private def shrinkCone (rule : Rule) (columns : Vector FifthColumn (n+2)) : Vector FifthColumn n :=
-  Vector.ofFn fun i => FifthColumn.next rule columns[i.val] columns[i.val+1] columns[i.val+2]
-
-/-- Replay only the shrinking horizontal light cone in the moving
-band. Every old column is shared by all of its new neighbors. -/
-def runFifthCone (rule : Rule) : (time : Nat) → Vector FifthColumn (2*time+1) → FifthColumn
-  | 0, columns => columns[0]
-  | t+1, columns => runFifthCone rule t (shrinkCone rule columns)
+def runFifthCone (rule : Rule) (time : Nat) (columns : Vector FifthColumn (2*time+1)) : FifthColumn :=
+  runColumnCone (FifthColumn.next rule) time columns
 
 def cropFifth (band : FifthRows) (start : Int) (width : Nat) : Vector FifthColumn width :=
   Vector.ofFn fun i => FifthRows.column band (start+i.val)
 
-private theorem shrink_crops (rule : Rule) (band : FifthRows) (start : Int) (n : Nat) :
-    shrinkCone rule (cropFifth band start (n+2)) = cropFifth (fifthTick rule band) (start+1) n := by
-  apply Vector.ext
-  intro i fits
-  simp only [shrinkCone,cropFifth,Vector.getElem_ofFn,fifthTick_column,Int.natCast_add,Int.ofNat_eq_coe]
-  rw [show start+1+(i : Int)-1 = start+i by omega,
-    show start+1+(i : Int) = start+((i : Int)+1) by omega,
-    show start+((i : Int)+1)+1 = start+((i : Int)+2) by omega]
-  rfl
-
-private theorem iterate_first (rule : Rule) (t : Nat) (band : FifthRows) :
-    iterate (fifthTick rule) t (fifthTick rule band) = iterate (fifthTick rule) (t+1) band := by
-  induction t with
-  | zero => rfl
-  | succ t ih => simp only [iterate,ih]
-
 theorem runFifthCone_exact (rule : Rule) (time : Nat) (band : FifthRows) (x : Int) :
     runFifthCone rule time (cropFifth band (x-time) (2*time+1)) =
-      FifthRows.column (iterate (fifthTick rule) time band) x := by
-  induction time generalizing band with
-  | zero => simp [runFifthCone,cropFifth,iterate]
-  | succ t ih =>
-    change runFifthCone rule t
-      (shrinkCone rule (cropFifth band (x-((t+1 : Nat) : Int)) ((2*t+1)+2))) = _
-    rw [shrink_crops rule band (x-((t+1 : Nat) : Int)) (2*t+1),
-      show x-((t+1 : Nat) : Int)+1 = x-t by omega,ih,iterate_first]
+      FifthRows.column (iterate (fifthTick rule) time band) x :=
+  runColumnCone_exact (fifthTick rule) FifthRows.column (FifthColumn.next rule)
+    (fifthTick_column rule) time band x
 
 def fifthCone (rule : Rule) (row : Int → Bool) (time : Nat) (x : Int) : FifthColumn :=
   runFifthCone rule time (Vector.ofFn fun i => FifthColumn.seed (row (x-time+i.val)))
@@ -158,7 +132,7 @@ theorem runFifthAfterOne_exact (rule : Rule) (supported : rule = life ∨ rule =
     exact Prod.ext ((fifth_prefix rule row 1).trans (fourth_first rule supported row))
       (fifth_first rule supported row)
   change _ = FifthRows.column (iterate (fifthTick rule) (t+1) (fifthSeed row)) x
-  rw [← iterate_first]
+  rw [show t+1 = 1+t by omega,iterate_split]
   change _ = FifthRows.column (iterate (fifthTick rule) t (fifthReplay rule row 1)) x
   rw [← runFifthCone_exact,first]
   rfl

@@ -245,7 +245,7 @@ private theorem phase_first (high : Bool) (a b : Int) :
   have one := (runFifthAfterOne_exact (planarRule high) supported (liveInterval (a-1) (b+1)) 0 x).symm
   have erodeAt : ((fifthReplay (planarRule high) (liveInterval (a-1) (b+1)) 1).column x) =
       FifthColumn.eroded (liveInterval a b x) := by
-    simpa [runFifthCone,eroded] using one
+    simpa [runFifthCone,runColumnCone,eroded] using one
   rw [erodeAt]
   have test : liveInterval a b x = decide (0 ≤ x-a ∧ 0 ≤ b-x) := by
     apply Bool.eq_iff_iff.mpr

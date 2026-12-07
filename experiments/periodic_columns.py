@@ -323,6 +323,34 @@ def check_wide_fifth_phases(rule: Rule) -> int:
     return count
 
 
+def check_sixth_seam_inputs(rule: Rule) -> None:
+    high = rule is highlife_rule
+    probe_age = 7 if high else 6
+    center = {(x, 0) for x in range(1, 6)}
+    for left, right in product((False, True), repeat=2):
+        isolated = center
+        state = center.copy()
+        if left:
+            state.update((x, 0) for x in range(-5, 0))
+        if right:
+            state.update((x, 0) for x in range(7, 12))
+        for t in range(13):
+            for x in range(1, 6):
+                for depth in range(5):
+                    site = (x, depth - t)
+                    assert (site in state) == (site in isolated)
+            if t == probe_age:
+                for y in (5 - t, t - 5):
+                    assert ((1, y) in state, (5, y) in state) == (high ^ left, high ^ right)
+            state = step(state, rule=rule)
+            isolated = step(isolated, rule=rule)
+    late_age = 9 if high else 8
+    asymmetric = {(x, 0) for x in (*range(-5, 0), *range(1, 5))}
+    for _ in range(late_age):
+        asymmetric = step(asymmetric, rule=rule)
+    assert (0, 5 - late_age) in asymmetric
+
+
 def local_degree(period: int, rule: Rule) -> int:
     neighbors = [(dx % period, dy) for dx, dy in MOORE_OFFSETS]
     coordinates = sorted({(0, 0), *neighbors})
@@ -419,6 +447,9 @@ if __name__ == "__main__":
         phases = check_wide_fifth_phases(rule)
         assert phases == 2208
         print(f"{rule.__name__}: {phases} wide-run fifth-line snapshots matched the phase formula")
+        check_sixth_seam_inputs(rule)
+        print(f"{rule.__name__}: 1300 five-line cells matched the isolated run, and sixth-line endpoints "
+              "distinguished all four exterior choices on both sides")
     for period, life, highlife in (
         (2, [5, 10, 13, 17, 22], [4, 9, 13, 17, 21]),
         (3, [8, 15, 20], [6, 15, 20]),
