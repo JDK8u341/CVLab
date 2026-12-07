@@ -9,8 +9,10 @@ variable {spans : List (Nat × Nat)} {slots : Nat}
 structure Representatives (layout : IntervalCacheLayout spans slots) (mark : Nat → Bool) where
   mask : Vector Bool slots
   sound : ∀ i : Fin slots, mask.get i = true → mark i.val = true
-  distinct : ∀ i j : Fin slots, i.val < j.val → mask.get i = true → mask.get j = true →
+  first : ∀ i j : Fin slots, i.val < j.val → mark i.val = true → mask.get j = true →
     layout.groups.get i ≠ layout.groups.get j
+  covers : ∀ i : Fin slots, mark i.val = true →
+    ∃ j : Fin slots, j.val ≤ i.val ∧ mask.get j = true ∧ layout.groups.get j = layout.groups.get i
 
 def Representatives.selected {layout : IntervalCacheLayout spans slots} {mark : Nat → Bool}
     (picked : Representatives layout mark) (i : Nat) : Bool :=
@@ -30,10 +32,8 @@ theorem Representatives.count_cached {layout : IntervalCacheLayout spans slots} 
   intro i j lo order hi hitI hitJ
   let left : Fin slots := ⟨i,by omega⟩
   let right : Fin slots := ⟨j,by omega⟩
-  have leftValid : i < slots := by omega
   have rightValid : j < slots := by omega
-  have distinct := picked.distinct left right order
-    (by simpa only [selected,leftValid,dif_pos,left] using hitI)
+  have distinct := picked.first left right order (picked.original hitI)
     (by simpa only [selected,rightValid,dif_pos,right] using hitJ)
   exact distinct (layout.keepTogether listed left right (Nat.le_trans loSpan lo) (Nat.le_of_lt order)
     (show j < b by omega))
@@ -42,15 +42,21 @@ private structure MarkScan (layout : IntervalCacheLayout spans slots) (mark : Na
   mask : Vector Bool filled
   group : Option Nat
   sound : ∀ (i : Fin slots) (inside : i.val < filled), mask.get ⟨i.val,inside⟩ = true → mark i.val = true
-  distinct : ∀ (i j : Fin slots) (first : i.val < filled) (second : j.val < filled),
-    i.val < j.val → mask.get ⟨i.val,first⟩ = true → mask.get ⟨j.val,second⟩ = true →
+  first : ∀ (i j : Fin slots) (second : j.val < filled),
+    i.val < j.val → mark i.val = true → mask.get ⟨j.val,second⟩ = true →
     layout.groups.get i ≠ layout.groups.get j
+  covered : ∀ (i : Fin slots), i.val < filled → mark i.val = true →
+    ∃ (j : Fin slots) (older : j.val < filled),
+      j.val ≤ i.val ∧ mask.get ⟨j.val,older⟩ = true ∧ layout.groups.get j = layout.groups.get i
+  represented : ∀ v : Nat, group = some v →
+    ∃ (j : Fin slots) (older : j.val < filled), mask.get ⟨j.val,older⟩ = true ∧ layout.groups.get j = v
   recent : ∀ i : Fin slots, i.val < filled → mark i.val = true →
     ∃ j : Fin slots, i.val ≤ j.val ∧ j.val < filled ∧ group = some (layout.groups.get j)
 
 private def MarkScan.empty {layout : IntervalCacheLayout spans slots} {mark : Nat → Bool} : MarkScan layout mark 0 :=
   ⟨#v[],none,fun _ h => (Nat.not_lt_zero _ h).elim,
-    fun _ _ h => (Nat.not_lt_zero _ h).elim,fun _ h => (Nat.not_lt_zero _ h).elim⟩
+    fun _ _ h => (Nat.not_lt_zero _ h).elim,fun _ h => (Nat.not_lt_zero _ h).elim,
+    fun _ impossible => by contradiction,fun _ h => (Nat.not_lt_zero _ h).elim⟩
 
 private def MarkScan.push {layout : IntervalCacheLayout spans slots} {mark : Nat → Bool}
     (prior : MarkScan layout mark filled) (valid : filled < slots) : MarkScan layout mark (filled+1) :=
@@ -66,6 +72,16 @@ private def MarkScan.push {layout : IntervalCacheLayout spans slots} {mark : Nat
     rfl
   have newPick : mask.get ⟨filled,by omega⟩ = chosen := by
     exact Vector.getElem_push_eq
+  have now (marked : mark filled = true) :
+      ∃ (j : Fin slots) (older : j.val < filled+1), mask.get ⟨j.val,older⟩ = true ∧
+        layout.groups.get j = layout.groups.get here := by
+    by_cases same : prior.group = group
+    · obtain ⟨j,older,picked,equal⟩ := prior.represented _ same
+      exact ⟨j,by omega,(oldPick j.val older).trans picked,equal⟩
+    · refine ⟨here,by change filled < filled+1; omega,?_ ,rfl⟩
+      have different : (prior.group != group) = true := bne_iff_ne.mpr same
+      rw [newPick]
+      simp only [chosen,active,marked,different,Bool.true_and]
   ⟨mask,if active then group else prior.group,
     fun i inside seen => by
       by_cases before : i.val < filled
@@ -75,21 +91,36 @@ private def MarkScan.push {layout : IntervalCacheLayout spans slots} {mark : Nat
         subst i
         rw [newPick] at seen
         exact (Bool.and_eq_true_iff.mp seen).1,
-    fun i j first second order leftHit rightHit => by
+    fun i j second order leftHit rightHit => by
       have older : i.val < filled := by omega
-      rw [oldPick i.val older] at leftHit
       by_cases before : j.val < filled
       · rw [oldPick j.val before] at rightHit
-        exact prior.distinct i j older before order leftHit rightHit
+        exact prior.first i j before order leftHit rightHit
       · have same : j = here := Fin.ext (by change j.val = filled; omega)
         subst j
         rw [newPick] at rightHit
         have different := (Bool.and_eq_true_iff.mp rightHit).2
-        obtain ⟨latest,lo,hi,previous⟩ := prior.recent i older (prior.sound i older leftHit)
+        obtain ⟨latest,lo,hi,previous⟩ := prior.recent i older leftHit
         intro equal
         have firstAnchor := (layout.anchor i here (Nat.le_of_lt order)).mpr equal
         have lastGroup := (layout.anchor latest here (by change latest.val ≤ filled; omega)).mp (Nat.le_trans firstAnchor lo)
         exact (bne_iff_ne.mp different) (previous.trans (congrArg some lastGroup)),
+    fun i inside seen => by
+      by_cases older : i.val < filled
+      · obtain ⟨j,before,lo,picked,same⟩ := prior.covered i older seen
+        exact ⟨j,by omega,lo,(oldPick j.val before).trans picked,same⟩
+      · have equal : i = here := Fin.ext (by change i.val = filled; omega)
+        subst i
+        obtain ⟨j,before,picked,same⟩ := now seen
+        exact ⟨j,before,by change j.val ≤ filled; omega,picked,same⟩,
+    fun v equality => by
+      by_cases on : active = true
+      · have same : layout.groups.get here = v := Option.some.inj (by simpa only [on,if_true] using equality)
+        obtain ⟨j,before,picked,eq⟩ := now on
+        exact ⟨j,before,picked,eq.trans same⟩
+      · have same : prior.group = some v := by simpa only [on,if_false] using equality
+        obtain ⟨j,before,picked,eq⟩ := prior.represented v same
+        exact ⟨j,by omega,(oldPick j.val before).trans picked,eq⟩,
     fun i inside seen => by
       by_cases marked : mark filled = true
       · exact ⟨here,by change i.val ≤ filled; omega,by change filled < filled+1; omega,by simp [active,marked,group]⟩
@@ -109,6 +140,8 @@ termination_by left => left
 /-- Keep the first marked slot in each group, in one left-to-right scan. -/
 def representatives (layout : IntervalCacheLayout spans slots) (mark : Nat → Bool) : Representatives layout mark :=
   let final := markSweep (layout := layout) (mark := mark) MarkScan.empty slots (by omega)
-  ⟨final.mask,fun i => final.sound i i.isLt,fun i j => final.distinct i j i.isLt j.isLt⟩
+  ⟨final.mask,fun i => final.sound i i.isLt,fun i j => final.first i j j.isLt,fun i seen => by
+    obtain ⟨j,_,lo,hit,same⟩ := final.covered i i.isLt seen
+    exact ⟨j,lo,hit,same⟩⟩
 
 end CVLab.IntervalCacheLayout

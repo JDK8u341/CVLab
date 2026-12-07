@@ -147,6 +147,24 @@ theorem SpanProbeTable.price_add_four_of_marks (table : SpanProbeTable leaves cl
   simp only [Nat.mul_add,Nat.add_mul]
   omega
 
+/-- Two marks need not lie in different cache groups. They still force a
+four-unit premium if no single admissible cached leaf can cover both. -/
+theorem SpanProbeTable.cost_add_four_of_unhidden_marks (table : SpanProbeTable leaves classify) (key : Edge k)
+    (cls : classify key.1 = classify key.2)
+    (before after : Edge k → Bool) (stable : ∀ other, other ≠ key → before other = after other)
+    (oldBit : before key = false) (newBit : after key = true)
+    (monotone : ∀ s l r, s+l+r ≤ slots → table.price before s l r ≤ table.price after s l r)
+    (tree : IntervalCover allowed start width) {a b : Nat}
+    (ordered : a < b) (lo : start ≤ a) (hi : b < start+width) (fits : start+width ≤ slots)
+    (first : keyMark leaves key a = true) (last : keyMark leaves key b = true)
+    (noCover : ∀ s w, start ≤ s → s+w ≤ start+width → s ≤ a → b < s+w → ¬ allowed s w) :
+    tree.cost (table.price before)+4 ≤ tree.cost (table.price after) := by
+  apply tree.cost_add_le_of_pair ordered lo hi fits noCover _ _ 4 monotone
+  intro s l r enters firstHalf secondHalf leavesSpan valid
+  exact table.price_add_four_of_marks key cls before after stable oldBit newBit valid
+    ((IntervalMarkCounts.count_positive _ s l).mpr ⟨a,enters,firstHalf,first⟩)
+    ((IntervalMarkCounts.count_positive _ (s+l) r).mpr ⟨b,secondHalf,leavesSpan,last⟩)
+
 /-- The size of the two directional products, computed from endpoint class sizes. -/
 def cutCapacity (classify : Fin k → Nat) (a b : LeafPorts k) : Nat :=
   productProbeCountFrom classify a.ends b.starts + productProbeCountFrom classify b.ends a.starts

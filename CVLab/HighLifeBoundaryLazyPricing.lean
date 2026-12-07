@@ -1,7 +1,7 @@
 import CVLab.HighLifeBoundaryMixedJoin
 import CVLab.HighLifeBoundaryCutCounts
 import CVLab.IntervalCoverPremium
-import CVLab.IntervalCacheMarks
+import CVLab.IntervalCacheWindows
 
 namespace CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles
 namespace JoinPlan
@@ -67,34 +67,62 @@ private def separatedPriceRise {leaves : Vector (Leaf base) slots} (table : Span
     (oldBit : before key = false) (newBit : after key = true)
     (monotone : ∀ s l r, table.price before s l r ≤ table.price after s l r) :
     IntervalCover.PriceRise offers.available (table.price before) (table.price after) slots :=
-  let picked := layout.representatives (fun i => decide (0 < marks.query i 1))
-  let index := IntervalMarkCounts.build picked.selected slots
-  ⟨fun s w => 4*(index.query s w-1),fun {s w} fits tree => by
-    dsimp only
-    rw [index.query_eq fits]
-    have promotion (s w : Nat) (valid : s+w ≤ slots)
-        (positive : 0 < IntervalMarkCounts.count picked.selected s w) :
-        0 < IntervalMarkCounts.count (keyMark leaves key) s w := by
-      obtain ⟨i,lo,hi,hit⟩ := (IntervalMarkCounts.count_positive picked.selected s w).mp positive
-      have active : 0 < marks.query i 1 := of_decide_eq_true (picked.original hit)
+  let index := layout.windowMarks (fun i => decide (0 < marks.query i 1))
+  let bonus (s w : Nat) :=
+    let groups := index.query s w
+    if 1 < groups then 4*(groups-1)
+    else if (index.unhiddenPair s w).isSome then 4 else 0
+  ⟨bonus,fun {s w} fits tree => by
+    have nonempty := tree.positive
+    let start : Fin slots := ⟨s,by omega⟩
+    have markSound (i : Nat) (valid : i < slots) (seen : decide (0 < marks.query i 1) = true) :
+        keyMark leaves key i = true := by
+      have active := of_decide_eq_true seen
       rw [marks.query_eq (by omega : i+1 ≤ slots)] at active
-      have marked : keyMark leaves key i = true := by
-        cases mark : keyMark leaves key i <;> simp [IntervalMarkCounts.count,mark] at active ⊢
-      exact (IntervalMarkCounts.count_positive (keyMark leaves key) s w).mpr ⟨i,lo,hi,marked⟩
-    have bound := tree.cost_add_of_bounded_marked_leaves (IntervalMarkCounts.count picked.selected)
-      (table.price before) (table.price after) 1 4 (by decide) fits
-      (fun s l r _ => IntervalMarkCounts.count_split picked.selected s l r)
-      (fun s _ => IntervalMarkCounts.count_le_width picked.selected s 1)
-      (fun s w fits hit => by
-        obtain ⟨a,b,listed,lo,hi⟩ := offers.listed s w fits hit
-        exact picked.count_cached listed lo hi fits)
-      (fun s l r fits => by
-        split
-        · next both =>
-          exact table.price_add_four_of_marks key cls before after stable oldBit newBit fits
-            (promotion s l (by omega) both.1) (promotion (s+l) r fits both.2)
-        · simpa only [Nat.add_zero] using monotone s l r)
-    simpa only [Nat.div_one] using bound⟩
+      cases mark : keyMark leaves key i <;> simp [IntervalMarkCounts.count,mark] at active ⊢
+    have promotion (s w : Nat) (valid : s+w ≤ slots)
+        (positive : 0 < IntervalMarkCounts.count (index.selected start) s w) :
+        0 < IntervalMarkCounts.count (keyMark leaves key) s w := by
+      obtain ⟨i,lo,hi,hit⟩ := (IntervalMarkCounts.count_positive (index.selected start) s w).mp positive
+      exact (IntervalMarkCounts.count_positive (keyMark leaves key) s w).mpr
+        ⟨i,lo,hi,markSound i (by omega) (index.original start hit)⟩
+    have groupBound : tree.cost (table.price before)+4*(index.query s w-1) ≤ tree.cost (table.price after) := by
+      have exactQuery := index.query_eq start (width := w) (by exact fits)
+      change index.query s w = IntervalMarkCounts.count (index.selected start) s w at exactQuery
+      rw [exactQuery]
+      have bound := tree.cost_add_of_bounded_marked_leaves (IntervalMarkCounts.count (index.selected start))
+        (table.price before) (table.price after) 1 4 (by decide) fits
+        (fun s l r _ => IntervalMarkCounts.count_split (index.selected start) s l r)
+        (fun s _ => IntervalMarkCounts.count_le_width (index.selected start) s 1)
+        (fun s w fits hit => by
+          obtain ⟨a,b,listed,lo,hi⟩ := offers.listed s w fits hit
+          exact index.count_cached start listed lo hi fits)
+        (fun s l r fits => by
+          split
+          · next both =>
+            exact table.price_add_four_of_marks key cls before after stable oldBit newBit fits
+              (promotion s l (by omega) both.1) (promotion (s+l) r fits both.2)
+          · simpa only [Nat.add_zero] using monotone s l r)
+      simpa only [Nat.div_one] using bound
+    dsimp only [bonus]
+    by_cases many : 1 < index.query s w
+    · simpa only [many,if_true] using groupBound
+    · rw [if_neg many]
+      cases found : index.unhiddenPair s w with
+      | none =>
+        simpa [found] using tree.cost_mono _ _ fits (fun s l r _ => monotone s l r)
+      | some pair =>
+        simp only [found,Option.isSome_some,if_true]
+        have rightInside := pair.ends
+        have beforeRight := pair.ordered
+        apply table.cost_add_four_of_unhidden_marks key cls before after stable oldBit newBit
+          (fun s l r _ => monotone s l r) tree pair.ordered pair.begins pair.ends fits
+          (markSound _ (by omega) pair.leftMarked) (markSound _ (by omega) pair.rightMarked)
+        intro s' w' rest finishes lo hi allowed
+        obtain ⟨a,b,listed,loSpan,hiSpan⟩ := offers.listed s' w' (by omega) allowed
+        have room := pair.separated (a,b) listed (Nat.le_trans loSpan lo)
+        change b ≤ pair.right at room
+        omega⟩
 
 private def lowerPriceRise {leaves : Vector (Leaf base) slots} (table : SpanProbeTable leaves classify)
     (offers : CacheOffers leaves) (memo : BridgeMemo base) (key : Edge k) (probe : memo.Batch [key])

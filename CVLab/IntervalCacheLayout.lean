@@ -6,6 +6,9 @@ namespace CVLab
 starts at a boundary crossed by none of the supplied spans. -/
 structure IntervalCacheLayout (spans : List (Nat × Nat)) (slots : Nat) where
   groups : Vector Nat slots
+  rightEnds : Vector Nat slots
+  endsExact : ∀ (i : Fin slots) stop, rightEnds.get i ≤ stop ↔
+    ∀ span ∈ spans, span.1 ≤ i.val → span.2 ≤ stop
   anchor : ∀ (i j : Fin slots), i.val ≤ j.val →
     (groups.get j ≤ i.val ↔ groups.get i = groups.get j)
   starts : ∀ i : Fin slots, groups.get i = i.val ↔ ∀ p ∈ spans, p.1 < i.val → p.2 ≤ i.val
@@ -47,17 +50,20 @@ private theorem fold_le (spans : List (Nat × Nat)) (ends : Vector Nat slots) (i
 
 private structure Scan (ends : Vector Nat slots) (filled : Nat) where
   values : Vector Nat filled
+  rightEnds : Vector Nat filled
   reach : Nat
   last : Nat
   reachExact : ∀ stop, reach ≤ stop ↔ ∀ i : Fin slots, i.val < filled → ends.get i ≤ stop
+  endsExact : ∀ (i : Fin filled) stop, rightEnds.get i ≤ stop ↔
+    ∀ j : Fin slots, j.val ≤ i.val → ends.get j ≤ stop
   anchor : ∀ (i j : Fin filled), i.val ≤ j.val → (values.get j ≤ i.val ↔ values.get i = values.get j)
   lastIsAnchor : ∀ i : Fin filled, i.val+1 = filled → values.get i = last
   safe : ∀ j : Fin filled, ∀ i : Fin slots, i.val < values.get j → ends.get i ≤ values.get j
   starts : ∀ j : Fin filled, values.get j = j.val ↔ ∀ i : Fin slots, i.val < j.val → ends.get i ≤ j.val
 
 private def Scan.empty : Scan ends 0 :=
-  ⟨#v[],0,0,fun e => ⟨fun _ _ no => (Nat.not_lt_zero _ no).elim,fun _ => Nat.zero_le e⟩,
-    fun i => i.elim0,fun i => i.elim0,fun j => j.elim0,fun j => j.elim0⟩
+  ⟨#v[],#v[],0,0,fun e => ⟨fun _ _ no => (Nat.not_lt_zero _ no).elim,fun _ => Nat.zero_le e⟩,
+    fun i => i.elim0,fun i => i.elim0,fun i => i.elim0,fun j => j.elim0,fun j => j.elim0⟩
 
 private def Scan.push {ends : Vector Nat slots} (old : Scan ends filled) (valid : filled < slots) :
     Scan ends (filled+1) :=
@@ -71,17 +77,25 @@ private def Scan.push {ends : Vector Nat slots} (old : Scan ends filled) (valid 
   have atNew (i : Fin (filled+1)) (same : i.val = filled) : next.get i = id := by
     change (old.values.push id)[i.val] = id
     simp only [same,Vector.getElem_push_eq]
-  ⟨next,max old.reach (ends.get ⟨filled,valid⟩),id,
-    (fun stop => by
-      rw [Nat.max_le,old.reachExact]
-      constructor
-      · rintro ⟨prior,latest⟩ i ready
-        by_cases before : i.val < filled
-        · exact prior i before
-        · have same : i = ⟨filled,valid⟩ := Fin.ext (by change i.val = filled; omega)
-          exact same.symm ▸ latest
-      · intro every
-        exact ⟨fun i before => every i (by omega),every ⟨filled,valid⟩ (by simp)⟩),
+  let reach := max old.reach (ends.get ⟨filled,valid⟩)
+  have reachExact (stop : Nat) : reach ≤ stop ↔ ∀ i : Fin slots, i.val < filled+1 → ends.get i ≤ stop := by
+    rw [Nat.max_le,old.reachExact]
+    constructor
+    · rintro ⟨prior,latest⟩ i ready
+      by_cases before : i.val < filled
+      · exact prior i before
+      · have same : i = ⟨filled,valid⟩ := Fin.ext (by change i.val = filled; omega)
+        exact same.symm ▸ latest
+    · intro every
+      exact ⟨fun i before => every i (by omega),every ⟨filled,valid⟩ (by simp)⟩
+  ⟨next,old.rightEnds.push reach,reach,id,reachExact,
+    (fun j stop => by
+      change (old.rightEnds.push reach)[j.val] ≤ stop ↔ _
+      by_cases past : j.val < filled
+      · rw [Vector.getElem_push_lt past]
+        exact old.endsExact ⟨j.val,past⟩ stop
+      · have same : j.val = filled := by have := j.isLt; omega
+        simp only [same,Vector.getElem_push_eq,reachExact,Nat.lt_succ_iff]),
     fun i j ordered => by
       by_cases older : j.val < filled
       · rw [atOld j older,atOld i (by omega)]
@@ -167,17 +181,24 @@ slots once, opening a group where the earlier spans have all ended. -/
 def build (spans : List (Nat × Nat)) (slots : Nat) : IntervalCacheLayout spans slots :=
   let ends := spans.foldl extend (Vector.replicate slots 0)
   let final := sweep (ends := ends) Scan.empty slots (by omega)
-  ⟨final.values,final.anchor,(fun i => by
-    rw [final.starts]
+  have endsBelow (boundary stop : Nat) (fits : boundary ≤ slots) :
+      (∀ i : Fin slots, i.val < boundary → ends.get i ≤ stop) ↔
+      ∀ span ∈ spans, span.1 < boundary → span.2 ≤ stop := by
     constructor
     · intro limits span listed before
-      let j : Fin slots := ⟨span.1,by have := i.isLt; omega⟩
+      let j : Fin slots := ⟨span.1,by omega⟩
       exact ((fold_le spans (Vector.replicate slots 0) j _).mp (limits j before)).2 span listed rfl
     · intro limits j before
       apply (fold_le spans (Vector.replicate slots 0) j _).mpr
       refine ⟨?_,fun span listed same => limits span listed (same.symm ▸ before)⟩
-      change (Vector.replicate slots 0)[j.val] ≤ i.val
-      simp only [Vector.getElem_replicate,Nat.zero_le]),
+      change (Vector.replicate slots 0)[j.val] ≤ stop
+      simp only [Vector.getElem_replicate,Nat.zero_le]
+  ⟨final.values,final.rightEnds,
+    (fun i stop => by
+      rw [final.endsExact]
+      simpa only [Nat.lt_succ_iff] using endsBelow (i.val+1) stop i.isLt),
+    final.anchor,
+    (fun i => (final.starts i).trans (endsBelow i.val i.val (Nat.le_of_lt i.isLt))),
     fun {s e} present i j lo order hi => by
     apply (final.anchor i j order).mp
     by_cases keeps : final.values.get j ≤ i.val

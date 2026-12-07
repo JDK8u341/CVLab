@@ -1926,6 +1926,53 @@ private def checkCachedLayoutPremium : IO Unit := do
       throw (IO.userError s!"cache layout pricing disagreed with reconstruction: {repr work}")
   IO.println "The cache layout distinguished two width-six offers before versus around the four relevant slots. Position reduced pricing from 109 cuts to 24 at the same capacity and with the same offers. Every lower and upper entry matched direct reconstruction."
 
+private def checkWindowGroupCounts : IO Unit := do
+  let layouts := ([[],[(0,6)],[(0,3),(3,6)],[(0,3),(2,5)],[(1,4),(4,6)],[(0,2),(3,5)]] : List (List (Nat × Nat)))
+  for spans in layouts do
+    let layout := IntervalCacheLayout.build spans 6
+    for mask in List.range 64 do
+      let mark := mask.testBit
+      let index := layout.windowMarks mark
+      for s in List.range 7 do
+        for width in List.range (7-s) do
+          let occupied := Std.TreeSet.ofList ((List.finRange 6).filterMap fun i =>
+            if s ≤ i.val && i.val < s+width && mark i.val then some (layout.groups.get i) else none)
+          let marked := (List.finRange 6).filter fun i =>
+            s ≤ i.val && i.val < s+width && mark i.val
+          let somePair := marked.any fun a => marked.any fun b =>
+            a.val < b.val && !(spans.any fun (lo,hi) => lo ≤ a.val && b.val < hi)
+          unless index.query s width == occupied.size && (index.unhiddenPair s width).isSome == somePair do
+            throw (IO.userError s!"incorrect occupied-group count for {repr spans}, mask {mask}, span ({s},{width})")
+  let layout := IntervalCacheLayout.build [(0,6)] 8
+  let index := layout.windowMarks (fun i => ([0,1,7] : List Nat).contains i)
+  unless index.prefixCounts.query 1 7 == 1 && index.query 1 7 == 2 do
+    throw (IO.userError "the window lost its first occupied group after excluding the global representative")
+  IO.println "The corrected query and unhidden-pair search matched 10752 explicit group and pair checks. A partial first group added its local mark when the global representative was outside the window."
+
+private def checkOverlappingCacheGroupLimit : IO Unit := do
+  let base := identityPorts 2
+  let stays := identity_classes 2
+  let empty := ClassDirectory.empty base Fin.val
+  let leaf (p : Fin 2) : JoinPlan.Leaf base := ⟨1,(empty.push stays (p,p)).occurrenceBlock⟩
+  let leaves : Vector (JoinPlan.Leaf base) 5 := #v[leaf 1,leaf 0,leaf 0,leaf 0,leaf 1]
+  let left := (((empty.push stays (1,1)).push stays (0,0)).push stays (0,0)).occurrenceBlock
+  let right := (((empty.push stays (0,0)).push stays (0,0)).push stays (1,1)).occurrenceBlock
+  let a : JoinPlan.CacheOffer leaves 0 3 := ⟨3,left,rfl⟩
+  let b : JoinPlan.CacheOffer leaves 2 3 := ⟨3,right,rfl⟩
+  let offers := ((JoinPlan.CacheOffers.empty leaves).withEntry 0 3 (some a)).withEntry 2 3 (some b)
+  let table := JoinPlan.spanProbeTable leaves Fin.val
+  let cold : BridgeMemo base := SourceMemo.empty _
+  let charts := JoinPlan.BoundCharts.build table offers cold
+  let key : Edge 2 := (1,1)
+  let probe := cold.batch [key]
+  let (next,work) := charts.advance key probe rfl
+  let reference := JoinPlan.BoundCharts.buildDirect table offers probe.next
+  let index := charts.layout.windowMarks (JoinPlan.keyMark leaves key)
+  unless offers.atomCap == 3 && index.query 0 5 == 1 && (index.unhiddenPair 0 5).isSome &&
+      work.visited == 1 && work.early == 1 && work.splitPrices == 1 && next.lower.root.value == 4 && reference.lower.root.value == 4 do
+    throw (IO.userError s!"overlapping offers unexpectedly hid the marked pair: {repr work}")
+  IO.println "Two overlapping cache spans joined all five slots into one group. Neither could hide both marked endpoints, and one pricing of the old cut certified the rebuilt premium of four."
+
 private def checkKeyEndDirectory : IO Unit := do
   let base := identityPorts 3
   let classify (_ : Fin 3) : Nat := 0
@@ -2415,6 +2462,8 @@ def main : IO Unit := do
   checkRisingPriceShortcut
   checkRisingPricePremium
   checkCachedLayoutPremium
+  checkWindowGroupCounts
+  checkOverlappingCacheGroupLimit
   checkKeyEndDirectory
   checkCutCounting
   checkWindowJoinCache
