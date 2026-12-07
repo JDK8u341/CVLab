@@ -1,5 +1,6 @@
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
+import CVLab.HighLifeBoundaryIntervalForest
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1301,6 +1302,76 @@ private def checkIntervalTree : IO Unit := do
       pairs := pairs+count.val*count.val
   IO.println s!"The hierarchy matched {checked} ranges, including empty ranges, and all {pairs} direct path reads. A shifted range compiled {shifted.work.bridgeBits} additional bridge bits."
 
+private structure ForestRun (base : ClosedView k) where
+  result : Sigma (OccurrenceForest base)
+  memo : BridgeMemo base
+  joins : Nat
+
+private def runForest (base : ClosedView k) {tag : Fin k → Nat} (stays : base.PreservesClasses tag)
+    (edges : List (Edge k)) : ForestRun base :=
+  edges.foldl (fun state edge =>
+    let added := state.result.2.push edge stays state.memo
+    ⟨⟨state.result.1+1,added.forestNext⟩,added.next,state.joins+added.work.joins⟩)
+    ⟨⟨0,OccurrenceForest.empty base⟩,SourceMemo.empty _,0⟩
+
+private def checkIntervalForest : IO Unit := do
+  let base := identityPorts 8
+  let stays := identity_classes 8
+  let original : List (Edge 8) := [(0,1),(6,7),(1,2),(5,6),(2,3),(3,5),(3,5)]
+  let grown := runForest base stays original
+  if h : grown.result.1 = 7 then
+    let old := cast (congrArg (OccurrenceForest base) h) grown.result.2
+    let last := old.push (7,0) stays grown.memo
+    let before := old.compileWhole stays grown.memo
+    let after := last.forestNext.compileWhole stays last.next
+    let ref : Index 8 7 := compile base original
+    let newRef : Index 8 8 := by
+      simpa [original] using (compile base (original ++ [(7,0)]))
+    let agrees {w : Nat} (read expected : Fin w → Fin w → Bool) :=
+      (List.finRange w).all fun i => (List.finRange w).all fun j => read i j == expected i j
+    unless old.edges == original && last.forestNext.edges == original ++ [(7,0)] &&
+        old.ranks == [0,1,2] && last.forestNext.ranks == [3] &&
+        grown.joins == 4 && last.work.joins == 3 && before.work.joins == 2 && after.work.joins == 0 &&
+        agrees before.block.closure.reaches ref.link && agrees after.block.closure.reaches newRef.link &&
+        !before.block.closure.reaches 1 0 && after.block.closure.reaches 1 0 do
+      throw (IO.userError "online carries changed the original occurrence order or directed closure")
+  else
+    throw (IO.userError "the seven-occurrence forest has the wrong width")
+  let wide := identityPorts (2^129)
+  let wideStays := identity_classes (2^129)
+  let loops : List (Edge (2^129)) := (List.finRange 255).map fun i =>
+    let port : Fin (2^129) := ⟨i.val,by have bound := i.isLt; omega⟩
+    (port,port)
+  let built := runForest wide wideStays loops
+  if h : built.result.1 = 255 then
+    let old := cast (congrArg (OccurrenceForest wide) h) built.result.2
+    let distinct := old.push (255,255) wideStays built.memo
+    let repeated := old.push (0,0) wideStays built.memo
+    let left := distinct.forestNext.compileWhole wideStays distinct.next
+    let right := repeated.forestNext.compileWhole wideStays repeated.next
+    let earlier := old.findAligned 0 128 (by decide)
+    let later := repeated.forestNext.findAligned 0 128 (by decide)
+    unless old.ranks == List.range 8 && built.joins == 247 &&
+        distinct.forestNext.ranks == [8] && repeated.forestNext.ranks == [8] &&
+        distinct.work.joins == 8 && repeated.work.joins == 8 &&
+        distinct.work.baseReads == 0 && distinct.work.bridgeBits == 0 &&
+        repeated.work.baseReads == 1 && repeated.work.bridgeBits == 4 &&
+        built.memo.size == 0 && left.work.joins == 0 && right.work.joins == 0 &&
+        !left.block.closure.reaches 0 255 && right.block.closure.reaches 0 255 &&
+        right.block.closure.reaches 255 0 &&
+        (old.findAligned 127 2 (by decide)).isNone do
+      throw (IO.userError "the carry at 255 confused the sibling histories or their bridge costs")
+    match earlier,later with
+    | some a,some b =>
+      unless a.block.ports.edge 127 == b.block.ports.edge 127 &&
+          (b.block.ports.edge 127).1 == 127 && !b.block.closure.reaches 0 1 do
+        throw (IO.userError "a retained child block changed after the carry")
+    | _,_ => throw (IO.userError "the retained 128-occurrence subtree was not located")
+  else
+    throw (IO.userError "the wide forest has the wrong width")
+  IO.println "Two online histories matched 113 cold path reads through a carry. At width 255 both sibling appends made eight merges. Distinct ports needed no reads or bridge bits, while a repeated port needed one read and four bits."
+  IO.println "The original 128-occurrence subtree remained available by aligned lookup in the extended history."
+
 private def checkDeferredIsolated : IO Unit := do
   let paths : View 2 := .dense (Vector.ofFn fun i => Vector.ofFn fun j => decide (i.val ≤ j.val))
   let root : DeferredClosure 2 := .start paths
@@ -1461,4 +1532,5 @@ def main : IO Unit := do
   checkIndexedHistory
   checkIntervalReassociation
   checkIntervalTree
+  checkIntervalForest
   checkPriorPairMemo

@@ -48,6 +48,7 @@ import CVLab.HighLifeBoundaryHistory
 import CVLab.HighLifeBoundaryIntervalCache
 import CVLab.HighLifeBoundaryIntervals
 import CVLab.HighLifeBoundaryIntervalTree
+import CVLab.HighLifeBoundaryIntervalForest
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeCompactWitnessCache
 import CVLab.BinaryCutPolarity
