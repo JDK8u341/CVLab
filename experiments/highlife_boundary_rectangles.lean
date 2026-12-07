@@ -2,6 +2,7 @@ import CVLab.HighLifeCompactWitnessCache
 import CVLab.HighLifeBoundaryIntervalTree
 import CVLab.HighLifeBoundarySlidingGroups
 import CVLab.HighLifeBoundaryWindowForecast
+import CVLab.HighLifeBoundaryJoinPlan
 import CVLab.HighLifeDeferredClosure
 import CVLab.HighLifeBridgeEndpoints
 
@@ -1526,6 +1527,54 @@ private def checkDirectoryCut : IO Unit := do
   else
     throw (IO.userError "the directory cut fixture has the wrong width")
 
+private theorem matrixBits_depend_on_bracketing :
+    let base := identityPorts 2
+    let stays := identity_classes 2
+    let empty := ClassDirectory.empty base Fin.val
+    let left := empty.push stays (0,0)
+    let right := empty.push stays (1,1)
+    let a := JoinPlan.leaf (left.push stays (1,1)).occurrenceBlock
+    let b := JoinPlan.leaf left.occurrenceBlock
+    let c := JoinPlan.leaf right.occurrenceBlock
+    ((a.join b).join c).matrixBits Fin.val = 8 ∧ (a.join (b.join c)).matrixBits Fin.val = 16 := by
+  decide
+
+private def checkJoinPlan : IO Unit := do
+  let base := identityPorts (2^129)
+  let stays := identity_classes (2^129)
+  let built := runForest base stays [(0,0),(1,1),(2,2),(2,2),(0,0),(2,2),(1,1),(2,2)]
+  if h : built.result.1 = 8 then
+    let forest := cast (congrArg (OccurrenceForest base) h) built.result.2
+    match forest.findAligned 0 4 (by decide),forest.findAligned 4 2 (by decide),forest.findAligned 6 2 (by decide) with
+    | some first,some middle,some last =>
+      let a := JoinPlan.leaf first.block
+      let b := JoinPlan.leaf middle.block
+      let c := JoinPlan.leaf last.block
+      let left := (a.join b).join c
+      let right := a.join (b.join c)
+      let keys : List (Edge (2^129)) := [(0,0),(1,1),(2,2)]
+      unless (left.footprint Fin.val).toList == keys && (right.footprint Fin.val).toList == keys &&
+          (left.probeKeys Fin.val).length == 8 && (right.probeKeys Fin.val).length == 8 do
+        throw (IO.userError "one association lost a requested key or counted a direction twice")
+      let memo : BridgeMemo base := SourceMemo.empty _
+      let reference := (forest.compileWindow 0 8 (by decide) stays built.memo).result.aligned.block
+      for (starting,reads) in [(memo,3),((memo.batch [(2,2)]).next,2),((memo.batch keys).next,0)] do
+        let older := left.compile stays starting
+        let newer := right.compile stays starting
+        unless left.forecastReads Fin.val starting == reads && right.forecastReads Fin.val starting == reads &&
+            older.work.baseReads == reads && newer.work.baseReads == reads &&
+            older.work.joins == 2 && newer.work.joins == 2 &&
+            older.work.bridgeBits == 32 && newer.work.bridgeBits == 40 &&
+            (List.finRange 8).all (fun i => older.block.ports.edge i == reference.ports.edge i &&
+              newer.block.ports.edge i == reference.ports.edge i &&
+              (List.finRange 8).all fun j => older.block.closure.reaches i j == reference.closure.reaches i j &&
+                newer.block.closure.reaches i j == reference.closure.reaches i j) do
+          throw (IO.userError "join plan execution disagreed with the key forecast, matrix count, or reference")
+      IO.println "Three retained windows used eight directional probes in two associations. Both footprints had three distinct keys and predicted three, two, and zero physical reads. The compiled matrices used 32 versus 40 entries and all 384 path reads matched."
+    | _,_,_ => throw (IO.userError "the expected aligned leaves were unavailable")
+  else
+    throw (IO.userError "the join plan fixture has the wrong width")
+
 private def checkWindowJoinCache : IO Unit := do
   let base := identityPorts 2
   let stays := identity_classes 2
@@ -1928,6 +1977,7 @@ def main : IO Unit := do
   checkIntervalTree
   checkIntervalForest
   checkDirectoryCut
+  checkJoinPlan
   checkWindowJoinCache
   checkSlidingOverlap
   checkSlidingGroups

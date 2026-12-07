@@ -105,6 +105,14 @@ def OccurrencePorts.empty (k : Nat) : OccurrencePorts k 0 where
 @[simp] theorem OccurrencePorts.append_edge_right (left : OccurrencePorts k n) (right : OccurrencePorts k m)
     (i : Fin m) : (left.append right).edge (i.natAdd n) = right.edge i := by simp [append]
 
+theorem OccurrencePorts.mem_append_startPorts (left : OccurrencePorts k n) (right : OccurrencePorts k m)
+    (x : Fin k) : x ∈ (left.append right).startPorts ↔ x ∈ left.startPorts ∨ x ∈ right.startPorts :=
+  mem_mergePorts _ _ x
+
+theorem OccurrencePorts.mem_append_endPorts (left : OccurrencePorts k n) (right : OccurrencePorts k m)
+    (x : Fin k) : x ∈ (left.append right).endPorts ↔ x ∈ left.endPorts ∨ x ∈ right.endPorts :=
+  mem_mergePorts _ _ x
+
 /-- An already compiled interval, viewed through endpoint identity and the least
 reflexive, transitive relation induced by its direct physical steps. -/
 structure OccurrenceBlock (base : ClosedView k) (n : Nat) where
@@ -182,7 +190,7 @@ theorem OccurrenceBlock.sameReader {left : OccurrenceBlock base n} {right : Occu
     intro a b edge
     exact left.step a b (by simpa only [sameAt] using edge)
 
-private theorem append_edge_assoc {q : Nat} (left : OccurrencePorts k n)
+theorem OccurrencePorts.append_edge_assoc {q : Nat} (left : OccurrencePorts k n)
     (middle : OccurrencePorts k m) (right : OccurrencePorts k q) (i : Fin ((n+m)+q)) :
     ((left.append middle).append right).edge i =
       (left.append (middle.append right)).edge (i.cast (Nat.add_assoc n m q)) := by
@@ -211,6 +219,6 @@ theorem OccurrenceBlock.Join.reassociate {q : Nat} {left : OccurrenceBlock base 
   apply second.block.sameReader (Nat.add_assoc n m q) _ _
   intro r
   rw [second.portOrder,first.portOrder,otherSecond.portOrder,otherFirst.portOrder]
-  exact append_edge_assoc left.ports middle.ports right.ports r
+  exact left.ports.append_edge_assoc middle.ports right.ports r
 
 end CVLab.HighLifeRowBlocks.Clause.BoundaryRectangles

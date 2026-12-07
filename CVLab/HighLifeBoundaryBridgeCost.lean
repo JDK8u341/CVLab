@@ -54,6 +54,14 @@ theorem forecastReads_congr (memo : SourceMemo read) (left right : List α)
   exact sameLength (memo.coldKeys_nodup left) (memo.coldKeys_nodup right) (fun key => by
     simp only [mem_coldKeys,same key])
 
+theorem forecastReads_nodup (memo : SourceMemo read) (keys : List α) (distinct : keys.Nodup) :
+    memo.forecastReads keys = keys.countP (fun key => !(memo.contains key)) := by
+  rw [forecastReads_eq_length,List.countP_eq_length_filter]
+  apply sameLength (memo.coldKeys_nodup keys) (distinct.filter _)
+  intro key
+  rw [mem_coldKeys,List.mem_filter]
+  cases memo.contains key <;> simp
+
 theorem forecastReads_zero (memo : SourceMemo read) (keys : List α) :
     memo.forecastReads keys = 0 ↔ ∀ key ∈ keys, memo.contains key = true := by
   rw [forecastReads_eq_length,List.length_eq_zero_iff,List.eq_nil_iff_forall_not_mem]
@@ -95,6 +103,17 @@ theorem forecastReads_append (memo : SourceMemo read) (earlier later : List α) 
   simp only [batch_reads_eq_forecast] at count
   rw [forecastReads_after memo _ earlier later (memo.batch earlier).membership] at count
   exact count
+
+/-- A certified cache transition composes fresh-read counts for arbitrary batches with the same key sets. -/
+theorem FreshReads.append {memo middle : SourceMemo read} {earlier later : List α} {firstReads nextReads : Nat}
+    (first : memo.FreshReads earlier firstReads) (next : middle.FreshReads later nextReads)
+    (known : ∀ key, middle.contains key = true ↔ memo.contains key = true ∨ key ∈ earlier) :
+    memo.FreshReads (earlier ++ later) (firstReads+nextReads) := by
+  have total := memo.batch_freshReads (earlier ++ later)
+  have actual : (memo.batch (earlier ++ later)).reads = firstReads+nextReads := by
+    rw [batch_reads_eq_forecast,freshReads_eq_forecast first,freshReads_eq_forecast next,
+      forecastReads_append,forecastReads_after memo middle earlier later known]
+  exact actual ▸ total
 
 /-- Separate cold counts add exactly when every key shared between the requests was already cached. -/
 theorem forecastReads_additive_iff (memo : SourceMemo read) (earlier later : List α) :
