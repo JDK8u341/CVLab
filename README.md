@@ -240,6 +240,7 @@ lake env lean --run experiments/uniform_macro.lean
 lake env lean --run experiments/life_bands.lean
 lake env lean --run experiments/life_band_index.lean
 lake env lean --run experiments/life_band_shared_residues.lean
+lake env lean --run experiments/life_band_edits.lean
 python experiments/periodic_gap_cut.py
 python experiments/periodic_ninth_kernel.py --directory /tmp/cvlab-highlife-ninth
 python experiments/stencil_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilEndsLife.lean

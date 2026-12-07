@@ -201,6 +201,23 @@ theorem LifeMaskPlan.queryWith_exact (edges : List Int) (readRange : Int → Int
       rw [split,show j-e-(top : Int) = j-top-e by omega] at expanded
       rw [expanded]
 
+/-- Evaluate a plan when the range oracle does not return a work counter. -/
+def LifeMaskPlan.evalWith (readRange : Int → Int → Bool) : LifeMaskPlan → Int → Bool
+  | .range width,j => readRange (j-width) j
+  | .shiftXor delta lower,j => Bool.xor (lower.evalWith readRange j) (lower.evalWith readRange (j-delta))
+
+private theorem LifeMaskPlan.evalWith_eq (readRange : Int → Int → Bool) (plan : LifeMaskPlan) (j : Int) :
+    plan.evalWith readRange j = (plan.queryWith (fun lo hi => (readRange lo hi,0)) j).1 := by
+  induction plan generalizing j with
+  | range => rfl
+  | shiftXor _ _ ih => simp only [evalWith,queryWith,ih]
+
+theorem LifeMaskPlan.evalWith_exact (edges : List Int) (readRange : Int → Int → Bool)
+    (readExact : ∀ lo hi, lo ≤ hi → readRange lo hi =
+      decide (edges.countP (fun e => decide (lo ≤ e ∧ e ≤ hi))%2 = 1)) (mask : Nat) (j : Int) :
+    (compile mask).evalWith readRange j = decide (edges.countP (fun e => readLifeBlock mask (j-e))%2 = 1) := by
+  rw [evalWith_eq,queryWith_exact edges _ readExact]
+
 def LifeMaskPlan.query (index : LifeEndpointIndex edges) (plan : LifeMaskPlan) (j : Int) : Bool × Nat :=
   plan.queryWith index.readRange j
 

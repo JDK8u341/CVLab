@@ -2,7 +2,7 @@ import CVLab.PackedPrefixRanks
 
 namespace CVLab.ResidueRangeCounts
 
-private def lowBit (x : Int) : Bool := x%2 == 1
+def lowBit (x : Int) : Bool := x%2 == 1
 
 private def follows (bit : Bool) (x : Int) : Bool := lowBit x == bit
 
@@ -237,7 +237,7 @@ private theorem twice_remainder (x p : Int) (positive : 0 < p) :
   have tp := Int.emod_lt_of_pos (x/2) positive
   exact v.trans (Int.emod_eq_of_lt (by omega) (by omega))
 
-private theorem residue_split (x r : Int) (bits : Nat) :
+theorem residue_split (x r : Int) (bits : Nat) :
     x%(2^(bits+1) : Nat) = r%(2^(bits+1) : Nat) ↔
       lowBit x = lowBit r ∧ x/2%(2^bits : Nat) = r/2%(2^bits : Nat) := by
   let p : Int := (2^bits : Nat)
@@ -253,6 +253,29 @@ private theorem residue_split (x r : Int) (bits : Nat) :
   have br := Int.emod_nonneg r (by decide : (2 : Int) ≠ 0)
   have tx := Int.emod_lt_of_pos x (by decide : (0 : Int) < 2)
   have tr := Int.emod_lt_of_pos r (by decide : (0 : Int) < 2)
+  omega
+
+theorem quotient_split (x : Int) (bits : Nat) : x/2/(2^bits : Nat) = x/(2^(bits+1) : Nat) := by
+  let p : Int := (2^bits : Nat)
+  have positive : 0 < p := by
+    change (0 : Int) < ((2^bits : Nat) : Int)
+    exact_mod_cast Nat.two_pow_pos bits
+  have modulus : ((2^(bits+1) : Nat) : Int) = 2*p := by
+    rw [Nat.pow_succ,Int.natCast_mul,Int.mul_comm]
+    rfl
+  rw [modulus,eq_comm]
+  change x/(2*p) = x/2/p
+  apply (Int.ediv_eq_iff_of_pos (by omega)).mpr
+  have form : x = (x/2/p)*(2*p)+(x%2+2*(x/2%p)) := by
+    calc
+      x = x%2+2*(x/2) := (Int.emod_add_ediv x 2).symm
+      _ = x%2+2*(x/2%p+p*(x/2/p)) :=
+        congrArg (fun q => x%2+2*q) (Int.emod_add_ediv (x/2) p).symm
+      _ = _ := by rw [Int.mul_add]; ac_rfl
+  have bx := Int.emod_nonneg x (by decide : (2 : Int) ≠ 0)
+  have tx := Int.emod_lt_of_pos x (by decide : (0 : Int) < 2)
+  have bp := Int.emod_nonneg (x/2) (Int.ne_of_gt positive)
+  have tp := Int.emod_lt_of_pos (x/2) positive
   omega
 
 private theorem child_count (xs : List Int) (bits : Nat) (r : Int) :

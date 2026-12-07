@@ -160,6 +160,7 @@ import CVLab.PeriodicLifeBands
 import CVLab.PeriodicLifeBandIndex
 import CVLab.PeriodicLifeBandResidue
 import CVLab.PeriodicLifeBandSharedResidues
+import CVLab.PeriodicLifeBandEdits
 import CVLab.PeriodicNinthHighCut
 import CVLab.StencilPortCoupling
 import CVLab.LinearTransferRecurrence
