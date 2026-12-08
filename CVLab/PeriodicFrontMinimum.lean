@@ -326,12 +326,264 @@ private theorem greedy_min (coord : α → Nat) (pool : List α)
       · simp only [List.length_cons,List.length_append] at count ⊢
         omega
 
+private def covered (coord : α → Nat) (chosen : Option α) (s : Span) : Bool :=
+  chosen.any fun x => decide (s.has (coord x))
+
+/-- Process the spans in right-end order, retaining only the last selected point. -/
+private def scan (coord : α → Nat) (choose : Span → Option α) (chosen : Option α) :
+    List Span → Option (List α)
+  | [] => some []
+  | s::rest =>
+    if covered coord chosen s then scan coord choose chosen rest
+    else do
+      let x ← choose s
+      let more ← scan coord choose (some x) rest
+      pure (x::more)
+
+private theorem scan_filter (coord : α → Nat) (choose : Span → Option α)
+    (valid : ∀ s x, choose s = some x → s.has (coord x)) (spans : List Span) (x : α)
+    (sorted : spans.Pairwise (fun a b => a.hi ≤ b.hi))
+    (early : ∀ s ∈ spans, coord x < s.hi) :
+    scan coord choose (some x) spans = scan coord choose none (unhit coord x spans) := by
+  generalize length : spans.length = n
+  induction n using Nat.strongRecOn generalizing spans x with
+  | ind n ih =>
+    cases spans with
+    | nil => rfl
+    | cons s rest =>
+      have drop : rest.length < n := by rw [← length]; simp
+      have sortedRest := (List.pairwise_cons.mp sorted).2
+      have earlyRest (t : Span) (member : t ∈ rest) := early t (List.mem_cons_of_mem _ member)
+      by_cases hit : s.has (coord x)
+      · have step : unhit coord x (s::rest) = unhit coord x rest := by simp [unhit,hit]
+        rw [step]
+        simp only [scan,covered,Option.any,decide_eq_true hit,if_true]
+        exact ih rest.length drop rest x sortedRest earlyRest rfl
+      · have step : unhit coord x (s::rest) = s :: unhit coord x rest := by simp [unhit,hit]
+        rw [step]
+        simp only [scan,covered,Option.any,decide_eq_false hit,Bool.false_eq_true,if_false]
+        cases selected : choose s with
+        | none => rfl
+        | some y =>
+          have inSpan := valid s y selected
+          have above : coord x ≤ coord y := by
+            have within := early s List.mem_cons_self
+            unfold Span.has at hit inSpan
+            omega
+          have earlyY (t : Span) (member : t ∈ rest) : coord y < t.hi :=
+            Nat.lt_of_lt_of_le inSpan.2 (List.rel_of_pairwise_cons sorted member)
+          have combine : unhit coord y (unhit coord x rest) = unhit coord y rest := by
+            unfold unhit
+            rw [List.filter_filter]
+            apply List.filter_congr
+            intro t member
+            by_cases atX : t.has (coord x)
+            · have atY : t.has (coord y) := ⟨Nat.le_trans atX.1 above,earlyY t member⟩
+              simp [atX,atY]
+            · simp [atX]
+          have smaller : (unhit coord x rest).length < n := Nat.lt_of_le_of_lt (List.length_filter_le ..) drop
+          simp only [bind,pure,Option.bind]
+          rw [ih rest.length drop rest y sortedRest earlyY rfl,
+            ih _ smaller (unhit coord x rest) y (sortedRest.filter _)
+              (fun t member => earlyY t ((mem_unhit ..).mp member).1) rfl,combine]
+
+private theorem scan_eq_greedy (coord : α → Nat) (pool : List α) (fuel : Nat) (spans : List Span)
+    (sorted : spans.Pairwise (fun a b => a.hi ≤ b.hi)) (fit : spans.length ≤ fuel) :
+    scan coord (latest coord pool) none spans = greedy coord pool fuel spans := by
+  induction fuel generalizing spans with
+  | zero =>
+    have empty : spans = [] := List.length_eq_zero_iff.mp (Nat.le_zero.mp fit)
+    subst spans
+    rfl
+  | succ fuel ih =>
+    cases spans with
+    | nil => rfl
+    | cons s rest =>
+      simp only [scan,covered,Option.any,Bool.false_eq_true,if_false,greedy]
+      cases selected : latest coord pool s with
+      | none => rfl
+      | some x =>
+        have valid (t : Span) (y : α) (found : latest coord pool t = some y) : t.has (coord y) :=
+          (latest_sound coord pool t y found).2
+        have early (t : Span) (member : t ∈ rest) : coord x < t.hi :=
+          Nat.lt_of_lt_of_le (valid s x selected).2 (List.rel_of_pairwise_cons sorted member)
+        have ordered := (List.pairwise_cons.mp sorted).2
+        have size : (unhit coord x rest).length ≤ fuel :=
+          Nat.le_trans (List.length_filter_le ..) (Nat.le_of_succ_le_succ fit)
+        simp only [bind,pure,Option.bind]
+        rw [scan_filter coord _ valid rest x ordered early,ih (unhit coord x rest) (ordered.filter _) size]
+
+private def advancePool (coord : α → Nat) (limit : Nat) (latest : Option α) :
+    List α → Option α × List α
+  | [] => (latest,[])
+  | x::rest =>
+    if coord x < limit then advancePool coord limit (some x) rest else (latest,x::rest)
+
+private theorem advancePool_spec (coord : α → Nat) (limit : Nat) (latest : Option α) (pool : List α)
+    (ordered : pool.Pairwise (fun a b => coord a ≤ coord b)) :
+    let step := advancePool coord limit latest pool
+    ∃ taken, pool = taken ++ step.2 ∧ step.1 = taken.getLast?.or latest ∧
+      (∀ x ∈ taken, coord x < limit) ∧ (∀ x ∈ step.2, limit ≤ coord x) := by
+  induction pool generalizing latest with
+  | nil => exact ⟨[],rfl,rfl,by simp,by simp [advancePool]⟩
+  | cons x rest ih =>
+    by_cases before : coord x < limit
+    · simp only [advancePool,if_pos before]
+      obtain ⟨taken,split,atLast,below,above⟩ := ih (some x) (List.pairwise_cons.mp ordered).2
+      refine ⟨x::taken,congrArg (x::·) split,atLast.trans ?_,?_,above⟩
+      · show taken.getLast?.or (some x) = ([x]++taken).getLast?.or latest
+        rw [List.getLast?_append]
+        cases taken.getLast? <;> rfl
+      · intro y member
+        rcases List.mem_cons.mp member with rfl | later
+        · exact before
+        · exact below y later
+    · simp only [advancePool,if_neg before]
+      refine ⟨[],rfl,rfl,by simp,?_⟩
+      intro y member
+      have bound := Nat.le_of_not_gt before
+      rcases List.mem_cons.mp member with rfl | later
+      · exact bound
+      · exact Nat.le_trans bound (List.rel_of_pairwise_cons ordered later)
+
+private def chooseLast (coord : α → Nat) (s : Span) (latest : Option α) : Option α := do
+  let x ← latest
+  if s.has (coord x) then some x else none
+
+private theorem latest_split (coord : α → Nat) (s : Span) (taken rest : List α)
+    (ordered : taken.Pairwise (fun a b => coord a ≤ coord b))
+    (below : ∀ x ∈ taken, coord x < s.hi)
+    (above : ∀ x ∈ rest, s.hi ≤ coord x) :
+    latest coord ((taken++rest).reverse) s = chooseLast coord s taken.getLast? := by
+  have noLater : latest coord rest.reverse s = none := List.find?_eq_none.mpr (by
+    intro x member fit
+    exact Nat.not_lt_of_ge (above x (List.mem_reverse.mp member)) (of_decide_eq_true fit).2)
+  unfold latest at noLater ⊢
+  rw [List.reverse_append,List.find?_append,noLater,List.getLast?_eq_head?_reverse]
+  have descending := List.pairwise_reverse.mpr ordered
+  cases shape : taken.reverse with
+  | nil => rfl
+  | cons x xs =>
+    rw [shape] at descending
+    by_cases hit : s.has (coord x)
+    · simp [List.find?,chooseLast,hit,bind,Option.bind]
+    · have before := below x (List.mem_reverse.mp (shape ▸ List.mem_cons_self))
+      have low : coord x < s.lo := by unfold Span.has at hit; omega
+      have noneTail : xs.find? (fun y => decide (s.has (coord y))) = none := List.find?_eq_none.mpr (by
+        intro y member inside
+        have earlier := List.rel_of_pairwise_cons descending member
+        have needed := (of_decide_eq_true inside).1
+        omega)
+      simp [List.find?,chooseLast,hit,noneTail,bind,Option.bind]
+
+private def sweep (coord : α → Nat) (seen chosen : Option α) (pending : List α) :
+    List Span → Option (List α)
+  | [] => some []
+  | s::rest =>
+    if covered coord chosen s then sweep coord seen chosen pending rest
+    else do
+      let (last,tail) := advancePool coord s.hi seen pending
+      let x ← chooseLast coord s last
+      let more ← sweep coord last (some x) tail rest
+      pure (x::more)
+
+/-- Count nonempty span visits and cursor iterations. An advance examines
+each removed candidate and makes one last check at the stopping position. -/
+private def sweepSteps (coord : α → Nat) (seen chosen : Option α) (pending : List α) : List Span → Nat
+  | [] => 0
+  | s::rest =>
+    if covered coord chosen s then 1 + sweepSteps coord seen chosen pending rest
+    else
+      let (last,tail) := advancePool coord s.hi seen pending
+      2 + (pending.length-tail.length) +
+        match chooseLast coord s last with
+        | none => 0
+        | some x => sweepSteps coord last (some x) tail rest
+
+private theorem sweepSteps_bound (coord : α → Nat) (seen chosen : Option α) (pending : List α)
+    (ordered : pending.Pairwise (fun a b => coord a ≤ coord b)) (spans : List Span) :
+    sweepSteps coord seen chosen pending spans ≤ pending.length + 2*spans.length := by
+  induction spans generalizing seen chosen pending with
+  | nil => simp [sweepSteps]
+  | cons s rest ih =>
+    by_cases hit : covered coord chosen s = true
+    · have later := ih seen chosen pending ordered
+      simp only [sweepSteps,if_pos hit,List.length_cons]
+      omega
+    · cases shifted : advancePool coord s.hi seen pending with
+      | mk last tail =>
+        have step := advancePool_spec coord s.hi seen pending ordered
+        rw [shifted] at step
+        obtain ⟨taken,split,_,_,_⟩ := step
+        have size : tail.length ≤ pending.length := by
+          simpa only [split,List.length_append] using Nat.le_add_left tail.length taken.length
+        have orderedTail : tail.Pairwise (fun a b => coord a ≤ coord b) :=
+          (List.pairwise_append.mp (split ▸ ordered)).2.1
+        simp only [sweepSteps,if_neg hit,shifted,List.length_cons]
+        cases selected : chooseLast coord s last with
+        | none => dsimp only; omega
+        | some x =>
+          have later := ih last (some x) tail orderedTail
+          dsimp only
+          omega
+
+private theorem sweep_eq_scan (coord : α → Nat) (pool : List α)
+    (ordered : pool.Pairwise (fun a b => coord a ≤ coord b)) (spans : List Span)
+    (sorted : spans.Pairwise (fun a b => a.hi ≤ b.hi)) (taken pending : List α)
+    (partition : pool = taken++pending) (chosen : Option α)
+    (earlier : ∀ x ∈ taken, ∀ s ∈ spans, coord x < s.hi) :
+    sweep coord taken.getLast? chosen pending spans = scan coord (latest coord pool.reverse) chosen spans := by
+  induction spans generalizing taken pending chosen with
+  | nil => rfl
+  | cons s rest ih =>
+    have sortedRest := (List.pairwise_cons.mp sorted).2
+    have earlierRest (x : α) (member : x ∈ taken) (t : Span) (listed : t ∈ rest) :=
+      earlier x member t (List.mem_cons_of_mem _ listed)
+    by_cases hit : covered coord chosen s = true
+    · simpa only [sweep,scan,if_pos hit] using ih sortedRest taken pending partition chosen earlierRest
+    · have orderedPending : pending.Pairwise (fun a b => coord a ≤ coord b) :=
+        (List.pairwise_append.mp (partition ▸ ordered)).2.1
+      cases shifted : advancePool coord s.hi taken.getLast? pending with
+      | mk last tail =>
+        have advance := advancePool_spec coord s.hi taken.getLast? pending orderedPending
+        rw [shifted] at advance
+        obtain ⟨moved,split,atLast,below,above⟩ := advance
+        have newPartition : pool = (taken++moved)++tail := by rw [partition,split,List.append_assoc]
+        have newLast : (taken++moved).getLast? = last := by simpa only [List.getLast?_append] using atLast.symm
+        have allBelow (x : α) (member : x ∈ taken++moved) : coord x < s.hi :=
+          (List.mem_append.mp member).elim (fun old => earlier x old s List.mem_cons_self) (below x)
+        have orderedTaken : (taken++moved).Pairwise (fun a b => coord a ≤ coord b) :=
+          (List.pairwise_append.mp (newPartition ▸ ordered)).1
+        have sameChoice : latest coord pool.reverse s = chooseLast coord s last := by
+          rw [newPartition,latest_split coord s _ _ orderedTaken allBelow above,newLast]
+        rw [sweep,scan,if_neg hit,if_neg hit,shifted,sameChoice]
+        cases selected : chooseLast coord s last with
+        | none => simp only [selected,bind,Option.bind]
+        | some x =>
+          have newEarlier (y : α) (member : y ∈ taken++moved) (t : Span) (listed : t ∈ rest) :
+              coord y < t.hi :=
+            Nat.lt_of_lt_of_le (allBelow y member) (List.rel_of_pairwise_cons sorted listed)
+          have recurse := ih sortedRest (taken++moved) tail newPartition (some x) newEarlier
+          rw [newLast] at recurse
+          simp only [selected,bind,pure,Option.bind,recurse]
+
+private def solveLineReference (coord : α → Nat) (pool : List α) (spans : List Span) : Option (List α) :=
+  greedy coord (orderedBy coord pool).reverse spans.length (orderedBy Span.hi spans)
+
 private def solveLine (coord : α → Nat) (pool : List α) (spans : List Span) : Option (List α) :=
-  greedy coord (orderedBy (fun x => coord x) pool |>.reverse) spans.length (orderedBy Span.hi spans)
+  sweep coord none none (orderedBy coord pool) (orderedBy Span.hi spans)
+
+private theorem solveLine_eq_reference (coord : α → Nat) (pool : List α) (spans : List Span) :
+    solveLine coord pool spans = solveLineReference coord pool spans := by
+  have scanned := sweep_eq_scan coord (orderedBy coord pool) (orderedBy_sorted coord pool)
+    (orderedBy Span.hi spans) (orderedBy_sorted ..) [] (orderedBy coord pool) rfl none (by simp)
+  have fits : (orderedBy Span.hi spans).length ≤ spans.length := by simp [orderedBy]
+  exact scanned.trans (scan_eq_greedy coord _ _ _ (orderedBy_sorted ..) fits)
 
 private theorem solveLine_sound (coord : α → Nat) (pool : List α) (spans : List Span)
     (points : List α) (found : solveLine coord pool spans = some points) :
     (∀ x ∈ points, x ∈ pool) ∧ Hits coord spans points := by
+  rw [solveLine_eq_reference] at found
   obtain ⟨allowed,hits⟩ := greedy_sound coord _ _ _ points found
   constructor
   · intro x member
@@ -341,6 +593,7 @@ private theorem solveLine_sound (coord : α → Nat) (pool : List α) (spans : L
 private theorem solveLine_min (coord : α → Nat) (pool : List α) (spans : List Span)
     (witness : List α) (allowed : ∀ x ∈ witness, x ∈ pool) (hits : Hits coord spans witness) :
     ∃ points, solveLine coord pool spans = some points ∧ points.length ≤ witness.length := by
+  rw [solveLine_eq_reference]
   have sorted : ((orderedBy coord pool).reverse).Pairwise (fun a b => coord b ≤ coord a) :=
     List.pairwise_reverse.mpr (orderedBy_sorted coord pool)
   have fits : (orderedBy Span.hi spans).length ≤ spans.length := by simp [orderedBy]
@@ -365,9 +618,13 @@ private theorem mem_missedRequests (anchor : Fin (p+1)) (dead : List Reading) (q
 private def Covers (qs : List Reading) (points : List (Fin (p+1))) : Prop :=
   ∀ q ∈ qs, ∃ i ∈ points, q.Uses p i
 
-private def anchorSolve (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1)) :
+private def anchorSolveWith
+    (linear : (Fin (p+1) → Nat) → List (Fin (p+1)) → List Span → Option (List (Fin (p+1))))
+    (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1)) :
     Option (List (Fin (p+1))) :=
-  (solveLine (offset anchor) pool ((missedRequests anchor dead).map (cutSpan anchor))).map (anchor :: ·)
+  (linear (offset anchor) pool ((missedRequests anchor dead).map (cutSpan anchor))).map (anchor :: ·)
+
+private def anchorSolve {p : Nat} := @anchorSolveWith p solveLine
 
 private theorem anchorSolve_sound (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1))
     (included : anchor ∈ pool) (points : List (Fin (p+1))) (found : anchorSolve pool dead anchor = some points) :
@@ -408,7 +665,7 @@ private theorem anchorSolve_min (pool : List (Fin (p+1))) (dead : List Reading) 
       · exact (missed hit).elim
       · exact List.mem_append_right _ next
   obtain ⟨tail,found,bound⟩ := solveLine_min (offset anchor) pool _ (before++after) allowedRest hits
-  refine ⟨anchor::tail,by simp [anchorSolve,found],?_⟩
+  refine ⟨anchor::tail,by simp [anchorSolve,anchorSolveWith,found],?_⟩
   simp only [List.length_cons,List.length_append] at bound ⊢
   omega
 
@@ -476,14 +733,29 @@ private theorem shortest_le (trial : α → Option (List β)) (candidates : List
       obtain ⟨points,answer,short⟩ := shorter_right (trial head) _ current hit
       exact ⟨points,answer,Nat.le_trans short length⟩
 
-/-- Minimize the number of dead residues. Each trial cuts the circle at
-an allowed endpoint in the first requested dead arc. -/
-def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+private def solveMinWith (p : Nat)
+    (trial : List (Fin (p+1)) → List Reading → Fin (p+1) → Option (List (Fin (p+1))))
+    (requests : List Reading) : Option (List (Fin (p+1))) :=
   match deadRequests requests with
   | [] => some []
   | q::rest =>
     let pool := candidates p requests
-    shortest (anchorSolve pool (q::rest)) (pool.filter (uses q))
+    shortest (trial pool (q::rest)) (pool.filter (uses q))
+
+/-- Minimize the number of dead residues by sweeping endpoints in each cut. -/
+def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+  solveMinWith p anchorSolve requests
+
+/-- The filtering version of the minimum solver, retained for comparison. -/
+def solveMinReference (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+  solveMinWith p (anchorSolveWith solveLineReference) requests
+
+theorem solveMin_eq_reference (p : Nat) (requests : List Reading) :
+    solveMin p requests = solveMinReference p requests := by
+  have same : @anchorSolve p = anchorSolveWith solveLineReference := by
+    funext pool dead anchor
+    simp only [anchorSolve,anchorSolveWith,solveLine_eq_reference]
+  rw [solveMin,solveMinReference,same]
 
 private theorem witness_iff (requests : List Reading) (points : List (Fin (p+1))) :
     Fits requests (SparseRow.ofZeros p points).alive ↔
@@ -514,13 +786,13 @@ theorem solveMin_sound {p : Nat} {requests : List Reading} {points : List (Fin (
   apply (witness_iff ..).mpr
   cases dead : deadRequests requests with
   | nil =>
-    have empty : [] = points := by simpa [solveMin,dead] using found
+    have empty : [] = points := by simpa [solveMin,solveMinWith,dead] using found
     subst points
     simp [dead,Covers]
   | cons q rest =>
     have hit : shortest (anchorSolve (candidates p requests) (q::rest))
         ((candidates p requests).filter (uses q)) = some points := by
-      simpa [solveMin,dead] using found
+      simpa [solveMin,solveMinWith,dead] using found
     obtain ⟨a,member,chosen⟩ := shortest_origin _ _ _ hit
     obtain ⟨allowed,covers⟩ := anchorSolve_sound _ _ a (List.mem_filter.mp member).1 points chosen
     exact ⟨fun i used => ((mem_candidates ..).mp (allowed i used)).2,by simpa [dead] using covers⟩
@@ -540,7 +812,7 @@ private theorem solveMin_le {p : Nat} (requests : List Reading) (witness : List 
     exact ⟨representative requests src,List.mem_map_of_mem member,
       (representative_uses requests q ((mem_deadRequests ..).mp listed).1 src).mpr hit⟩
   cases dead : deadRequests requests with
-  | nil => exact ⟨[],by simp [solveMin,dead],Nat.zero_le _⟩
+  | nil => exact ⟨[],by simp [solveMin,solveMinWith,dead],Nat.zero_le _⟩
   | cons q rest =>
     have projectedCovers : Covers (q::rest) projected := dead ▸ reprCovers
     obtain ⟨a,member,usesAnchor⟩ := projectedCovers q List.mem_cons_self
@@ -549,7 +821,7 @@ private theorem solveMin_le {p : Nat} (requests : List Reading) (witness : List 
       List.mem_filter.mpr ⟨reprAllowed a member,(uses_exact ..).mpr usesAnchor⟩
     obtain ⟨points,found,short⟩ := shortest_le (anchorSolve pool (q::rest)) _ a included trial hit
     refine ⟨points,?_,Nat.le_trans short ?_⟩
-    · simpa [solveMin,dead,pool] using found
+    · simpa [solveMin,solveMinWith,dead,pool] using found
     · simpa [projected] using bound
 
 /-- The number of distinct dead sites in one period of a row. This

@@ -25,7 +25,10 @@ private def smallCheck (p : Nat) : IO Nat := do
     let optimal := compileMin p origin requests
     unless feasible.isSome == best.isSome && optimal.isSome == best.isSome do
       throw (IO.userError s!"Feasibility mismatch for period {p+1} and mask {mask}")
-    unless (solveMin p requests).map List.length == best do
+    let swept := solveMin p requests
+    unless swept == solveMinReference p requests do
+      throw (IO.userError s!"The sweep changed the returned witness for period {p+1} and mask {mask}")
+    unless swept.map List.length == best do
       throw (IO.userError s!"Minimum mismatch for period {p+1} and mask {mask}")
     if best.isSome then
       let requested := requests.map Reading.live
@@ -95,7 +98,24 @@ private def hugeCheck : IO Unit := do
       throw (IO.userError "The full decoder disagreed on a distant front position")
   IO.println s!"Period 2^90, ages above 10^100, one minimum dead residue. Solve and compile {(solved-start)/1000} μs. Seven direct reads {(timed-solved)/1000} μs."
 
-def main : IO Unit := do
+private def sweepBenchmark (count : Nat) : IO Unit := do
+  let p := 2^90-1
+  let singletons : List Reading := (List.range count).map fun i => ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
+  let requests : List Reading := ⟨0,p,false,true⟩ :: singletons
+  let start ← IO.monoNanosNow
+  let swept := solveMin p requests
+  let faster ← IO.monoNanosNow
+  let reference := solveMinReference p requests
+  let slower ← IO.monoNanosNow
+  unless swept == reference && swept.map List.length == some count do
+    throw (IO.userError "The sweep changed a forced singleton witness")
+  IO.println s!"{count} forced singleton residues with a saturated first arc. Sweeping {(faster-start)/1000} μs. Filtering {(slower-faster)/1000} μs."
+
+def main (args : List String) : IO Unit := do
+  if args == ["sweep"] then
+    for count in [48,96,192] do
+      sweepBenchmark count
+    return
   let mut admitted := 0
   for p in [:6] do
     admitted := admitted + (← smallCheck p)
