@@ -168,6 +168,8 @@ import CVLab.FiniteSeamReader
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths
 import CVLab.PeriodicFifthThirdBatch
+import CVLab.LocalWidthQuotient
+import CVLab.PeriodicFifthLocalQuotient
 import CVLab.PeriodicFifthExpiry
 import CVLab.PeriodicFifthIndexed
 import CVLab.PeriodicSixthPiece

@@ -7,6 +7,7 @@ import CVLab.PeriodicFifthCenterInverse
 import CVLab.PeriodicFifthThird
 import CVLab.PeriodicFifthThirdBatch
 import CVLab.PeriodicConeWidths
+import CVLab.PeriodicFifthLocalQuotient
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -26,6 +27,45 @@ private def trace (p : Nat) (row : Row p) (high : Bool) (horizon : Nat) : Array 
 
 private def traceRead (p : Nat) (frames : Array (Array FifthColumn)) (x : Int) (age : Nat) : Bool :=
   ((frames[age]!).getD (residue p x).val (.seed false)).fifth
+
+open FifthLocalQuotient in
+private def checkLocalQuotient : IO Unit := do
+  for high in [false,true] do
+    let start ← IO.monoNanosNow
+    let table := LocalWidthQuotient.cache (direct high)
+    let responses := table.read
+    let eighth := fun a b c => ageEight (responses a b c)
+    let full := LocalWidthQuotient.tests responses
+    let short := LocalWidthQuotient.tests eighth
+    let fullReps := (LocalWidthQuotient.representatives responses).map fun w => w.val+1
+    let shortReps := (LocalWidthQuotient.representatives eighth).map fun w => w.val+1
+    let packedFull := LocalWidthQuotient.pack responses
+    let packedEight := LocalWidthQuotient.pack eighth
+    let finished ← IO.monoNanosNow
+    let expected : List WidthPartitions.Atom := [.below 2,.below 4,.below 6,.below 7,.below 8,.below 9]
+    unless full == expected && short == expected && fullReps == [1,2,4,6,7,8,9] && shortReps == [1,2,4,6,8] &&
+        packedFull.size == 7 && packedEight.size == 5 do
+      throw (IO.userError "Local cone samples produced unexpected width boundaries or representative classes")
+    for a in List.finRange widthCount do
+      for b in List.finRange widthCount do
+        for c in List.finRange widthCount do
+          unless packedEight.read a b c == eighth a b c && packedFull.read a b c == responses a b c do
+            throw (IO.userError "Replacing the three widths jointly changed the eighth-age result")
+          let frames := trace periodParameter (sample a b c) high 8
+          unless responses a b c == (traceRead periodParameter frames (-1) 6,traceRead periodParameter frames 1 6,
+              traceRead periodParameter frames (-2) 7,traceRead periodParameter frames 2 7,traceRead periodParameter frames 3 8) do
+            throw (IO.userError "The sampled cone disagreed with whole-period stepping")
+    let period : Nat := 2^130
+    let anchor : Int := -(period : Int)*10^100
+    let examples : List (List Int × (Nat × Nat × Nat)) :=
+      [([0,1,9],(period-9,1,8)),([-4,0,6,12],(4,6,6)),([0,10],(period-10,10,period-10))]
+    for (holes,a,b,c) in examples do
+      let row := SparseRow.ofZeros (period-1) (holes.map fun x => residue (period-1) (anchor+x))
+      let program : FrontProgram (period-1) := ⟨row,11,0⟩
+      unless packedEight.read (widthCode a) (widthCode b) (widthCode c) ==
+          (program.advance 8).read high (anchor+3,7) do
+        throw (IO.userError "Clipping and packing changed a large-period read")
+    IO.println s!"Local cone quotient ({if high then "HighLife" else "Life"}): {widthCount^3} triples, seven mixed classes, five eighth-age classes in {(finished-start)/1000} μs."
 
 private def checkConeWindow (p : Nat) : IO Nat := do
   let mut checked := 0
@@ -825,6 +865,7 @@ private def checkInferredWidth : IO Unit := do
   IO.println s!"Inferred width-three run at period 2^90 from {(FifthCenterInverse.candidates p readings [] centers true).length} candidates."
 
 def main : IO Unit := do
+  checkLocalQuotient
   let mut coneReads := 0
   for p in [:8] do coneReads := coneReads+(← checkConeWindow p)
   checkLargeConeWindow
