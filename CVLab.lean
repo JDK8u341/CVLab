@@ -162,6 +162,7 @@ import CVLab.PeriodicFifthEdgeInverse
 import CVLab.PeriodicFifthEdgeAuto
 import CVLab.PeriodicFifthMixedInterfaces
 import CVLab.PeriodicFifthMixedInverse
+import CVLab.PeriodicFifthCenterInverse
 import CVLab.PeriodicFifthExpiry
 import CVLab.PeriodicFifthIndexed
 import CVLab.PeriodicSixthPiece

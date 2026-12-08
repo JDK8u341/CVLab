@@ -54,13 +54,33 @@ private theorem pulseLabel_exact (width : Nat) : pulseLabel (label width) = clas
   · simp [label,pulseLabel,classify,short,middle,five,six]
   by_cases seven : width < 9 <;> simp [label,pulseLabel,classify,short,middle,five,six,seven]
 
+def seamPulse (incoming outgoing : Fin 6) : Bool := pulse (pulseLabel incoming) (pulseLabel outgoing)
+
+theorem seamPulse_exact (seam : Seam p) (row : Row p) (anchor : Int)
+    (placed : residue p anchor = seam.outgoing.start)
+    (incoming : seam.incoming.Clear row) (outgoing : seam.outgoing.Clear row) :
+    seamPulse (label seam.incoming.width) (label seam.outgoing.width) =
+      fifthPulse (fun y => row (residue p y)) anchor := by
+  simpa [seamPulse,pulseLabel_exact,Seam.bit] using seam.bit_exact row anchor placed incoming outgoing
+
+theorem label_two (width : Nat) : label width = 2 ↔ width = 6 := by
+  by_cases short : width < 4
+  · simp [label,short,show width ≠ 6 by omega]
+  by_cases middle : width < 6
+  · simp [label,short,middle,show width ≠ 6 by omega]
+  by_cases five : width < 7
+  · simp [label,short,middle,five,show width = 6 by omega]
+  by_cases six : width < 8
+  · simp [label,short,middle,five,six,show width ≠ 6 by omega]
+  by_cases seven : width < 9 <;> simp [label,short,middle,five,six,seven,show width ≠ 6 by omega]
+
 /-- Both observables use the same two labels at the same seed hole. -/
 def read (q : Observation) (incoming outgoing : Fin 6) (left : Bool) : Bool :=
   match q with
   | .firstAtSix => FifthEdgeAuto.tagBit (ageSixLabel incoming) (ageSixLabel outgoing) left
   | .secondAtSeven =>
     let selected := if left then incoming else outgoing
-    let port := pulse (pulseLabel incoming) (pulseLabel outgoing)
+    let port := seamPulse incoming outgoing
     if selected = 2 then port else if selected = 4 then !port else false
 
 private theorem seventh_byLabel (width : Nat) (port : Bool) :
@@ -108,7 +128,7 @@ theorem read_exact (q : Observation) (seam : Seam p) (row : Row p) (high : Bool)
     have selected : (if left then label seam.incoming.width else label seam.outgoing.width) = label gap.width := by
       cases left <;> rfl
     simp only [Observation.age,Observation.offset,second,← seam.bit_exact row anchor placed incoming outgoing,
-      read,selected,pulseLabel_exact,Seam.bit]
+      read,selected,seamPulse,pulseLabel_exact,Seam.bit]
     exact seventh_byLabel gap.width seam.bit
 
 theorem read_physical (q : Observation) (seam : Seam p) (row : Row p) (high : Bool)

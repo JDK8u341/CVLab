@@ -90,7 +90,7 @@ theorem residue_shift (p : Nat) (x offset : Int) :
   simp only [residue_value,coordinate]
   exact Int.emod_add_emod ..
 
-private theorem pulse_residue (row : Row p) (x : Int) :
+theorem pulse_residue (row : Row p) (x : Int) :
     fifthPulse (fun z => row (residue p z)) (coordinate (residue p x)) =
       fifthPulse (fun z => row (residue p z)) x := by
   have side (direction : Int) (far : Bool) :

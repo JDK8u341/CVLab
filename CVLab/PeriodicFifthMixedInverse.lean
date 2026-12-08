@@ -25,7 +25,7 @@ def Request.site (q : Request) (origin : Int) : Point :=
 
 private def Request.anchorProbe (q : Request) : FifthPulseInverse.Request := ⟨q.anchor,false,false⟩
 
-private def augmented (readings : List ThreeLines.Reading) (requests : List Request) : List ThreeLines.Reading :=
+def augmented (readings : List ThreeLines.Reading) (requests : List Request) : List ThreeLines.Reading :=
   readings ++ requests.map (fun q => q.anchorProbe.seedReading)
 
 def Request.readFor (q : Request) (row : Row p) (high : Bool) : Bool :=
@@ -54,18 +54,18 @@ theorem fits_iff (readings : List ThreeLines.Reading) (requests : List Request) 
     · obtain ⟨req,listed,rfl⟩ := List.mem_map.mp added
       exact (FifthPulseInverse.seedReading_exact _ row).trans (requested req listed).1
 
-private def permits (requests : List Request) (atHole : Fin (p+1)) : Fin 6 → Fin 6 → Bool :=
+def permits (requests : List Request) (atHole : Fin (p+1)) : Fin 6 → Fin 6 → Bool :=
   let nearby := requests.filter (fun q => residue p q.anchor == atHole)
   fun incoming outgoing => nearby.all fun q =>
     FifthMixedInterfaces.read q.observation incoming outgoing q.left == q.live
 
-private def edgeLabel (a b : Fin (p+1)) : Fin 6 := label (Gap.mk a b).width
+def edgeLabel (a b : Fin (p+1)) : Fin 6 := label (Gap.mk a b).width
 
-private def allowed (readings : List ThreeLines.Reading) (requests : List Request) (a b : Fin (p+1))
+def allowed (readings : List ThreeLines.Reading) (requests : List Request) (a b : Fin (p+1))
     (incoming outgoing : Fin 6) : Bool :=
   ThreeLines.allows (augmented readings requests) a b && permits requests a incoming outgoing
 
-private theorem cycle_fits (readings : List ThreeLines.Reading) (requests : List Request) (head : Fin (p+1))
+theorem cycle_fits (readings : List ThreeLines.Reading) (requests : List Request) (head : Fin (p+1))
     (rest : List (Fin (p+1))) (ordered : (head::rest).Pairwise (fun a b => a.val < b.val)) (high : Bool) :
     OrderedCycles.WithState.Cycle (labelledStep edgeLabel (allowed readings requests)) (head::rest) ↔
       Fits readings requests (SparseRow.ofZeros p (head::rest)).alive high := by
@@ -119,14 +119,14 @@ private def sampleCuts (p : Nat) (q : Request) : List Nat :=
   (List.range (2*q.age+1)).flatMap fun (j : Nat) =>
     TrailColumns.columnCuts p (q.column-q.age+(j : Int)) []
 
-private def cuts (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : List Nat :=
+def cuts (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : List Nat :=
   ThreeLines.directCuts p (augmented readings requests) ++ requests.flatMap (sampleCuts p)
 
 def candidates (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : List (Fin (p+1)) :=
   TrailColumns.candidatesAtCuts p (cuts p readings requests)
 
-theorem candidates_length (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) :
-    (candidates p readings requests).length ≤ 2*ThreeLines.cutBudget (augmented readings requests)+1+30*requests.length := by
+theorem cuts_length (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) :
+    (cuts p readings requests).length ≤ 2*ThreeLines.cutBudget (augmented readings requests)+1+30*requests.length := by
   have each (q : Request) : (sampleCuts p q).length ≤ 30 := by
     rcases q with ⟨anchor,observation,live,left,upper⟩
     cases observation
@@ -141,25 +141,31 @@ theorem candidates_length (p : Nat) (readings : List ThreeLines.Reading) (reques
       omega
   have ordinary := ThreeLines.directCuts_length p (augmented readings requests)
   have span := samples requests
-  exact Nat.le_trans (TrailColumns.candidatesAtCuts_length p _) (by simp only [cuts,List.length_append]; omega)
+  simp only [cuts,List.length_append]
+  omega
 
-private theorem sameRead (rule : Rule) (a b : Int → Bool) (x : Int) (age : Nat)
+theorem candidates_length (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) :
+    (candidates p readings requests).length ≤ 2*ThreeLines.cutBudget (augmented readings requests)+1+30*requests.length :=
+  Nat.le_trans (TrailColumns.candidatesAtCuts_length p _) (cuts_length p readings requests)
+
+theorem sameRead (rule : Rule) (a b : Int → Bool) (x : Int) (age : Nat)
     (agree : ∀ d : Int, -(age : Int) ≤ d → d ≤ age → a (x+d) = b (x+d)) :
     (fifthReplay rule a age).2 x = (fifthReplay rule b age).2 x := by
   have same := fifthCone_congr rule a b age x x agree
   rw [fifthCone_exact,fifthCone_exact] at same
   exact congrArg FifthColumn.fifth same
 
-private theorem compress_fits (readings : List ThreeLines.Reading) (requests : List Request)
-    (holes : List (Fin (p+1))) (high : Bool) (fit : Fits readings requests (SparseRow.ofZeros p holes).alive high) :
-    Fits readings requests (SparseRow.ofZeros p (TrailColumns.compressAtCuts p (cuts p readings requests) holes)).alive high := by
-  let directory := cuts p readings requests
+theorem compress_fits_of_cuts (readings : List ThreeLines.Reading) (requests : List Request)
+    (directory : List Nat) (holes : List (Fin (p+1))) (high : Bool)
+    (covers : cuts p readings requests ⊆ directory)
+    (fit : Fits readings requests (SparseRow.ofZeros p holes).alive high) :
+    Fits readings requests (SparseRow.ofZeros p (TrailColumns.compressAtCuts p directory holes)).alive high := by
   let row := (SparseRow.ofZeros p holes).alive
   let small := (SparseRow.ofZeros p (TrailColumns.compressAtCuts p directory holes)).alive
   refine ⟨?_,?_⟩
   · intro q used
     have stable := ThreeLines.compress_read_of_cuts (augmented readings requests) directory holes q used
-      (fun _ present => List.mem_append.mpr (.inl present)) life (.inl rfl)
+      (fun _ present => covers (List.mem_append.mpr (.inl present))) life (.inl rfl)
     exact stable.trans (fit.1 q used)
   · intro q used
     have values (d : Int) (low : -(q.age : Int) ≤ d) (high : d ≤ q.age) :
@@ -169,6 +175,7 @@ private theorem compress_fits (readings : List ThreeLines.Reading) (requests : L
       have lifted : q.column+d = q.column-q.age+(j : Int) := by dsimp [j]; omega
       have includes : TrailColumns.columnCuts p (q.column+d) [] ⊆ directory := by
         intro c hit
+        apply covers
         apply List.mem_append.mpr
         apply Or.inr
         apply List.mem_flatMap.mpr
@@ -179,6 +186,11 @@ private theorem compress_fits (readings : List ThreeLines.Reading) (requests : L
     have stable := sameRead (planarRule high) (fun x => small (residue p x)) (fun x => row (residue p x))
       q.column q.age values
     exact stable.trans (fit.2 q used)
+
+private theorem compress_fits (readings : List ThreeLines.Reading) (requests : List Request)
+    (holes : List (Fin (p+1))) (high : Bool) (fit : Fits readings requests (SparseRow.ofZeros p holes).alive high) :
+    Fits readings requests (SparseRow.ofZeros p (TrailColumns.compressAtCuts p (cuts p readings requests) holes)).alive high :=
+  compress_fits_of_cuts readings requests _ holes high (fun _ used => used) fit
 
 def solveHoles (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : Option (List (Fin (p+1))) :=
   match requests with

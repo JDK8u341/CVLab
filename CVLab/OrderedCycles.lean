@@ -444,6 +444,49 @@ theorem walk_stateAt (step : α → α → Fin n → Option (Fin n)) (stateAt : 
       · rintro ⟨_,walk⟩
         exact ⟨stateAt next,by simp,later.mpr walk⟩
 
+private theorem walk_finish_projection (step : α → α → Fin n → Option (Fin n)) (stateAt : α → Fin n)
+    (key : Fin n → σ) (finish start : α) (initial incoming : Fin n) (rest : List α)
+    (dest : ∀ a b, (a,b) ∈ closingEdges finish start rest → ∀ s t,
+      step a b s = some t → key t = key (stateAt b))
+    (walk : Walk step finish initial start incoming rest) : key initial = key (stateAt finish) := by
+  induction rest generalizing start incoming with
+  | nil => exact dest start finish List.mem_cons_self incoming initial walk
+  | cons next rest ih =>
+    obtain ⟨state,_,later⟩ := walk
+    exact ih next state (fun a b used => dest a b (List.mem_cons_of_mem _ used)) later
+
+private theorem walk_finish_with_projection (step : α → α → Fin n → Option (Fin n)) (stateAt : α → Fin n)
+    (key : Fin n → σ) (finish start : α) (initial incoming : Fin n) (rest : List α)
+    (dest : ∀ a b, (a,b) ∈ closingEdges finish start rest → ∀ s t,
+      step a b s = some t → key s = key (stateAt a) → t = stateAt b)
+    (first : key incoming = key (stateAt start))
+    (walk : Walk step finish initial start incoming rest) : initial = stateAt finish := by
+  induction rest generalizing start incoming with
+  | nil => exact dest start finish List.mem_cons_self incoming initial walk first
+  | cons next rest ih =>
+    obtain ⟨state,hit,later⟩ := walk
+    have actual := dest start next List.mem_cons_self incoming state hit first
+    exact ih next state (fun a b used => dest a b (List.mem_cons_of_mem _ used)) (congrArg key actual) later
+
+/-- One transition fixes the projected state. A second transition fixes
+the entire state. Closure therefore fixes even the first side of a self-loop. -/
+theorem cycle_of_projected_state (step : α → α → Fin n → Option (Fin n)) (stateAt : α → Fin n)
+    (key : Fin n → σ) (check : α → α → Bool) (head : α) (rest : List α)
+    (projected : ∀ a b, (a,b) ∈ closingEdges head head rest → ∀ s t,
+      step a b s = some t → key t = key (stateAt b))
+    (dest : ∀ a b, (a,b) ∈ closingEdges head head rest → ∀ s t,
+      step a b s = some t → key s = key (stateAt a) → t = stateAt b)
+    (stepAt : ∀ a b, (a,b) ∈ closingEdges head head rest →
+      step a b (stateAt a) = if check a b then some (stateAt b) else none) :
+    Cycle step (head::rest) ↔ OrderedCycles.Walk check head head rest := by
+  have matched := walk_stateAt step stateAt check head head rest stepAt
+  constructor
+  · rintro ⟨initial,walk⟩
+    have base := walk_finish_projection step stateAt key head head initial initial rest projected walk
+    have full := walk_finish_with_projection step stateAt key head head initial initial rest dest base walk
+    exact matched.mp (full ▸ walk)
+  · exact fun good => ⟨stateAt head,matched.mpr good⟩
+
 private def Admissible (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n)
     (start : α) (incoming : Fin n) (available path : List α) : Prop :=
   path.Sublist available ∧ Walk step finish initial start incoming path
