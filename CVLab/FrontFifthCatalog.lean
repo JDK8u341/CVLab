@@ -249,21 +249,44 @@ private theorem Compiled.entry_has_source (compiled : Compiled high phase)
   exact List.mem_iff_getElem.mpr ⟨i.val,by simpa only [Vector.length_toList] using i.isLt,
     by simp only [Compiled.entry,Vector.getElem_toList]⟩
 
-private noncomputable def Compiled.source (compiled : Compiled high phase)
+private def Compiled.findSource (compiled : Compiled high phase)
+    (i : Fin (6+correction high phase)) : Option ShortCode :=
+  let packed := rows high phase
+  candidates.find? fun c => packedKey phase (fun w => packed[w.val]) c == compiled.entry i
+
+private theorem Compiled.findSource_exact (compiled : Compiled high phase)
+    (i : Fin (6+correction high phase)) :
+    compiled.findSource i = candidates.find? fun c => key high (baseAge phase) c == compiled.entry i := by
+  have rowExact (w : Fin 21) : (rows high phase)[w.val] = replayWidth high phase w := by
+    simp only [rows,Vector.getElem_ofFn]
+  simp only [Compiled.findSource,packedKey_exact high phase _ rowExact]
+
+private theorem Compiled.findSource_present (compiled : Compiled high phase)
+    (i : Fin (6+correction high phase)) : (compiled.findSource i).isSome := by
+  obtain ⟨c,exactKey⟩ := compiled.entry_has_source i
+  rw [compiled.findSource_exact,List.find?_isSome]
+  exact ⟨c,candidates_complete c,beq_iff_eq.mpr exactKey⟩
+
+private def Compiled.source (compiled : Compiled high phase)
     (i : Fin (6+correction high phase)) : ShortCode :=
-  Classical.choose (compiled.entry_has_source i)
+  (compiled.findSource i).get (compiled.findSource_present i)
 
 private theorem Compiled.source_exact (compiled : Compiled high phase)
     (i : Fin (6+correction high phase)) :
-    key high (baseAge phase) (compiled.source i) = compiled.entry i :=
-  Classical.choose_spec (compiled.entry_has_source i)
+    key high (baseAge phase) (compiled.source i) = compiled.entry i := by
+  have found : compiled.findSource i = some (compiled.source i) :=
+    (Option.some_get (compiled.findSource_present i)).symm
+  rw [compiled.findSource_exact] at found
+  have hit := List.find?_some (p := fun c => key high (baseAge phase) c == compiled.entry i) found
+  exact beq_iff_eq.mp hit
 
-private noncomputable def Compiled.expand (compiled : Compiled high (phaseOf t)) :
+/-- Recover a sparse physical witness with at most two live intervals. -/
+def Compiled.expand (compiled : Compiled high (phaseOf t)) :
     CompactCode high t → Code t
   | .inl long => .inl long
   | .inr i => .inr (compiled.source i)
 
-private theorem Compiled.compress_expand (compiled : Compiled high (phaseOf t)) (c : CompactCode high t) :
+theorem Compiled.compress_expand (compiled : Compiled high (phaseOf t)) (c : CompactCode high t) :
     compiled.compress (compiled.expand c) = c := by
   cases c with
   | inl a => rfl
@@ -273,7 +296,7 @@ private theorem Compiled.compress_expand (compiled : Compiled high (phaseOf t)) 
     change compiled.entry (compiled.index (compiled.source i)) = compiled.entry i
     rw [compiled.entry_index,compiled.source_exact]
 
-private theorem Compiled.expand_exact (compiled : Compiled high (phaseOf t)) (late : 28 ≤ t)
+theorem Compiled.expand_exact (compiled : Compiled high (phaseOf t)) (late : 28 ≤ t)
     (c : CompactCode high t) (future : Int → Bool) (offset : Nat) :
     compiled.decode c future offset =
       Obs high t ((offset : Int)-t) (FrontPair.join ((compiled.expand c).representative t) future) := by
@@ -285,7 +308,7 @@ private theorem Compiled.source_count (compiled : Compiled high phase)
     (i : Fin (6+correction high phase)) : (compiled.source i).1 = (compiled.entry i).1 :=
   congrArg Prod.fst (compiled.source_exact i)
 
-private theorem Compiled.observational_injective (compiled : Compiled high (phaseOf t)) (late : 28 ≤ t)
+theorem Compiled.observational_injective (compiled : Compiled high (phaseOf t)) (late : 28 ≤ t)
     {a b : CompactCode high t}
     (same : Equivalent high t ((compiled.expand a).representative t) ((compiled.expand b).representative t)) :
     a = b := by
@@ -329,6 +352,22 @@ private theorem Compiled.observational_injective (compiled : Compiled high (phas
           rw [← compiled.source_exact]
           simp only [key,Vector.getElem_ofFn,dif_neg needed]
         rw [padding a active,padding b (by omega)]
+
+theorem Compiled.equivalent_encode (compiled : Compiled high (phaseOf t)) (late : 28 ≤ t)
+    (past : Int → Bool) : Equivalent high t ((compiled.expand (compiled.encode past)).representative t) past := by
+  intro future offset
+  exact (compiled.expand_exact late _ future offset).symm.trans (compiled.exact late past future offset)
+
+theorem Compiled.encode_eq_iff (compiled : Compiled high (phaseOf t)) (late : 28 ≤ t)
+    (a b : Int → Bool) : compiled.encode a = compiled.encode b ↔ Equivalent high t a b := by
+  constructor
+  · intro eq future offset
+    rw [← compiled.exact late a future offset,← compiled.exact late b future offset,eq]
+  · intro same
+    apply compiled.observational_injective late
+    intro future offset
+    exact (compiled.equivalent_encode late a future offset).trans
+      ((same future offset).trans (compiled.equivalent_encode late b future offset).symm)
 
 theorem Compiled.lower (compiled : Compiled high (phaseOf t)) (late : 28 ≤ t)
     (encode : (Int → Bool) → α) (decode : α → (Int → Bool) → Nat → Response)

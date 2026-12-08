@@ -175,6 +175,7 @@ import CVLab.FrontFifth
 import CVLab.FrontFifthHistory
 import CVLab.FrontFifthCatalog
 import CVLab.FrontFifthAppend
+import CVLab.FrontFifthBlockProgram
 import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths
