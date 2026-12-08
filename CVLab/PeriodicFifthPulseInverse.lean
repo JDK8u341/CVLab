@@ -346,4 +346,245 @@ theorem compile_physical {p : Nat} {origin : Int} {readings : List ThreeLines.Re
       rw [physical] at replay
       simpa [Request.site,side,FrontProgram.initial,show origin+5-4 = origin+1 by omega] using replay
 
+open OrderedRangeFold (Interval taggedAt)
+
+private def clip (lo hi : Nat) (source : List Interval) : List Interval :=
+  source.filterMap fun original =>
+    let left := max lo original.lo
+    let right := min hi original.hi
+    if left < right then some ⟨left,right⟩ else none
+
+private theorem clip_sub (lo hi : Nat) (source : List Interval) (piece : Interval) (used : piece ∈ clip lo hi source) :
+    ∃ original ∈ source, original.lo ≤ piece.lo ∧ piece.hi ≤ original.hi ∧ lo ≤ piece.lo ∧ piece.hi ≤ hi := by
+  obtain ⟨original,listed,entry⟩ := List.mem_filterMap.mp used
+  dsimp only at entry
+  split at entry
+  · cases Option.some.inj entry
+    exact ⟨original,listed,Nat.le_max_right ..,Nat.min_le_right ..,Nat.le_max_left ..,Nat.min_le_left ..⟩
+  · contradiction
+
+private theorem clip_ordered (lo hi : Nat) (source : List Interval)
+    (ordered : source.Pairwise (fun a b => a.hi ≤ b.lo)) : (clip lo hi source).Pairwise (fun a b => a.hi ≤ b.lo) := by
+  induction source with
+  | nil => exact .nil
+  | cons first rest ih =>
+    have tail := ih (List.pairwise_cons.mp ordered).2
+    by_cases present : max lo first.lo < min hi first.hi
+    · have shape : clip lo hi (first::rest) = ⟨max lo first.lo,min hi first.hi⟩ :: clip lo hi rest := by
+        simp only [clip,List.filterMap_cons,if_pos present]
+      rw [shape,List.pairwise_cons]
+      refine ⟨?_,tail⟩
+      intro b used
+      obtain ⟨original,listed,below,_,_⟩ := clip_sub lo hi rest b used
+      exact Nat.le_trans (Nat.min_le_right ..) (Nat.le_trans (List.rel_of_pairwise_cons ordered listed) below)
+    · have shape : clip lo hi (first::rest) = clip lo hi rest := by
+        simp only [clip,List.filterMap_cons,if_neg present]
+      rwa [shape]
+
+private theorem clip_covers (lo hi : Nat) (source : List Interval) (key : Nat) :
+    (clip lo hi source).any (·.contains key) = true ↔
+      source.any (·.contains key) = true ∧ lo ≤ key ∧ key < hi := by
+  simp only [List.any_eq_true,Interval.contains,decide_eq_true_eq]
+  constructor
+  · rintro ⟨piece,used,inside⟩
+    obtain ⟨original,listed,a,b,c,d⟩ := clip_sub lo hi source piece used
+    exact ⟨⟨original,listed,by omega⟩,by omega⟩
+  · rintro ⟨⟨span,used,inside⟩,lower,upper⟩
+    let cut : Interval := ⟨max lo span.lo,min hi span.hi⟩
+    have low : cut.lo ≤ key := Nat.max_le.mpr ⟨lower,inside.1⟩
+    have high : key < cut.hi := Nat.lt_min.mpr ⟨upper,inside.2⟩
+    refine ⟨cut,List.mem_filterMap.mpr ⟨span,used,?_⟩,low,high⟩
+    exact if_pos (Nat.lt_of_le_of_lt low high)
+
+private def taggedBand (lo hi : Nat) (tag : Fin 3) (enabled : Bool) (source : List Interval) : List (Interval × Fin 3) :=
+  if enabled then (clip lo hi source).map (·,tag) else []
+
+private theorem taggedBand_sub (lo hi : Nat) (tag : Fin 3) (enabled : Bool) (source : List Interval)
+    (pair : Interval × Fin 3) (used : pair ∈ taggedBand lo hi tag enabled source) :
+    lo ≤ pair.1.lo ∧ pair.1.hi ≤ hi := by
+  cases enabled <;> simp only [taggedBand,if_true,if_false,Bool.false_eq_true,List.not_mem_nil] at used
+  obtain ⟨piece,listed,rfl⟩ := List.mem_map.mp used
+  obtain ⟨_,_,_,_,lower,upper⟩ := clip_sub lo hi source piece listed
+  exact ⟨lower,upper⟩
+
+private theorem taggedBand_ordered (lo hi : Nat) (tag : Fin 3) (enabled : Bool) (source : List Interval)
+    (ordered : source.Pairwise (fun a b => a.hi ≤ b.lo)) :
+    (taggedBand lo hi tag enabled source).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  cases enabled
+  · exact .nil
+  · exact (clip_ordered lo hi source ordered).map _ (fun _ _ h => h)
+
+private theorem taggedBand_length (lo hi : Nat) (tag : Fin 3) (enabled : Bool) (source : List Interval) :
+    (taggedBand lo hi tag enabled source).length ≤ source.length := by
+  cases enabled
+  · simp [taggedBand]
+  · simpa only [taggedBand,if_true,List.length_map,clip] using List.length_filterMap_le _ source
+
+private theorem taggedBand_covers (lo hi : Nat) (tag state : Fin 3) (enabled : Bool) (source : List Interval) (key : Nat) :
+    (∃ span, (span,state) ∈ taggedBand lo hi tag enabled source ∧ span.contains key = true) ↔
+      state = tag ∧ enabled = true ∧ source.any (·.contains key) = true ∧ lo ≤ key ∧ key < hi := by
+  cases enabled
+  · simp [taggedBand]
+  · simp only [taggedBand,if_true,List.mem_map,Prod.mk.injEq,and_true,true_and]
+    constructor
+    · rintro ⟨_,⟨span,used,rfl,rfl⟩,hit⟩
+      exact ⟨rfl,(clip_covers lo hi source key).mp (List.any_eq_true.mpr ⟨span,used,hit⟩)⟩
+    · rintro ⟨rfl,fit⟩
+      obtain ⟨span,used,hit⟩ := List.any_eq_true.mp ((clip_covers lo hi source key).mpr fit)
+      exact ⟨span,⟨span,used,rfl,rfl⟩,hit⟩
+
+private def allowedBands (start : Fin (p+1)) (source : List Interval) (off on : Bool) (incoming : Fin 3) :
+    List (Interval × Fin 3) :=
+  let enabled (tag : GapClass) := if pulse (kind incoming) tag then on else off
+  taggedBand (start.val+1) (start.val+4) 0 (enabled .short) source ++
+    taggedBand (start.val+4) (start.val+6) 1 (enabled .middle) source ++
+    taggedBand (start.val+6) (p+1) 2 (enabled .long) source
+
+private theorem allowedBands_length (start : Fin (p+1)) (source : List Interval) (off on : Bool) (incoming : Fin 3) :
+    (allowedBands start source off on incoming).length ≤ 3*source.length := by
+  let enabled (tag : GapClass) := if pulse (kind incoming) tag then on else off
+  have short := taggedBand_length (start.val+1) (start.val+4) 0 (enabled .short) source
+  have middle := taggedBand_length (start.val+4) (start.val+6) 1 (enabled .middle) source
+  have long := taggedBand_length (start.val+6) (p+1) 2 (enabled .long) source
+  change (taggedBand _ _ 0 (enabled .short) source ++ taggedBand _ _ 1 (enabled .middle) source ++
+    taggedBand _ _ 2 (enabled .long) source).length ≤ _
+  simp only [List.length_append]
+  omega
+
+private theorem allowedBands_ordered (start : Fin (p+1)) (source : List Interval) (off on : Bool) (incoming : Fin 3)
+    (ordered : source.Pairwise (fun a b => a.hi ≤ b.lo)) :
+    (allowedBands start source off on incoming).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  simp only [allowedBands,List.pairwise_append]
+  refine ⟨⟨taggedBand_ordered _ _ _ _ _ ordered,taggedBand_ordered _ _ _ _ _ ordered,?_⟩,
+    taggedBand_ordered _ _ _ _ _ ordered,?_⟩
+  · intro a used b found
+    exact Nat.le_trans (taggedBand_sub _ _ _ _ _ a used).2 (taggedBand_sub _ _ _ _ _ b found).1
+  · intro a used b found
+    have lower := (taggedBand_sub _ _ _ _ _ b found).1
+    rcases List.mem_append.mp used with earlier | later
+    · have upper := (taggedBand_sub _ _ _ _ _ a earlier).2
+      omega
+    · exact Nat.le_trans (taggedBand_sub _ _ _ _ _ a later).2 lower
+
+private theorem allowedBands_exact (start stop : Fin (p+1)) (source : List Interval) (off on : Bool) (incoming : Fin 3)
+    (ordered : source.Pairwise (fun a b => a.hi ≤ b.lo)) (forward : start.val < stop.val) :
+    taggedAt (allowedBands start source off on incoming) stop.val =
+      let outgoing := classify (Gap.mk start stop).width
+      if source.any (·.contains stop.val) && (if pulse (kind incoming) outgoing then on else off)
+      then some (code outgoing) else none := by
+  have distinct : start ≠ stop := fun eq => Nat.ne_of_lt forward (congrArg Fin.val eq)
+  have growing : start.val ≤ stop.val := Nat.le_of_lt forward
+  have width : (Gap.mk start stop).width = stop.val-start.val := by simp [Gap.width,distinct,TrailColumns.clockwise,growing]
+  have below := stop.isLt
+  have tagged (state : Fin 3) : taggedAt (allowedBands start source off on incoming) stop.val = some state ↔
+      (if source.any (·.contains stop.val) &&
+        (if pulse (kind incoming) (classify (stop.val-start.val)) then on else off)
+        then some (code (classify (stop.val-start.val))) else none) = some state := by
+    rw [OrderedRangeFold.taggedAt_eq_some (allowedBands_ordered start source off on incoming ordered)]
+    simp only [allowedBands,List.mem_append,or_and_right,exists_or,taggedBand_covers]
+    by_cases short : stop.val-start.val < 4
+    · simp [classify,short,show start.val+1 ≤ stop.val by omega,show stop.val < start.val+4 by omega,
+        show ¬ start.val+4 ≤ stop.val by omega,show ¬ start.val+6 ≤ stop.val by omega,code]
+      split <;> simp_all [Bool.and_eq_true,and_comm,and_left_comm,and_assoc] <;>
+        exact fun _ _ _ _ => eq_comm
+    · by_cases middle : stop.val-start.val < 6
+      · simp [classify,short,middle,show start.val+4 ≤ stop.val by omega,show stop.val < start.val+6 by omega,
+          show ¬ stop.val < start.val+4 by omega,show ¬ start.val+6 ≤ stop.val by omega,code]
+        split <;> simp_all [Bool.and_eq_true,and_comm,and_left_comm,and_assoc] <;>
+          exact fun _ _ _ _ => eq_comm
+      · simp [classify,short,middle,show start.val+6 ≤ stop.val by omega,below,
+          show ¬ stop.val < start.val+4 by omega,show ¬ stop.val < start.val+6 by omega,code]
+        split <;> simp_all [Bool.and_eq_true,and_comm,and_left_comm,and_assoc] <;>
+          exact fun _ _ _ _ => eq_comm
+  simp only [width]
+  apply Option.ext
+  exact tagged
+
+private structure RangeRow (start : Fin (p+1)) (readings : List ThreeLines.Reading) where
+  gap : ThreeLines.GapIndex start readings
+  off : Bool
+  on : Bool
+  bands : Vector (List (Interval × Fin 3)) 3
+  exactBands : ∀ state : Fin 3, bands[state.val] = allowedBands start gap.forward off on state
+
+private def prepareRangeRow (start : Fin (p+1)) (readings : List ThreeLines.Reading) (requests : List Request) :
+    RangeRow start (augmented readings requests) :=
+  let gap := ThreeLines.GapIndex.prepare start (augmented readings requests)
+  let off := permits requests start false
+  let on := permits requests start true
+  ⟨gap,off,on,Vector.ofFn (allowedBands start gap.forward off on),fun _ => Vector.getElem_ofFn ..⟩
+
+private def RangeRow.step {start : Fin (p+1)} (row : RangeRow start readings) (stop : Fin (p+1))
+    (incoming : Fin 3) : Option (Fin 3) :=
+  let outgoing := classify (Gap.mk start stop).width
+  if row.gap.allows stop && (if pulse (kind incoming) outgoing then row.on else row.off)
+  then some (code outgoing) else none
+
+private theorem prepareRangeRow_step (start stop : Fin (p+1)) (readings : List ThreeLines.Reading)
+    (requests : List Request) (incoming : Fin 3) :
+    (prepareRangeRow start readings requests).step stop incoming = step readings requests start stop incoming := by
+  simp only [prepareRangeRow,RangeRow.step,step,ThreeLines.GapIndex.allows_exact]
+  cases pulse (kind incoming) (classify (Gap.mk start stop).width) <;> rfl
+
+private theorem RangeRow.ordered {start : Fin (p+1)} (row : RangeRow start readings) (incoming : Fin 3) :
+    (row.bands[incoming.val]).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  rw [row.exactBands]
+  exact allowedBands_ordered _ _ _ _ _ (ThreeLines.GapIndex.forward_ordered _)
+
+private theorem RangeRow.bandCount {start : Fin (p+1)} (row : RangeRow start readings) (incoming : Fin 3) :
+    row.bands[incoming.val].length ≤ 3*(row.gap.widths.size+1) := by
+  rw [row.exactBands]
+  exact Nat.le_trans (allowedBands_length _ _ _ _ _) (Nat.mul_le_mul_left 3 (ThreeLines.GapIndex.forward_length _))
+
+private theorem RangeRow.forward {start : Fin (p+1)} (row : RangeRow start readings) (stop : Fin (p+1))
+    (incoming : Fin 3) (forward : start.val < stop.val) :
+    taggedAt row.bands[incoming.val] stop.val = row.step stop incoming := by
+  rw [row.exactBands,RangeRow.step,allowedBands_exact _ _ _ _ _ _ (ThreeLines.GapIndex.forward_ordered _) forward,
+    ThreeLines.GapIndex.forward_exact _ _ forward]
+
+/-- Materialize each candidate's gap and tagged successor bands once, then share across searches. -/
+private def solveFromRanges (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading) (requests : List Request) :
+    Option (List (Fin (p+1))) :=
+  let prepared := pool.map fun start => (⟨start,prepareRangeRow start readings requests⟩ :
+    Σ start : Fin (p+1), RangeRow start (augmented readings requests))
+  (OrderedCycles.WithState.solveByRanges (fun a => a.1.val) (fun a b => a.2.step b.1)
+    (fun a state => a.2.bands[state.val]) prepared).map (List.map Sigma.fst)
+
+private theorem solveFromRanges_exact (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading) (requests : List Request)
+    (ordered : pool.Pairwise (fun a b => a.val < b.val)) :
+    solveFromRanges pool readings requests = OrderedCycles.WithState.solve (step readings requests) pool := by
+  let prep (start : Fin (p+1)) : Σ a : Fin (p+1), RangeRow a (augmented readings requests) :=
+    ⟨start,prepareRangeRow start readings requests⟩
+  change (OrderedCycles.WithState.solveByRanges (fun a => a.1.val) (fun a b => a.2.step b.1)
+    (fun a state => a.2.bands[state.val]) (pool.map prep)).map (List.map Sigma.fst) = _
+  have sorted : (pool.map prep).Pairwise (fun a b => a.1.val < b.1.val) := List.pairwise_map.mpr ordered
+  rw [OrderedCycles.WithState.solveByRanges_exact _ _ _ _ sorted (fun a s => a.2.ordered s)
+    (fun a b s before => a.2.forward b.1 s before)]
+  let edge := fun (a b : Σ a : Fin (p+1), RangeRow a (augmented readings requests)) => a.2.step b.1
+  rw [OrderedCycles.WithState.solve_map prep edge pool,Option.map_map]
+  have erase (holes : List (Fin (p+1))) : (holes.map prep).map Sigma.fst = holes := by
+    simp [List.map_map,Function.comp_def,prep]
+  have project : List.map Sigma.fst ∘ List.map prep = id := funext erase
+  rw [project,Option.map_id_fun]
+  exact OrderedCycles.WithState.solve_congr _ _ _ fun a b state => prepareRangeRow_step a b readings requests state
+
+def solveHolesByRanges (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : Option (List (Fin (p+1))) :=
+  match requests with
+  | [] => ThreeLines.solveHolesDirect p readings
+  | _::_ => solveFromRanges (candidates p readings requests) readings requests
+
+theorem solveHolesByRanges_exact (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) :
+    solveHolesByRanges p readings requests = solveHoles p readings requests := by
+  cases requests with
+  | nil => rfl
+  | cons q rest => exact solveFromRanges_exact _ _ _ (TrailColumns.candidatesAtCuts_ordered p _)
+
+def compileByRanges (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request) :
+    Option (FrontProgram p) :=
+  (solveHolesByRanges p readings requests).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
+
+theorem compileByRanges_exact (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request) :
+    compileByRanges p origin readings requests = compile p origin readings requests := by
+  simp only [compileByRanges,solveHolesByRanges_exact,compile]
+
 end CVLab.PeriodicColumns.FifthPulseInverse

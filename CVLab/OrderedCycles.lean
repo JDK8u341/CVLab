@@ -619,4 +619,273 @@ theorem solveIndexedByRanges_exact (pool : Array α) (key : α → Nat) (edge : 
     ((List.finRange pool.size).map (byIndex pool)).Pairwise (fun a b => key a < key b))
   rw [solveIndexedByRanges,solveIndexed,solveByRanges_exact _ _ _ _ ord separated forward]
 
+namespace WithState
+
+open OrderedRangeFold (taggedAt)
+
+private abbrev Forests (α : Type u) (n : Nat) := Vector (RouteForest α) n
+
+private def project (values : Vector (Option (Route α)) n) (state : Fin n) : Option (Route α) := values[state.val]
+
+private def taggedEntries (key : α → Nat) (table : Table α n) : List (Nat × Vector (Option (Route α)) n) :=
+  table.map fun (node,answers) => (key node,answers.map (Option.map (Route.prepend node)))
+
+private def queryTagged (forests : Forests α n) (ranges : List (Interval × Fin n)) : Option (Route α) :=
+  ranges.foldr (fun (span,state) tail =>
+    prefer (OrderedRangeFold.query prefer none span.lo span.hi forests[state.val]) tail) none
+
+private theorem queryTagged_exact (forests : Forests α n) (ranges : List (Interval × Fin n))
+    (stream : List (Nat × Vector (Option (Route α)) n)) (ok : ∀ s : Fin n, forests[s.val].Good prefer)
+    (aligned : ∀ s : Fin n, OrderedRangeFold.entries forests[s.val] = stream.map fun e => (e.1,project e.2 s))
+    (ordered : stream.Pairwise (fun a b => a.1 < b.1)) (separated : ranges.Pairwise (fun a b => a.1.hi ≤ b.1.lo)) :
+    queryTagged forests ranges = OrderedRangeFold.fold prefer none
+      (stream.filterMap fun e => (taggedAt ranges e.1).map fun label => (e.1,project e.2 label)) := by
+  induction ranges with
+  | nil =>
+    have empty : (stream.filterMap fun _ : Nat × Vector (Option (Route α)) n =>
+        (none : Option (Nat × Option (Route α)))) = [] := by induction stream <;> simp_all
+    simp [queryTagged,taggedAt,OrderedRangeFold.fold,empty]
+  | cons item rest ih =>
+    rcases item with ⟨span,state⟩
+    have tail := ih (List.pairwise_cons.mp separated).2
+    have before (item : Interval × Fin n) (used : item ∈ rest) : span.hi ≤ item.1.lo :=
+      List.rel_of_pairwise_cons separated used
+    change prefer (OrderedRangeFold.query prefer none span.lo span.hi forests[state.val]) (queryTagged forests rest) = _
+    rw [OrderedRangeFold.filterMap_tagged_cons _ _ _ _ _ ordered before,
+      OrderedRangeFold.fold_append _ _ prefer_assoc (fun _ => rfl),tail,
+      OrderedRangeFold.query_exact _ _ _ _ _ (ok state) prefer_assoc (fun _ => rfl) prefer_right_none,
+      aligned state,List.filter_map]
+    rfl
+
+private theorem extend_as_tagged (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (start : α) (incoming : Fin n) (ranges : List (Interval × Fin n)) (table : Table α n)
+    (same : ∀ b, key start < key b → taggedAt ranges (key b) = step start b incoming)
+    (higher : ∀ e ∈ table, key start < key e.1) :
+    OrderedRangeFold.fold prefer none ((taggedEntries key table).filterMap fun e =>
+      (taggedAt ranges e.1).map fun label => (e.1,project e.2 label)) = extend step start incoming table := by
+  induction table with
+  | nil => rfl
+  | cons entry rest ih =>
+    rcases entry with ⟨next,answers⟩
+    have stepHere := same next (higher _ List.mem_cons_self)
+    have later := ih (fun e found => higher e (List.mem_cons_of_mem _ found))
+    cases hit : step start next incoming <;>
+      simp [extend,taggedEntries,stepHere,hit,OrderedRangeFold.fold,project] at later ⊢ <;> rw [later]
+
+private def bestByRanges (step : α → α → Fin n → Option (Fin n)) (ranges : α → Fin n → List (Interval × Fin n))
+    (finish : α) (initial : Fin n) (start : α) (incoming : Fin n) (forests : Forests α n) : Option (Route α) :=
+  if step start finish incoming = some initial then some Route.empty else queryTagged forests (ranges start incoming)
+
+private theorem bestByRanges_exact (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (ranges : α → Fin n → List (Interval × Fin n)) (finish : α) (initial : Fin n) (start : α) (incoming : Fin n)
+    (forests : Forests α n) (table : Table α n) (ok : ∀ s : Fin n, forests[s.val].Good prefer)
+    (aligned : ∀ s : Fin n, OrderedRangeFold.entries forests[s.val] =
+      (taggedEntries key table).map fun e => (e.1,project e.2 s))
+    (ordered : (taggedEntries key table).Pairwise (fun a b => a.1 < b.1))
+    (higher : ∀ e ∈ table, key start < key e.1)
+    (separated : ∀ a s, (ranges a s).Pairwise (fun a b => a.1.hi ≤ b.1.lo))
+    (forward : ∀ a b s, key a < key b → taggedAt (ranges a s) (key b) = step a b s) :
+    bestByRanges step ranges finish initial start incoming forests = bestFrom step finish initial start incoming table := by
+  unfold bestByRanges bestFrom
+  split
+  · rfl
+  · rw [queryTagged_exact _ _ _ ok aligned ordered (separated start incoming)]
+    exact extend_as_tagged key step start incoming _ _ (fun b before => forward start b incoming before) higher
+
+private def prepareByRanges (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (ranges : α → Fin n → List (Interval × Fin n)) (finish : α) (initial : Fin n) : List α → Forests α n
+  | [] => Vector.replicate n []
+  | next::rest =>
+    let tail := prepareByRanges key step ranges finish initial rest
+    Vector.ofFn fun state =>
+      let route := bestByRanges step ranges finish initial next state tail
+      OrderedRangeFold.push prefer (key next) (route.map (Route.prepend next)) tail[state.val]
+
+private theorem prepare_vertices (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n) (pool : List α) :
+    (prepare step finish initial pool).map Prod.fst = pool := by
+  induction pool with
+  | nil => rfl
+  | cons next rest ih => simp [prepare,ih]
+
+private theorem taggedEntries_keys (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (finish : α) (initial : Fin n) (pool : List α) :
+    (taggedEntries key (prepare step finish initial pool)).map Prod.fst = pool.map key := by
+  calc
+    _ = ((prepare step finish initial pool).map Prod.fst).map key := by
+      simp only [taggedEntries,List.map_map,Function.comp_def]
+    _ = _ := by rw [prepare_vertices]
+
+private theorem prepareByRanges_exact (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (ranges : α → Fin n → List (Interval × Fin n)) (finish : α) (initial : Fin n) (pool : List α)
+    (ordered : pool.Pairwise (fun a b => key a < key b))
+    (separated : ∀ a s, (ranges a s).Pairwise (fun a b => a.1.hi ≤ b.1.lo))
+    (forward : ∀ a b s, key a < key b → taggedAt (ranges a s) (key b) = step a b s) :
+    let forests := prepareByRanges key step ranges finish initial pool
+    ∀ s : Fin n, forests[s.val].Good prefer ∧ OrderedRangeFold.Ranked forests[s.val] ∧
+      OrderedRangeFold.entries forests[s.val] =
+        (taggedEntries key (prepare step finish initial pool)).map fun e => (e.1,project e.2 s) := by
+  induction pool with
+  | nil =>
+    dsimp only
+    intro state
+    simp only [prepareByRanges,Vector.getElem_replicate]
+    exact ⟨OrderedRangeFold.Forest.empty_good prefer,.nil,rfl⟩
+  | cons next rest ih =>
+    have tailOrder := (List.pairwise_cons.mp ordered).2
+    have exactTail := ih tailOrder
+    have higher (e) (used : e ∈ prepare step finish initial rest) : key next < key e.1 := by
+      apply List.rel_of_pairwise_cons ordered
+      rw [← prepare_vertices step finish initial rest]
+      exact List.mem_map_of_mem used
+    have keys : (taggedEntries key (prepare step finish initial rest)).Pairwise (fun a b => a.1 < b.1) := by
+      apply List.pairwise_map.mp
+      rw [taggedEntries_keys]
+      exact List.pairwise_map.mpr tailOrder
+    dsimp only
+    intro state
+    obtain ⟨ok,ranked,aligned⟩ := exactTail state
+    have choice := bestByRanges_exact key step ranges finish initial next state _ _ (fun s => (exactTail s).1)
+      (fun s => (exactTail s).2.2) keys higher separated forward
+    simp only [prepareByRanges,Vector.getElem_ofFn]
+    rw [choice]
+    refine ⟨OrderedRangeFold.push_good _ _ _ _ ok ?_,OrderedRangeFold.push_ranked _ _ _ _ ranked,?_⟩
+    · intro entry found
+      rw [aligned] at found
+      obtain ⟨e,used,rfl⟩ := List.mem_map.mp found
+      obtain ⟨a,listed,rfl⟩ := List.mem_map.mp used
+      exact higher a listed
+    · rw [OrderedRangeFold.push_entries,aligned]
+      simp [prepare,taggedEntries,project]
+
+private def fromAnchorRanges (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (ranges : α → Fin n → List (Interval × Fin n)) (anchor : α) (rest : List α) : List (Fin n) → Option (Route α)
+  | [] => none
+  | state::states =>
+    let route := bestByRanges step ranges anchor state anchor state (prepareByRanges key step ranges anchor state rest)
+    prefer route (fromAnchorRanges key step ranges anchor rest states)
+
+private theorem fromAnchorRanges_exact (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (ranges : α → Fin n → List (Interval × Fin n)) (anchor : α) (rest : List α) (states : List (Fin n))
+    (ordered : (anchor::rest).Pairwise (fun a b => key a < key b))
+    (separated : ∀ a s, (ranges a s).Pairwise (fun a b => a.1.hi ≤ b.1.lo))
+    (forward : ∀ a b s, key a < key b → taggedAt (ranges a s) (key b) = step a b s) :
+    fromAnchorRanges key step ranges anchor rest states = fromAnchor step anchor rest states := by
+  induction states with
+  | nil => rfl
+  | cons state states ih =>
+    have tailOrder := (List.pairwise_cons.mp ordered).2
+    have facts := prepareByRanges_exact key step ranges anchor state rest tailOrder separated forward
+    have keys : (taggedEntries key (prepare step anchor state rest)).Pairwise (fun a b => a.1 < b.1) := by
+      apply List.pairwise_map.mp
+      rw [taggedEntries_keys]
+      exact List.pairwise_map.mpr tailOrder
+    have higher (e) (used : e ∈ prepare step anchor state rest) : key anchor < key e.1 := by
+      apply List.rel_of_pairwise_cons ordered
+      rw [← prepare_vertices step anchor state rest]
+      exact List.mem_map_of_mem used
+    have choice := bestByRanges_exact key step ranges anchor state anchor state _ _ (fun s => (facts s).1)
+      (fun s => (facts s).2.2) keys higher separated forward
+    simp only [fromAnchorRanges,fromAnchor,choice,ih]
+
+private def solveRoutesByRanges (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (ranges : α → Fin n → List (Interval × Fin n)) : List α → Option (Route α)
+  | [] => none
+  | anchor::rest =>
+    prefer ((fromAnchorRanges key step ranges anchor rest (List.finRange n)).map (Route.prepend anchor))
+      (solveRoutesByRanges key step ranges rest)
+
+/-- Use a suffix index for each destination state, folding ranges in ascending key order. -/
+def solveByRanges (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (ranges : α → Fin n → List (Interval × Fin n)) (pool : List α) : Option (List α) :=
+  (solveRoutesByRanges key step ranges pool).map Route.nodes
+
+theorem solveByRanges_exact (key : α → Nat) (step : α → α → Fin n → Option (Fin n))
+    (ranges : α → Fin n → List (Interval × Fin n)) (pool : List α)
+    (ordered : pool.Pairwise (fun a b => key a < key b))
+    (separated : ∀ a s, (ranges a s).Pairwise (fun a b => a.1.hi ≤ b.1.lo))
+    (forward : ∀ a b s, key a < key b → taggedAt (ranges a s) (key b) = step a b s) :
+    solveByRanges key step ranges pool = solve step pool := by
+  have same : solveRoutesByRanges key step ranges pool = solveRoutes step pool := by
+    induction pool with
+    | nil => rfl
+    | cons anchor rest ih =>
+      rw [solveRoutesByRanges,solveRoutes,fromAnchorRanges_exact key step ranges anchor rest _ ordered separated forward,
+        ih (List.pairwise_cons.mp ordered).2]
+  simp only [solveByRanges,solve,same]
+
+private def Route.map (f : α → β) (route : Route α) : Route β :=
+  ⟨route.nodes.map f,route.count,by simpa using route.size⟩
+
+private theorem prefer_map (f : α → β) (a b : Option (Route α)) :
+    prefer (a.map (Route.map f)) (b.map (Route.map f)) = (prefer a b).map (Route.map f) := by
+  cases a <;> cases b <;> try rfl
+  rename_i x y
+  by_cases shorter : x.count ≤ y.count <;> simp [prefer,Route.map,shorter]
+
+private theorem extend_map (f : α → β) (step : β → β → Fin n → Option (Fin n)) (start : α) (incoming : Fin n)
+    (table : Table α n) :
+    (extend step (f start) incoming (table.map fun (a,answers) => (f a,answers.map (Option.map (Route.map f)))) =
+      (extend (fun a b => step (f a) (f b)) start incoming table).map (Route.map f)) := by
+  induction table with
+  | nil => rfl
+  | cons item tail ih =>
+    rcases item with ⟨a,answers⟩
+    cases hit : step (f start) (f a) incoming with
+    | none => simp [extend,hit,ih]
+    | some target =>
+      simp only [List.map_cons,extend,hit,Vector.getElem_map,ih,← prefer_map,Option.map_map]
+      rfl
+
+private theorem bestFrom_map (f : α → β) (step : β → β → Fin n → Option (Fin n))
+    (finish start : α) (initial incoming : Fin n) (table : Table α n) :
+    bestFrom step (f finish) initial (f start) incoming
+      (table.map fun (a,answers) => (f a,answers.map (Option.map (Route.map f)))) =
+      (bestFrom (fun a b => step (f a) (f b)) finish initial start incoming table).map (Route.map f) := by
+  unfold bestFrom
+  split
+  · rfl
+  · exact extend_map f step start incoming table
+
+private theorem prepare_map (f : α → β) (step : β → β → Fin n → Option (Fin n))
+    (finish : α) (initial : Fin n) (pool : List α) :
+    prepare step (f finish) initial (pool.map f) =
+      (prepare (fun a b => step (f a) (f b)) finish initial pool).map
+        (fun (a,answers) => (f a,answers.map (Option.map (Route.map f)))) := by
+  induction pool with
+  | nil => rfl
+  | cons next rest ih =>
+    simp only [List.map_cons,prepare,ih,List.cons.injEq,Prod.mk.injEq,true_and,and_true]
+    apply Vector.ext
+    intro j within
+    simp only [Vector.getElem_ofFn,Vector.getElem_map]
+    exact bestFrom_map f step finish next initial ⟨j,within⟩ _
+
+private theorem fromAnchor_map (f : α → β) (step : β → β → Fin n → Option (Fin n))
+    (anchor : α) (rest : List α) (states : List (Fin n)) :
+    fromAnchor step (f anchor) (rest.map f) states =
+      (fromAnchor (fun a b => step (f a) (f b)) anchor rest states).map (Route.map f) := by
+  induction states with
+  | nil => rfl
+  | cons state states ih =>
+    simp only [fromAnchor,prepare_map,bestFrom_map,ih,prefer_map]
+
+private theorem solveRoutes_map (f : α → β) (step : β → β → Fin n → Option (Fin n)) (pool : List α) :
+    solveRoutes step (pool.map f) = (solveRoutes (fun a b => step (f a) (f b)) pool).map (Route.map f) := by
+  induction pool with
+  | nil => rfl
+  | cons next rest ih =>
+    simp only [List.map_cons,solveRoutes,fromAnchor_map,ih,← prefer_map,Option.map_map]
+    rfl
+
+theorem solve_map (f : α → β) (step : β → β → Fin n → Option (Fin n)) (pool : List α) :
+    solve step (pool.map f) = (solve (fun a b => step (f a) (f b)) pool).map (List.map f) := by
+  simp only [solve,solveRoutes_map,Option.map_map]
+  rfl
+
+theorem solve_congr (a b : α → α → Fin n → Option (Fin n)) (pool : List α) (same : ∀ x y state, a x y state = b x y state) :
+    solve a pool = solve b pool := by
+  rw [show a = b from funext fun x => funext fun y => funext (same x y)]
+
+end WithState
+
 end CVLab.OrderedCycles

@@ -25,7 +25,7 @@ def Tree.entries : Tree α d → List (Nat × α)
 def fold (op : α → α → α) (empty : α) (entries : List (Nat × α)) : α :=
   entries.foldr (fun entry rest => op entry.2 rest) empty
 
-private theorem fold_append (op : α → α → α) (empty : α)
+theorem fold_append (op : α → α → α) (empty : α)
     (assoc : ∀ a b c, op (op a b) c = op a (op b c)) (leftId : ∀ a, op empty a = a)
     (a b : List (Nat × α)) : fold op empty (a ++ b) = op (fold op empty a) (fold op empty b) := by
   induction a with
@@ -432,5 +432,85 @@ theorem queryMany_exact (op : α → α → α) (empty : α) (forest : Forest α
       fold op empty ((entries forest).filter fun e => span.contains e.1 || rest.any (fun s => s.contains e.1))
     rw [filter_split _ _ _ ok.2 before,fold_append op empty assoc leftId,query_exact _ _ _ _ _ ok assoc leftId rightId,next]
     rfl
+
+/-- The first interval containing the key supplies its tag. -/
+def taggedAt (ranges : List (Interval × σ)) (key : Nat) : Option σ :=
+  (ranges.find? fun item => item.1.contains key).map Prod.snd
+
+private theorem taggedAt_cons (span : Interval) (tag : σ) (rest : List (Interval × σ)) (key : Nat) :
+    taggedAt ((span,tag)::rest) key = if span.contains key then some tag else taggedAt rest key := by
+  cases hit : span.contains key <;> simp [taggedAt,List.find?_cons,hit]
+
+theorem taggedAt_some {ranges : List (Interval × σ)} {key : Nat} {tag : σ}
+    (hit : taggedAt ranges key = some tag) : ∃ span, (span,tag) ∈ ranges ∧ span.contains key = true := by
+  unfold taggedAt at hit
+  obtain ⟨⟨span,value⟩,found,equal⟩ := Option.map_eq_some'.mp hit
+  subst tag
+  have contains := List.find?_some (p := fun item : Interval × σ => item.1.contains key) found
+  exact ⟨span,List.mem_of_find?_eq_some found,contains⟩
+
+theorem taggedAt_eq_some {ranges : List (Interval × σ)} {key : Nat} {tag : σ}
+    (ordered : ranges.Pairwise (fun a b => a.1.hi ≤ b.1.lo)) :
+    taggedAt ranges key = some tag ↔ ∃ span, (span,tag) ∈ ranges ∧ span.contains key = true := by
+  refine ⟨taggedAt_some,?_⟩
+  induction ranges with
+  | nil => simp
+  | cons item rest ih =>
+    rcases item with ⟨first,value⟩
+    rintro ⟨span,used,contains⟩
+    rw [taggedAt_cons]
+    rcases List.mem_cons.mp used with eq | later
+    · cases eq
+      simp [contains]
+    · have before := List.rel_of_pairwise_cons ordered later
+      have outside : first.contains key = false := by
+        apply Bool.eq_false_iff.mpr
+        intro hit
+        change first.hi ≤ span.lo at before
+        simp only [Interval.contains,decide_eq_true_eq] at hit contains
+        omega
+      simp only [outside,Bool.false_eq_true,if_false]
+      exact ih (List.pairwise_cons.mp ordered).2 ⟨span,later,contains⟩
+
+/-- Group a sorted stream by tagged intervals, preserving its order within and across groups. -/
+theorem filterMap_tagged_cons (xs : List (Nat × α)) (project : α → σ → β) (span : Interval) (tag : σ)
+    (rest : List (Interval × σ)) (ordered : xs.Pairwise (fun a b => a.1 < b.1))
+    (separated : ∀ item ∈ rest, span.hi ≤ item.1.lo) :
+    xs.filterMap (fun e => (taggedAt ((span,tag)::rest) e.1).map (fun label => (e.1,project e.2 label))) =
+      ((xs.filter fun e => span.contains e.1).map fun e => (e.1,project e.2 tag)) ++
+        xs.filterMap (fun e => (taggedAt rest e.1).map (fun label => (e.1,project e.2 label))) := by
+  induction xs with
+  | nil => rfl
+  | cons x tail ih =>
+    have later := ih (List.pairwise_cons.mp ordered).2
+    cases has : span.contains x.1 with
+    | false =>
+      cases tagged : taggedAt rest x.1 with
+      | none =>
+        rw [List.filterMap_cons,taggedAt_cons,if_neg (by simp [has])]
+        simp [List.filter_cons,has,tagged,later]
+      | some state =>
+        obtain ⟨after,used,atX⟩ := taggedAt_some tagged
+        have afterSpan := separated (after,state) used
+        change span.hi ≤ after.lo at afterSpan
+        have empty : tail.filter (fun e => span.contains e.1) = [] := List.filter_eq_nil_iff.mpr fun e listed => by
+          have gt := List.rel_of_pairwise_cons ordered listed
+          simp only [Interval.contains,decide_eq_true_eq] at atX
+          simp only [Interval.contains,decide_eq_true_eq]
+          omega
+        rw [List.filterMap_cons,taggedAt_cons,if_neg (by simp [has])]
+        simp [List.filter_cons,has,tagged,later,empty]
+    | true =>
+      have gone : taggedAt rest x.1 = none := by
+        cases used : taggedAt rest x.1 with
+        | none => rfl
+        | some state =>
+          obtain ⟨after,found,cover⟩ := taggedAt_some used
+          have afterSpan := separated (after,state) found
+          change span.hi ≤ after.lo at afterSpan
+          simp only [Interval.contains,decide_eq_true_eq] at has cover
+          omega
+      rw [List.filterMap_cons,taggedAt_cons,if_pos has]
+      simp [List.filter_cons,has,gone,later]
 
 end CVLab.OrderedRangeFold

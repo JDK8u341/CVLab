@@ -92,7 +92,9 @@ private def checkInverse (p : Nat) : IO Nat := do
       let separate := requests.all fun q => !(row (residue p q.column)) && traceRead p frames q.column 5 == q.live
       let ordinary := readings.all fun q => q.readFor life row == q.live
       if separate && ordinary then some size else none).min?
-    let actual := FifthPulseInverse.compile p 13 readings requests
+    unless FifthPulseInverse.solveHolesByRanges p readings requests == FifthPulseInverse.solveHoles p readings requests do
+      throw (IO.userError s!"Tagged ranges changed the full witness at period {p+1}, mask {flags}")
+    let actual := FifthPulseInverse.compileByRanges p 13 readings requests
     unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == minimum do
       throw (IO.userError s!"Periodic pulse minimum disagreed at period {p+1}, mask {flags}")
     if let some program := actual then
@@ -121,6 +123,10 @@ private def checkLargeInverse : IO Unit := do
   let some holes := FifthPulseInverse.solveHoles p readings [request]
     | throw (IO.userError "Expected a sparse joint pulse witness")
   let finished ← IO.monoNanosNow
+  let ranged := FifthPulseInverse.solveHolesByRanges p readings [request]
+  let done ← IO.monoNanosNow
+  unless ranged == some holes do
+    throw (IO.userError "Tagged ranges changed the large sparse witness")
   unless holes == [residue p x,residue p (x+6),residue p (x-4)] do
     throw (IO.userError "Large inverse did not recover the forced shared endpoints")
   let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,11,0⟩
@@ -131,7 +137,31 @@ private def checkLargeInverse : IO Unit := do
   unless (FifthPulseInverse.solveHoles p [] [opposite]).isSome &&
       (FifthPulseInverse.solveHoles p readings [request,opposite]).isNone do
     throw (IO.userError "Coincident requests with opposing pulses must conflict")
-  IO.println s!"Period 2^90: {(FifthPulseInverse.candidates p readings [request]).length} candidates, three dead residues, {(finished-start)/1000} μs, shared-residue conflict rejected."
+  IO.println s!"Period 2^90: {(FifthPulseInverse.candidates p readings [request]).length} candidates, three dead residues, edge scan {(finished-start)/1000} μs, ranges {(done-finished)/1000} μs, shared-residue conflict rejected."
+  let repeated := readings ++ List.replicate 64 (.fourth x (10^100+1) false false)
+  let slowStart ← IO.monoNanosNow
+  let old := FifthPulseInverse.solveHoles p repeated [request]
+  let fastStart ← IO.monoNanosNow
+  let new := FifthPulseInverse.solveHolesByRanges p repeated [request]
+  let fastFinish ← IO.monoNanosNow
+  unless old == some holes && new == some holes do
+    throw (IO.userError "Repeated far observations changed the large witness")
+  IO.println s!"Same candidates with 64 repeated late reads: edge scan {(fastStart-slowStart)/1000} μs, tagged ranges {(fastFinish-fastStart)/1000} μs."
+
+private def checkTaggedTie : IO Unit := do
+  let step : Nat → Nat → Fin 2 → Option (Fin 2)
+    | 0,1,0 => some 1
+    | 0,2,0 => some 0
+    | 1,0,1 => some 0
+    | 2,0,0 => some 0
+    | _,_,_ => none
+  let ranges : Nat → Fin 2 → List (OrderedRangeFold.Interval × Fin 2)
+    | 0,0 => [(⟨1,2⟩,1),(⟨2,3⟩,0)]
+    | _,_ => []
+  let old := OrderedCycles.WithState.solve step [0,1,2]
+  let new := OrderedCycles.WithState.solveByRanges id step ranges [0,1,2]
+  unless old == some [0,1] && new == old do
+    throw (IO.userError "A tie across destination states must prefer the earlier address")
 
 def main : IO Unit := do
   let mut count := 0
@@ -146,5 +176,6 @@ def main : IO Unit := do
   let mut accepted := 0
   for p in [:11] do
     accepted := accepted+(← checkInverse p)
+  checkTaggedTie
   checkLargeInverse
-  IO.println s!"352 joint inverses matched exhaustive minima; {accepted} witnesses passed planar replay in both rules."
+  IO.println s!"352 joint inverses preserved the complete chosen result and matched exhaustive minima; {accepted} witnesses passed planar replay in both rules."
