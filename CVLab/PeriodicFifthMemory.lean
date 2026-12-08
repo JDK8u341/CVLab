@@ -108,8 +108,8 @@ private theorem seventhColumn_congr (high : Bool) (first second : FifthRunProgra
   simp only [seventhColumn,Int.sub_eq_add_neg,sameSix (-1) (by omega) (by omega),center,
     sameSix 1 (by omega) (by omega)]
 
-private theorem atFive_prefix (u v : FifthRunProgram) (rule : Rule) (uWide : 9 ≤ u.width)
-    (vWide : 9 ≤ v.width) (port : u.leftPulse = v.leftPulse) (d : Int) (lo : -2 ≤ d) (hi : d ≤ 3) :
+private theorem atFive_prefix_of_width (u v : FifthRunProgram) (rule : Rule) (port : u.leftPulse = v.leftPulse)
+    (d : Int) (uWide : d+5 < (u.width : Int)) (vWide : d+5 < (v.width : Int)) :
     u.atFive rule (u.start+d) = v.atFive rule (v.start+d) := by
   by_cases guard : d = -1
   · subst d
@@ -125,6 +125,11 @@ private theorem atFive_prefix (u v : FifthRunProgram) (rule : Rule) (uWide : 9 �
     have fits₂ : v.start+d+j ≤ v.finish := by unfold FifthRunProgram.finish; omega
     have below : u.start ≤ u.start+d+j ↔ v.start ≤ v.start+d+j := by omega
     simp [liveInterval,fits₁,fits₂,below]
+
+private theorem atFive_prefix (u v : FifthRunProgram) (rule : Rule) (uWide : 9 ≤ u.width)
+    (vWide : 9 ≤ v.width) (port : u.leftPulse = v.leftPulse) (d : Int) (_lo : -2 ≤ d) (hi : d ≤ 3) :
+    u.atFive rule (u.start+d) = v.atFive rule (v.start+d) :=
+  atFive_prefix_of_width u v rule port d (by omega) (by omega)
 
 private theorem atFive_suffix (u v : FifthRunProgram) (rule : Rule) (uWide : 9 ≤ u.width)
     (vWide : 9 ≤ v.width) (port : u.rightPulse = v.rightPulse) (d : Int) (lo : -3 ≤ d) (hi : d ≤ 2) :
@@ -263,28 +268,113 @@ theorem FifthRunProgram.readSeven_prefix (run : FifthRunProgram) (high : Bool) (
         (FifthColumn.seed false)).fifth = _ at bit
       simpa only [Vector.getElem?_eq_getElem pos] using bit
 
+private def seventhAt (run : FifthRunProgram) (high : Bool) (x : Int) : FifthColumn :=
+  if run.start ≤ x ∧ x < run.start+run.width then seventhColumn run high x else FifthColumn.seed false
+
+private theorem seventhAt_exact (run : FifthRunProgram) (high : Bool) (x : Int) :
+    readFifthColumn (run.afterExchange high 1) (x-run.start) = seventhAt run high x := by
+  unfold readFifthColumn seventhAt
+  split
+  · rename_i fits
+    let i : Fin run.width := ⟨(x-run.start).toNat,(Int.toNat_lt fits.1).mpr fits.2⟩
+    have loc : run.start+(i.val : Int) = x := by dsimp [i]; omega
+    rw [if_pos (by omega)]
+    change (run.afterExchange high 1).get i = _
+    rw [seventhColumn_get,loc]
+  · rename_i outside
+    rw [if_neg (fun h => outside (by omega))]
+    rfl
+
+private def eighthColumn (run : FifthRunProgram) (high : Bool) (x : Int) : FifthColumn :=
+  FifthColumn.next (planarRule high) (seventhAt run high (x-1)) (seventhAt run high x) (seventhAt run high (x+1))
+
+private theorem eighthColumn_get (run : FifthRunProgram) (high : Bool) (i : Fin run.width) :
+    (run.afterExchange high 2).get i = eighthColumn run high (run.start+i.val) := by
+  let x := run.start+(i.val : Int)
+  have l : x-1-run.start = (i.val : Int)-1 := by dsimp [x]; omega
+  have m : x-run.start = (i.val : Int) := by dsimp [x]; omega
+  have r : x+1-run.start = (i.val : Int)+1 := by dsimp [x]; omega
+  change (stepFifthPiece (planarRule high) (run.afterExchange high 1))[i.val] = eighthColumn run high x
+  simp only [stepFifthPiece,Vector.getElem_ofFn,eighthColumn,← seventhAt_exact,l,m,r]
+  have pos := i.isLt
+  simp only [readFifthColumn,show 0 ≤ (i.val : Int) ∧ (i.val : Int) < run.width by omega,
+    true_and,dif_pos,Int.toNat_ofNat]
+
 set_option maxRecDepth 4096 in
-private theorem eighthCenterFive (high left right : Bool) :
-    (((FifthRunProgram.mk 0 5 left right).afterExchange high 2).get ⟨2,by change (2 : Nat) < 5; decide⟩).fifth =
-      (left || right) := by
+set_option maxHeartbeats 1800000 in
+private theorem eighthPrefix_bounded (high left right : Bool) :
+    ∀ (w : Fin 12) (i : Fin 3),
+      ((((FifthRunProgram.mk 0 w.val left right).afterExchange high 2)[i.val]?).getD
+        (FifthColumn.seed false)).fifth =
+          (if i.val = 1 then secondSevenBit w.val left else i.val == 2 && w.val == 5 && (left || right)) := by
   cases high <;> cases left <;> cases right <;> decide +kernel
 
-/-- At width five, either boundary pulse lights the center at age eight. -/
+private theorem eighthPrefix_wide (run : FifthRunProgram) (high : Bool) (wide : 11 ≤ run.width)
+    (i : Fin run.width) (near : i.val < 3) :
+    (eighthColumn run high (run.start+i.val)).fifth = false := by
+  let sample : FifthRunProgram := ⟨0,11,run.leftPulse,false⟩
+  let j : Fin sample.width := ⟨i.val,by change i.val < 11; omega⟩
+  have atSample := eighthPrefix_bounded high run.leftPulse false ⟨11,by decide⟩ ⟨i.val,near⟩
+  change ((((sample.afterExchange high 2)[i.val]?).getD (FifthColumn.seed false))).fifth =
+    (if i.val = 1 then secondSevenBit 11 run.leftPulse else
+      i.val == 2 && (11 : Nat) == 5 && (run.leftPulse || false)) at atSample
+  rw [Vector.getElem?_eq_getElem j.isLt] at atSample
+  change ((sample.afterExchange high 2).get j).fifth = _ at atSample
+  rw [eighthColumn_get] at atSample
+  have sampleBit : (eighthColumn sample high i.val).fifth = false := by
+    simpa [sample,j,secondSevenBit] using atSample
+  have localColumn (d : Int) (lo : -1 ≤ d) (hi : d ≤ 1) :
+      seventhAt run high (run.start+(i.val : Int)+d) = seventhAt sample high ((i.val : Int)+d) := by
+    have fits : (run.start ≤ run.start+(i.val : Int)+d ∧ run.start+(i.val : Int)+d < run.start+run.width) ↔
+        sample.start ≤ (i.val : Int)+d ∧ (i.val : Int)+d < sample.start+sample.width := by dsimp [sample]; omega
+    unfold seventhAt
+    split
+    · rename_i inside
+      rw [if_pos (fits.mp inside)]
+      apply seventhColumn_congr
+      · intro e lower upper
+        dsimp [sample]
+        omega
+      · intro e lower upper
+        have agrees := atFive_prefix_of_width run sample (planarRule high) rfl
+          ((i.val : Int)+d+e) (by omega) (by dsimp [sample]; omega)
+        simpa only [sample,Int.add_assoc,Int.zero_add] using agrees
+    · rename_i outside
+      rw [if_neg (outside ∘ fits.mpr)]
+  have first := localColumn (-1) (by omega) (by omega)
+  have middle := localColumn 0 (by omega) (by omega)
+  have last := localColumn 1 (by omega) (by omega)
+  simp only [Int.add_zero] at middle
+  change (eighthColumn run high (run.start+i.val)).fifth = _
+  rw [eighthColumn,Int.sub_eq_add_neg,first,middle,last]
+  exact sampleBit
+
+/-- At age eight the second cell keeps its age-seven bit, and the third
+can be live only at width five. -/
+theorem FifthRunProgram.readEight_prefix (run : FifthRunProgram) (high : Bool) (i : Fin run.width)
+    (near : i.val < 3) :
+    run.read high 8 i = (if i.val = 1 then secondSevenBit run.width run.leftPulse else
+      i.val == 2 && run.width == 5 && (run.leftPulse || run.rightPulse)) := by
+  have pos := i.isLt
+  by_cases expired : fifthRunExpiry run.width ≤ 8
+  · have tiny : run.width < 5 := by simp only [fifthRunExpiry,Nat.max_def] at expired; split at expired <;> omega
+    simp [FifthRunProgram.read,expired,secondSevenBit,show run.width ≠ 5 by omega,show run.width ≠ 7 by omega]
+  · simp only [FifthRunProgram.read,if_neg expired,show ¬ (8 : Nat) < 6 by decide,if_false]
+    change ((run.afterExchange high 2).get i).fifth = _
+    by_cases wide : 11 ≤ run.width
+    · rw [eighthColumn_get,eighthPrefix_wide run high wide i near]
+      simp [secondSevenBit,show run.width ≠ 5 by omega,show run.width ≠ 7 by omega]
+    · rw [afterExchange_no_translation]
+      have bit := eighthPrefix_bounded high run.leftPulse run.rightPulse ⟨run.width,by omega⟩ ⟨i.val,near⟩
+      change ((((FifthRunProgram.mk 0 run.width run.leftPulse run.rightPulse).afterExchange high 2)[i.val]?).getD
+        (FifthColumn.seed false)).fifth = _ at bit
+      simpa only [Vector.getElem?_eq_getElem pos] using bit
+
 theorem FifthRunProgram.readEight_width_five_center (run : FifthRunProgram) (high : Bool)
     (width : run.width = 5) (i : Fin run.width) (center : i.val = 2) :
     run.read high 8 i = (run.leftPulse || run.rightPulse) := by
-  have openWindow : ¬ fifthRunExpiry run.width ≤ 8 := by rw [width]; decide
-  have output : run.read high 8 i = ((run.afterExchange high 2).get i).fifth := by
-    simp only [FifthRunProgram.read,if_neg openWindow,show ¬ (8 : Nat) < 6 by decide,if_false]
-    rfl
-  rw [output,afterExchange_no_translation]
-  cases run with
-  | mk start w left right =>
-    change w = 5 at width
-    subst w
-    have atCenter : i = (⟨2,by decide⟩ : Fin 5) := Fin.ext center
-    rw [atCenter]
-    exact eighthCenterFive high left right
+  rw [run.readEight_prefix high i (by omega),center,width]
+  rfl
 
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1600000 in

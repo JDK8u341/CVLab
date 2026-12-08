@@ -439,13 +439,17 @@ private def centerGuard (row : Row p) (anchor : Int) : Bool :=
   !(row (residue p anchor)) && !(row (residue p (anchor+6))) &&
     (List.range' 1 5).all (fun d => row (residue p (anchor+d)))
 
-private def checkCenterInverse (p : Nat) : IO (Nat × Nat) := do
+private def checkCenterInverse (p : Nat) : IO (Nat × Nat × Nat) := do
   let table := (List.range (2^(p+1))).map fun mask =>
     let row : Row p := fun i => mask.testBit i.val
     (row,FrontInverse.zeroCount row,trace p row false 8)
   let x : Int := -3*(p+1 : Nat)
   let mut successes := 0
   let mut ties := 0
+  let mut inferred := 0
+  let accepts (mode : Bool) (q : FifthCenterInverse.Request) (row : Row p) : Bool :=
+    if mode then !(row (residue p q.anchor)) && (List.range' 1 3).all (fun d => row (residue p (q.anchor+d)))
+    else centerGuard row q.anchor
   for flags in [:16] do
     let centers : List FifthCenterInverse.Request :=
       if flags.testBit 3 then [⟨x,flags.testBit 0,false⟩,⟨x+6,flags.testBit 2,true⟩]
@@ -453,26 +457,27 @@ private def checkCenterInverse (p : Nat) : IO (Nat × Nat) := do
     let mixed : List FifthMixedInverse.Request :=
       [⟨x+(p+1 : Nat),.firstAtSix,flags.testBit 1,false,false⟩,
         ⟨x+6,.secondAtSeven,flags.testBit 2,true,true⟩]
-    let solutions := table.filterMap fun (row,count,frames) =>
-      if centers.all (fun q => centerGuard row q.anchor && traceRead p frames (q.anchor+3) 8 == q.live) &&
-          mixed.all (fun q => !(row (residue p q.anchor)) && traceRead p frames q.column q.age == q.live)
-      then some count else none
-    let optimum := solutions.min?
-    if let some cost := optimum then
-      if 1 < solutions.countP (· == cost) then ties := ties+1
-    let direct := FifthCenterInverse.solveHoles p [] mixed centers
-    let ranged := FifthCenterInverse.solveHolesByRanges p [] mixed centers
-    unless ranged == direct && ranged.map List.length == optimum do
-      throw (IO.userError s!"The age-eight inverse disagreed with exhaustive stepping at period {p+1}, flags {flags}")
-    if let some holes := ranged then
-      successes := successes+1
-      let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,13,0⟩
-      for high in [false,true] do
-        unless centers.all (fun q => centerGuard program.row.alive q.anchor &&
-            (program.advance 8).read high (q.site 13) == q.live) &&
-            mixed.all (fun q => (program.advance q.age).read high (q.site 13) == q.live) do
-          throw (IO.userError "The mixed age-eight witness failed planar replay")
-  return (successes,ties)
+    for mode in [false,true] do
+      let solutions := table.filterMap fun (row,count,frames) =>
+        if centers.all (fun q => accepts mode q row && traceRead p frames (q.anchor+3) 8 == q.live) &&
+            mixed.all (fun q => !(row (residue p q.anchor)) && traceRead p frames q.column q.age == q.live)
+        then some count else none
+      let optimum := solutions.min?
+      if let some cost := optimum then
+        if !mode && 1 < solutions.countP (· == cost) then ties := ties+1
+      let direct := FifthCenterInverse.solveHoles p [] mixed centers mode
+      let ranged := FifthCenterInverse.solveHolesByRanges p [] mixed centers mode
+      unless ranged == direct && ranged.map List.length == optimum do
+        throw (IO.userError s!"The age-eight inverse disagreed with exhaustive stepping at period {p+1}, flags {flags}, inferWidth {mode}")
+      if let some holes := ranged then
+        if mode then inferred := inferred+1 else successes := successes+1
+        let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,13,0⟩
+        for high in [false,true] do
+          unless centers.all (fun q => accepts mode q program.row.alive &&
+              (program.advance 8).read high (q.site 13) == q.live) &&
+              mixed.all (fun q => (program.advance q.age).read high (q.site 13) == q.live) do
+            throw (IO.userError "The mixed age-eight witness failed planar replay")
+  return (successes,ties,inferred)
 
 private def checkCenterConflict : IO Unit := do
   let bright : FifthCenterInverse.Request := ⟨0,true,false⟩
@@ -538,6 +543,31 @@ private def checkLargeCenterInverse : IO Unit := do
         readings.all (fun q => (program.advance q.age).read high (q.site 9) == q.live) do
       throw (IO.userError "The sparse center inverse failed physical replay")
 
+private def checkInferredWidth : IO Unit := do
+  let dark : FifthCenterInverse.Request := ⟨0,false,false⟩
+  let bright := {dark with live := true}
+  unless FifthCenterInverse.solveHolesByRanges 3 [] [] [dark] true == some [0] &&
+      (FifthCenterInverse.solveHolesByRanges 3 [] [] [bright] true).isNone &&
+      (FifthCenterInverse.solveHolesByRanges 3 [] [] [dark]).isNone do
+    throw (IO.userError "Width inference should accept the dark third cell of the width-three self-loop")
+  let period : Nat := 2^90
+  let p := period-1
+  let x : Int := -(period : Int)*10^100
+  let centers : List FifthCenterInverse.Request := [⟨x,false,false⟩,⟨x+period,false,true⟩]
+  let readings : List ThreeLines.Reading :=
+    [.outer ⟨x+4,⟨0,false,false,false⟩⟩,.fourth x (10^100+1) false false]
+  let some holes := FifthCenterInverse.solveHolesByRanges p readings [] centers true
+    | throw (IO.userError "A width-three dark run must be accepted at a large period")
+  unless holes == [residue p x,residue p (x+4)] &&
+      (FifthCenterInverse.solveHolesByRanges p readings [] centers).isNone do
+    throw (IO.userError "The inferred width was not preserved by the sparse witness")
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,9,0⟩
+  for high in [false,true] do
+    unless centers.all (fun q => !(program.advance 8).read high (q.site 9)) &&
+        readings.all (fun q => (program.advance q.age).read high (q.site 9) == q.live) do
+      throw (IO.userError "The inferred width-three run failed planar replay")
+  IO.println s!"Inferred width-three run at period 2^90 from {(FifthCenterInverse.candidates p readings [] centers true).length} candidates."
+
 def main : IO Unit := do
   let mut count := 0
   for a in List.range 8 do
@@ -586,11 +616,14 @@ def main : IO Unit := do
   IO.println s!"192 mixed inverse requests matched exhaustive minima and preserved the exact witness; {mixedWitnesses} witnesses passed both planar rules."
   let mut centers := 0
   let mut centerTies := 0
+  let mut inferredCenters := 0
   for p in [:12] do
-    let (found,tieCount) ← checkCenterInverse p
+    let (found,tieCount,inferred) ← checkCenterInverse p
     centers := centers+found
     centerTies := centerTies+tieCount
+    inferredCenters := inferredCenters+inferred
   checkCenterConflict
   checkCenterWrap
   checkLargeCenterInverse
-  IO.println s!"192 age-eight inverses matched exhaustive minima and preserved their exact witness, including {centerTies} ties. {centers} witnesses passed both planar rules."
+  checkInferredWidth
+  IO.println s!"192 age-eight inverses per mode preserved the exhaustive minima and the exact witness. {centers} fixed-width and {inferredCenters} inferred-width witnesses passed both rules. The fixed-width cases included {centerTies} ties."
