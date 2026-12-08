@@ -399,7 +399,7 @@ theorem residue_rightDistance {p : Nat} (x : Int) (i : Fin (p+1)) :
   rw [residue_value,rightDistance,Int.add_emod_emod,
     show x+((i.val : Int)-x) = i.val by omega,Int.emod_eq_of_lt (by omega) (by have := i.isLt; omega)]
 
-private theorem nonneg_emod_le (a n : Int) (nonneg : 0 ≤ a) (pos : 0 < n) : a%n ≤ a := by
+theorem nonneg_emod_le (a n : Int) (nonneg : 0 ≤ a) (pos : 0 < n) : a%n ≤ a := by
   have q := Int.ediv_nonneg nonneg (by omega : 0 ≤ n)
   have product := Int.mul_nonneg (by omega : 0 ≤ n) q
   have division := Int.emod_add_ediv a n

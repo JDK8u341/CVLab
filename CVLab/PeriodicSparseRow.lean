@@ -334,6 +334,37 @@ private def SparseRow.nearestRight (row : SparseRow p) (r : Fin (p+1)) :
           simp only [ringGap,if_neg (off k deadK)]
           omega⟩
 
+private def NearestHole.distance? {row : Row p} {measure : Fin (p+1) → Int} :
+    NearestHole row measure → Option Int
+  | .full _ => none
+  | .found d _ => some d
+
+private theorem NearestHole.distance_exists {row : Row p} {measure : Fin (p+1) → Int}
+    (result : NearestHole row measure) (hole : ∃ i, row i = false) :
+    ∃ d, result.distance? = some d ∧ DeadDistance row measure d := by
+  cases result with
+  | full all =>
+    obtain ⟨i,dead⟩ := hole
+    rw [all i] at dead
+    contradiction
+  | found d nearest => exact ⟨d,rfl,nearest⟩
+
+/-- Inclusive distance to the nearest dead cell in one direction. -/
+def SparseRow.holeDistance? (row : SparseRow p) (left : Bool) (x : Int) : Option Int :=
+  if left then (row.nearestLeft (residue p x)).distance? else (row.nearestRight (residue p x)).distance?
+
+theorem SparseRow.holeDistance_exact (row : SparseRow p) (left : Bool) (x : Int)
+    (hole : ∃ i, row.alive i = false) :
+    ∃ d, row.holeDistance? left x = some d ∧
+      DeadDistance row.alive (if left then leftDistance x else rightDistance x) d := by
+  cases left
+  · obtain ⟨d,found,nearest⟩ := (row.nearestRight (residue p x)).distance_exists hole
+    have measure := funext (rightDistance_gap (p := p) x)
+    exact ⟨d,found,measure.symm ▸ nearest⟩
+  · obtain ⟨d,found,nearest⟩ := (row.nearestLeft (residue p x)).distance_exists hole
+    have measure := funext (leftDistance_gap (p := p) x)
+    exact ⟨d,found,measure.symm ▸ nearest⟩
+
 /-- Choose between a uniform seed and the run with the two nearest holes.
 The distances include zero when the query itself is a hole. -/
 def SparseRow.readSeparated (row : SparseRow p) (x : Int)

@@ -6,6 +6,7 @@ import CVLab.PeriodicFifthMixedInverse
 import CVLab.PeriodicFifthCenterInverse
 import CVLab.PeriodicFifthThird
 import CVLab.PeriodicFifthThirdBatch
+import CVLab.PeriodicConeWidths
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -25,6 +26,56 @@ private def trace (p : Nat) (row : Row p) (high : Bool) (horizon : Nat) : Array 
 
 private def traceRead (p : Nat) (frames : Array (Array FifthColumn)) (x : Int) (age : Nat) : Bool :=
   ((frames[age]!).getD (residue p x).val (.seed false)).fifth
+
+private def checkConeWindow (p : Nat) : IO Nat := do
+  let mut checked := 0
+  for mask in [:2^(p+1)] do
+    let dead := (List.finRange (p+1)).filter fun i => !mask.testBit i.val
+    let row := SparseRow.ofZeros p dead
+    let program : FrontProgram p := ⟨row,11,0⟩
+    let anchor : Int := -((p+1 : Nat) : Int)+((mask % (p+1) : Nat) : Int)
+    if let some window := ConeWidths.capture row anchor 11 then
+      unless !mask.testBit (residue p anchor).val && window.left.length ≤ 11 && window.right.length ≤ 11 do
+        throw (IO.userError "A cone window admitted an invalid anchor or used too many gaps")
+      for i in [:23] do
+        let d : Int := (i : Int)-11
+        unless window.read d == mask.testBit (residue p (anchor+d)).val do
+          throw (IO.userError s!"Cone seed differs at period {p+1}, mask {mask}, offset {d}")
+      for high in [false,true] do
+        let frames := trace p row.alive high 8
+        for (age,d) in ([(4,-2),(7,-2),(6,1),(8,3)] : List (Nat × Int)) do
+          let bit := window.fifth (planarRule high) age d
+          unless bit == traceRead p frames (anchor+d) age &&
+              bit == (program.advance age).read high (anchor+d,11-age+4) &&
+              bit == (program.advance age).read high (anchor+d,11+age-4) do
+            throw (IO.userError s!"Cone reader disagreed with planar and stepping readers at period {p+1}, mask {mask}")
+          checked := checked+1
+    else if !mask.testBit (residue p anchor).val then
+      throw (IO.userError "A known dead anchor could not capture its cone")
+  return checked
+
+private def checkLargeConeWindow : IO Unit := do
+  let period : Nat := 2^130
+  let p := period-1
+  let anchor : Int := -(period : Int)*10^100
+  let requests : List (List Int × Bool) := [([0,1,9],true),([-4,0,6,12],true),([0,10],false)]
+  let directory := WidthPartitions.generate (ConeWidths.widthTests (ConeWidths.requiredRadius 8 3))
+  unless directory.size == 12 && FifthThirdBatch.widthDirectory.size == 7 do
+    throw (IO.userError "The clock-derived and hand-derived label sizes changed")
+  let mut widths := 0
+  for (positions,expected) in requests do
+    let row := SparseRow.ofZeros p (positions.map fun x => residue p (anchor+x))
+    let program : FrontProgram p := ⟨row,11,0⟩
+    let some window := ConeWidths.capture row anchor 11 | throw (IO.userError "The sparse cone has no anchor")
+    widths := widths+window.left.length+window.right.length
+    unless (window.left ++ window.right).all (fun w => 0 < w && w ≤ 12) do
+      throw (IO.userError "A remote gap width was not clipped")
+    for high in [false,true] do
+      let q : FifthCenterInverse.Request := ⟨anchor,expected,high⟩
+      unless ConeWidths.readFifth? row anchor (planarRule high) 8 3 == some expected &&
+          (program.advance 8).read high (q.site 11) == expected do
+        throw (IO.userError "The general cone reader changed the specialized readout")
+  IO.println s!"Age-eight offset three generated 12 labels (7 specialized), and captured {widths} gap widths across 3 seeds at period 2^130."
 
 private def checkWidthPartition : IO Unit := do
   let huge : Nat := 2^130
@@ -774,6 +825,10 @@ private def checkInferredWidth : IO Unit := do
   IO.println s!"Inferred width-three run at period 2^90 from {(FifthCenterInverse.candidates p readings [] centers true).length} candidates."
 
 def main : IO Unit := do
+  let mut coneReads := 0
+  for p in [:8] do coneReads := coneReads+(← checkConeWindow p)
+  checkLargeConeWindow
+  IO.println s!"{coneReads} cone-window reads matched stepping and both planar sides."
   checkWidthPartition
   checkGeneratedReader
   let mut count := 0
