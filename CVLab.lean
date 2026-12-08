@@ -172,6 +172,7 @@ import CVLab.FrontStream
 import CVLab.FrontTriple
 import CVLab.FrontQuad
 import CVLab.FrontFifth
+import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths
 import CVLab.PeriodicFifthThirdBatch

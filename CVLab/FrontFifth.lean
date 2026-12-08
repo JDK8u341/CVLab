@@ -12,10 +12,10 @@ def Obs (high : Bool) (t : Nat) (x : Int) (row : Int → Bool) : Response :=
 
 def blank : Response := ((((false,false),false),false),false)
 
-private def readColumn (column : FifthColumn) : Response :=
+def readColumn (column : FifthColumn) : Response :=
   ((((column.front,column.second),column.third),column.fourth),column.fifth)
 
-private theorem readColumn_exact (high : Bool) (row : Int → Bool) (t : Nat) (x : Int) :
+theorem readColumn_exact (high : Bool) (row : Int → Bool) (t : Nat) (x : Int) :
     readColumn (fifthCone (planarRule high) row t x) = Obs high t x row := by
   simp only [readColumn,fifthCone_exact,FifthRows.column,fifth_prefix,fourth_prefix,innerReplay_pair,
     Obs,FrontQuad.Obs,FrontTriple.Obs,FrontStream.Obs]
@@ -23,10 +23,15 @@ private theorem readColumn_exact (high : Bool) (row : Int → Bool) (t : Nat) (x
   rw [moving_front_seed _ rule row 0 t x,moving_trail_seed _ rule row 0 t x,
     innerReplay_exact _ rule row 0 t x,fourth_exact _ rule row 0 t x,fifth_exact _ rule row 0 t x,Int.zero_sub]
 
-private theorem agrees (high : Bool) (t : Nat) (x : Int) (a b : Int → Bool)
+theorem agrees (high : Bool) (t : Nat) (x : Int) (a b : Int → Bool)
     (same : ∀ z, x-(t : Int) ≤ z → z ≤ x+t → a z = b z) : Obs high t x a = Obs high t x b := by
   rw [← readColumn_exact,← readColumn_exact]
   exact congrArg readColumn (fifthCone_congr _ a b t x x (fun d lo hi => same (x+d) (by omega) (by omega)))
+
+theorem translate (high : Bool) (t : Nat) (row : Int → Bool) (edge : Int) :
+    Obs high t (-(t : Int)) (fun z => row (edge+z)) = Obs high t (edge-t) row :=
+  Prod.ext ((FrontQuad.reader_exact _ (ruleChoice high)).translate t row edge)
+    (FrontStream.planar_translate (planarRule high) t row edge _)
 
 private theorem atDead (high : Bool) (t : Nat) (x : Int) (row : Int → Bool)
     (hole : row x = false) (quiet : t ≠ 5) : Obs high t x row = blank := by
@@ -190,6 +195,41 @@ theorem margin_seven_fails (high : Bool) :
     (Obs high 11 (-11) (FrontPair.join longPast emptyFuture)).2 = true :=
   ⟨rfl,(firstAnswer high).2⟩
 
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 0 in
+private theorem terminal_39_bits :
+    readFifthIsolated false (-19) 19 27 0 = true ∧ readFifthIsolated true (-19) 19 27 0 = false := by
+  decide +kernel
+
+/-- The seventh-column cutoff misses a live Life answer at unbounded
+    ages. The same isolated runs separate Life from HighLife. -/
+theorem margin_seven_fails_long (k : Nat) :
+    let age := 4*k+27
+    let half := 4*(k : Int)+19
+    let seed := liveInterval (-half) half
+    seed (-(age : Int)+7) = false ∧ (Obs false age 0 seed).2 = true ∧ (Obs true age 0 seed).2 = false := by
+  let age := 4*k+27
+  let half := 4*(k : Int)+19
+  let seed := liveInterval (-half) half
+  have read (high : Bool) : (Obs high age 0 seed).2 = readFifthIsolated high (-19) 19 27 0 := by
+    have trimmed := fifthReplay_trim high (-half) half (k+2) age
+      (by dsimp [half]; omega) (by dsimp [age]; omega)
+    dsimp only at trimmed
+    have skipped : 4*(k+2-min 2 (k+2)) = 4*k := by omega
+    rw [skipped,show -half+((4*k : Nat) : Int) = -19 by dsimp [half]; omega,
+      show half-((4*k : Nat) : Int) = 19 by dsimp [half]; omega,
+      show age-4*k = 27 by dsimp [age]; omega] at trimmed
+    have physical := fifth_exact (planarRule high) (ruleChoice high) seed 0 age 0
+    rw [Int.zero_sub] at physical
+    exact physical.symm.trans ((congrArg (fun band : FifthRows => band.2 0) trimmed).trans
+      (readFifthIsolated_exact high (-19) 19 27 0 (by decide)).symm)
+  have dark : seed (-(age : Int)+7) = false := by
+    apply decide_eq_false
+    change ¬ (-half ≤ -(age : Int)+7 ∧ -(age : Int)+7 ≤ half)
+    dsimp [age,half]
+    omega
+  exact ⟨dark,(read false).trans terminal_39_bits.1,(read true).trans terminal_39_bits.2⟩
+
 /-- Very small ages need no bits beyond their entire backward window. -/
 def fringeWidth (t : Nat) : Nat := min 8 (2*t+1)
 
@@ -227,8 +267,7 @@ theorem Stream.observe_exact (high : Bool) {state : Stream t} {row : Int → Boo
   apply FrontStream.State.readWindow_exact (obs := Obs high) (FrontStream.CompactState.restore_fits fits)
   · intro localRow core
     exact readOnCore_exact high t (-(t : Int)) localRow (streamCore core)
-  · exact Prod.ext ((FrontQuad.reader_exact _ (ruleChoice high)).translate t row edge)
-      (FrontStream.planar_translate (planarRule high) t row edge _)
+  · exact translate high t row edge
   · exact agrees high t (-(t : Int))
   · intro z lo hi dark
     by_cases bound : 8 ≤ 2*t+1
