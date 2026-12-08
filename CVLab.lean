@@ -143,6 +143,7 @@ import CVLab.HighLifeFrontDerivative
 import CVLab.HighLifeFrontBand
 import CVLab.PeriodicColumnDegree
 import CVLab.PeriodicFrontProgram
+import CVLab.PeriodicFrontInverse
 import CVLab.PeriodicFrontBand
 import CVLab.PeriodicTrailProgram
 import CVLab.PeriodicFifthFacts
