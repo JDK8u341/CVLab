@@ -322,4 +322,220 @@ theorem readInnerDistances_exact (rule : Rule) (supported : rule = life ∨ rule
     exact (inner_isolate rule supported signal a b clear (l ▸ leftDead) (r ▸ rightDead) t x
       (by dsimp only [a]; omega) (by dsimp only [b]; omega)).symm
 
+private theorem innerPhaseRead_shift (a b x : Int) (phase : Nat) :
+    innerPhaseRead (x+a) (x+b) phase x = innerPhaseRead a b phase 0 := by
+  match phase with
+  | 0 | 1 | 2 | n+3 =>
+    apply Bool.eq_iff_iff.mpr
+    simp only [innerPhaseRead,liveInterval,endpointPair,Bool.or_eq_true,decide_eq_true_eq]
+    omega
+
+private def innerAtCycle (left right n c : Nat) : Bool :=
+  let a : Int := (4*c+2 : Nat)-left
+  let b : Int := (right : Int)-(4*c+2 : Nat)
+  let remain := n-4*c
+  if a+8 ≤ b then innerPhaseRead a b remain 0
+  else wordAt (terminalAt (b-a+1).toNat remain).2.2 (1-a)
+
+private def innerPositive (left right n : Nat) : Bool :=
+  innerAtCycle left right n (min (n/4) ((left+right-4)/8))
+
+private theorem innerPositive_exact (left right n : Nat) (lp : 0 < left) (rp : 0 < right) (x : Int) :
+    innerPositive left right n = readInnerDistances left right (n+1) x := by
+  have leftNZ : (left : Int) ≠ 0 := by omega
+  have rightNZ : (right : Int) ≠ 0 := by omega
+  simp only [readInnerDistances,leftNZ,rightNZ,or_false,if_false,readInnerRun,Nat.succ_ne_zero,
+    Nat.add_one_sub_one]
+  let a := x-(left : Int)+1+1
+  let b := x+(right : Int)-1-1
+  have width : (b-a).toNat = left+right-4 := by dsimp [a,b]; omega
+  let c := min (n/4) ((left+right-4)/8)
+  have age : n+1-(1+4*c) = n-4*c := by omega
+  let l : Int := (4*c+2 : Nat)-left
+  let r : Int := (right : Int)-(4*c+2 : Nat)
+  have start : a+4*(c : Int) = x+l := by dsimp [a,l]; omega
+  have stop : b-4*(c : Int) = x+r := by dsimp [b,r]; omega
+  let actual := min (n/4) ((b-a).toNat/8)
+  have cycles : actual = c := by simp only [actual,width,c]
+  change innerAtCycle left right n c = (if a+4*(actual : Int)+8 ≤ b-4*(actual : Int) then
+    innerPhaseRead (a+4*(actual : Int)) (b-4*(actual : Int)) (n+1-(1+4*actual)) x
+    else wordAt (terminalAt (b-4*(actual : Int)-(a+4*(actual : Int))+1).toNat (n+1-(1+4*actual))).2.2
+      (x-(a+4*(actual : Int))+1))
+  rw [cycles]
+  change innerAtCycle left right n c = (if (a+4*(c : Int))+8 ≤ b-4*(c : Int) then
+    innerPhaseRead (a+4*(c : Int)) (b-4*(c : Int)) (n+1-(1+4*c)) x
+    else wordAt (terminalAt ((b-4*(c : Int))-(a+4*(c : Int))+1).toNat (n+1-(1+4*c))).2.2
+      (x-(a+4*(c : Int))+1))
+  rw [start,stop,age,show x+r-(x+l)+1 = r-l+1 by omega,show x-(x+l)+1 = 1-l by omega]
+  simp only [innerAtCycle,innerPhaseRead_shift]
+  change (if l+8 ≤ r then _ else _) = (if x+l+8 ≤ x+r then _ else _)
+  by_cases wide : l+8 ≤ r
+  · rw [if_pos wide,if_pos (by omega : x+l+8 ≤ x+r)]
+  · rw [if_neg wide,if_neg (by omega : ¬ x+l+8 ≤ x+r)]
+
+private theorem innerPhaseRead_outside (a b : Int) (phase : Nat) (ordered : a ≤ b) (outside : 0 < a-1 ∨ b+1 < 0) :
+    innerPhaseRead a b phase 0 = false := by
+  match phase with
+  | 0 | 1 | 2 | n+3 =>
+    exact decide_eq_false (by omega)
+
+private theorem innerTerminal_outside (a b : Int) (t : Nat) (short : b < a+8) (outside : 0 < a-1 ∨ b+1 < 0) :
+    wordAt (terminalAt (b-a+1).toNat t).2.2 (1-a) = false := by
+  by_cases empty : b < a
+  · have zero : (b-a+1).toNat = 0 := by omega
+    rw [zero]
+    by_cases early : t < 7 <;> simp [terminalAt,early,terminalTrace,wordAt]
+  · let width : Fin 9 := ⟨(b-a+1).toNat,by omega⟩
+    have atEnd : a+(width.val : Int)-1 = b := by dsimp [width]; omega
+    have moved := congrArg (fun band : InnerRows => band.2 0) (terminalAt_exact life (.inl rfl) a width t)
+    rw [atEnd] at moved
+    have off := (inner_support_replay life (.inl rfl) _ _ _ (inner_interval_supported a b) t).2 0 outside
+    simpa only [wordBand,Int.zero_sub,show -a+1 = 1-a by omega,off,width] using moved
+
+private theorem innerAtCycle_outside (left right n c : Nat) (outside : left < 4*c+1 ∨ right < 4*c+1) :
+    innerAtCycle left right n c = false := by
+  let a : Int := (4*c+2 : Nat)-left
+  let b : Int := (right : Int)-(4*c+2 : Nat)
+  have off : 0 < a-1 ∨ b+1 < 0 := by dsimp [a,b]; omega
+  change (if a+8 ≤ b then innerPhaseRead a b (n-4*c) 0
+    else wordAt (terminalAt (b-a+1).toNat (n-4*c)).2.2 (1-a)) = false
+  split
+  · exact innerPhaseRead_outside _ _ _ (by omega) off
+  · exact innerTerminal_outside _ _ _ (by omega) off
+
+private theorem innerPositive_far (left right n : Nat) (outside : left < 4*(n/4)-3 ∨ right < 4*(n/4)-3) :
+    innerPositive left right n = false := by
+  let k := n/4
+  let space := (left+right-4)/8
+  let c := min k space
+  have timeBound : c ≤ k := Nat.min_le_left ..
+  change innerAtCycle left right n c = false
+  by_cases reached : k ≤ c+1
+  · exact innerAtCycle_outside _ _ _ _ (by change left < 4*k-3 ∨ right < 4*k-3 at outside; omega)
+  · have exhausted : c = space := Nat.min_eq_right (by omega)
+    have remain : ¬ n-4*c < 7 := by dsimp [k] at *; omega
+    have short : ¬ (((4*c+2 : Nat) : Int)-(left : Int))+8 ≤ (right : Int)-((4*c+2 : Nat) : Int) := by
+      dsimp [space] at exhausted
+      omega
+    simp only [innerAtCycle,if_neg short,terminalAt,if_neg remain,wordAt,Nat.zero_testBit,Bool.and_false]
+
+private theorem innerPositive_wide (left right n : Nat) (wide : 8*(n/4)+12 ≤ left+right) :
+    innerPositive left right n =
+      innerPhaseRead ((4*(n/4)+2 : Nat)- (left : Int)) ((right : Int)-(4*(n/4)+2 : Nat)) (n%4) 0 := by
+  have many : n/4 ≤ (left+right-4)/8 := by omega
+  have phase : n-4*(n/4) = n%4 := by omega
+  simp only [innerPositive,Nat.min_eq_left many,innerAtCycle,phase]
+  exact if_pos (by omega)
+
+private theorem innerPositive_clip (left right n : Nat) (loL : 4*(n/4)-3 ≤ left) (loR : 4*(n/4)-3 ≤ right) :
+    innerPositive left right n = innerPositive (min left (4*(n/4)+16)) (min right (4*(n/4)+16)) n := by
+  let base := 4*(n/4)+2
+  let cap := 4*(n/4)+16
+  by_cases fit : left ≤ cap ∧ right ≤ cap
+  · rw [Nat.min_eq_left fit.1,Nat.min_eq_left fit.2]
+  · have wide : 8*(n/4)+12 ≤ left+right := by dsimp [cap] at *; omega
+    have clippedWide : 8*(n/4)+12 ≤ min left cap+min right cap := by dsimp [cap] at *; omega
+    rw [innerPositive_wide _ _ _ wide,innerPositive_wide _ _ _ clippedWide]
+    change innerPhaseRead ((base : Int)-left) ((right : Int)-base) (n%4) 0 =
+      innerPhaseRead ((base : Int)-(min left cap : Nat)) ((min right cap : Nat)-(base : Int)) (n%4) 0
+    have greater : base+1 < cap := by dsimp [base,cap]; omega
+    have phase : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+    rcases phase with h | h | h | h <;> rw [h] <;>
+      apply Bool.eq_iff_iff.mpr <;> simp only [innerPhaseRead,liveInterval,endpointPair,Bool.or_eq_true,decide_eq_true_eq] <;> omega
+
+/-- The third moving line depends only on distances near its current retreating endpoints. -/
+def innerDistanceRead (left right : Nat) : Nat → Bool
+  | 0 => false
+  | n+1 =>
+    if left < 4*(n/4)-3 ∨ right < 4*(n/4)-3 then false
+    else innerPositive (min left (4*(n/4)+16)) (min right (4*(n/4)+16)) n
+
+theorem innerDistanceRead_exact (left right age : Nat) (lp : 0 < left) (rp : 0 < right) (x : Int) :
+    innerDistanceRead left right age = readInnerDistances left right age x := by
+  cases age with
+  | zero => simp [innerDistanceRead,readInnerDistances,readInnerRun]
+  | succ n =>
+    rw [← innerPositive_exact left right n lp rp x]
+    simp only [innerDistanceRead]
+    split
+    · exact (innerPositive_far _ _ _ (by assumption)).symm
+    · exact (innerPositive_clip _ _ _ (by omega) (by omega)).symm
+
+/-- Age-dependent distance thresholds. The list has at most twenty entries. -/
+def innerThresholds : Nat → List Nat
+  | 0 => []
+  | n+1 =>
+    let base := 4*(n/4)
+    List.range' (base-3) (base+17-(base-3))
+
+theorem innerThresholds_length (age : Nat) : (innerThresholds age).length ≤ 20 := by
+  cases age <;> simp [innerThresholds] <;> omega
+
+theorem innerDistanceRead_congr (age l r a b : Nat)
+    (left : ∀ c ∈ innerThresholds age, c ≤ l ↔ c ≤ a)
+    (right : ∀ c ∈ innerThresholds age, c ≤ r ↔ c ≤ b) :
+    innerDistanceRead l r age = innerDistanceRead a b age := by
+  cases age with
+  | zero => rfl
+  | succ n =>
+    let lo := 4*(n/4)-3
+    let hi := 4*(n/4)+16
+    have member (t : Nat) (lower : lo ≤ t) (upper : t ≤ hi) : t ∈ innerThresholds (n+1) := by
+      simp only [innerThresholds,List.mem_range'_1]
+      dsimp [lo,hi] at *
+      omega
+    have lowL := left lo (member lo (by omega) (by dsimp [lo,hi]; omega))
+    have lowR := right lo (member lo (by omega) (by dsimp [lo,hi]; omega))
+    have same (i j : Nat) (nearI : lo ≤ i) (nearJ : lo ≤ j)
+        (comp : ∀ c ∈ innerThresholds (n+1), c ≤ i ↔ c ≤ j) : min i hi = min j hi := by
+      have capped (t : Nat) (lower : lo ≤ t) (upper : t ≤ hi) : t ≤ min i hi ↔ t ≤ min j hi := by
+        simp only [Nat.le_min,upper,and_true]
+        exact comp t (member t lower upper)
+      apply Nat.le_antisymm
+      · exact (capped (min i hi) (by dsimp [lo,hi] at *; omega) (Nat.min_le_right ..)).mp (Nat.le_refl _)
+      · exact (capped (min j hi) (by dsimp [lo,hi] at *; omega) (Nat.min_le_right ..)).mpr (Nat.le_refl _)
+    change (if l < lo ∨ r < lo then false else innerPositive (min l hi) (min r hi) n) =
+      (if a < lo ∨ b < lo then false else innerPositive (min a hi) (min b hi) n)
+    by_cases off : l < lo ∨ r < lo
+    · rw [if_pos off,if_pos (by omega : a < lo ∨ b < lo)]
+    · rw [if_neg off,if_neg (by omega : ¬(a < lo ∨ b < lo)),same l a (by omega) (by omega) left,
+        same r b (by omega) (by omega) right]
+
+private theorem phaseThree_terminal_center (l r : Fin 8) (lp : 0 < l.val) (rp : 0 < r.val) (short : l.val+r.val < 8) :
+    wordAt (terminalAt (l.val+r.val+1) 3).2.2 (1+(l.val : Int)) = decide (l.val = 1 ∧ r.val = 1) := by
+  decide +revert
+
+/-- If the outer front has survived through age `4*k+2`, a live third-line read
+at age `4*k+4` identifies both nearest holes exactly. -/
+theorem innerDistanceRead_terminal (k left right : Nat) (lp : 4*k+2 < left) (rp : 4*k+2 < right) :
+    innerDistanceRead left right (4*k+4) = decide (left = 4*k+3 ∧ right = 4*k+3) := by
+  let n := 4*k+3
+  have eqn : n+1 = 4*k+4 := by rfl
+  have atCycle : n/4 = k := by dsimp [n]; omega
+  have cap : k ≤ (left+right-4)/8 := by omega
+  have remain : n-4*k = 3 := by dsimp [n]; omega
+  have reads := innerDistanceRead_exact left right (n+1) (by omega) (by omega) 0
+  rw [← eqn,reads,← innerPositive_exact left right n (by omega) (by omega) 0]
+  simp only [innerPositive,atCycle,Nat.min_eq_left cap,innerAtCycle,remain]
+  let l := left-(4*k+2)
+  let r := right-(4*k+2)
+  have lPos : 0 < l := by dsimp [l]; omega
+  have rPos : 0 < r := by dsimp [r]; omega
+  have eqL : ((4*k+2 : Nat) : Int)-(left : Int) = -(l : Int) := by dsimp [l]; omega
+  have eqR : (right : Int)-((4*k+2 : Nat) : Int) = r := by dsimp [r]; omega
+  rw [eqL,eqR]
+  have compare : (l = 1 ∧ r = 1) ↔ (left = 4*k+3 ∧ right = 4*k+3) := by dsimp [l,r]; omega
+  by_cases wide : 8 ≤ l+r
+  · rw [if_pos (by omega : -(l : Int)+8 ≤ (r : Int))]
+    have blank : innerPhaseRead (-(l : Int)) r 3 0 = false := decide_eq_false (by omega)
+    rw [blank,decide_eq_false (fun hit => by have := compare.mpr hit; omega)]
+  · rw [if_neg (by omega : ¬ -(l : Int)+8 ≤ (r : Int))]
+    have width : ((r : Int)-(-(l : Int))+1).toNat = l+r+1 := by omega
+    rw [width,show 1-(-(l : Int)) = 1+(l : Int) by omega]
+    have short : l+r < 8 := Nat.lt_of_not_ge wide
+    have table := phaseThree_terminal_center ⟨l,by omega⟩ ⟨r,by omega⟩ lPos rPos short
+    change wordAt (terminalAt (l+r+1) 3).2.2 (1+(l : Int)) = decide (l = 1 ∧ r = 1) at table
+    rw [table]
+    exact Bool.eq_iff_iff.mpr (by simpa only [decide_eq_true_eq] using compare)
+
 end CVLab.PeriodicColumns

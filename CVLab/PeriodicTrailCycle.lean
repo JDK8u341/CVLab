@@ -5,7 +5,7 @@ namespace CVLab.PeriodicColumns.TrailColumns
 /-- Both edges incident to a hole use its same residue identity. -/
 def compatible (probes : List Probe) (a b : Fin (p+1)) : Bool := (Gap.mk a b).accepts probes
 
-private theorem ordered_sublist (xs ys : List (Fin (p+1))) (first : xs.Pairwise (fun a b => a.val < b.val))
+theorem ordered_sublist (xs ys : List (Fin (p+1))) (first : xs.Pairwise (fun a b => a.val < b.val))
     (second : ys.Pairwise (fun a b => a.val < b.val)) (included : ∀ x ∈ xs, x ∈ ys) : xs.Sublist ys := by
   induction ys generalizing xs with
   | nil =>
@@ -78,7 +78,7 @@ theorem solveHoles_le (p : Nat) (probes : List Probe) (row : Row p) (fit : Fits 
       holes (by simpa using sub) allowed
     exact ⟨answer,hit,Nat.le_trans smaller bound⟩
 
-private theorem zeroCount_exact (holes : List (Fin (p+1))) (ordered : holes.Pairwise (fun a b => a.val < b.val)) :
+theorem zeroCount_exact (holes : List (Fin (p+1))) (ordered : holes.Pairwise (fun a b => a.val < b.val)) :
     FrontInverse.zeroCount (SparseRow.ofZeros p holes).alive = holes.length := by
   let zero := (List.finRange (p+1)).filter fun i => !(SparseRow.ofZeros p holes).alive i
   have membership (i : Fin (p+1)) : i ∈ zero ↔ i ∈ holes := by

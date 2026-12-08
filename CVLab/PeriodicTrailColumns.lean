@@ -185,6 +185,9 @@ theorem compress_length (probes : List Probe) (holes : List (Fin (p+1))) :
   unfold compress
   simpa only [List.length_map] using distinct_length (holes.map (representative (layoutCuts p probes)))
 
+theorem compress_ordered (probes : List Probe) (holes : List (Fin (p+1))) :
+    (compress p probes holes).Pairwise (fun a b => a.val < b.val) := distinct_ordered _
+
 theorem dead_ofZeros (holes : List (Fin (p+1))) (i : Fin (p+1)) :
     (SparseRow.ofZeros p holes).alive i = false ↔ i ∈ holes := by
   rw [← Bool.not_eq_true,SparseRow.ofZeros_alive]
@@ -232,33 +235,53 @@ private theorem nearest_compression (probes : List Probe) (holes : List (Fin (p+
     exact exists_congr fun i => and_congr_right fun _ => stable c listed i
   omega
 
-/-- One projected hole set answers every probe, including probes with shared nearest holes. -/
-theorem compress_read (probes : List Probe) (probe : Probe) (listed : probe ∈ probes)
+/-- A distance reader that factors through finitely many comparisons. -/
+structure BranchTest where
+  uniform : Bool
+  run : Nat → Nat → Bool
+  thresholds : List Nat
+  stable : ∀ l r a b, SameCuts thresholds l a → SameCuts thresholds r b → run l r = run a b
+
+def BranchTest.eval (test : BranchTest) : Branch p → Bool
+  | .uniform => test.uniform
+  | .hole => false
+  | .run l r _ _ => test.run l.val r.val
+
+def BranchTest.sparse (test : BranchTest) (row : SparseRow p) (x : Int) : Bool :=
+  test.eval (Branch.ofSparse row x).val
+
+theorem BranchTest.sparse_eq (test : BranchTest) (row : SparseRow p) (x : Int) (branch : Branch p)
+    (matched : branch.Matches row.alive x) : test.sparse row x = test.eval branch := by
+  unfold BranchTest.sparse
+  rw [Branch.matches_unique row.alive x _ branch (Branch.ofSparse row x).property matched]
+
+/-- One projected hole set preserves any reader whose distance tests are covered by the layout. -/
+theorem compress_test (probes : List Probe) (test : BranchTest) (x : Int) (anchor : Probe) (listed : anchor ∈ probes)
+    (atColumn : anchor.column = x) (thresholds : ∀ c ∈ test.thresholds, ∃ q ∈ probes, q.column = x ∧ c ∈ q.query.boundaries)
     (holes : List (Fin (p+1))) :
-    probe.read (SparseRow.ofZeros p (compress p probes holes)).alive = probe.read (SparseRow.ofZeros p holes).alive := by
+    test.sparse (SparseRow.ofZeros p (compress p probes holes)) x = test.sparse (SparseRow.ofZeros p holes) x := by
   let row := SparseRow.ofZeros p holes
   let small := SparseRow.ofZeros p (compress p probes holes)
-  let x := probe.column
-  let q := probe.query
   obtain ⟨new,newFit⟩ := Branch.ofSparse small x
   obtain ⟨old,oldFit⟩ := Branch.ofSparse row x
-  have center := probe.compressed_center probes listed holes
+  have center := anchor.compressed_center probes listed holes
+  rw [atColumn] at center
   have empty (full : ∀ (i : Fin (p+1)), row.alive i = true) : ∀ i, small.alive i = true := by
     intro i
     apply (SparseRow.ofZeros_alive ..).mpr
     intro used
     obtain ⟨j,dead,_⟩ := (compress_members probes holes i).mp used
     exact ((SparseRow.ofZeros_alive ..).mp (full j)) dead
-  change q.read small.alive x = q.read row.alive x
-  rw [← q.branchRead_exact old row.alive x oldFit]
+  change test.sparse small x = test.sparse row x
+  rw [test.sparse_eq row x old oldFit]
   cases old with
-  | uniform => exact (q.branchRead_exact .uniform small.alive x (empty oldFit)).symm
+  | uniform => exact test.sparse_eq small x .uniform (empty oldFit)
   | hole =>
     have here : (Branch.hole : Branch p).Matches small.alive x :=
       (dead_ofZeros ..).mpr (center.mpr ((dead_ofZeros ..).mp oldFit))
-    exact (q.branchRead_exact .hole small.alive x here).symm
+    exact test.sparse_eq small x .hole here
   | run l r lp rp =>
-    rw [← q.branchRead_exact new small.alive x newFit]
+    rw [test.sparse_eq small x new newFit]
     cases new with
     | uniform =>
       have dead := (dead_ofZeros ..).mp oldFit.1
@@ -271,11 +294,29 @@ theorem compress_read (probes : List Probe) (probe : Probe) (listed : probe ∈ 
     | run l' r' lp' rp' =>
       obtain ⟨aLeft,aRight⟩ := TrailInverse.runDistances row.alive x l r lp rp oldFit
       obtain ⟨bLeft,bRight⟩ := TrailInverse.runDistances small.alive x l' r' lp' rp' newFit
-      have left := nearest_compression probes holes q.boundaries (leftDistance x) l.val l'.val aLeft bLeft
-        (fun c inCuts i => (probe.distances_preserved probes listed i c inCuts).1)
-      have right := nearest_compression probes holes q.boundaries (rightDistance x) r.val r'.val aRight bRight
-        (fun c inCuts i => (probe.distances_preserved probes listed i c inCuts).2)
-      exact (q.readRun_congr l.val r.val l'.val r'.val left right).symm
+      have comparisons (c : Nat) (inCuts : c ∈ test.thresholds) (i : Fin (p+1)) :
+          (leftDistance x (representative (layoutCuts p probes) i) < (c : Int) ↔ leftDistance x i < (c : Int)) ∧
+          (rightDistance x (representative (layoutCuts p probes) i) < (c : Int) ↔ rightDistance x i < (c : Int)) := by
+        obtain ⟨q,used,col,cut⟩ := thresholds c inCuts
+        simpa only [col] using q.distances_preserved probes used i c cut
+      have left := nearest_compression probes holes test.thresholds (leftDistance x) l.val l'.val aLeft bLeft
+        (fun c inCuts i => (comparisons c inCuts i).1)
+      have right := nearest_compression probes holes test.thresholds (rightDistance x) r.val r'.val aRight bRight
+        (fun c inCuts i => (comparisons c inCuts i).2)
+      exact (test.stable l.val r.val l'.val r'.val left right).symm
+
+def Probe.test (probe : Probe) : BranchTest :=
+  ⟨probe.query.branchRead (.uniform : Branch 0),probe.query.readRun,probe.query.boundaries,probe.query.readRun_congr⟩
+
+theorem Probe.test_eval (probe : Probe) (branch : Branch p) : probe.test.eval branch = probe.query.branchRead branch := by
+  cases branch <;> rfl
+
+/-- One projected hole set answers every probe, including probes with shared nearest holes. -/
+theorem compress_read (probes : List Probe) (probe : Probe) (listed : probe ∈ probes)
+    (holes : List (Fin (p+1))) :
+    probe.read (SparseRow.ofZeros p (compress p probes holes)).alive = probe.read (SparseRow.ofZeros p holes).alive := by
+  have same := compress_test probes probe.test probe.column probe listed rfl (fun c used => ⟨probe,listed,rfl,used⟩) holes
+  simpa only [BranchTest.sparse,probe.test_eval,probe.query.branchRead_exact _ _ _ (Branch.ofSparse _ _).property,Probe.read] using same
 
 theorem compress_fits (probes : List Probe) (holes : List (Fin (p+1))) :
     Fits probes (SparseRow.ofZeros p (compress p probes holes)).alive ↔ Fits probes (SparseRow.ofZeros p holes).alive := by
@@ -337,12 +378,17 @@ def Gap.Clear (gap : Gap p) (row : Row p) : Prop :=
   row gap.start = false ∧ row gap.stop = false ∧
     ∀ i, 0 < clockwise gap.start i → clockwise gap.start i < gap.width → row i = true
 
-/-- Read inside one gap. The starting hole belongs to this arc and the ending hole to the next. -/
-def Gap.read (gap : Gap p) (probe : Probe) : Option Bool :=
-  let d := clockwise gap.start (residue p probe.column)
+/-- Read inside one gap using the shared endpoint identity and the distance evaluator. -/
+def Gap.readWith (gap : Gap p) (run : Nat → Nat → Bool) (column : Int) : Option Bool :=
+  let d := clockwise gap.start (residue p column)
   if d < gap.width then
-    some (if d = 0 then false else probe.query.readRun d (gap.width-d))
+    some (if d = 0 then false else run d (gap.width-d))
   else none
+
+def Gap.readTest (gap : Gap p) (test : BranchTest) (column : Int) : Option Bool := gap.readWith test.run column
+
+/-- The starting hole belongs to this arc and the ending hole to the next. -/
+def Gap.read (gap : Gap p) (probe : Probe) : Option Bool := gap.readWith probe.query.readRun probe.column
 
 private theorem residue_full_turn (p : Nat) (x : Int) : residue p (x+(p+1 : Nat)) = residue p x := by
   apply Fin.ext
@@ -367,9 +413,9 @@ private theorem Gap.endpoint (gap : Gap p) (x : Int) (start : residue p x = gap.
     rw [rightDistance_clockwise,start] at distance
     exact distance
 
-theorem Gap.read_exact (gap : Gap p) (probe : Probe) (row : Row p) (clear : gap.Clear row) (covered : gap.Covers probe.column) :
-    gap.read probe = some (probe.read row) := by
-  let x := probe.column
+theorem Gap.readTest_exact (gap : Gap p) (test : BranchTest) (x : Int) (row : Row p) (answer : Bool)
+    (clear : gap.Clear row) (covered : gap.Covers x) (read : ∀ branch, branch.Matches row x → test.eval branch = answer) :
+    gap.readTest test x = some answer := by
   let d := clockwise gap.start (residue p x)
   let w := gap.width
   have within : d < w := covered
@@ -377,8 +423,7 @@ theorem Gap.read_exact (gap : Gap p) (probe : Probe) (row : Row p) (clear : gap.
   change w ≤ p+1 at limit
   have start : residue p (x-(d : Int)) = gap.start := by
     simpa only [leftDistance_clockwise] using residue_leftDistance x gap.start
-  change (if d < w then some (if d = 0 then false else probe.query.readRun d (w-d)) else none) =
-    some (probe.query.read row x)
+  change (if d < w then some (if d = 0 then false else test.run d (w-d)) else none) = some answer
   rw [if_pos within]
   by_cases atHole : d = 0
   · rw [if_pos atHole]
@@ -387,7 +432,7 @@ theorem Gap.read_exact (gap : Gap p) (probe : Probe) (row : Row p) (clear : gap.
       change row (residue p x) = false
       rw [start]
       exact clear.1
-    rw [← probe.query.branchRead_exact _ row _ matched]
+    rw [← read _ matched]
     rfl
   · rw [if_neg atHole]
     have leftPos : 0 < d := Nat.pos_of_ne_zero atHole
@@ -409,8 +454,13 @@ theorem Gap.read_exact (gap : Gap p) (probe : Probe) (row : Row p) (clear : gap.
       have offset := clockwise_residue_add (x-d) step (Nat.lt_of_lt_of_le before limit)
       rw [start,show x-(d : Int)+(step : Int) = z by omega] at offset
       exact clear.2.2 _ (offset.symm ▸ positive) (offset.symm ▸ before)
-    rw [← probe.query.branchRead_exact branch row x matched]
+    rw [← read branch matched]
     rfl
+
+theorem Gap.read_exact (gap : Gap p) (probe : Probe) (row : Row p) (clear : gap.Clear row) (covered : gap.Covers probe.column) :
+    gap.read probe = some (probe.read row) :=
+  gap.readTest_exact probe.test probe.column row (probe.read row) clear covered fun branch matched =>
+    (probe.test_eval branch).trans (probe.query.branchRead_exact branch row probe.column matched)
 
 /-- A gap can be tested on a shared batch without building either the seed or its evolution. -/
 def Gap.accepts (gap : Gap p) (probes : List Probe) : Bool :=
@@ -429,7 +479,7 @@ theorem Gap.accepts_exact (gap : Gap p) (probes : List Probe) (row : Row p) (cle
   by_cases covered : gap.Covers probe.column
   · simp [gap.read_exact probe row clear covered,covered]
   · have outside : ¬clockwise gap.start (residue p probe.column) < gap.width := covered
-    simp [Gap.read,outside,covered]
+    simp [Gap.read,Gap.readWith,outside,covered]
 
 theorem gap_cover_sound (row : Row p) (gaps : List (Gap p)) (probes : List Probe)
     (localProof : ∀ gap ∈ gaps, gap.Clear row ∧ gap.accepts probes = true)

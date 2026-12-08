@@ -1,0 +1,113 @@
+import CVLab.PeriodicThreeLines
+
+open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.ThreeLines
+
+private abbrev Frame (p : Nat) := Row p × Row p × Row p
+
+private def trace (p mask horizon : Nat) (rule : Rule) : Array (Frame p) := Id.run do
+  let mut frame : Frame p := (fun i => mask.testBit i.val,fun _ => false,fun _ => false)
+  let mut frames := #[frame]
+  let residues := (List.finRange (p+1)).toArray
+  for _ in [:horizon] do
+    let front := fun x => frame.1 (residue p x)
+    let trail := fun x => frame.2.1 (residue p x)
+    let inner := fun x => frame.2.2 (residue p x)
+    let nextFront := residues.map fun i => rowErode front i.val
+    let nextTrail := residues.map fun i => trailStep front trail i.val
+    let nextInner := residues.map fun i => innerStep rule front trail inner i.val
+    frame := (fun i => nextFront[i.val]!,fun i => nextTrail[i.val]!,fun i => nextInner[i.val]!)
+    frames := frames.push frame
+  return frames
+
+private def expectedRead (q : Reading) (frames : Array (Frame p)) : Bool :=
+  let i := residue p q.column
+  let state := frames[q.age]!
+  match q with
+  | .outer q => if q.query.trail then state.2.1 i else state.1 i
+  | .inner .. => state.2.2 i
+
+private def phaseCheck (p : Nat) (masks : List Nat) : IO Nat := do
+  let origin : Int := -26
+  let mut checks := 0
+  for mask in masks do
+    let sparse := SparseRow.encode p (fun i => mask.testBit i.val)
+    let program : FrontProgram p := ⟨sparse,origin,0⟩
+    let lifeFrames := trace p mask 20 life
+    let highFrames := trace p mask 20 highLife
+    for i in List.finRange (p+1) do
+      let x : Int := (i.val : Int)-3*(p+1 : Nat)
+      let qs := (List.range 21).map fun age => Reading.inner x age false (age%2 == 0)
+      let bits := replayAt program x qs
+      unless bits == qs.map (fun q => expectedRead q lifeFrames) && bits == qs.map (fun q => expectedRead q highFrames) do
+        throw (IO.userError s!"Third-line phase normalization disagreed at period {p+1}, mask {mask}, column {x}")
+      checks := checks+qs.length
+  return checks
+
+private def solveCheck (p : Nat) : IO Nat := do
+  let origin : Int := 12
+  let reference := (List.range (2^(p+1))).map fun mask =>
+    (FrontInverse.zeroCount (fun i : Fin (p+1) => mask.testBit i.val),trace p mask 9 life)
+  let mut successes := 0
+  for flags in [:128] do
+    let qs : List Reading := [.outer ⟨-2,⟨0,false,flags.testBit 0,true⟩⟩,.inner 0 4 (flags.testBit 1) false,
+      .outer ⟨0,⟨2,false,flags.testBit 2,true⟩⟩,.outer ⟨1,⟨2,true,flags.testBit 3,false⟩⟩,
+      .inner 3 5 (flags.testBit 4) true,.inner (-5) 2 (flags.testBit 5) false,
+      .inner (3+2*(p+1 : Nat)) 9 (flags.testBit 6) false]
+    let expected := (reference.filterMap fun (count,frames) =>
+      if qs.all fun q => expectedRead q frames == q.live then some count else none).min?
+    let actual := ThreeLines.compile p origin qs
+    unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == expected do
+      throw (IO.userError s!"Mixed three-line minimum disagreed at period {p+1}, flags {flags}")
+    if let some program := actual then
+      successes := successes+1
+      for high in [false,true] do
+        unless qs.all (fun q => (program.advance q.age).read high (q.site origin) == q.live) do
+          throw (IO.userError "A mixed witness failed planar replay")
+  return successes
+
+private def terminalChecks : IO Unit := do
+  let terminal : List Reading := [.outer ⟨-11,⟨2,false,true,false⟩⟩,.inner (-11) 4 true true]
+  unless (solveHoles 5 terminal).map List.length == some 1 && (solveHoles 6 terminal).map List.length == some 2 do
+    throw (IO.userError "The terminal observation must preserve coincident versus distinct endpoints")
+  let liveLater : Reading := .outer ⟨-11,⟨3,false,true,false⟩⟩
+  unless (solveHoles 6 [liveLater]).isSome && (solveHoles 6 (liveLater::terminal)).isNone do
+    throw (IO.userError "The longer outer survival time must contradict the shared third-line terminal read")
+
+private def hugeCheck : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let k := period/32
+  let x : Int := -(period : Int)*10^61
+  let y : Int := x+(period/2 : Nat)
+  let origin : Int := -(10^75)
+  let radius := 4*k+3
+  let qs : List Reading := [.outer ⟨x,⟨4*k+2,false,true,true⟩⟩,.inner x (4*k+4) true false,
+    .outer ⟨y,⟨4*k+2,false,true,false⟩⟩,.inner y (4*k+4) true true,
+    .outer ⟨x,⟨4*k+3,true,true,false⟩⟩,.inner x (10^100+1) false true,
+    .inner (y+(period : Int)*10^52) (4*k+4) true true]
+  let start ← IO.monoNanosNow
+  let some holes := solveHoles p qs
+    | throw (IO.userError "The large three-line request should have a sparse joint witness")
+  let done ← IO.monoNanosNow
+  let forced := [residue p (x-radius),residue p (x+radius),residue p (y-radius),residue p (y+radius)]
+  unless holes.length == 4 && forced.all holes.contains do
+    throw (IO.userError "The two distant terminal probes must require their four exact endpoints")
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,origin,0⟩
+  for high in [false,true] do
+    unless qs.all (fun q => (program.advance q.age).read high (q.site origin) == q.live) do
+      throw (IO.userError "The large minimum seed disagreed with the total planar reader")
+  let atX := qs.filter fun q => q.column == x
+  unless replayAt program x atX == atX.map Reading.live do
+    throw (IO.userError "Shared three-line replay disagreed with the physical checks")
+  IO.println s!"Period 2^90, seven mixed probes, ages above 10^100, four forced dead residues and {(TrailColumns.candidates p (layout qs)).length} candidates. Solved in {(done-start)/1000} μs."
+
+def main : IO Unit := do
+  let mut checks := 0
+  let mut successes := 0
+  for p in [:7] do
+    checks := checks+(← phaseCheck p (List.range (2^(p+1))))
+    successes := successes+(← solveCheck p)
+  checks := checks+(← phaseCheck 35 [0,2^36-1,2^36-2,2^36-1-2^17-2^35,2^25-1,2^34-1])
+  terminalChecks
+  hugeCheck
+  IO.println s!"{checks} third-line reads matched both independent traces. 896 mixed requests matched exhaustive minima and {successes} feasible witnesses passed planar replay."
