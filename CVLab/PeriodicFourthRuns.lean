@@ -572,4 +572,35 @@ theorem fourthDistanceRead_congr (age l r a b : Nat)
     · rw [if_neg off,if_neg (by omega : ¬(a < lo ∨ b < lo)),same l a (by omega) (by omega) left,
         same r b (by omega) (by omega) right]
 
+/-- When a tight period leaves at most one extra column after the front survives,
+the late fourth-line read identifies both distances exactly. -/
+theorem fourthDistanceRead_tight_terminal (k l r : Nat) (left : 4*k+4 ≤ l) (right : 4*k+4 ≤ r)
+    (width : l+r ≤ 8*k+9) :
+    fourthDistanceRead l r (4*k+9) = decide (l = 4*k+4 ∧ r = 4*k+4) := by
+  have posL : 0 < l := by omega
+  have posR : 0 < r := by omega
+  rw [fourthDistanceRead_exact l r _ posL posR 0]
+  have ageEq : 4*k+9 = (4*k+8)+1 := by omega
+  rw [ageEq,← fourthPositive_exact l r (4*k+8) posL posR 0]
+  have cycle : min ((4*k+8)/4) ((l+r-4)/8) = k := by
+    have spatial : (l+r-4)/8 = k := by omega
+    rw [spatial,Nat.min_eq_right (by omega)]
+  rw [fourthPositive,cycle]
+  change (if ((4*k+2 : Nat) : Int)-l+8 ≤ (r : Int)-(4*k+2 : Nat) then _ else _) = _
+  rw [if_neg (by omega)]
+  let a : Int := (4*k+2 : Nat)-l
+  let b : Int := (r : Int)-(4*k+2 : Nat)
+  change wordAt (terminalAt (decide (0 < k)) (b-a+1).toNat (4*k+8-4*k)).2.2.2 (4-a) = _
+  have phase : 4*k+8-4*k = 8 := by omega
+  by_cases exactWidth : l+r = 8*k+8
+  · have short : (b-a+1).toNat = 5 := by dsimp [a,b]; omega
+    have atCenter : 4-a = 6 := by dsimp [a]; omega
+    have fixed : l = 4*k+4 ∧ r = 4*k+4 := by omega
+    rw [short,atCenter,phase,decide_eq_true fixed]
+    cases decide (0 < k) <;> decide
+  · have longer : (b-a+1).toNat = 6 := by dsimp [a,b]; omega
+    have other : ¬(l = 4*k+4 ∧ r = 4*k+4) := by omega
+    rw [longer,phase,decide_eq_false other]
+    simp [terminalAt,terminalRest,wordAt]
+
 end CVLab.PeriodicColumns

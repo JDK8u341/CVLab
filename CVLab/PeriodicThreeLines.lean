@@ -6,50 +6,77 @@ namespace CVLab.PeriodicColumns.ThreeLines
 open TrailColumns (Probe Gap BranchTest)
 open TrailInverse (Branch)
 
-/-- Either an existing outer probe or a probe on the third moving line. -/
+/-- A probe on any of the first four moving lines. -/
 inductive Reading where
   | outer (probe : Probe)
   | inner (column : Int) (age : Nat) (live : Bool) (upper : Bool := false)
+  | fourth (column : Int) (age : Nat) (live : Bool) (upper : Bool := false)
 
 def Reading.column : Reading → Int
   | .outer q => q.column
   | .inner x _ _ _ => x
+  | .fourth x _ _ _ => x
 
 def Reading.age : Reading → Nat
   | .outer q => q.query.age
   | .inner _ t _ _ => t
+  | .fourth _ t _ _ => t
 
 def Reading.live : Reading → Bool
   | .outer q => q.query.live
   | .inner _ _ live _ => live
+  | .fourth _ _ live _ => live
 
 def Reading.site (q : Reading) (origin : Int) : Point :=
   match q with
   | .outer probe => probe.site origin
   | .inner x age _ upper => (x,if upper then origin+age-2 else origin-age+2)
+  | .fourth x age _ upper => (x,if upper then origin+age-3 else origin-age+3)
 
 def Reading.readFor (q : Reading) (rule : Rule) (row : Row p) : Bool :=
   match q with
   | .outer probe => probe.read row
   | .inner x age _ _ => (innerReplay rule (fun z => row (residue p z)) age).2 x
+  | .fourth x age _ _ => (fourthReplay rule (fun z => row (residue p z)) age).2 x
 
 def Reading.uniform : Reading → Bool
   | .outer q => q.query.branchRead (.uniform : Branch 0)
   | .inner _ age _ _ => age%2 == 1
+  | .fourth .. => false
 
 def Reading.run : Reading → Nat → Nat → Bool
   | .outer q => q.query.readRun
   | .inner _ age _ _ => fun l r => innerDistanceRead l r age
+  | .fourth _ age _ _ => fun l r => fourthDistanceRead l r age
 
 def Reading.test : Reading → BranchTest
   | .outer q => q.test
   | .inner _ age _ _ => ⟨age%2 == 1,fun l r => innerDistanceRead l r age,
     innerThresholds age,innerDistanceRead_congr age⟩
+  | .fourth _ age _ _ => ⟨false,fun l r => fourthDistanceRead l r age,
+    fourthThresholds age,fourthDistanceRead_congr age⟩
 
-private theorem Reading.thresholds_length (q : Reading) : q.test.thresholds.length ≤ 20 := by
+def Reading.thresholdLimit : Reading → Nat
+  | .outer .. => 3
+  | .inner .. => 20
+  | .fourth .. => 53
+
+private theorem Reading.thresholds_length (q : Reading) : q.test.thresholds.length ≤ q.thresholdLimit := by
   cases q with
-  | outer probe => simp [Reading.test,Probe.test,TrailDistance.Query.boundaries]
+  | outer probe => simp [Reading.test,Probe.test,TrailDistance.Query.boundaries,Reading.thresholdLimit]
   | inner x age live upper => exact innerThresholds_length age
+  | fourth x age live upper => exact fourthThresholds_length age
+
+/-- Each reading contributes one initial interval and at most one split per threshold. -/
+def cutBudget (readings : List Reading) : Nat := (readings.map fun q => q.thresholdLimit+1).sum
+
+theorem cutBudget_length (readings : List Reading) : cutBudget readings ≤ 54*readings.length := by
+  induction readings with
+  | nil => simp [cutBudget]
+  | cons q rest ih =>
+    have head : q.thresholdLimit ≤ 53 := by cases q <;> simp [Reading.thresholdLimit]
+    simp only [cutBudget,List.map_cons,List.sum_cons,List.length_cons] at ih ⊢
+    omega
 
 private theorem Reading.test_uniform (q : Reading) : q.test.uniform = q.uniform := by cases q <;> rfl
 
@@ -70,6 +97,16 @@ theorem Reading.test_exact (q : Reading) (rule : Rule) (supported : rule = life 
       obtain ⟨left,right⟩ := TrailInverse.runDistances row x l r lp rp matched
       exact (innerDistanceRead_exact l.val r.val age lp rp x).trans
         (readInnerDistances_exact rule supported row x age l.val r.val left right)
+  | fourth x age live upper =>
+    cases branch with
+    | uniform =>
+      have full : (fun z => row (residue p z)) = (fun _ => true) := funext fun _ => matched _
+      simp only [Reading.test,Reading.readFor,BranchTest.eval,full,fourth_full rule supported age]
+    | hole => exact (fourth_dead rule supported (fun z => row (residue p z)) x matched age).symm
+    | run l r lp rp =>
+      obtain ⟨left,right⟩ := TrailInverse.runDistances row x l r lp rp matched
+      exact (fourthDistanceRead_exact l.val r.val age lp rp x).trans
+        (readFourthDistances_exact rule supported row x age l.val r.val left right)
 
 theorem Reading.readFor_physical (q : Reading) (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (origin : Int) (row : Row p) :
@@ -80,6 +117,10 @@ theorem Reading.readFor_physical (q : Reading) (rule : Rule) (supported : rule =
     cases upper
     · exact innerReplay_exact rule supported _ origin age x
     · exact innerReplay_above rule supported _ origin age x
+  | fourth x age live upper =>
+    cases upper
+    · exact fourth_exact rule supported _ origin age x
+    · exact fourth_above rule supported _ origin age x
 
 theorem Reading.rules_agree (q : Reading) (rule : Rule) (supported : rule = life ∨ rule = highLife) (row : Row p) :
     q.readFor life row = q.readFor rule row := by
@@ -101,39 +142,40 @@ private def Reading.layoutProbe (q : Reading) (cut : Nat) : Probe := ⟨q.column
 private def Reading.layout (q : Reading) : List Probe :=
   match q with
   | .outer probe => [probe]
-  | .inner .. => q.layoutProbe 0 :: q.test.thresholds.map q.layoutProbe
+  | _ => q.layoutProbe 0 :: q.test.thresholds.map q.layoutProbe
 
-private theorem Reading.layout_length (q : Reading) : q.layout.length ≤ 21 := by
+private theorem Reading.layout_length (q : Reading) : q.layout.length ≤ q.thresholdLimit+1 := by
+  have bound := q.thresholds_length
   cases q with
-  | outer => simp [Reading.layout]
-  | inner x age live upper =>
-    have bound := innerThresholds_length age
-    simp only [Reading.layout,Reading.test,List.length_cons,List.length_map]
-    omega
+  | outer => simp [Reading.layout,Reading.thresholdLimit]
+  | inner | fourth => simpa only [Reading.layout,List.length_cons,List.length_map] using Nat.succ_le_succ bound
 
 private theorem Reading.layout_covers (q : Reading) : (∃ a ∈ q.layout, a.column = q.column) ∧
     ∀ cut ∈ q.test.thresholds, ∃ probe ∈ q.layout, probe.column = q.column ∧ cut ∈ probe.query.boundaries := by
-  cases q with
-  | outer q =>
-    exact ⟨⟨q,List.mem_cons_self,rfl⟩,fun c used => ⟨q,List.mem_cons_self,rfl,used⟩⟩
-  | inner x age live upper =>
-    let q := Reading.inner x age live upper
+  have labeled (expanded : q.layout = q.layoutProbe 0 :: q.test.thresholds.map q.layoutProbe) :
+      (∃ a ∈ q.layout, a.column = q.column) ∧
+      ∀ cut ∈ q.test.thresholds, ∃ probe ∈ q.layout, probe.column = q.column ∧ cut ∈ probe.query.boundaries := by
+    rw [expanded]
     refine ⟨⟨q.layoutProbe 0,List.mem_cons_self,rfl⟩,fun cut used => ⟨q.layoutProbe cut,?_,rfl,?_⟩⟩
     · exact List.mem_cons_of_mem _ (List.mem_map_of_mem used)
     · simp [Reading.layoutProbe,TrailDistance.Query.boundaries]
+  cases q with
+  | outer q =>
+    exact ⟨⟨q,List.mem_cons_self,rfl⟩,fun c used => ⟨q,List.mem_cons_self,rfl,used⟩⟩
+  | inner | fourth => exact labeled rfl
 
 def layout (readings : List Reading) : List Probe := readings.flatMap Reading.layout
 
-theorem layout_length (readings : List Reading) : (layout readings).length ≤ 21*readings.length := by
+theorem layout_length (readings : List Reading) : (layout readings).length ≤ cutBudget readings := by
   induction readings with
   | nil => simp [layout]
   | cons q rest ih =>
     have head := q.layout_length
-    simp only [layout,List.flatMap_cons,List.length_append,List.length_cons] at ih ⊢
+    simp only [layout,List.flatMap_cons,List.length_append,cutBudget,List.map_cons,List.sum_cons] at ih ⊢
     omega
 
 theorem candidate_bound (p : Nat) (readings : List Reading) :
-    (TrailColumns.candidates p (layout readings)).length ≤ 294*readings.length+1 := by
+    (TrailColumns.candidates p (layout readings)).length ≤ 14*cutBudget readings+1 := by
   have size := TrailColumns.candidates_length p (layout readings)
   have count := layout_length readings
   omega
@@ -159,17 +201,17 @@ def directCandidates (p : Nat) (readings : List Reading) : List (Fin (p+1)) :=
   TrailColumns.candidatesAtCuts p (directCuts p readings)
 
 theorem directCuts_length (p : Nat) (readings : List Reading) :
-    (directCuts p readings).length ≤ 42*readings.length+1 := by
+    (directCuts p readings).length ≤ 2*cutBudget readings+1 := by
   induction readings with
   | nil => simp [directCuts]
   | cons q rest ih =>
     have thresholdCount := q.thresholds_length
     have bound := TrailColumns.columnCuts_length p q.column q.test.thresholds
-    simp only [directCuts,List.flatMap_cons,List.length_cons,List.length_append] at ih ⊢
+    simp only [directCuts,List.flatMap_cons,List.length_cons,List.length_append,cutBudget,List.map_cons,List.sum_cons] at ih ⊢
     omega
 
 theorem directCandidates_length (p : Nat) (readings : List Reading) :
-    (directCandidates p readings).length ≤ 42*readings.length+1 :=
+    (directCandidates p readings).length ≤ 2*cutBudget readings+1 :=
   Nat.le_trans (TrailColumns.candidatesAtCuts_length p _) (directCuts_length p readings)
 
 theorem directCandidates_ordered (p : Nat) (readings : List Reading) :
@@ -201,7 +243,7 @@ theorem compressDirect_read (readings : List Reading) (holes : List (Fin (p+1)))
   have hit := TrailColumns.compressAtCuts_test (directCuts p readings) q.test q.column holes covers
   simpa only [BranchTest.sparse,q.test_exact rule supported _ _ (Branch.ofSparse _ _).property] using hit
 
-/-- One sparse row and one nearest-hole branch serve all three moving-line readers at a column. -/
+/-- One sparse row and one nearest-hole branch serve all moving-line readers at a column. -/
 def replayAt (program : FrontProgram p) (column : Int) (readings : List Reading) : List Bool :=
   let branch := (Branch.ofSparse program.row column).val
   readings.map fun q => q.test.eval branch
@@ -216,6 +258,37 @@ theorem replayAt_exact (program : FrontProgram p) (column : Int) (readings : Lis
   apply q.test_exact rule supported
   rw [shared q used]
   exact (Branch.ofSparse program.row column).property
+
+theorem replayAt_append (program : FrontProgram p) (column : Int) (first second : List Reading) :
+    replayAt program column (first ++ second) = replayAt program column first ++ replayAt program column second := by
+  simp only [replayAt,List.map_append]
+
+/-- A surviving front and a late fourth-line read identify both holes on a tight period. -/
+theorem tightTerminal_distances (k : Nat) (row : Row p) (x : Int) (width : p+1 ≤ 8*k+9)
+    (front : leadingRow row (4*k+3) x = true)
+    (late : (fourthReplay life (fun z => row (residue p z)) (4*k+9)).2 x = true) :
+    DeadDistance row (leftDistance x) ((4*k+4 : Nat) : Int) ∧
+      DeadDistance row (rightDistance x) ((4*k+4 : Nat) : Int) := by
+  obtain ⟨branch,matched⟩ := Branch.exists_matches row x
+  let q : Reading := .fourth x (4*k+9) true
+  have observed := q.test_exact life (.inl rfl) row branch matched
+  change q.test.eval branch = (fourthReplay life (fun z => row (residue p z)) (4*k+9)).2 x at observed
+  rw [late] at observed
+  cases branch with
+  | uniform | hole =>
+    change false = true at observed
+    cases observed
+  | run l r lp rp =>
+    have survives := TrailPhases.leadingRun row x l r lp rp matched (4*k+3)
+    rw [front] at survives
+    have far : 4*k+4 ≤ l.val ∧ 4*k+4 ≤ r.val := by
+      have on := decide_eq_true_eq.mp survives.symm
+      omega
+    have bound := Nat.le_trans (TrailDistance.runSum row x l r lp rp matched) width
+    change fourthDistanceRead l.val r.val (4*k+9) = true at observed
+    rw [fourthDistanceRead_tight_terminal k l.val r.val far.1 far.2 bound,decide_eq_true_eq] at observed
+    obtain ⟨left,right⟩ := TrailInverse.runDistances row x l r lp rp matched
+    exact ⟨observed.1 ▸ left,observed.2 ▸ right⟩
 
 private def uniformFits (readings : List Reading) : Bool := readings.all fun q => q.uniform == q.live
 
@@ -295,7 +368,7 @@ private theorem solveHolesOn_le {pool holes : List (Fin (p+1))} (readings : List
     have walk := (cycle_fits readings holes (ordered.sublist available) nonempty).mpr fit
     exact OrderedCycles.solveCached_le (allows readings) pool.toArray holes (by simpa using available) walk
 
-/-- Solve joint requests on the three moving lines using the same ordered-cycle recurrence. -/
+/-- Solve joint moving-line requests using the ordered-cycle recurrence. -/
 def solveHoles (p : Nat) (readings : List Reading) : Option (List (Fin (p+1))) :=
   solveHolesOn (TrailColumns.candidates p (layout readings)) readings
 
@@ -365,14 +438,14 @@ def forbiddenWidths (start : Fin (p+1)) (readings : List Reading) : List Span :=
   readings.flatMap fun q => q.rejectedWidths start
 
 theorem forbiddenWidths_length (start : Fin (p+1)) (readings : List Reading) :
-    (forbiddenWidths start readings).length ≤ 21*readings.length := by
+    (forbiddenWidths start readings).length ≤ cutBudget readings := by
   induction readings with
   | nil => simp [forbiddenWidths]
   | cons q rest ih =>
     have size := q.thresholds_length
     have head := q.test.rejectedWidths_length (TrailColumns.clockwise start (residue p q.column)) (p+2) q.live
     change (q.rejectedWidths start).length ≤ _ at head
-    simp only [forbiddenWidths,List.flatMap_cons,List.length_append,List.length_cons] at ih ⊢
+    simp only [forbiddenWidths,List.flatMap_cons,List.length_append,cutBudget,List.map_cons,List.sum_cons] at ih ⊢
     omega
 
 private theorem forbiddenWidths_valid (start : Fin (p+1)) (readings : List Reading) :
@@ -416,7 +489,7 @@ def GapIndex.prepare (start : Fin (p+1)) (readings : List Reading) : GapIndex st
   ⟨widths,widths.forwardRanges start,rfl⟩
 
 theorem GapIndex.prepare_size (start : Fin (p+1)) (readings : List Reading) :
-    (GapIndex.prepare start readings).widths.size ≤ 21*readings.length :=
+    (GapIndex.prepare start readings).widths.size ≤ cutBudget readings :=
   Nat.le_trans (WidthIntervals.prepare_size _ (forbiddenWidths_valid start readings)) (forbiddenWidths_length start readings)
 
 /-- Reuse two batches with the same starting hole by merging their prepared intervals. -/

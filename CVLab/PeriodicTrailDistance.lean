@@ -350,7 +350,8 @@ private theorem residue_eq_distance (p : Nat) (a b : Int) : residue p a = residu
     change ((residue p a).val : Int) = ((residue p b).val : Int)
     rw [residue_value,residue_value,rem]
 
-private theorem runSum (row : Row p) (x : Int) (l r : Fin (p+1)) (lp : 0 < l.val) (rp : 0 < r.val)
+/-- One pair of nearest holes spans at most one period. -/
+theorem runSum (row : Row p) (x : Int) (l r : Fin (p+1)) (lp : 0 < l.val) (rp : 0 < r.val)
     (fit : (Branch.run l r lp rp).Matches row x) : l.val+r.val ≤ p+1 := by
   obtain ⟨atLeft,_,within⟩ := fit
   apply Nat.le_of_not_gt

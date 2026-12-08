@@ -2,20 +2,23 @@ import CVLab.PeriodicThreeLines
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.ThreeLines
 
-private abbrev Frame (p : Nat) := Row p × Row p × Row p
+private abbrev Frame (p : Nat) := Row p × Row p × Row p × Row p
 
 private def trace (p mask horizon : Nat) (rule : Rule) : Array (Frame p) := Id.run do
-  let mut frame : Frame p := (fun i => mask.testBit i.val,fun _ => false,fun _ => false)
+  let mut frame : Frame p := (fun i => mask.testBit i.val,fun _ => false,fun _ => false,fun _ => false)
   let mut frames := #[frame]
   let residues := (List.finRange (p+1)).toArray
   for _ in [:horizon] do
     let front := fun x => frame.1 (residue p x)
     let trail := fun x => frame.2.1 (residue p x)
-    let inner := fun x => frame.2.2 (residue p x)
+    let inner := fun x => frame.2.2.1 (residue p x)
+    let fourth := fun x => frame.2.2.2 (residue p x)
     let nextFront := residues.map fun i => rowErode front i.val
     let nextTrail := residues.map fun i => trailStep front trail i.val
     let nextInner := residues.map fun i => innerStep rule front trail inner i.val
-    frame := (fun i => nextFront[i.val]!,fun i => nextTrail[i.val]!,fun i => nextInner[i.val]!)
+    let nextFourth := residues.map fun i => innerStep rule trail inner fourth i.val
+    frame := (fun i => nextFront[i.val]!,fun i => nextTrail[i.val]!,fun i => nextInner[i.val]!,
+      fun i => nextFourth[i.val]!)
     frames := frames.push frame
   return frames
 
@@ -24,7 +27,8 @@ private def expectedRead (q : Reading) (frames : Array (Frame p)) : Bool :=
   let state := frames[q.age]!
   match q with
   | .outer q => if q.query.trail then state.2.1 i else state.1 i
-  | .inner .. => state.2.2 i
+  | .inner .. => state.2.2.1 i
+  | .fourth .. => state.2.2.2 i
 
 private def phaseCheck (p : Nat) (masks : List Nat) : IO Nat := do
   let origin : Int := -26
@@ -36,30 +40,35 @@ private def phaseCheck (p : Nat) (masks : List Nat) : IO Nat := do
     let highFrames := trace p mask 20 highLife
     for i in List.finRange (p+1) do
       let x : Int := (i.val : Int)-3*(p+1 : Nat)
-      let qs := (List.range 21).map fun age => Reading.inner x age false (age%2 == 0)
+      let qs := (List.range 21).flatMap fun age =>
+        [Reading.inner x age false (age%2 == 0),Reading.fourth x age false (age%2 == 1)]
       let bits := replayAt program x qs
       unless bits == qs.map (fun q => expectedRead q lifeFrames) && bits == qs.map (fun q => expectedRead q highFrames) do
-        throw (IO.userError s!"Third-line phase normalization disagreed at period {p+1}, mask {mask}, column {x}")
+        throw (IO.userError s!"An inner-line phase disagreed at period {p+1}, mask {mask}, column {x}")
       checks := checks+qs.length
   return checks
 
-private def solveCheck (p : Nat) : IO Nat := do
+private def solveCheck (p : Nat) (fourth : Bool) : IO Nat := do
   let origin : Int := 12
   let reference := (List.range (2^(p+1))).map fun mask =>
     (FrontInverse.zeroCount (fun i : Fin (p+1) => mask.testBit i.val),trace p mask 9 life)
   let mut successes := 0
   for flags in [:128] do
-    let qs : List Reading := [.outer ⟨-2,⟨0,false,flags.testBit 0,true⟩⟩,.inner 0 4 (flags.testBit 1) false,
-      .outer ⟨0,⟨2,false,flags.testBit 2,true⟩⟩,.outer ⟨1,⟨2,true,flags.testBit 3,false⟩⟩,
-      .inner 3 5 (flags.testBit 4) true,.inner (-5) 2 (flags.testBit 5) false,
-      .inner (3+2*(p+1 : Nat)) 9 (flags.testBit 6) false]
+    let x : Int := 3+2*(p+1 : Nat)
+    let common : List Reading := [.outer ⟨-2,⟨0,false,flags.testBit 0,true⟩⟩,.inner 0 4 (flags.testBit 1) false,
+      .outer ⟨0,⟨2,false,flags.testBit 2,true⟩⟩,.outer ⟨1,⟨2,true,flags.testBit 3,false⟩⟩]
+    let qs := common ++ if fourth then
+      [.fourth 3 5 (flags.testBit 4) true,.inner (-5) 2 (flags.testBit 5) false,
+        .fourth x 2 (flags.testBit 6) false]
+      else [.inner 3 5 (flags.testBit 4) true,.inner (-5) 2 (flags.testBit 5) false,
+        .inner x 9 (flags.testBit 6) false]
     let expected := (reference.filterMap fun (count,frames) =>
       if qs.all fun q => expectedRead q frames == q.live then some count else none).min?
     unless solveHolesByRanges p qs == solveHoles p qs do
       throw (IO.userError s!"Range solver changed the chosen holes at period {p+1}, flags {flags}")
     let actual := compileDirect p origin qs
     unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == expected do
-      throw (IO.userError s!"Mixed three-line minimum disagreed at period {p+1}, flags {flags}")
+      throw (IO.userError s!"Mixed minimum disagreed at period {p+1}, fourth line {fourth}, flags {flags}")
     if let some program := actual then
       successes := successes+1
       for high in [false,true] do
@@ -95,9 +104,9 @@ private def fourthThresholdCheck : IO Unit := do
 
 private def indexCheck (p : Nat) : IO Nat := do
   let first : List Reading := [.outer ⟨-2,⟨0,false,true,true⟩⟩,.inner 0 4 true false,
-    .outer ⟨1,⟨2,true,false,false⟩⟩,.inner 3 5 false true]
+    .outer ⟨1,⟨2,true,false,false⟩⟩,.fourth 3 5 false true]
   let second : List Reading := [.inner (-5) 2 true false,.inner (3+2*(p+1 : Nat)) 9 false false,
-    .outer ⟨-1,⟨1,false,false,false⟩⟩]
+    .fourth (-1) 3 false false]
   let mut checks := 0
   for start in List.finRange (p+1) do
     let a := GapIndex.prepare start first
@@ -117,6 +126,35 @@ private def indexCheck (p : Nat) : IO Nat := do
           throw (IO.userError s!"Successor ranges disagreed at period {p+1}, edge {start.val} → {stop.val}")
       checks := checks+1
   return checks
+
+private def fourthJointCheck : IO Unit := do
+  let k : Nat := 10^100
+  let age := 4*k+9
+  let radius := 4*k+4
+  let x : Int := -(10^140)
+  let origin : Int := 10^110
+  let live : Reading := .fourth x age true true
+  let qs : List Reading := [.outer ⟨x,⟨radius-1,false,true,true⟩⟩,
+    .outer ⟨x,⟨1,true,true,false⟩⟩,.inner x 1 true true,live]
+  for (period,count) in [(2*radius,1),(2*radius+1,2)] do
+    let p := period-1
+    let start ← IO.monoNanosNow
+    let some holes := solveHolesDirect p qs
+      | throw (IO.userError "Expected a shared fourth-line terminal witness")
+    let finished ← IO.monoNanosNow
+    let required := [residue p (x-radius),residue p (x+radius)]
+    unless holes.length == count && required.all holes.contains do
+      throw (IO.userError "Fourth-line terminal witnesses must preserve coincident versus distinct endpoints")
+    let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,origin,0⟩
+    unless replayAt program x qs == qs.map Reading.live do
+      throw (IO.userError "Shared four-line replay disagreed with the requested values")
+    for high in [false,true] do
+      unless qs.all (fun q => (program.advance q.age).read high (q.site origin) == q.live) do
+        throw (IO.userError "Fourth-line terminal witness failed planar replay")
+    let conflicts := Reading.outer ⟨x,⟨radius,false,true,false⟩⟩
+    unless (solveHolesDirect p [conflicts]).isSome && (solveHolesDirect p (conflicts::qs)).isNone do
+      throw (IO.userError "A conflicting fourth-line terminal observation must fail joint admission")
+    IO.println s!"Four-line terminal at 4*10^100+9 with period 8*10^100+{period-8*k}: {(directCandidates p qs).length} candidates, {count} dead residues, {(finished-start)/1000} μs."
 
 private def hugeCheck (copies : Nat) : IO Unit := do
   let period : Nat := 2^90
@@ -182,13 +220,16 @@ private def hugeCheck (copies : Nat) : IO Unit := do
 def main (args : List String) : IO Unit := do
   let mut checks := 0
   let mut successes := 0
+  let mut fourthSuccesses := 0
   let mut edges := 0
   for p in [:7] do
     checks := checks+(← phaseCheck p (List.range (2^(p+1))))
-    successes := successes+(← solveCheck p)
+    successes := successes+(← solveCheck p false)
+    fourthSuccesses := fourthSuccesses+(← solveCheck p true)
     edges := edges+(← indexCheck p)
   checks := checks+(← phaseCheck 35 [0,2^36-1,2^36-2,2^36-1-2^17-2^35,2^25-1,2^34-1])
   terminalChecks
   fourthThresholdCheck
+  fourthJointCheck
   hugeCheck (args.head?.bind String.toNat? |>.getD 128)
-  IO.println s!"{checks} third-line reads matched both independent traces. For 896 mixed requests, the original range directory retained the matrix solver's full result and the direct directory matched exhaustive minima. {successes} direct witnesses passed planar replay. {edges} edges matched both direct and merged indexes."
+  IO.println s!"{checks} third- and fourth-line reads matched both independent traces. For 896 three-line and 896 four-line batches, the original range directory retained the matrix solver's full result and the direct directory matched exhaustive minima. {successes} three-line and {fourthSuccesses} four-line witnesses passed planar replay. {edges} edges matched both direct and merged indexes."
