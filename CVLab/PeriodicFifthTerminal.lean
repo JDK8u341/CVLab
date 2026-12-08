@@ -1,5 +1,6 @@
 import CVLab.PeriodicFifthPhases
 import CVLab.PeriodicEighthIsolation
+import CVLab.PeriodicFifthSupport
 
 namespace CVLab.PeriodicColumns
 
@@ -91,6 +92,22 @@ private def readFifthFinal (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Boo
   let skipped := finalSkip lo hi
   readFifthShort high (lo+skipped) (finalWidth lo hi) (t-skipped) x
 
+private theorem final_reached (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
+    (active : 0 < t) (terminal : readFifthWide high lo hi t x = none) :
+    4*finalCycles lo hi+1 ≤ t := by
+  by_cases large : lo+18 ≤ hi
+  · have failed : ¬ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) := by
+      intro would
+      dsimp only [readFifthWide] at terminal
+      change (if 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int)
+        then some _ else none) = none at terminal
+      rw [if_pos (And.intro active would)] at terminal
+      contradiction
+    unfold finalCycles
+    omega
+  · have zero : finalCycles lo hi = 0 := by unfold finalCycles; omega
+    simpa [zero] using active
+
 private theorem readFifthFinal_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
     (order : lo ≤ hi) (active : 0 < t) (terminal : readFifthWide high lo hi t x = none) :
     readFifthFinal high lo hi t x = (fifthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
@@ -100,17 +117,8 @@ private theorem readFifthFinal_exact (high : Bool) (lo hi : Int) (t : Nat) (x : 
   change readFifthShort high (lo+skip) width (t-skip) x = _
   rw [readFifthShort_exact,endEq]
   by_cases large : lo+18 ≤ hi
-  · have failed : ¬ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) := by
-      intro would
-      dsimp only [readFifthWide] at terminal
-      have yes : 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) :=
-        ⟨active,would⟩
-      change (if 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int)
-        then some _ else none) = none at terminal
-      rw [if_pos yes] at terminal
-      contradiction
-    have room : lo+18+8*(finalCycles lo hi : Int) ≤ hi := by unfold finalCycles; omega
-    have passed : 4*finalCycles lo hi+1 ≤ t := by unfold finalCycles; omega
+  · have room : lo+18+8*(finalCycles lo hi : Int) ≤ hi := by unfold finalCycles; omega
+    have passed := final_reached high lo hi t x active terminal
     exact (congrArg (fun band : FifthRows => band.2 x)
       (fifthReplay_trim high lo hi (finalCycles lo hi) t room passed)).symm
   · have none : finalCycles lo hi = 0 := by unfold finalCycles; omega
@@ -134,6 +142,39 @@ theorem readFifthIsolated_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) 
     cases val : readFifthWide high lo hi t x with
     | none => exact readFifthFinal_exact high lo hi t x order (by omega) val
     | some value => exact readFifthWide_exact high lo hi t x value val
+
+theorem readFifthIsolated_support (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
+    (order : lo ≤ hi) (lit : readFifthIsolated high lo hi t x = true) :
+    lo+(t : Int)-8 ≤ x ∧ x ≤ hi-t+8 := by
+  have positive : t ≠ 0 := by
+    intro zero
+    simp [readFifthIsolated,zero] at lit
+  unfold readFifthIsolated at lit
+  rw [if_neg positive] at lit
+  cases wide : readFifthWide high lo hi t x with
+  | some bit =>
+    rw [wide] at lit
+    change bit = true at lit
+    exact readFifthWide_support high lo hi t x (lit ▸ wide)
+  | none =>
+    rw [wide] at lit
+    let skip := finalSkip lo hi
+    let a := lo+(skip : Int)
+    let width := finalWidth lo hi
+    change readFifthShort high a width (t-skip) x = true at lit
+    have bounded : width ≤ 42 := final_width_bound lo hi
+    have read := lit
+    unfold readFifthShort at read
+    split at read
+    · rename_i inside
+      have support := fifthTerminal_support high a width (t-skip) x bounded (by omega)
+        ((readFifthShort_exact high a width (t-skip) x).symm.trans lit)
+      have reached := final_reached high lo hi t x (by omega) wide
+      have enough : skip ≤ t := by dsimp [skip,finalSkip]; omega
+      have endEq : a+(width : Int)-1 = hi-skip := final_endpoints lo hi order
+      dsimp only [a] at support endEq
+      omega
+    · contradiction
 
 /-- A finite live run can be read through its cone until its certified
 extinction. It shares the original seed for the bounded early queries. -/

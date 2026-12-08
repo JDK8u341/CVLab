@@ -322,6 +322,58 @@ theorem readFifthWide_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (bit
     exact (Option.some.inj success).symm.trans (congrArg (fun b : FifthRows => b.2 x) exactAt).symm
   · contradiction
 
+private theorem fifthPhaseRow_offsets (high : Bool) (stage : Fin 3) (phase : Fin 4) :
+    let row := fifthPhaseRow high stage phase
+    row.middle.all (fun o => decide (-5 ≤ offsetValue o)) = true ∧
+      row.tips.all (fun o => decide (-5 ≤ offsetValue o)) = true := by
+  revert high stage phase
+  decide +kernel
+
+private theorem fifthPhaseRow_support (high : Bool) (stage : Fin 3) (phase : Fin 4)
+    (a b x : Int) (wide : a ≤ b) (lit : (fifthPhaseRow high stage phase).read (x-a) (b-x) = true) :
+    a-5 ≤ x ∧ x ≤ b+5 := by
+  let row := fifthPhaseRow high stage phase
+  have bounds := fifthPhaseRow_offsets high stage phase
+  change row.middle.all _ = true ∧ row.tips.all _ = true at bounds
+  change (_ || _) = true at lit
+  simp only [Bool.or_eq_true] at lit
+  rcases lit with middle | tip
+  · change row.middle.any _ = true at middle
+    cases h : row.middle with
+    | none => simp [h] at middle
+    | some o =>
+      rw [h] at middle
+      have minOffset := bounds.1
+      rw [h] at minOffset
+      simp only [Option.any_some, Option.all_some, decide_eq_true_eq] at middle minOffset
+      omega
+  · change row.tips.any _ = true at tip
+    obtain ⟨o, member, yes⟩ := List.any_eq_true.mp tip
+    have low := List.all_eq_true.mp bounds.2 o member
+    simp only [decide_eq_true_eq] at low yes
+    have upper : offsetValue o ≤ 3 := by have := o.isLt; unfold offsetValue; omega
+    rcases yes with l | r <;> omega
+
+private theorem fifthPhaseBand_fifth (high : Bool) (stage : Fin 3) (phase : Fin 4) :
+    (fifthPhaseBand high stage phase).fifth = fifthPhaseRow high stage phase := by
+  unfold fifthPhaseBand
+  split <;> rfl
+
+/-- A wide fifth-line trajectory stays within the eight-column bound
+measured from the edges of the backward cone. -/
+theorem readFifthWide_support (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
+    (lit : readFifthWide high lo hi t x = some true) :
+    lo+(t : Int)-8 ≤ x ∧ x ≤ hi-t+8 := by
+  dsimp only [readFifthWide] at lit
+  split at lit
+  · rename_i ready
+    rw [fifthPhaseBand_fifth] at lit
+    have support := fifthPhaseRow_support high (stageAt (t-1)) (phaseAt (t-1))
+      (lo+1+phaseAnchor (t-1)) (hi-1-phaseAnchor (t-1)) x (by omega) (Option.some.inj lit)
+    dsimp [phaseAnchor] at support
+    omega
+  · contradiction
+
 private theorem phase_replay_trim_at {α : Type} {σ : Type} (tick : α → α) (seed : Int → Int → α)
     (stage : Nat → σ) (table : σ → Fin 4 → β) (decode : β → Int → Int → α)
     (phases : ∀ a b : Int, ∀ n : Nat, a+16+2*phaseAnchor n ≤ b →

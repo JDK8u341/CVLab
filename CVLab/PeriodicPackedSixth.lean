@@ -8,7 +8,8 @@ namespace CVLab.PeriodicColumns
 open PlanarRaster (packedLifeLike packedLifeLike_bit)
 open UniformRows.PackedParity (inputWord inputWord_bit)
 
-private structure PackedSixth (w : Nat) where
+/-- The six moving-line bits stored in parallel at each lane. -/
+structure PackedSixth (w : Nat) where
   front : BitVec w
   second : BitVec w
   third : BitVec w
@@ -16,7 +17,7 @@ private structure PackedSixth (w : Nat) where
   fifth : BitVec w
   sixth : BitVec w
 
-private def PackedSixth.read (i : Nat) (column : PackedSixth w) : SixthColumn :=
+def PackedSixth.read (i : Nat) (column : PackedSixth w) : SixthColumn :=
   ⟨⟨column.front.getLsbD i,column.second.getLsbD i,column.third.getLsbD i,
     column.fourth.getLsbD i,column.fifth.getLsbD i⟩,column.sixth.getLsbD i⟩
 
@@ -24,7 +25,7 @@ def SixthColumn.eroded (b : Bool) : SixthColumn := ⟨FifthColumn.eroded b,false
 
 private def PackedSixth.eroded (b : BitVec w) : PackedSixth w := ⟨b,b,b,0,0,0⟩
 
-private def PackedSixth.next (high : Bool) (l m r : PackedSixth w) : PackedSixth w :=
+def PackedSixth.next (high : Bool) (l m r : PackedSixth w) : PackedSixth w :=
   ⟨l.front &&& m.front &&& r.front,
     packedLifeLike false m.front [l.front,r.front,l.second,m.second,r.second],
     packedLifeLike high m.second [l.front,m.front,r.front,l.second,r.second,l.third,m.third,r.third],
@@ -37,7 +38,7 @@ private theorem countP_bits (bs : List Bool) : bs.countP id = (bs.map bit).sum :
   | nil => rfl
   | cons b rest ih => cases b <;> simp [List.countP_cons,bit,ih,Nat.add_comm]
 
-private theorem PackedSixth.next_read (high : Bool) (i : Nat) (bound : i < w) (l m r : PackedSixth w) :
+theorem PackedSixth.next_read (high : Bool) (i : Nat) (bound : i < w) (l m r : PackedSixth w) :
     PackedSixth.read i (PackedSixth.next high l m r) =
       SixthColumn.next (planarRule high) (PackedSixth.read i l) (PackedSixth.read i m)
         (PackedSixth.read i r) := by

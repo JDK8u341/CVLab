@@ -30,15 +30,16 @@ private theorem firstHole_spec (live : Nat → Bool) (bound : Nat) :
       simp only [Nat.zero_le,Nat.not_lt_zero,false_implies,true_and]
       exact ⟨fun _ => trivial,fun _ => Bool.eq_false_iff.mpr initial⟩
 
-private def clipped (row : Int → Bool) (t : Nat) (x z : Int) : Bool :=
+/-- Keep the inputs in the backward cone and use dead sentinels outside. -/
+def clipped (row : Int → Bool) (t : Nat) (x z : Int) : Bool :=
   if x-(t : Int) ≤ z ∧ z ≤ x+t then row z else false
 
-private inductive Located (row : Int → Bool) (x : Int)
+inductive Located (row : Int → Bool) (x : Int)
   | dead (empty : row x = false)
   | live (run : FrontPair.Run row) (inside : run.lo ≤ x ∧ x ≤ run.hi)
 
 /-- Skip the certified live core, and inspect each remaining fringe once. -/
-private def locate (row : Int → Bool) (t : Nat) (x : Int) (skip : Nat) (bounded : skip ≤ t)
+def locate (row : Int → Bool) (t : Nat) (x : Int) (skip : Nat) (bounded : skip ≤ t)
     (core : ∀ z, x-(skip : Int) < z → z < x+skip → row z = true) : Located (clipped row t x) x := by
   let window := clipped row t x
   let bound := t-skip+1
