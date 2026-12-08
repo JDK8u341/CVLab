@@ -229,16 +229,39 @@ private theorem positions (pool : Array α) : (List.finRange pool.size).map (byI
     simp only [List.getElem_map,List.getElem_finRange,byIndex,Array.getElem_toList]
     rfl
 
+/-- Run the shortest-cycle recurrence with an edge reader on ordinal indices. -/
+def solveIndexed (pool : Array α) (edge : Fin pool.size → Fin pool.size → Bool) : Option (List α) :=
+  (solve edge (List.finRange pool.size)).map (List.map (byIndex pool))
+
+theorem solveIndexed_congr (pool : Array α) (a b : Fin pool.size → Fin pool.size → Bool)
+    (same : ∀ i j, a i j = b i j) : solveIndexed pool a = solveIndexed pool b := by
+  have equal : a = b := funext fun i => funext (same i)
+  rw [equal]
+
+/-- Materialize a supplied ordinal edge reader before solving. -/
+def solveIndexedCached (pool : Array α) (edge : Fin pool.size → Fin pool.size → Bool) : Option (List α) :=
+  let table : Vector (Vector Bool pool.size) pool.size :=
+    Vector.ofFn fun i => Vector.ofFn (edge i)
+  solveIndexed pool fun i j => table[i.val][j.val]
+
+theorem solveIndexedCached_exact (pool : Array α) (edge : Fin pool.size → Fin pool.size → Bool) :
+    solveIndexedCached pool edge = solveIndexed pool edge := by
+  unfold solveIndexedCached
+  exact solveIndexed_congr _ _ _ (by simp)
+
 /-- Cache each edge once, then run the same shortest-cycle recurrence on ordinal indices. -/
 def solveCached (edge : α → α → Bool) (pool : Array α) : Option (List α) :=
-  let table : Vector (Vector Bool pool.size) pool.size :=
-    Vector.ofFn fun i => Vector.ofFn fun j => edge (byIndex pool i) (byIndex pool j)
-  (solve (fun (i j : Fin pool.size) => table[i.val][j.val]) (List.finRange pool.size)).map (List.map (byIndex pool))
+  solveIndexedCached pool fun i j => edge (byIndex pool i) (byIndex pool j)
+
+theorem solveCached_eq_indexed (edge : α → α → Bool) (pool : Array α) :
+    solveCached edge pool = solveIndexed pool (fun i j => edge pool[i.val] pool[j.val]) := by
+  exact solveIndexedCached_exact _ _
 
 private theorem solveCached_unfold (edge : α → α → Bool) (pool : Array α) :
     solveCached edge pool =
       (solve (fun i j => edge (byIndex pool i) (byIndex pool j)) (List.finRange pool.size)).map (List.map (byIndex pool)) := by
-  simp only [solveCached,Vector.getElem_ofFn,Fin.eta]
+  rw [solveCached_eq_indexed]
+  rfl
 
 theorem solveCached_sound (edge : α → α → Bool) (pool : Array α) (path : List α)
     (found : solveCached edge pool = some path) : path.Sublist pool.toList ∧ Cycle edge path := by

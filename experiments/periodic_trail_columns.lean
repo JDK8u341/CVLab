@@ -1,4 +1,4 @@
-import CVLab.PeriodicTrailCycle
+import CVLab.PeriodicTrailWidth
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.TrailColumns
 
@@ -82,7 +82,9 @@ private def solverCheck (p : Nat) : IO Nat := do
         (if q.query.trail then frames[q.query.age]!.2 (residue p q.column)
           else frames[q.query.age]!.1 (residue p q.column)) == q.query.live then some count else none).min?
     let solved := solveHoles p qs
-    unless solved.map List.length == optimum do
+    let byWidth := solveHolesByWidth p qs
+    let materialized := solveHolesByWidth p qs true
+    unless solved.map List.length == optimum && byWidth == solved && materialized == solved do
       throw (IO.userError s!"Minimum cycle disagreed at period {p+1}, observation mask {flags}")
     if let some holes := solved then
       let some program := TrailColumns.compile p origin qs
@@ -94,6 +96,28 @@ private def solverCheck (p : Nat) : IO Nat := do
           throw (IO.userError "A minimum cycle did not match planar replay")
       successes := successes+1
   return successes
+
+private def widthCheck (p : Nat) : IO Nat := do
+  let mut checks := 0
+  for seed in [0,1,2^p,2^(p+1)-2,2^(p+1)-1] do
+    let qs := probesFor p (trace p seed 12)
+    for start in List.finRange (p+1) do
+      let index := WidthIndex.prepare start qs
+      let first := WidthIndex.prepare start (qs.take 17)
+      let second := WidthIndex.prepare start (qs.drop 17)
+      let combined := first.append second
+      unless index.size ≤ 2*qs.length do
+        throw (IO.userError "The interval index contains too many spans")
+      unless combined.size ≤ first.size+second.size do
+        throw (IO.userError "Merging interval summaries increased their combined size")
+      for stop in List.finRange (p+1) do
+        let width := (Gap.mk start stop).width
+        let (accepted,comparisons) := index.read width
+        unless accepted == compatible qs start stop && accepted == combined.compatible stop &&
+          comparisons ≤ index.size.log2+1 do
+          throw (IO.userError s!"Width lookup disagreed with direct arc replay at period {p+1}, seed {seed}")
+        checks := checks+1
+  return checks
 
 private def graphCheck : IO Unit := do
   let pool : Array Nat := #[0,1,2]
@@ -155,19 +179,41 @@ private def hugeSolve : IO Unit := do
     unless qs.all (fun q => (program.advance q.query.age).read high (q.site origin) == q.query.live) do
       throw (IO.userError "The large minimum cycle failed indexed planar replay")
   IO.println s!"Period 2^90, 20 probes and {(candidates p qs).length} candidates. Minimum of {answer.length} holes found in {(done-start)/1000} μs."
+  let repeated := (List.replicate 64 (qs.drop 16)).flatten ++ pinned
+  let pool := candidates p repeated
+  let mut segmentCount := 0
+  for a in pool do
+    let index := WidthIndex.prepare a repeated
+    segmentCount := segmentCount+index.size
+    for b in pool do
+      unless index.compatible b == compatible repeated a b do
+        throw (IO.userError "The large compressed edge table changed an edge")
+  let directStart ← IO.monoNanosNow
+  let direct := solveHoles p repeated
+  let directEnd ← IO.monoNanosNow
+  let lazyIndex := solveHolesByWidth p repeated
+  let lazyEnd ← IO.monoNanosNow
+  let denseIndex := solveHolesByWidth p repeated true
+  let denseEnd ← IO.monoNanosNow
+  unless direct == some answer && lazyIndex == direct && denseIndex == direct do
+    throw (IO.userError "The interval modes must preserve the entire chosen witness")
+  IO.println s!"{repeated.length} probes, {pool.length} candidates, {segmentCount} disjoint intervals for {pool.length^2} possible edges. Direct {(directEnd-directStart)/1000} μs. Intervals on demand {(lazyEnd-directEnd)/1000} μs. Interval-built edge table {(denseEnd-lazyEnd)/1000} μs."
 
 def main : IO Unit := do
   let mut reads := 0
   let mut arcs := 0
   let mut successes := 0
+  let mut edges := 0
   for p in [:7] do
     let (m,n) ← checkPeriod p
     reads := reads+m
     arcs := arcs+n
     successes := successes+(← solverCheck p)
+    edges := edges+(← widthCheck p)
   jointConflict
   graphCheck
   hugeCheck
   hugeSolve
   IO.println s!"Verified {reads} multi-column reads under both rules, including {arcs} uniquely owned gap reads."
   IO.println s!"896 mixed requests matched exhaustive minima, with {successes} feasible witnesses. All 512 three-vertex graphs matched the ordered-cycle reference."
+  IO.println s!"{edges} compressed edge reads matched direct evaluation and stayed within the comparison bound."
