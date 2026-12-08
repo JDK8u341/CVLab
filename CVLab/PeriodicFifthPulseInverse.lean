@@ -348,92 +348,8 @@ theorem compile_physical {p : Nat} {origin : Int} {readings : List ThreeLines.Re
       rw [physical] at replay
       simpa [Request.site,side,FrontProgram.initial,show origin+5-4 = origin+1 by omega] using replay
 
-open OrderedRangeFold (Interval taggedAt)
-
-private def clip (lo hi : Nat) (source : List Interval) : List Interval :=
-  source.filterMap fun original =>
-    let left := max lo original.lo
-    let right := min hi original.hi
-    if left < right then some ⟨left,right⟩ else none
-
-private theorem clip_sub (lo hi : Nat) (source : List Interval) (piece : Interval) (used : piece ∈ clip lo hi source) :
-    ∃ original ∈ source, original.lo ≤ piece.lo ∧ piece.hi ≤ original.hi ∧ lo ≤ piece.lo ∧ piece.hi ≤ hi := by
-  obtain ⟨original,listed,entry⟩ := List.mem_filterMap.mp used
-  dsimp only at entry
-  split at entry
-  · cases Option.some.inj entry
-    exact ⟨original,listed,Nat.le_max_right ..,Nat.min_le_right ..,Nat.le_max_left ..,Nat.min_le_left ..⟩
-  · contradiction
-
-private theorem clip_ordered (lo hi : Nat) (source : List Interval)
-    (ordered : source.Pairwise (fun a b => a.hi ≤ b.lo)) : (clip lo hi source).Pairwise (fun a b => a.hi ≤ b.lo) := by
-  induction source with
-  | nil => exact .nil
-  | cons first rest ih =>
-    have tail := ih (List.pairwise_cons.mp ordered).2
-    by_cases present : max lo first.lo < min hi first.hi
-    · have shape : clip lo hi (first::rest) = ⟨max lo first.lo,min hi first.hi⟩ :: clip lo hi rest := by
-        simp only [clip,List.filterMap_cons,if_pos present]
-      rw [shape,List.pairwise_cons]
-      refine ⟨?_,tail⟩
-      intro b used
-      obtain ⟨original,listed,below,_,_⟩ := clip_sub lo hi rest b used
-      exact Nat.le_trans (Nat.min_le_right ..) (Nat.le_trans (List.rel_of_pairwise_cons ordered listed) below)
-    · have shape : clip lo hi (first::rest) = clip lo hi rest := by
-        simp only [clip,List.filterMap_cons,if_neg present]
-      rwa [shape]
-
-private theorem clip_covers (lo hi : Nat) (source : List Interval) (key : Nat) :
-    (clip lo hi source).any (·.contains key) = true ↔
-      source.any (·.contains key) = true ∧ lo ≤ key ∧ key < hi := by
-  simp only [List.any_eq_true,Interval.contains,decide_eq_true_eq]
-  constructor
-  · rintro ⟨piece,used,inside⟩
-    obtain ⟨original,listed,a,b,c,d⟩ := clip_sub lo hi source piece used
-    exact ⟨⟨original,listed,by omega⟩,by omega⟩
-  · rintro ⟨⟨span,used,inside⟩,lower,upper⟩
-    let cut : Interval := ⟨max lo span.lo,min hi span.hi⟩
-    have low : cut.lo ≤ key := Nat.max_le.mpr ⟨lower,inside.1⟩
-    have high : key < cut.hi := Nat.lt_min.mpr ⟨upper,inside.2⟩
-    refine ⟨cut,List.mem_filterMap.mpr ⟨span,used,?_⟩,low,high⟩
-    exact if_pos (Nat.lt_of_le_of_lt low high)
-
-private def taggedBand (lo hi : Nat) (tag : Fin 3) (enabled : Bool) (source : List Interval) : List (Interval × Fin 3) :=
-  if enabled then (clip lo hi source).map (·,tag) else []
-
-private theorem taggedBand_sub (lo hi : Nat) (tag : Fin 3) (enabled : Bool) (source : List Interval)
-    (pair : Interval × Fin 3) (used : pair ∈ taggedBand lo hi tag enabled source) :
-    lo ≤ pair.1.lo ∧ pair.1.hi ≤ hi := by
-  cases enabled <;> simp only [taggedBand,if_true,if_false,Bool.false_eq_true,List.not_mem_nil] at used
-  obtain ⟨piece,listed,rfl⟩ := List.mem_map.mp used
-  obtain ⟨_,_,_,_,lower,upper⟩ := clip_sub lo hi source piece listed
-  exact ⟨lower,upper⟩
-
-private theorem taggedBand_ordered (lo hi : Nat) (tag : Fin 3) (enabled : Bool) (source : List Interval)
-    (ordered : source.Pairwise (fun a b => a.hi ≤ b.lo)) :
-    (taggedBand lo hi tag enabled source).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
-  cases enabled
-  · exact .nil
-  · exact (clip_ordered lo hi source ordered).map _ (fun _ _ h => h)
-
-private theorem taggedBand_length (lo hi : Nat) (tag : Fin 3) (enabled : Bool) (source : List Interval) :
-    (taggedBand lo hi tag enabled source).length ≤ source.length := by
-  cases enabled
-  · simp [taggedBand]
-  · simpa only [taggedBand,if_true,List.length_map,clip] using List.length_filterMap_le _ source
-
-private theorem taggedBand_covers (lo hi : Nat) (tag state : Fin 3) (enabled : Bool) (source : List Interval) (key : Nat) :
-    (∃ span, (span,state) ∈ taggedBand lo hi tag enabled source ∧ span.contains key = true) ↔
-      state = tag ∧ enabled = true ∧ source.any (·.contains key) = true ∧ lo ≤ key ∧ key < hi := by
-  cases enabled
-  · simp [taggedBand]
-  · simp only [taggedBand,if_true,List.mem_map,Prod.mk.injEq,and_true,true_and]
-    constructor
-    · rintro ⟨_,⟨span,used,rfl,rfl⟩,hit⟩
-      exact ⟨rfl,(clip_covers lo hi source key).mp (List.any_eq_true.mpr ⟨span,used,hit⟩)⟩
-    · rintro ⟨rfl,fit⟩
-      obtain ⟨span,used,hit⟩ := List.any_eq_true.mp ((clip_covers lo hi source key).mpr fit)
-      exact ⟨span,⟨span,used,rfl,rfl⟩,hit⟩
+open OrderedRangeFold (Interval taggedAt taggedBand taggedBand_sub taggedBand_ordered
+  taggedBand_length taggedBand_covers)
 
 private def allowedBands (start : Fin (p+1)) (source : List Interval) (off on : Bool) (incoming : Fin 3) :
     List (Interval × Fin 3) :=
@@ -445,11 +361,11 @@ private def allowedBands (start : Fin (p+1)) (source : List Interval) (off on : 
 private theorem allowedBands_length (start : Fin (p+1)) (source : List Interval) (off on : Bool) (incoming : Fin 3) :
     (allowedBands start source off on incoming).length ≤ 3*source.length := by
   let enabled (tag : GapClass) := if pulse (kind incoming) tag then on else off
-  have short := taggedBand_length (start.val+1) (start.val+4) 0 (enabled .short) source
-  have middle := taggedBand_length (start.val+4) (start.val+6) 1 (enabled .middle) source
-  have long := taggedBand_length (start.val+6) (p+1) 2 (enabled .long) source
-  change (taggedBand _ _ 0 (enabled .short) source ++ taggedBand _ _ 1 (enabled .middle) source ++
-    taggedBand _ _ 2 (enabled .long) source).length ≤ _
+  have short := taggedBand_length (start.val+1) (start.val+4) (0 : Fin 3) (enabled .short) source
+  have middle := taggedBand_length (start.val+4) (start.val+6) (1 : Fin 3) (enabled .middle) source
+  have long := taggedBand_length (start.val+6) (p+1) (2 : Fin 3) (enabled .long) source
+  change (taggedBand _ _ (0 : Fin 3) (enabled .short) source ++ taggedBand _ _ (1 : Fin 3) (enabled .middle) source ++
+    taggedBand _ _ (2 : Fin 3) (enabled .long) source).length ≤ _
   simp only [List.length_append]
   omega
 

@@ -386,6 +386,92 @@ structure Interval where
 
 def Interval.contains (range : Interval) (key : Nat) : Bool := decide (range.lo ≤ key ∧ key < range.hi)
 
+/-- Clip each interval to the half-open range `[lo, hi)`, dropping empty pieces. -/
+private def clip (lo hi : Nat) (source : List Interval) : List Interval :=
+  source.filterMap fun original =>
+    let left := max lo original.lo
+    let right := min hi original.hi
+    if left < right then some ⟨left,right⟩ else none
+
+private theorem clip_sub (lo hi : Nat) (source : List Interval) (piece : Interval) (used : piece ∈ clip lo hi source) :
+    ∃ original ∈ source, original.lo ≤ piece.lo ∧ piece.hi ≤ original.hi ∧ lo ≤ piece.lo ∧ piece.hi ≤ hi := by
+  obtain ⟨original,listed,entry⟩ := List.mem_filterMap.mp used
+  dsimp only at entry
+  split at entry
+  · cases Option.some.inj entry
+    exact ⟨original,listed,Nat.le_max_right ..,Nat.min_le_right ..,Nat.le_max_left ..,Nat.min_le_left ..⟩
+  · contradiction
+
+private theorem clip_ordered (lo hi : Nat) (source : List Interval)
+    (ordered : source.Pairwise (fun a b => a.hi ≤ b.lo)) : (clip lo hi source).Pairwise (fun a b => a.hi ≤ b.lo) := by
+  induction source with
+  | nil => exact .nil
+  | cons first rest ih =>
+    have tail := ih (List.pairwise_cons.mp ordered).2
+    by_cases present : max lo first.lo < min hi first.hi
+    · have shape : clip lo hi (first::rest) = ⟨max lo first.lo,min hi first.hi⟩ :: clip lo hi rest := by
+        simp only [clip,List.filterMap_cons,if_pos present]
+      rw [shape,List.pairwise_cons]
+      refine ⟨?_,tail⟩
+      intro b used
+      obtain ⟨original,listed,below,_,_⟩ := clip_sub lo hi rest b used
+      exact Nat.le_trans (Nat.min_le_right ..) (Nat.le_trans (List.rel_of_pairwise_cons ordered listed) below)
+    · have shape : clip lo hi (first::rest) = clip lo hi rest := by
+        simp only [clip,List.filterMap_cons,if_neg present]
+      rwa [shape]
+
+private theorem clip_covers (lo hi : Nat) (source : List Interval) (key : Nat) :
+    (clip lo hi source).any (·.contains key) = true ↔
+      source.any (·.contains key) = true ∧ lo ≤ key ∧ key < hi := by
+  simp only [List.any_eq_true,Interval.contains,decide_eq_true_eq]
+  constructor
+  · rintro ⟨piece,used,inside⟩
+    obtain ⟨original,listed,a,b,c,d⟩ := clip_sub lo hi source piece used
+    exact ⟨⟨original,listed,by omega⟩,by omega⟩
+  · rintro ⟨⟨span,used,inside⟩,lower,upper⟩
+    let cut : Interval := ⟨max lo span.lo,min hi span.hi⟩
+    have low : cut.lo ≤ key := Nat.max_le.mpr ⟨lower,inside.1⟩
+    have high : key < cut.hi := Nat.lt_min.mpr ⟨upper,inside.2⟩
+    refine ⟨cut,List.mem_filterMap.mpr ⟨span,used,?_⟩,low,high⟩
+    exact if_pos (Nat.lt_of_le_of_lt low high)
+
+def taggedBand (lo hi : Nat) (tag : σ) (enabled : Bool) (source : List Interval) : List (Interval × σ) :=
+  if enabled then (clip lo hi source).map (·,tag) else []
+
+theorem taggedBand_sub (lo hi : Nat) (tag : σ) (enabled : Bool) (source : List Interval)
+    (pair : Interval × σ) (used : pair ∈ taggedBand lo hi tag enabled source) :
+    lo ≤ pair.1.lo ∧ pair.1.hi ≤ hi := by
+  cases enabled <;> simp only [taggedBand,if_true,if_false,Bool.false_eq_true,List.not_mem_nil] at used
+  obtain ⟨piece,listed,rfl⟩ := List.mem_map.mp used
+  obtain ⟨_,_,_,_,lower,upper⟩ := clip_sub lo hi source piece listed
+  exact ⟨lower,upper⟩
+
+theorem taggedBand_ordered (lo hi : Nat) (tag : σ) (enabled : Bool) (source : List Interval)
+    (ordered : source.Pairwise (fun a b => a.hi ≤ b.lo)) :
+    (taggedBand lo hi tag enabled source).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  cases enabled
+  · exact .nil
+  · exact (clip_ordered lo hi source ordered).map _ (fun _ _ h => h)
+
+theorem taggedBand_length (lo hi : Nat) (tag : σ) (enabled : Bool) (source : List Interval) :
+    (taggedBand lo hi tag enabled source).length ≤ source.length := by
+  cases enabled
+  · simp [taggedBand]
+  · simpa only [taggedBand,if_true,List.length_map,clip] using List.length_filterMap_le _ source
+
+theorem taggedBand_covers (lo hi : Nat) (tag state : σ) (enabled : Bool) (source : List Interval) (key : Nat) :
+    (∃ span, (span,state) ∈ taggedBand lo hi tag enabled source ∧ span.contains key = true) ↔
+      state = tag ∧ enabled = true ∧ source.any (·.contains key) = true ∧ lo ≤ key ∧ key < hi := by
+  cases enabled
+  · simp [taggedBand]
+  · simp only [taggedBand,if_true,List.mem_map,Prod.mk.injEq,and_true,true_and]
+    constructor
+    · rintro ⟨_,⟨span,used,rfl,rfl⟩,hit⟩
+      exact ⟨rfl,(clip_covers lo hi source key).mp (List.any_eq_true.mpr ⟨span,used,hit⟩)⟩
+    · rintro ⟨rfl,fit⟩
+      obtain ⟨span,used,hit⟩ := List.any_eq_true.mp ((clip_covers lo hi source key).mpr fit)
+      exact ⟨span,⟨span,used,rfl,rfl⟩,hit⟩
+
 def queryMany (op : α → α → α) (empty : α) (forest : Forest α) (ranges : List Interval) : α :=
   ranges.foldr (fun span rest => op (query op empty span.lo span.hi forest) rest) empty
 
@@ -471,6 +557,70 @@ theorem taggedAt_eq_some {ranges : List (Interval × σ)} {key : Nat} {tag : σ}
         omega
       simp only [outside,Bool.false_eq_true,if_false]
       exact ih (List.pairwise_cons.mp ordered).2 ⟨span,later,contains⟩
+
+/-- Intersect a set of intervals with enabled tagged bands, in band order. -/
+def restrictTagged (source : List Interval) (enabled : σ → Bool) (bands : List (Interval × σ)) :
+    List (Interval × σ) :=
+  bands.flatMap fun (span,tag) => taggedBand span.lo span.hi tag (enabled tag) source
+
+theorem restrictTagged_length (source : List Interval) (enabled : σ → Bool) (bands : List (Interval × σ)) :
+    (restrictTagged source enabled bands).length ≤ bands.length*source.length := by
+  induction bands with
+  | nil => simp [restrictTagged]
+  | cons first rest ih =>
+    have bound := taggedBand_length first.1.lo first.1.hi first.2 (enabled first.2) source
+    simp only [restrictTagged,List.flatMap_cons,List.length_append,List.length_cons,Nat.add_mul,Nat.one_mul] at ih ⊢
+    omega
+
+theorem restrictTagged_ordered (source : List Interval) (enabled : σ → Bool) (bands : List (Interval × σ))
+    (sourceOrdered : source.Pairwise (fun a b => a.hi ≤ b.lo))
+    (bandsOrdered : bands.Pairwise (fun a b => a.1.hi ≤ b.1.lo)) :
+    (restrictTagged source enabled bands).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  induction bands with
+  | nil => exact .nil
+  | cons first rest ih =>
+    simp only [restrictTagged,List.flatMap_cons,List.pairwise_append]
+    refine ⟨taggedBand_ordered _ _ _ _ _ sourceOrdered,ih (List.pairwise_cons.mp bandsOrdered).2,?_⟩
+    intro x inFirst y inRest
+    obtain ⟨later,used,inLater⟩ := List.mem_flatMap.mp inRest
+    have order := List.rel_of_pairwise_cons bandsOrdered used
+    have hi := (taggedBand_sub first.1.lo first.1.hi first.2 (enabled first.2) source x inFirst).2
+    have lo := (taggedBand_sub later.1.lo later.1.hi later.2 (enabled later.2) source y inLater).1
+    exact Nat.le_trans hi (Nat.le_trans order lo)
+
+private theorem restrictTagged_member (source : List Interval) (enabled : σ → Bool)
+    (bands : List (Interval × σ)) (key : Nat) (tag : σ) :
+    (∃ span, (span,tag) ∈ restrictTagged source enabled bands ∧ span.contains key = true) ↔
+      (∃ span, (span,tag) ∈ bands ∧ span.contains key = true) ∧
+        enabled tag = true ∧ source.any (·.contains key) = true := by
+  constructor
+  · rintro ⟨part,used,hit⟩
+    obtain ⟨⟨span,state⟩,inBands,inPart⟩ := List.mem_flatMap.mp used
+    obtain ⟨rfl,on,inSource,lower,upper⟩ :=
+      (taggedBand_covers span.lo span.hi state tag (enabled state) source key).mp ⟨part,inPart,hit⟩
+    exact ⟨⟨span,inBands,by simp [Interval.contains,lower,upper]⟩,on,inSource⟩
+  · rintro ⟨⟨span,used,hit⟩,on,inSource⟩
+    have inside : span.lo ≤ key ∧ key < span.hi := by simpa [Interval.contains] using hit
+    obtain ⟨part,inPart,covered⟩ :=
+      (taggedBand_covers span.lo span.hi tag tag (enabled tag) source key).mpr ⟨rfl,on,inSource,inside⟩
+    exact ⟨part,List.mem_flatMap.mpr ⟨(span,tag),used,inPart⟩,covered⟩
+
+theorem restrictTagged_exact (source : List Interval) (enabled : σ → Bool) (bands : List (Interval × σ))
+    (key : Nat) (sourceOrdered : source.Pairwise (fun a b => a.hi ≤ b.lo))
+    (bandsOrdered : bands.Pairwise (fun a b => a.1.hi ≤ b.1.lo)) :
+    taggedAt (restrictTagged source enabled bands) key =
+      (taggedAt bands key).bind (fun tag => if source.any (·.contains key) && enabled tag then some tag else none) := by
+  apply Option.ext
+  intro tag
+  change taggedAt (restrictTagged source enabled bands) key = some tag ↔
+    (taggedAt bands key).bind (fun t => if source.any (·.contains key) && enabled t then some t else none) = some tag
+  rw [taggedAt_eq_some (restrictTagged_ordered source enabled bands sourceOrdered bandsOrdered),
+    restrictTagged_member,← taggedAt_eq_some bandsOrdered]
+  cases atBand : taggedAt bands key with
+  | none => simp
+  | some actual =>
+    cases source.any (·.contains key) <;> cases enabled actual <;>
+      simp_all [and_comm]
 
 /-- Group a sorted stream by tagged intervals, preserving its order within and across groups. -/
 theorem filterMap_tagged_cons (xs : List (Nat × α)) (project : α → σ → β) (span : Interval) (tag : σ)

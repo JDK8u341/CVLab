@@ -539,4 +539,179 @@ theorem compile_physical {p : Nat} {origin : Int} {readings : List ThreeLines.Re
       simpa [Request.site,upper,FrontProgram.initial,
         show origin+6-4 = origin+2 by omega] using value
 
+open OrderedRangeFold (Interval taggedAt restrictTagged)
+
+private def labelBands (start : Fin (p+1)) : List (Interval × Fin 4) :=
+  [(⟨start.val+1,start.val+4⟩,0),(⟨start.val+4,start.val+6⟩,1),
+    (⟨start.val+6,start.val+8⟩,2),(⟨start.val+8,p+1⟩,3)]
+
+private theorem labelBands_ordered (start : Fin (p+1)) :
+    (labelBands start).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  simp [labelBands] <;> omega
+
+private theorem labelBands_exact (start stop : Fin (p+1)) (forward : start.val < stop.val) :
+    taggedAt (labelBands start) stop.val = some (label (Gap.mk start stop).width) := by
+  have growing : start.val ≤ stop.val := Nat.le_of_lt forward
+  have distinct : start ≠ stop := fun eq => Nat.ne_of_lt forward (congrArg Fin.val eq)
+  have width : (Gap.mk start stop).width = stop.val-start.val := by simp [Gap.width,distinct,TrailColumns.clockwise,growing]
+  have below := stop.isLt
+  rw [width,OrderedRangeFold.taggedAt_eq_some (labelBands_ordered start)]
+  by_cases short : stop.val-start.val < 4
+  · refine ⟨⟨start.val+1,start.val+4⟩,by simp [labelBands,label,short],?_⟩
+    simp [Interval.contains] <;> omega
+  by_cases middle : stop.val-start.val < 6
+  · refine ⟨⟨start.val+4,start.val+6⟩,by simp [labelBands,label,short,middle],?_⟩
+    simp [Interval.contains] <;> omega
+  by_cases long : stop.val-start.val < 8
+  · refine ⟨⟨start.val+6,start.val+8⟩,by simp [labelBands,label,short,middle,long],?_⟩
+    simp [Interval.contains] <;> omega
+  · refine ⟨⟨start.val+8,p+1⟩,by simp [labelBands,label,short,middle,long],?_⟩
+    simp [Interval.contains] <;> omega
+
+private theorem permits_local (requests : List Request) (start : Fin (p+1)) (incoming outgoing : Fin 4) :
+    ((requests.filter fun q => residue p q.hole == start).all fun q => tagBit incoming outgoing q.left == q.live) =
+      permits requests start incoming outgoing := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.all_eq_true, List.mem_filter, beq_iff_eq, permits]
+  constructor
+  · intro accepts q used
+    split
+    · rename_i present
+      exact beq_iff_eq.mpr (accepts q ⟨used,present⟩)
+    · rfl
+  · rintro accepts q ⟨used,present⟩
+    simpa [present] using accepts q used
+
+private structure RangeRow (start : Fin (p+1)) (readings : List ThreeLines.Reading) where
+  gap : ThreeLines.GapIndex start readings
+  permission : Vector (Vector Bool 4) 4
+  bands : Vector (List (Interval × Fin 4)) 4
+  exactBands : ∀ state : Fin 4, bands[state.val] =
+    restrictTagged gap.forward (fun tag => permission[state.val][tag.val]) (labelBands start)
+
+private def prepareRangeRow (start : Fin (p+1)) (readings : List ThreeLines.Reading) (requests : List Request) :
+    RangeRow start readings :=
+  let gap := ThreeLines.GapIndex.prepare start readings
+  let nearby := requests.filter fun q => residue p q.hole == start
+  let permission := Vector.ofFn fun incoming : Fin 4 =>
+    Vector.ofFn fun outgoing : Fin 4 => nearby.all fun q => tagBit incoming outgoing q.left == q.live
+  let bands (state : Fin 4) := restrictTagged gap.forward (fun tag => permission[state.val][tag.val]) (labelBands start)
+  ⟨gap,permission,Vector.ofFn bands,fun _ => Vector.getElem_ofFn ..⟩
+
+private def RangeRow.step {start : Fin (p+1)} (row : RangeRow start readings) (stop : Fin (p+1))
+    (incoming : Fin 4) : Option (Fin 4) :=
+  let outgoing := label (Gap.mk start stop).width
+  if row.gap.allows stop && row.permission[incoming.val][outgoing.val] then some outgoing else none
+
+private theorem prepareRangeRow_step (start stop : Fin (p+1)) (readings : List ThreeLines.Reading)
+    (requests : List Request) (requireFive : Bool) (incoming : Fin 4) :
+    (prepareRangeRow start (augmented readings requests requireFive) requests).step stop incoming =
+      step readings requests start stop incoming requireFive := by
+  simp only [prepareRangeRow,RangeRow.step,step,ThreeLines.GapIndex.allows_exact,Vector.getElem_ofFn,permits_local]
+
+private theorem RangeRow.ordered {start : Fin (p+1)} (row : RangeRow start readings) (incoming : Fin 4) :
+    (row.bands[incoming.val]).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  rw [row.exactBands]
+  exact OrderedRangeFold.restrictTagged_ordered _ _ _ row.gap.forward_ordered (labelBands_ordered start)
+
+private theorem RangeRow.bandCount {start : Fin (p+1)} (row : RangeRow start readings) (incoming : Fin 4) :
+    row.bands[incoming.val].length ≤ 4*(row.gap.widths.size+1) := by
+  rw [row.exactBands]
+  exact Nat.le_trans (OrderedRangeFold.restrictTagged_length _ _ _) (Nat.mul_le_mul_left 4 row.gap.forward_length)
+
+private theorem RangeRow.forward {start : Fin (p+1)} (row : RangeRow start readings) (stop : Fin (p+1))
+    (incoming : Fin 4) (forward : start.val < stop.val) :
+    taggedAt row.bands[incoming.val] stop.val = row.step stop incoming := by
+  rw [row.exactBands,OrderedRangeFold.restrictTagged_exact _ _ _ _ row.gap.forward_ordered (labelBands_ordered start),
+    labelBands_exact _ _ forward,ThreeLines.GapIndex.forward_exact _ _ forward]
+  rfl
+
+private def solveFromRanges (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading)
+    (requests : List Request) (requireFive : Bool) : Option (List (Fin (p+1))) :=
+  let ordinary := augmented readings requests requireFive
+  let prepared := pool.map fun start =>
+    (⟨start,prepareRangeRow start ordinary requests⟩ : Σ start : Fin (p+1), RangeRow start ordinary)
+  (OrderedCycles.WithState.solveByRanges (fun a => a.1.val) (fun a b => a.2.step b.1)
+    (fun a state => a.2.bands[state.val]) prepared).map (List.map Sigma.fst)
+
+private theorem solveFromRanges_exact (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading)
+    (requests : List Request) (requireFive : Bool) (ordered : pool.Pairwise (fun a b => a.val < b.val)) :
+    solveFromRanges pool readings requests requireFive =
+      OrderedCycles.WithState.solve (fun a b s => step readings requests a b s requireFive) pool := by
+  let ordinary := augmented readings requests requireFive
+  let prep (start : Fin (p+1)) : Σ a : Fin (p+1), RangeRow a ordinary :=
+    ⟨start,prepareRangeRow start ordinary requests⟩
+  change (OrderedCycles.WithState.solveByRanges (fun a => a.1.val) (fun a b => a.2.step b.1)
+    (fun a state => a.2.bands[state.val]) (pool.map prep)).map (List.map Sigma.fst) = _
+  have sorted : (pool.map prep).Pairwise (fun a b => a.1.val < b.1.val) := List.pairwise_map.mpr ordered
+  rw [OrderedCycles.WithState.solveByRanges_exact _ _ _ _ sorted (fun a s => a.2.ordered s)
+    (fun a b s before => a.2.forward b.1 s before)]
+  let edge := fun (a b : Σ a : Fin (p+1), RangeRow a ordinary) => a.2.step b.1
+  rw [OrderedCycles.WithState.solve_map prep edge pool,Option.map_map]
+  have erase (holes : List (Fin (p+1))) : (holes.map prep).map Sigma.fst = holes := by
+    simp [List.map_map,Function.comp_def,prep]
+  have project : List.map Sigma.fst ∘ List.map prep = id := funext erase
+  rw [project,Option.map_id_fun]
+  exact OrderedCycles.WithState.solve_congr _ _ _ fun a b state =>
+    prepareRangeRow_step a b readings requests requireFive state
+
+/-- Prepare tagged intervals once per candidate and reuse them across all choices of closing state. -/
+def solveHolesByRanges (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request)
+    (requireFive : Bool := true) : Option (List (Fin (p+1))) :=
+  match requests with
+  | [] => ThreeLines.solveHolesDirect p readings
+  | _::_ => solveFromRanges (candidates p readings requests requireFive) readings requests requireFive
+
+theorem solveHolesByRanges_exact (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request)
+    (requireFive : Bool := true) :
+    solveHolesByRanges p readings requests requireFive = solveHoles p readings requests requireFive := by
+  cases requests with
+  | nil => rfl
+  | cons q rest => exact solveFromRanges_exact _ _ _ _ (TrailColumns.candidatesAtCuts_ordered p _)
+
+def compileByRanges (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request)
+    (requireFive : Bool := true) : Option (FrontProgram p) :=
+  (solveHolesByRanges p readings requests requireFive).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
+
+theorem compileByRanges_exact (p : Nat) (origin : Int) (readings : List ThreeLines.Reading)
+    (requests : List Request) (requireFive : Bool := true) :
+    compileByRanges p origin readings requests requireFive = compile p origin readings requests requireFive := by
+  simp only [compileByRanges,solveHolesByRanges_exact,compile]
+
+private def seventhWitnessEnd (live : Bool) : Fin 24 := if live then 8 else 9
+
+private def seventhWitnessRow (live : Bool) : Row 23 :=
+  fun i => i != 0 && i != seventhWitnessEnd live
+
+private theorem seventhWitness_gaps (live : Bool) :
+    let finish := seventhWitnessEnd live
+    let row := seventhWitnessRow live
+    (Gap.mk finish 0).Clear row ∧ (Gap.mk 0 finish).Clear row ∧
+      label (Gap.mk finish 0).width = 3 ∧ label (Gap.mk 0 finish).width = 3 := by
+  cases live <;> unfold Gap.Clear <;> decide +kernel
+
+set_option maxRecDepth 4096 in
+private theorem seventhWitness_read (high live : Bool) :
+    (fifthReplay (planarRule high) (fun y => seventhWitnessRow live (residue 23 y)) 7).2 2 = live := by
+  change (FifthRows.column (fifthReplay (planarRule high) (fun y => seventhWitnessRow live (residue 23 y)) 7) 2).fifth = live
+  rw [← congrArg FifthColumn.fifth (fifthCone_exact (planarRule high)
+    (fun y => seventhWitnessRow live (residue 23 y)) 7 2)]
+  cases high <;> cases live <;> decide +kernel
+
+/-- The two labels that suffice at age six cannot determine the second
+interior cell at age seven, even with a fixed period and seed hole. -/
+theorem ageSeven_second_not_four_labels (high : Bool) :
+    ¬ ∃ read : Fin 4 → Fin 4 → Bool, ∀ (previous next : Fin 24) (row : Row 23),
+      (Gap.mk previous 0).Clear row → (Gap.mk 0 next).Clear row →
+      read (label (Gap.mk previous 0).width) (label (Gap.mk 0 next).width) =
+        (fifthReplay (planarRule high) (fun y => row (residue 23 y)) 7).2 2 := by
+  rintro ⟨read,correct⟩
+  have value (live : Bool) : read 3 3 = live := by
+    obtain ⟨before,after,incoming,outgoing⟩ := seventhWitness_gaps live
+    have output := correct _ _ (seventhWitnessRow live) before after
+    rw [incoming,outgoing,seventhWitness_read high live] at output
+    exact output
+  have unequal := (value false).symm.trans (value true)
+  contradiction
+
 end CVLab.PeriodicColumns.FifthEdgeAuto
