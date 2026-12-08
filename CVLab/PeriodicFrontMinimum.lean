@@ -208,6 +208,133 @@ private theorem orderedBy_sorted (key : α → Nat) (xs : List α) :
 private theorem mem_orderedBy (key : α → Nat) (xs : List α) (a : α) :
     a ∈ orderedBy key xs ↔ a ∈ xs := List.mem_mergeSort
 
+private theorem takeDropAt (test : α → Bool) (left right : List α)
+    (inside : ∀ x ∈ left, test x = true) (outside : ∀ x ∈ right, test x = false) :
+    (left++right).takeWhile test = left ∧ (left++right).dropWhile test = right := by
+  induction left with
+  | nil =>
+    cases right with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons x xs => simp [List.takeWhile,List.dropWhile,outside x List.mem_cons_self]
+  | cons x xs ih =>
+    obtain ⟨take,drop⟩ := ih (fun y mem => inside y (List.mem_cons_of_mem _ mem))
+    simp [List.takeWhile,List.dropWhile,inside x List.mem_cons_self,take,drop]
+
+private theorem orderedBy_insert (key : α → Nat) (x : α) (xs : List α) :
+    ∃ before after, orderedBy key (x::xs) = before++x::after ∧ orderedBy key xs = before++after ∧
+      (∀ y ∈ before, key y < key x) ∧ (∀ y ∈ after, key x ≤ key y) := by
+  obtain ⟨before,after,inserted,parts,smaller⟩ := List.mergeSort_cons
+    (le := fun a b : α => decide (key a ≤ key b))
+    (fun a b c => by simp; omega) (fun a b => by simp; omega) x xs
+  have order := orderedBy_sorted key (x::xs)
+  change orderedBy key (x::xs) = before++x::after at inserted
+  rw [inserted] at order
+  exact ⟨before,after,inserted,parts,fun y member => by simpa using smaller y member,
+    fun y member => List.rel_of_pairwise_cons (List.pairwise_append.mp order).2.1 member⟩
+
+private theorem orderedBy_filter (key : α → Nat) (keep : α → Bool) (xs : List α) :
+    (orderedBy key xs).filter keep = orderedBy key (xs.filter keep) := by
+  induction xs with
+  | nil => simp [orderedBy]
+  | cons x rest ih =>
+    obtain ⟨before,after,split,parts,low,high⟩ := orderedBy_insert key x rest
+    rw [split]
+    by_cases accepted : keep x = true
+    · simp only [List.filter_append,List.filter_cons,accepted,if_true]
+      obtain ⟨front,back,newSplit,newParts,newLow,newHigh⟩ := orderedBy_insert key x (rest.filter keep)
+      rw [newSplit]
+      have same : before.filter keep ++ after.filter keep = front ++ back := by
+        rw [← List.filter_append,← parts,ih,newParts]
+      let test := fun y => decide (key y < key x)
+      obtain ⟨take,drop⟩ := takeDropAt test (before.filter keep) (after.filter keep)
+        (fun y mem => decide_eq_true (low y (List.mem_filter.mp mem).1))
+        (fun y mem => decide_eq_false (Nat.not_lt_of_ge (high y (List.mem_filter.mp mem).1)))
+      obtain ⟨takeNew,dropNew⟩ := takeDropAt test front back
+        (fun y mem => decide_eq_true (newLow y mem))
+        (fun y mem => decide_eq_false (Nat.not_lt_of_ge (newHigh y mem)))
+      rw [same,takeNew] at take
+      rw [same,dropNew] at drop
+      rw [← take,← drop]
+    · rw [List.filter_append]
+      simp only [List.filter_cons,accepted,if_false,Bool.false_eq_true,← ih,← List.filter_append,← parts]
+
+private def rotateOrder (upper : α → Bool) (xs : List α) : List α :=
+  xs.filter upper ++ xs.filter (fun x => !upper x)
+
+private theorem rotateOrder_eq (upper : α → Bool) (xs : List α)
+    (grouped : xs.Pairwise (fun a b => upper b = true → upper a = true)) :
+    rotateOrder upper xs = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih =>
+    by_cases yes : upper x = true
+    · simpa [rotateOrder,yes] using congrArg (x::·) (ih (List.pairwise_cons.mp grouped).2)
+    · have empty : rest.filter upper = [] := List.filter_eq_nil_iff.mpr fun y mem keep =>
+        yes (List.rel_of_pairwise_cons grouped mem keep)
+      have keepRest := ih (List.pairwise_cons.mp grouped).2
+      simp [rotateOrder,empty] at keepRest
+      simpa [rotateOrder,yes,empty] using keepRest
+
+private theorem orderedBy_rotate (old next : α → Nat) (upper : α → Bool) (xs : List α)
+    (within : ∀ x ∈ xs, ∀ y ∈ xs, upper x = upper y → (old x ≤ old y ↔ next x ≤ next y))
+    (across : ∀ x ∈ xs, ∀ y ∈ xs, upper x = false → upper y = true → next y < next x) :
+    rotateOrder upper (orderedBy old xs) = orderedBy next xs := by
+  have same (want : Bool) :
+      (orderedBy old xs).filter (fun x => upper x == want) =
+        (orderedBy next xs).filter (fun x => upper x == want) := by
+    rw [orderedBy_filter,orderedBy_filter]
+    unfold orderedBy
+    have eq := List.map_mergeSort (f := @id α) (l := xs.filter (fun x => upper x == want))
+      (r := fun a b => decide (old a ≤ old b)) (s := fun a b => decide (next a ≤ next b)) (by
+        intro a hasA b hasB
+        obtain ⟨memA,groupA⟩ := List.mem_filter.mp hasA
+        obtain ⟨memB,groupB⟩ := List.mem_filter.mp hasB
+        have cmp := within a memA b memB ((beq_iff_eq.mp groupA).trans (beq_iff_eq.mp groupB).symm)
+        simp only [id]
+        by_cases yes : old a ≤ old b
+        · simp [yes,cmp.mp yes]
+        · have nextNo : ¬next a ≤ next b := fun bound => yes (cmp.mpr bound)
+          rw [decide_eq_false yes,decide_eq_false nextNo])
+    simpa using eq
+  have one : (orderedBy old xs).filter upper = (orderedBy next xs).filter upper := by
+    have eq : (fun x => upper x == true) = upper := by funext x; cases upper x <;> rfl
+    simpa only [eq] using same true
+  have two : (orderedBy old xs).filter (fun x => !upper x) =
+      (orderedBy next xs).filter (fun x => !upper x) := by
+    have eq : (fun x => upper x == false) = (fun x => !upper x) := by funext x; cases upper x <;> rfl
+    simpa only [eq] using same false
+  have groups : (orderedBy next xs).Pairwise (fun a b => upper b = true → upper a = true) :=
+    (orderedBy_sorted next xs).imp_of_mem (by
+      intro a b hasA hasB ordered atB
+      cases aSide : upper a with
+      | true => rfl
+      | false => exact (Nat.not_lt_of_ge ordered
+          (across a ((mem_orderedBy ..).mp hasA) b ((mem_orderedBy ..).mp hasB) aSide atB)).elim)
+  calc
+    rotateOrder upper (orderedBy old xs) = rotateOrder upper (orderedBy next xs) := by rw [rotateOrder,rotateOrder,one,two]
+    _ = _ := rotateOrder_eq upper _ groups
+
+private def rotateCandidates (anchor : Fin (p+1)) (sorted : List (Fin (p+1))) : List (Fin (p+1)) :=
+  rotateOrder (fun i => decide (anchor.val ≤ i.val)) sorted
+
+private theorem rotateCandidates_exact (anchor : Fin (p+1)) (xs : List (Fin (p+1))) :
+    rotateCandidates anchor (orderedBy Fin.val xs) = orderedBy (offset anchor) xs := by
+  apply orderedBy_rotate
+  · intro x _ y _ same
+    have ax := anchor.isLt
+    have xx := x.isLt
+    have yy := y.isLt
+    by_cases xSide : anchor.val ≤ x.val <;> by_cases ySide : anchor.val ≤ y.val <;>
+      simp [offset,xSide,ySide] at same ⊢ <;> omega
+  · intro x _ y _ lo hi
+    have ax := anchor.isLt
+    have xx := x.isLt
+    have yy := y.isLt
+    have xSide : ¬anchor.val ≤ x.val := of_decide_eq_false lo
+    have ySide : anchor.val ≤ y.val := of_decide_eq_true hi
+    simp [offset,xSide,ySide]
+    omega
+
 private def latest (coord : α → Nat) (pool : List α) (s : Span) : Option α :=
   pool.find? fun x => decide (s.has (coord x))
 
@@ -615,6 +742,70 @@ private theorem mem_missedRequests (anchor : Fin (p+1)) (dead : List Reading) (q
     q ∈ missedRequests anchor dead ↔ q ∈ dead ∧ ¬q.Uses p anchor := by
   simp [missedRequests,← uses_exact]
 
+private def rightResidue (p : Nat) (q : Reading) : Nat :=
+  let stop := (residue p (q.column-q.age)).val + min (p+1) (2*q.age+1)
+  if stop < p+1 then stop else stop-(p+1)
+
+private theorem rightResidue_lt (p : Nat) (q : Reading) : rightResidue p q < p+1 := by
+  have start := (residue p (q.column-q.age)).isLt
+  have len : min (p+1) (2*q.age+1) ≤ p+1 := Nat.min_le_left ..
+  unfold rightResidue
+  dsimp only
+  split <;> omega
+
+private def rightAfter (anchor : Fin (p+1)) (r : Nat) : Nat :=
+  if anchor.val < r then r-anchor.val else r+(p+1)-anchor.val
+
+private theorem rotateRight_arithmetic (n a start width : Nat) (aBound : a < n) (startBound : start < n)
+    (widthBound : width ≤ n) (positive : 0 < width)
+    (missed : ¬(if start ≤ a then a-start else a+n-start) < width) :
+    let r := if start+width < n then start+width else start+width-n
+    (if a ≤ start then start-a else start+n-a)+width = (if a < r then r-a else r+n-a) := by
+  dsimp only
+  by_cases side : start ≤ a <;> by_cases other : a ≤ start <;> by_cases wraps : start+width < n <;>
+    simp only [side,other,wraps,if_true,if_false] at missed ⊢ <;> split <;> omega
+
+private theorem cutSpan_right (anchor : Fin (p+1)) (q : Reading) (missed : ¬q.Uses p anchor) :
+    (cutSpan anchor q).hi = rightAfter anchor (rightResidue p q) := by
+  rw [uses_offset] at missed
+  let start := residue p (q.column-q.age)
+  let len := min (p+1) (2*q.age+1)
+  have positive : 0 < len := by simp [len,Nat.lt_min]
+  exact rotateRight_arithmetic _ _ _ _ anchor.isLt start.isLt (Nat.min_le_left ..) positive missed
+
+private def rotateSpans (anchor : Fin (p+1)) (sorted : List Reading) : List Span :=
+  (rotateOrder (fun q => decide (anchor.val < rightResidue p q)) (missedRequests anchor sorted)).map (cutSpan anchor)
+
+private theorem rotateSpans_exact (anchor : Fin (p+1)) (dead : List Reading) :
+    rotateSpans anchor (orderedBy (rightResidue p) dead) =
+      orderedBy Span.hi ((missedRequests anchor dead).map (cutSpan anchor)) := by
+  have plan : rotateOrder (fun q => decide (anchor.val < rightResidue p q))
+      (orderedBy (rightResidue p) (missedRequests anchor dead)) =
+      orderedBy (fun q => (cutSpan anchor q).hi) (missedRequests anchor dead) := by
+    apply orderedBy_rotate
+    · intro x hasX y hasY same
+      rw [cutSpan_right anchor x ((mem_missedRequests ..).mp hasX).2,
+        cutSpan_right anchor y ((mem_missedRequests ..).mp hasY).2]
+      have aBound := anchor.isLt
+      have xBound := rightResidue_lt p x
+      have yBound := rightResidue_lt p y
+      by_cases xSide : anchor.val < rightResidue p x <;> by_cases ySide : anchor.val < rightResidue p y <;>
+        simp [rightAfter,xSide,ySide] at same ⊢ <;> omega
+    · intro x hasX y hasY left right
+      rw [cutSpan_right anchor x ((mem_missedRequests ..).mp hasX).2,
+        cutSpan_right anchor y ((mem_missedRequests ..).mp hasY).2]
+      have aBound := anchor.isLt
+      have xBound := rightResidue_lt p x
+      have yBound := rightResidue_lt p y
+      have xSide : ¬anchor.val < rightResidue p x := of_decide_eq_false left
+      have ySide : anchor.val < rightResidue p y := of_decide_eq_true right
+      simp [rightAfter,xSide,ySide]
+      omega
+  unfold rotateSpans
+  rw [show missedRequests anchor (orderedBy (rightResidue p) dead) =
+      orderedBy (rightResidue p) (missedRequests anchor dead) from orderedBy_filter ..,plan]
+  exact List.map_mergeSort (fun _ _ _ _ => rfl)
+
 private def Covers (qs : List Reading) (points : List (Fin (p+1))) : Prop :=
   ∀ q ∈ qs, ∃ i ∈ points, q.Uses p i
 
@@ -625,6 +816,62 @@ private def anchorSolveWith
   (linear (offset anchor) pool ((missedRequests anchor dead).map (cutSpan anchor))).map (anchor :: ·)
 
 private def anchorSolve {p : Nat} := @anchorSolveWith p solveLine
+
+private structure CutArc (p : Nat) where
+  start : Fin (p+1)
+  width : Nat
+  right : Nat
+
+private def CutArc.prepare (p : Nat) (q : Reading) : CutArc p :=
+  let start := residue p (q.column-q.age)
+  let width := min (p+1) (2*q.age+1)
+  let stop := start.val+width
+  ⟨start,width,if stop < p+1 then stop else stop-(p+1)⟩
+
+private def CutArc.missed (anchor : Fin (p+1)) (arc : CutArc p) : Bool :=
+  decide (arc.width ≤ offset arc.start anchor)
+
+private theorem CutArc.missed_exact (anchor : Fin (p+1)) (q : Reading) :
+    (CutArc.prepare p q).missed anchor = !uses q anchor := by
+  have hit := (uses_exact q anchor).trans (uses_offset q anchor)
+  unfold CutArc.missed
+  cases bit : uses q anchor with
+  | false =>
+    exact decide_eq_true (Nat.le_of_not_gt fun inside => Bool.noConfusion (bit.symm.trans (hit.mpr inside)))
+  | true =>
+    exact decide_eq_false (Nat.not_le_of_lt (hit.mp bit))
+
+private def CutArc.span (anchor : Fin (p+1)) (arc : CutArc p) : Span :=
+  let lo := offset anchor arc.start
+  ⟨lo,lo+arc.width⟩
+
+private def CutArc.rotate (anchor : Fin (p+1)) (arcs : List (CutArc p)) : List Span :=
+  (rotateOrder (fun arc => decide (anchor.val < arc.right)) (arcs.filter (CutArc.missed anchor))).map
+    (CutArc.span anchor)
+
+private theorem CutArc.rotate_exact (anchor : Fin (p+1)) (qs : List Reading) :
+    CutArc.rotate anchor (qs.map (CutArc.prepare p)) = rotateSpans anchor qs := by
+  simp only [CutArc.rotate,rotateSpans,rotateOrder,List.filter_map,Function.comp_def,CutArc.missed_exact,
+    missedRequests,List.map_append,List.map_map]
+  rfl
+
+private structure CutLayout (p : Nat) where
+  points : List (Fin (p+1))
+  arcs : List (CutArc p)
+
+private def CutLayout.prepare (pool : List (Fin (p+1))) (dead : List Reading) : CutLayout p :=
+  ⟨orderedBy Fin.val pool,orderedBy CutArc.right (dead.map (CutArc.prepare p))⟩
+
+private def CutLayout.solve (layout : CutLayout p) (anchor : Fin (p+1)) : Option (List (Fin (p+1))) :=
+  (sweep (offset anchor) none none (rotateCandidates anchor layout.points) (CutArc.rotate anchor layout.arcs)).map
+    (anchor :: ·)
+
+private theorem CutLayout.solve_exact (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1)) :
+    (CutLayout.prepare pool dead).solve anchor = anchorSolve pool dead anchor := by
+  have sorted : (orderedBy (rightResidue p) dead).map (CutArc.prepare p) =
+      orderedBy CutArc.right (dead.map (CutArc.prepare p)) := List.map_mergeSort (fun _ _ _ _ => rfl)
+  simp only [CutLayout.solve,CutLayout.prepare,← sorted,CutArc.rotate_exact,rotateCandidates_exact,
+    rotateSpans_exact,anchorSolve,anchorSolveWith,solveLine]
 
 private theorem anchorSolve_sound (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1))
     (included : anchor ∈ pool) (points : List (Fin (p+1))) (found : anchorSolve pool dead anchor = some points) :
@@ -742,9 +989,28 @@ private def solveMinWith (p : Nat)
     let pool := candidates p requests
     shortest (trial pool (q::rest)) (pool.filter (uses q))
 
-/-- Minimize the number of dead residues by sweeping endpoints in each cut. -/
-def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+/-- The endpoint-sweep solver with independently sorted cuts. -/
+def solveMinSorted (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
   solveMinWith p anchorSolve requests
+
+/-- Minimize the number of dead residues with one shared sort of each circular order. -/
+def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+  match deadRequests requests with
+  | [] => some []
+  | q::rest =>
+    let pool := candidates p requests
+    let layout := CutLayout.prepare pool (q::rest)
+    shortest layout.solve (pool.filter (uses q))
+
+theorem solveMin_eq_sorted (p : Nat) (requests : List Reading) :
+    solveMin p requests = solveMinSorted p requests := by
+  cases dead : deadRequests requests with
+  | nil => simp [solveMin,solveMinSorted,solveMinWith,dead]
+  | cons q rest =>
+    simp only [solveMin,solveMinSorted,solveMinWith,dead]
+    congr 1
+    funext anchor
+    exact CutLayout.solve_exact _ _ anchor
 
 /-- The filtering version of the minimum solver, retained for comparison. -/
 def solveMinReference (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
@@ -755,7 +1021,7 @@ theorem solveMin_eq_reference (p : Nat) (requests : List Reading) :
   have same : @anchorSolve p = anchorSolveWith solveLineReference := by
     funext pool dead anchor
     simp only [anchorSolve,anchorSolveWith,solveLine_eq_reference]
-  rw [solveMin,solveMinReference,same]
+  rw [solveMin_eq_sorted,solveMinSorted,solveMinReference,same]
 
 private theorem witness_iff (requests : List Reading) (points : List (Fin (p+1))) :
     Fits requests (SparseRow.ofZeros p points).alive ↔
@@ -786,13 +1052,13 @@ theorem solveMin_sound {p : Nat} {requests : List Reading} {points : List (Fin (
   apply (witness_iff ..).mpr
   cases dead : deadRequests requests with
   | nil =>
-    have empty : [] = points := by simpa [solveMin,solveMinWith,dead] using found
+    have empty : [] = points := by simpa [solveMin_eq_sorted,solveMinSorted,solveMinWith,dead] using found
     subst points
     simp [dead,Covers]
   | cons q rest =>
     have hit : shortest (anchorSolve (candidates p requests) (q::rest))
         ((candidates p requests).filter (uses q)) = some points := by
-      simpa [solveMin,solveMinWith,dead] using found
+      simpa [solveMin_eq_sorted,solveMinSorted,solveMinWith,dead] using found
     obtain ⟨a,member,chosen⟩ := shortest_origin _ _ _ hit
     obtain ⟨allowed,covers⟩ := anchorSolve_sound _ _ a (List.mem_filter.mp member).1 points chosen
     exact ⟨fun i used => ((mem_candidates ..).mp (allowed i used)).2,by simpa [dead] using covers⟩
@@ -812,7 +1078,7 @@ private theorem solveMin_le {p : Nat} (requests : List Reading) (witness : List 
     exact ⟨representative requests src,List.mem_map_of_mem member,
       (representative_uses requests q ((mem_deadRequests ..).mp listed).1 src).mpr hit⟩
   cases dead : deadRequests requests with
-  | nil => exact ⟨[],by simp [solveMin,solveMinWith,dead],Nat.zero_le _⟩
+  | nil => exact ⟨[],by simp [solveMin_eq_sorted,solveMinSorted,solveMinWith,dead],Nat.zero_le _⟩
   | cons q rest =>
     have projectedCovers : Covers (q::rest) projected := dead ▸ reprCovers
     obtain ⟨a,member,usesAnchor⟩ := projectedCovers q List.mem_cons_self
@@ -821,7 +1087,7 @@ private theorem solveMin_le {p : Nat} (requests : List Reading) (witness : List 
       List.mem_filter.mpr ⟨reprAllowed a member,(uses_exact ..).mpr usesAnchor⟩
     obtain ⟨points,found,short⟩ := shortest_le (anchorSolve pool (q::rest)) _ a included trial hit
     refine ⟨points,?_,Nat.le_trans short ?_⟩
-    · simpa [solveMin,solveMinWith,dead,pool] using found
+    · simpa [solveMin_eq_sorted,solveMinSorted,solveMinWith,dead,pool] using found
     · simpa [projected] using bound
 
 /-- The number of distinct dead sites in one period of a row. This

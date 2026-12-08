@@ -26,7 +26,7 @@ private def smallCheck (p : Nat) : IO Nat := do
     unless feasible.isSome == best.isSome && optimal.isSome == best.isSome do
       throw (IO.userError s!"Feasibility mismatch for period {p+1} and mask {mask}")
     let swept := solveMin p requests
-    unless swept == solveMinReference p requests do
+    unless swept == solveMinSorted p requests && swept == solveMinReference p requests do
       throw (IO.userError s!"The sweep changed the returned witness for period {p+1} and mask {mask}")
     unless swept.map List.length == best do
       throw (IO.userError s!"Minimum mismatch for period {p+1} and mask {mask}")
@@ -103,13 +103,26 @@ private def sweepBenchmark (count : Nat) : IO Unit := do
   let singletons : List Reading := (List.range count).map fun i => ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
   let requests : List Reading := ⟨0,p,false,true⟩ :: singletons
   let start ← IO.monoNanosNow
-  let swept := solveMin p requests
-  let faster ← IO.monoNanosNow
+  let shared := solveMin p requests
+  let sharedEnd ← IO.monoNanosNow
+  let sorted := solveMinSorted p requests
+  let sortedEnd ← IO.monoNanosNow
   let reference := solveMinReference p requests
-  let slower ← IO.monoNanosNow
-  unless swept == reference && swept.map List.length == some count do
+  let referenceEnd ← IO.monoNanosNow
+  unless shared == sorted && shared == reference && shared.map List.length == some count do
     throw (IO.userError "The sweep changed a forced singleton witness")
-  IO.println s!"{count} forced singleton residues with a saturated first arc. Sweeping {(faster-start)/1000} μs. Filtering {(slower-faster)/1000} μs."
+  IO.println s!"{count} forced singleton residues. Shared sort {(sharedEnd-start)/1000} μs. Sorting each cut {(sortedEnd-sharedEnd)/1000} μs. Filtering {(referenceEnd-sortedEnd)/1000} μs."
+
+private def cutEndpointCheck : IO Unit := do
+  -- The exclusive right endpoint of [1,4) is the cut at residue 4.
+  -- It shares its endpoint with a repeated reading and the shorter [3,4).
+  let requests : List Reading :=
+    [⟨4,0,false,true⟩,⟨2,1,false,true⟩,⟨9,1,false,false⟩,⟨3,0,false,false⟩,
+     ⟨0,1,false,true⟩,⟨1,0,true,true⟩]
+  let solved := solveMin 6 requests
+  unless solved == solveMinSorted 6 requests && solved.map List.length == referenceMinimum 6 requests &&
+      solved.map (List.map Fin.val) == some [4,0,3] do
+    throw (IO.userError "An exclusive right endpoint at the cut changed the witness")
 
 def main (args : List String) : IO Unit := do
   if args == ["sweep"] then
@@ -120,6 +133,7 @@ def main (args : List String) : IO Unit := do
   for p in [:6] do
     admitted := admitted + (← smallCheck p)
   IO.println s!"384 finite request sets agreed with exhaustive minima. For {admitted} feasible sets, both solvers' witnesses replayed under both rules."
+  cutEndpointCheck
   sharedHoleCheck
   nestedHoleCheck
   hugeCheck
