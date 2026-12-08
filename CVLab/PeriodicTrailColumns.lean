@@ -544,7 +544,7 @@ private theorem clockwise_residue_add (x : Int) (d : Nat) (short : d < p+1) :
   rw [clockwise_mod,residue_value,residue_value,Int.emod_sub_emod,Int.sub_emod_emod,
     show x+(d : Int)-x = d by omega,Int.emod_eq_of_lt (by omega) (by omega)]
 
-private theorem Gap.endpoint (gap : Gap p) (x : Int) (start : residue p x = gap.start) :
+theorem Gap.endpoint (gap : Gap p) (x : Int) (start : residue p x = gap.start) :
     residue p (x+gap.width) = gap.stop := by
   unfold Gap.width
   split
@@ -553,6 +553,30 @@ private theorem Gap.endpoint (gap : Gap p) (x : Int) (start : residue p x = gap.
   · have distance := residue_rightDistance x gap.stop
     rw [rightDistance_clockwise,start] at distance
     exact distance
+
+theorem Gap.startpoint (gap : Gap p) (x : Int) (stop : residue p x = gap.stop) :
+    residue p (x-gap.width) = gap.start := by
+  unfold Gap.width
+  split
+  · rename_i same
+    have turn := residue_full_turn p (x-(p+1 : Nat))
+    rw [show x-(p+1 : Nat)+(p+1 : Nat) = x by omega,stop,← same] at turn
+    exact turn.symm
+  · have distance := residue_leftDistance x gap.start
+    rw [leftDistance_clockwise,stop] at distance
+    exact distance
+
+/-- Unroll one certified arc using any integer lift of its starting address. -/
+theorem Gap.open_live (gap : Gap p) (row : Row p) (clear : gap.Clear row)
+    (x z : Int) (start : residue p x = gap.start) (after : x < z) (before : z < x+gap.width) :
+    row (residue p z) = true := by
+  let step := (z-x).toNat
+  have toInt : (step : Int) = z-x := Int.toNat_of_nonneg (by omega)
+  have positive : 0 < step := by omega
+  have short : step < gap.width := by omega
+  have offset := clockwise_residue_add x step (Nat.lt_of_lt_of_le short gap.width_bounds.2)
+  rw [start,show x+(step : Int) = z by omega] at offset
+  exact clear.2.2 _ (offset.symm ▸ positive) (offset.symm ▸ short)
 
 theorem Gap.readTest_exact (gap : Gap p) (test : BranchTest) (x : Int) (row : Row p) (answer : Bool)
     (clear : gap.Clear row) (covered : gap.Covers x) (read : ∀ branch, branch.Matches row x → test.eval branch = answer) :
@@ -588,13 +612,7 @@ theorem Gap.readTest_exact (gap : Gap p) (test : BranchTest) (x : Int) (row : Ro
         (∀ z : Int, x-(d : Int) < z → z < x+((w-d : Nat) : Int) → row (residue p z) = true)
       refine ⟨start ▸ clear.1,finish ▸ clear.2.1,?_⟩
       intro z lo hi
-      let step := (z-(x-(d : Int))).toNat
-      have toInt : (step : Int) = z-(x-(d : Int)) := Int.toNat_of_nonneg (by omega)
-      have positive : 0 < step := by omega
-      have before : step < w := by omega
-      have offset := clockwise_residue_add (x-d) step (Nat.lt_of_lt_of_le before limit)
-      rw [start,show x-(d : Int)+(step : Int) = z by omega] at offset
-      exact clear.2.2 _ (offset.symm ▸ positive) (offset.symm ▸ before)
+      exact gap.open_live row clear _ z start lo (by omega)
     rw [← read branch matched]
     rfl
 
