@@ -254,19 +254,16 @@ private theorem fourth_cycles (rule : Rule) (supported : rule = life ∨ rule = 
     have right : b-4-4*(n : Int) = b-4*((n+1 : Nat) : Int) := by omega
     simp only [left,right,Nat.zero_lt_succ,decide_true]
 
-/-- Read the fourth moving line using only interval arithmetic, a margin
-flag, and the fixed terminal trajectory table. -/
+/-- Read the fourth line from the shared checkpoint, including its carried endpoints. -/
+def TrailCheckpoint.fourth (step : TrailCheckpoint) (x : Int) : Bool :=
+  let carry := decide (0 < step.cycles)
+  if step.lo+8 ≤ step.hi then wideRead carry step.lo step.hi step.remain x
+  else wordAt (terminalAt carry (step.hi-step.lo+1).toNat step.remain).2.2.2 (x-step.lo+4)
+
+/-- Read the fourth moving line using only interval arithmetic and the
+fixed terminal trajectory table. -/
 def readFourthRun (lo hi : Int) (t : Nat) (x : Int) : Bool :=
-  if t = 0 then false else
-    let a := lo+1
-    let b := hi-1
-    let n := min ((t-1)/4) ((b-a).toNat/8)
-    let phase := t-(1+4*n)
-    let l := a+4*(n : Int)
-    let r := b-4*(n : Int)
-    let carry := decide (0 < n)
-    if l+8 ≤ r then wideRead carry l r phase x
-    else wordAt (terminalAt carry (r-l+1).toNat phase).2.2.2 (x-l+4)
+  if t = 0 then false else (trailCheckpoint lo hi t).fourth x
 
 theorem readFourthRun_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (lo hi : Int) (t : Nat) (x : Int) :
@@ -383,8 +380,9 @@ theorem fourth_terminal_below_inner_thresholds (k : Nat) :
     have left : (0-d+1+1)+4*(k : Int) = 2-offset := by dsimp [d]; omega
     have right : (0+d-1-1)-4*(k : Int) = offset-2 := by dsimp [d]; omega
     change readFourthDistances d d (4*k+9) 0 = _
-    simp only [readFourthDistances,nonzero,or_false,if_false,readFourthRun,if_neg ageNonzero]
-    rw [cycles,phase,left,right,if_neg (by omega : ¬ 2-offset+8 ≤ offset-2)]
+    simp only [readFourthDistances,nonzero,or_false,if_false,readFourthRun,if_neg ageNonzero,
+      TrailCheckpoint.fourth,trailCheckpoint]
+    simp only [cycles,phase,left,right,if_neg (by omega : ¬ 2-offset+8 ≤ offset-2)]
     rw [show offset-2-(2-offset)+1 = 2*offset-3 by omega,show 0-(2-offset)+4 = offset+2 by omega]
   rw [normalized 3 (.inl rfl),normalized 4 (.inr rfl)]
   cases stay : decide (0 < k) <;> decide
@@ -455,6 +453,79 @@ private theorem terminalAt_fourth_expired (carry : Bool) (width age : Nat) (late
   cases age with
   | zero => omega
   | succ n => simp [terminalAt,show ¬ n < 8 by omega]
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 2500000 in
+private theorem terminal_margin_check :
+    ∀ (carry : Bool) (width phase : Fin 9) (i : Fin 16),
+      wordAt (terminalAt carry width.val phase.val).2.2.2 (i.val : Int) = true →
+      (phase.val : Int)-6 ≤ (i.val : Int)-4 ∧
+        (i.val : Int)-4 ≤ (width.val : Int)-1-phase.val+6 := by
+  decide +kernel
+
+private theorem wide_margin (carry : Bool) (lo hi : Int) (phase : Nat) (x : Int)
+    (ordered : lo ≤ hi) (early : phase < 4) (lit : wideRead carry lo hi phase x = true) :
+    lo+(phase : Int)-6 ≤ x ∧ x ≤ hi-(phase : Int)+6 := by
+  rcases (show phase = 0 ∨ phase = 1 ∨ phase = 2 ∨ phase = 3 by omega) with rfl | rfl | rfl | rfl
+  · cases carry <;> simp [wideRead,carriedMargin,endpointPair] at lit <;> omega
+  all_goals
+    simp only [wideRead,shoulders,endpointPair,Bool.or_eq_true,decide_eq_true_eq] at lit
+    omega
+
+/-- The fourth line can light only within six columns of the age-adjusted
+run bounds. This counts the carried endpoints and the terminal trace. -/
+theorem readFourthRun_margin (lo hi : Int) (t : Nat) (x : Int) (lit : readFourthRun lo hi t x = true) :
+    lo+(t : Int)-6 ≤ x ∧ x ≤ hi-(t : Int)+6 := by
+  by_cases zero : t = 0
+  · simp [readFourthRun,zero] at lit
+  let step := trailCheckpoint lo hi t
+  let cycles := min ((t-1)/4) ((hi-1-(lo+1)).toNat/8)
+  have remains : (step.remain : Int) = (t : Int)-(1+4*(cycles : Int)) := by
+    have time : cycles ≤ (t-1)/4 := Nat.min_le_left ..
+    change ((t-(1+4*cycles) : Nat) : Int) = _
+    omega
+  have ends : step.lo = lo+1+4*(cycles : Int) ∧ step.hi = hi-1-4*(cycles : Int) := ⟨rfl,rfl⟩
+  have litStep : step.fourth x = true := by simpa only [readFourthRun,if_neg zero] using lit
+  have bounded : step.lo+(step.remain : Int)-6 ≤ x ∧ x ≤ step.hi-(step.remain : Int)+6 := by
+    unfold TrailCheckpoint.fourth at litStep
+    by_cases wide : step.lo+8 ≤ step.hi
+    · rw [if_pos wide] at litStep
+      exact wide_margin _ _ _ _ _ (by omega) (trailCheckpoint_wide lo hi t wide) litStep
+    · rw [if_neg wide] at litStep
+      have early : step.remain < 9 := by
+        apply Nat.lt_of_not_ge
+        intro late
+        simp [terminalAt_fourth_expired _ _ _ late,wordAt] at litStep
+      have ordered : step.lo ≤ step.hi+1 := by
+        apply Classical.byContradiction
+        intro empty
+        have noCycle : step.cycles = 0 := by
+          have fits : cycles ≤ ((hi-1-(lo+1)).toNat/8) := Nat.min_le_right ..
+          change cycles = 0
+          rw [ends.1,ends.2] at empty
+          omega
+        have width : (step.hi-step.lo+1).toNat = 0 := by omega
+        rw [noCycle,width] at litStep
+        cases phase : step.remain with
+        | zero => simp [phase,terminalAt,wordAt] at litStep
+        | succ k =>
+          by_cases h : k < 8 <;> simp [phase,terminalAt,terminalRest,wordAt,h] at litStep
+      have pos : 0 ≤ x-step.lo+4 ∧ x-step.lo+4 < 16 := by
+        simp only [wordAt,Bool.and_eq_true,decide_eq_true_eq] at litStep
+        exact litStep.1
+      let i : Fin 16 := ⟨(x-step.lo+4).toNat,by omega⟩
+      let width : Fin 9 := ⟨(step.hi-step.lo+1).toNat,by omega⟩
+      have atI : (i.val : Int) = x-step.lo+4 := Int.toNat_of_nonneg pos.1
+      have span : (width.val : Int) = step.hi-step.lo+1 := Int.toNat_of_nonneg (by omega)
+      have atWord : wordAt (terminalAt (decide (0 < step.cycles)) width.val step.remain).2.2.2 (i.val : Int) = true := by
+        rw [atI]
+        exact litStep
+      have inner := terminal_margin_check (decide (0 < step.cycles)) width ⟨step.remain,early⟩ i atWord
+      change (step.remain : Int)-6 ≤ (i.val : Int)-4 ∧
+        (i.val : Int)-4 ≤ (width.val : Int)-1-step.remain+6 at inner
+      rw [atI,span] at inner
+      omega
+  omega
 
 private theorem fourthPositive_far (left right n : Nat) (lp : 0 < left) (rp : 0 < right)
     (outside : left < 4*(n/4)-19 ∨ right < 4*(n/4)-19) :

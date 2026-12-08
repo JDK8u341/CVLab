@@ -389,11 +389,76 @@ private theorem innerTerminal_outside (a b : Int) (t : Nat) (short : b < a+8) (o
     have off := (inner_support_replay life (.inl rfl) _ _ _ (inner_interval_supported a b) t).2 0 outside
     simpa only [wordBand,Int.zero_sub,show -a+1 = 1-a by omega,off,width] using moved
 
+set_option maxHeartbeats 800000 in
+/-- At terminal time seven the second line is already empty. -/
+theorem readRun_margin_six (lo hi : Int) (t : Nat) (x : Int) (lit : readRun lo hi t x = true) :
+    lo+(t : Int)-6 ≤ x ∧ x ≤ hi-(t : Int)+6 := by
+  let step := trailCheckpoint lo hi t
+  by_cases wt : t = 0
+  · simp [readRun,wt] at lit
+  have live : step.trail x = true := by simpa only [readRun,if_neg wt] using lit
+  have early : step.remain < 8 := by
+    by_cases late : 8 ≤ step.remain
+    · simp [TrailCheckpoint.trail,late] at live
+    · omega
+  have strict : step.remain < 7 := by
+    by_cases last : step.remain = 7
+    · have narrow : step.hi < step.lo+8 := by
+        apply Int.not_le.mp
+        intro wide
+        have bound : step.remain < 4 := trailCheckpoint_wide lo hi t wide
+        omega
+      let width : Fin 9 := ⟨(step.hi-step.lo+1).toNat,by omega⟩
+      have same : pairedInterval step.lo (step.lo+(width.val : Int)-1) = pairedInterval step.lo step.hi := by
+        have interval : liveInterval step.lo (step.lo+(width.val : Int)-1) = liveInterval step.lo step.hi := by
+          funext z
+          apply Bool.eq_iff_iff.mpr
+          simp only [liveInterval,decide_eq_true_eq,width]
+          omega
+        simp only [pairedInterval,interval]
+      have projected (band : InnerRows) (time : Nat) :
+          (iterate (innerTick life) time band).1 = iterate movingTick time band.1 := by
+        induction time with
+        | zero => rfl
+        | succ n ih =>
+          change movingTick (iterate (innerTick life) n band).1 = movingTick (iterate movingTick n band.1)
+          rw [ih]
+      have no := congrArg (fun band : InnerRows => band.1.2 x)
+        (terminalAt_exact life (.inl rfl) step.lo width 7)
+      change wordAt (terminalAt width.val 7).2.1 (x-step.lo+1) =
+        (iterate (innerTick life) 7 (tripleInterval step.lo (step.lo+(width.val : Int)-1))).1.2 x at no
+      rw [projected] at no
+      change _ = (iterate movingTick 7 (pairedInterval step.lo (step.lo+(width.val : Int)-1))).2 x at no
+      rw [same] at no
+      simp only [terminalAt,show ¬ (7 : Nat) < 7 by decide,if_false,wordAt,Nat.zero_testBit,Bool.and_false] at no
+      have litAt : (iterate movingTick 7 (pairedInterval step.lo step.hi)).2 x = true := by
+        simpa only [TrailCheckpoint.trail,last,show ¬ 8 ≤ (7 : Nat) by decide,if_false] using live
+      exact False.elim (Bool.false_ne_true (no.trans litAt))
+    · omega
+  have support : SupportedOn (pairedInterval step.lo step.hi) step.lo step.hi := by
+    intro z outside
+    simp [pairedInterval,liveInterval,show ¬ (step.lo ≤ z ∧ z ≤ step.hi) by omega]
+  have within : step.lo ≤ x ∧ x ≤ step.hi := by
+    apply Classical.byContradiction
+    intro outside
+    have blank := (replay_supported _ _ _ support step.remain x (by omega)).2
+    simp [TrailCheckpoint.trail,show ¬ 8 ≤ step.remain by omega,blank] at live
+  let cycles := min ((t-1)/4) ((hi-1-(lo+1)).toNat/8)
+  have time : cycles ≤ (t-1)/4 := Nat.min_le_left ..
+  change lo+1+4*(cycles : Int) ≤ x ∧ x ≤ hi-1-4*(cycles : Int) at within
+  change t-(1+4*cycles) < 7 at strict
+  omega
+
+set_option maxRecDepth 2048 in
+private theorem last_inner_within : ∀ (w : Fin 9) (i : Fin 10),
+    wordAt (terminalAt w.val 6).2.2 (i.val : Int) = true → 1 ≤ i.val ∧ i.val ≤ w.val := by
+  decide +kernel
+
 /-- A live third-line read requires the same central live interval as a
-second-line read. A terminal trace can extend one column from the
-checkpoint, but its lifetime is one tick shorter. -/
+second-line read. The last terminal phase is contained within the
+checkpoint, including when shorter phases extend one column past it. -/
 theorem readInnerRun_margin (lo hi : Int) (t : Nat) (x : Int) (lit : readInnerRun lo hi t x = true) :
-    lo+(t : Int)-7 ≤ x ∧ x ≤ hi-(t : Int)+7 := by
+    lo+(t : Int)-6 ≤ x ∧ x ≤ hi-(t : Int)+6 := by
   let step := trailCheckpoint lo hi t
   by_cases zero : t = 0
   · simp [readInnerRun,zero] at lit
@@ -425,9 +490,26 @@ theorem readInnerRun_margin (lo hi : Int) (t : Nat) (x : Int) (lit : readInnerRu
       contradiction
   let cycles := min ((t-1)/4) ((hi-1-(lo+1)).toNat/8)
   have time : cycles ≤ (t-1)/4 := Nat.min_le_left ..
-  change lo+1+4*(cycles : Int)-1 ≤ x ∧ x ≤ hi-1-4*(cycles : Int)+1 at inside
-  change t-(1+4*cycles) < 7 at early
-  omega
+  have remains : (step.remain : Int) = (t : Int)-(1+4*(cycles : Int)) := by
+    change ((t-(1+4*cycles) : Nat) : Int) = _
+    omega
+  have ends : step.lo = lo+1+4*(cycles : Int) ∧ step.hi = hi-1-4*(cycles : Int) := ⟨rfl,rfl⟩
+  by_cases last : step.remain = 6
+  · have narrow : ¬ step.lo+8 ≤ step.hi := fun wide => by
+      have bound := trailCheckpoint_wide lo hi t wide
+      omega
+    simp only [TrailCheckpoint.inner,if_neg narrow,last] at alive
+    have place : 0 ≤ x-step.lo+1 ∧ x-step.lo+1 < 10 := by
+      simp only [wordAt,Bool.and_eq_true,decide_eq_true_eq] at alive
+      exact alive.1
+    let i : Fin 10 := ⟨(x-step.lo+1).toNat,by omega⟩
+    let w : Fin 9 := ⟨(step.hi-step.lo+1).toNat,by omega⟩
+    have coord : (i.val : Int) = x-step.lo+1 := Int.toNat_of_nonneg place.1
+    have bit : wordAt (terminalAt w.val 6).2.2 (i.val : Int) = true := by rw [coord]; exact alive
+    have bounds := last_inner_within w i bit
+    change 1 ≤ (x-step.lo+1).toNat ∧ (x-step.lo+1).toNat ≤ (step.hi-step.lo+1).toNat at bounds
+    omega
+  · omega
 
 private theorem innerAtCycle_outside (left right n c : Nat) (outside : left < 4*c+1 ∨ right < 4*c+1) :
     innerAtCycle left right n c = false := by

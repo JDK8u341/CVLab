@@ -54,7 +54,7 @@ private def checkBlocks : IO Unit := do
         let expected := (value,value && age % 2 == 1)
         unless single.observe == expected && chunks.observe == expected && scanned.observe == expected do
           throw (IO.userError s!"Repeated input failed at age {age} and length {length}")
-  IO.println "Constant blocks agreed with streaming on both sides of the 14-cell flush."
+  IO.println "Constant blocks agreed with streaming on both sides of the 12-cell flush."
 
 private def checkLong : IO Unit := do
   let period : Nat := 2^512

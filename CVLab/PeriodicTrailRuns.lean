@@ -184,13 +184,14 @@ structure TrailCheckpoint where
   lo : Int
   hi : Int
   remain : Nat
+  cycles : Nat
 
 /-- The interval left after the first tick and the maximal safe four-tick jump. -/
 def trailCheckpoint (lo hi : Int) (t : Nat) : TrailCheckpoint :=
   let a := lo+1
   let b := hi-1
   let cycles := min ((t-1)/4) ((b-a).toNat/8)
-  ⟨a+4*(cycles : Int),b-4*(cycles : Int),t-(1+4*cycles)⟩
+  ⟨a+4*(cycles : Int),b-4*(cycles : Int),t-(1+4*cycles),cycles⟩
 
 theorem trailCheckpoint_wide (lo hi : Int) (t : Nat)
     (wide : (trailCheckpoint lo hi t).lo+8 ≤ (trailCheckpoint lo hi t).hi) :

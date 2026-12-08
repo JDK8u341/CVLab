@@ -170,6 +170,38 @@ theorem inner_isolate (rule : Rule) (supported : rule = life ∨ rule = highLife
       innerStep rule (innerReplay rule run t).1.1 (innerReplay rule run t).1.2 (innerReplay rule run t).2 x
     simp only [innerReplay_pair,innerStep,innerCount,fL,f0,fR,bL,b0,bR,iL,i0,iR]
 
+/-- A common dead column separates a half-line even without a second
+endpoint. -/
+theorem inner_right_agrees (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (a b : Int → Bool) (edge : Int) (pastA : a (edge-1) = false) (pastB : b (edge-1) = false)
+    (same : ∀ x, edge ≤ x → a x = b x) (t : Nat) (x : Int) (inside : edge ≤ x) :
+    (movingReplay a t).1 x = (movingReplay b t).1 x ∧
+      (movingReplay a t).2 x = (movingReplay b t).2 x ∧
+      (innerReplay rule a t).2 x = (innerReplay rule b t).2 x := by
+  induction t generalizing x with
+  | zero => exact ⟨same x inside,rfl,rfl⟩
+  | succ t ih =>
+    have compare (z : Int) (valid : edge-1 ≤ z) :
+        (movingReplay a t).1 z = (movingReplay b t).1 z ∧
+          (movingReplay a t).2 z = (movingReplay b t).2 z ∧
+          (innerReplay rule a t).2 z = (innerReplay rule b t).2 z := by
+      by_cases before : z = edge-1
+      · subst z
+        have left := moving_dead a (edge-1) pastA t
+        have right := moving_dead b (edge-1) pastB t
+        exact ⟨left.1.trans right.1.symm,left.2.trans right.2.symm,
+          (inner_dead rule supported a (edge-1) pastA t).trans (inner_dead rule supported b (edge-1) pastB t).symm⟩
+      · exact ih z (by omega)
+    have ⟨fL,bL,iL⟩ := compare (x-1) (by omega)
+    have ⟨f0,b0,i0⟩ := compare x (by omega)
+    have ⟨fR,bR,iR⟩ := compare (x+1) (by omega)
+    change rowErode (movingReplay a t).1 x = rowErode (movingReplay b t).1 x ∧
+      trailStep (movingReplay a t).1 (movingReplay a t).2 x =
+        trailStep (movingReplay b t).1 (movingReplay b t).2 x ∧
+      innerStep rule (innerReplay rule a t).1.1 (innerReplay rule a t).1.2 (innerReplay rule a t).2 x =
+        innerStep rule (innerReplay rule b t).1.1 (innerReplay rule b t).1.2 (innerReplay rule b t).2 x
+    simp only [innerReplay_pair,rowErode,trailStep,innerStep,innerCount,fL,f0,fR,bL,b0,bR,iL,i0,iR,and_self]
+
 /-- With two populated seed rows a birth on six neighbors can already
 distinguish the third moving line after one tick. -/
 theorem inner_halfPlane_diff :

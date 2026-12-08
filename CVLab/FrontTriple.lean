@@ -65,8 +65,8 @@ theorem observe_exact (rule : Rule) (supported : rule = life ∨ rule = highLife
   State.observeWith_exact (reader_exact rule supported) fits
 
 theorem dark_if_hole (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    (row : Int → Bool) (t : Nat) (x z : Int) (lo : x-(t : Int)+7 ≤ z)
-    (hi : z ≤ x+t-7) (hole : row z = false) : Obs rule t x row = ((false,false),false) :=
+    (row : Int → Bool) (t : Nat) (x z : Int) (lo : x-(t : Int)+6 ≤ z)
+    (hi : z ≤ x+t-6) (hole : row z = false) : Obs rule t x row = ((false,false),false) :=
   (reader_exact rule supported).coreHole t x row z lo hi hole
 
 theorem advance_read (rule : Rule) (supported : rule = life ∨ rule = highLife)

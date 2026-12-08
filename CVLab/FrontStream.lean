@@ -1,4 +1,5 @@
 import CVLab.FrontPair
+import CVLab.PeriodicThirdRuns
 
 namespace CVLab.FrontStream
 
@@ -106,7 +107,7 @@ private theorem obs_run (rule : Rule) (supported : rule = life ∨ rule = highLi
     Option.some.injEq,Int.zero_sub] at result
   exact result.symm
 
-/-- The executable part of a readout compatible with the seven-cell fringes. -/
+/-- The executable part of a readout compatible with the six-cell fringes. -/
 structure Readout (α : Type u) where
   blank : α
   fromRun : Int → Int → Nat → Int → α
@@ -120,13 +121,13 @@ structure Readout.Exact (reader : Readout α) (obs : Nat → Int → (Int → Bo
   inRun : ∀ t x {row : Int → Bool} (run : FrontPair.Run row), run.lo ≤ x ∧ x ≤ run.hi →
     obs t x row = reader.fromRun run.lo run.hi t x
   runMargin : ∀ (t : Nat) (x lo hi z : Int),
-    x-(t : Int)+7 ≤ z → z ≤ x+t-7 → (z < lo ∨ hi < z) → reader.fromRun lo hi t x = reader.blank
+    x-(t : Int)+6 ≤ z → z ≤ x+t-6 → (z < lo ∨ hi < z) → reader.fromRun lo hi t x = reader.blank
 
 variable {α : Type u} {reader : Readout α} {obs : Nat → Int → (Int → Bool) → α}
 
 theorem Readout.Exact.coreHole (correct : reader.Exact obs)
-    (t : Nat) (x : Int) (row : Int → Bool) (z : Int) (lo : x-(t : Int)+7 ≤ z)
-    (hi : z ≤ x+t-7) (hole : row z = false) : obs t x row = reader.blank := by
+    (t : Nat) (x : Int) (row : Int → Bool) (z : Int) (lo : x-(t : Int)+6 ≤ z)
+    (hi : z ≤ x+t-6) (hole : row z = false) : obs t x row = reader.blank := by
   have clip := correct.agrees t x (clipped row t x) row
     (fun z lo hi => by simp only [clipped,if_pos (And.intro lo hi)])
   rw [← clip]
@@ -159,19 +160,19 @@ private theorem readCore_exact (exactRead : reader.Exact obs)
   | dead empty => exact (exactRead.atDead t x _ empty).symm
   | live run inside => exact (exactRead.inRun t x run inside).symm
 
-abbrev Fringe := Vector Bool 7
+abbrev Fringe := Vector Bool 6
 
 private def Fringe.at (bits : Fringe) (i : Nat) : Bool :=
-  if h : i < 7 then bits[i] else false
+  if h : i < 6 then bits[i] else false
 
-private theorem Fringe.at_of_lt (bits : Fringe) (i : Nat) (inside : i < 7) :
+private theorem Fringe.at_of_lt (bits : Fringe) (i : Nat) (inside : i < 6) :
     bits.at i = bits[i] := by simp only [Fringe.at,dif_pos inside]
 
 private def Fringe.push (bits : Fringe) (value : Bool) : Fringe :=
   Vector.ofFn fun i => if i.val = 0 then value else bits.at (i.val-1)
 
 private def Fringe.Fits (bits : Fringe) (row : Int → Bool) (edge : Int) : Prop :=
-  ∀ i < 7, bits.at i = row (edge-1-(i : Int))
+  ∀ i < 6, bits.at i = row (edge-1-(i : Int))
 
 private theorem Fringe.push_fits {bits : Fringe} {row : Int → Bool} {edge : Int}
     (fits : bits.Fits row edge) : (bits.push (row edge)).Fits row (edge+1) := by
@@ -224,7 +225,7 @@ private def History.peek (state : History cap) (i : Nat) : Bool :=
   if i < state.run.val then true else state.boundary.at (i-state.run.val)
 
 private theorem History.peek_exact {state : History cap} {row : Int → Bool} {edge : Int}
-    (fits : state.Fits row edge) (i : Nat) (inside : i < cap) (near : i < state.run.val+7) :
+    (fits : state.Fits row edge) (i : Nat) (inside : i < cap) (near : i < state.run.val+6) :
     state.peek i = row (edge-1-(i : Int)) := by
   unfold History.peek
   by_cases live : i < state.run.val
@@ -234,65 +235,65 @@ private theorem History.peek_exact {state : History cap} {row : Int → Bool} {e
     congr 1
     omega
 
-/-- Seven more cells defer observation until the last right-fringe bit arrives. -/
+/-- Six more cells defer observation until the last right-fringe bit arrives. -/
 structure State (t : Nat) where
   past : History (2*t+1)
   delay : Fringe
 
 def State.Fits (state : State t) (row : Int → Bool) (edge : Int) : Prop :=
-  state.past.Fits row (edge-7) ∧ state.delay.Fits row edge
+  state.past.Fits row (edge-6) ∧ state.delay.Fits row edge
 
 def State.push (state : State t) (value : Bool) : State t :=
-  ⟨state.past.push (state.delay.at 6),state.delay.push value⟩
+  ⟨state.past.push (state.delay.at 5),state.delay.push value⟩
 
 theorem State.push_fits {state : State t} {row : Int → Bool} {edge : Int}
     (fits : state.Fits row edge) : (state.push (row edge)).Fits row (edge+1) := by
   have next := History.push_fits fits.1
-  have pop := fits.2 6 (by omega)
-  change state.delay.at 6 = row (edge-1-6) at pop
+  have pop := fits.2 5 (by omega)
+  change state.delay.at 5 = row (edge-1-5) at pop
   refine ⟨?_,Fringe.push_fits fits.2⟩
-  change (state.past.push (state.delay.at 6)).Fits row (edge+1-7)
-  rw [pop,show edge-1-6 = edge-7 by omega,show edge+1-7 = edge-7+1 by omega]
+  change (state.past.push (state.delay.at 5)).Fits row (edge+1-6)
+  rw [pop,show edge-1-5 = edge-6 by omega,show edge+1-6 = edge-6+1 by omega]
   exact next
 
 private def State.window (state : State t) (i : Nat) : Bool :=
-  if i < 7 then state.delay.at i else
-    if t < 7 then state.past.recent.at (i-7) else state.past.peek (i-7)
+  if i < 6 then state.delay.at i else
+    if t < 6 then state.past.recent.at (i-6) else state.past.peek (i-6)
 
 private theorem State.window_exact {state : State t} {row : Int → Bool} {edge : Int}
-    (fits : state.Fits row (edge+1)) (ready : t < 7 ∨ 2*t-13 ≤ state.past.run.val)
+    (fits : state.Fits row (edge+1)) (ready : t < 6 ∨ 2*t-11 ≤ state.past.run.val)
     (i : Nat) (inside : i ≤ 2*t) : state.window i = row (edge-(i : Int)) := by
   unfold State.window
-  by_cases delayed : i < 7
+  by_cases delayed : i < 6
   · rw [if_pos delayed,fits.2 i delayed]
     congr 1
     omega
   · rw [if_neg delayed]
-    by_cases small : t < 7
-    · rw [if_pos small,fits.1.2.1 (i-7) (by omega)]
+    by_cases small : t < 6
+    · rw [if_pos small,fits.1.2.1 (i-6) (by omega)]
       congr 1
       omega
     · rw [if_neg small]
       have long := ready.resolve_left small
-      rw [History.peek_exact fits.1 (i-7) (by omega) (by omega)]
+      rw [History.peek_exact fits.1 (i-6) (by omega) (by omega)]
       congr 1
       omega
 
 private def State.localRow (state : State t) (z : Int) : Bool := state.window (-z).toNat
 
-private theorem State.localCore (state : State t) (large : 7 ≤ t) (ready : 2*t-13 ≤ state.past.run.val) :
-    ∀ z, -(t : Int)-((t-7 : Nat) : Int) < z → z < -(t : Int)+((t-7 : Nat) : Int) →
+private theorem State.localCore (state : State t) (large : 6 ≤ t) (ready : 2*t-11 ≤ state.past.run.val) :
+    ∀ z, -(t : Int)-((t-6 : Nat) : Int) < z → z < -(t : Int)+((t-6 : Nat) : Int) →
       state.localRow z = true := by
   intro z lo hi
-  have old : ¬ (-z).toNat < 7 := by omega
-  have live : (-z).toNat-7 < state.past.run.val := by omega
+  have old : ¬ (-z).toNat < 6 := by omega
+  have live : (-z).toNat-6 < state.past.run.val := by omega
   simp only [State.localRow,State.window,if_neg old,if_neg (Nat.not_lt_of_ge large),History.peek,if_pos live]
 
 def State.observeWith (state : State t) (reader : Readout α) : α :=
-  if small : t < 7 then
+  if small : t < 6 then
     readCore reader state.localRow t (-(t : Int)) 0 (by omega) (fun _ lo hi => False.elim (by omega))
-  else if ready : 2*t-13 ≤ state.past.run.val then
-    readCore reader state.localRow t (-(t : Int)) (t-7) (by omega) (state.localCore (by omega) ready)
+  else if ready : 2*t-11 ≤ state.past.run.val then
+    readCore reader state.localRow t (-(t : Int)) (t-6) (by omega) (state.localCore (by omega) ready)
   else reader.blank
 
 def pairReadout : Readout (Bool × Bool) :=
@@ -332,7 +333,7 @@ private theorem obs_agree (rule : Rule) (t : Nat) (x : Int) {a b : Int → Bool}
 theorem State.observeWith_exact (exactRead : reader.Exact obs)
     {state : State t} {row : Int → Bool} {edge : Int} (fits : state.Fits row (edge+1)) :
     state.observeWith reader = obs t (edge-t) row := by
-  have outcome (ready : t < 7 ∨ 2*t-13 ≤ state.past.run.val) :
+  have outcome (ready : t < 6 ∨ 2*t-11 ≤ state.past.run.val) :
       obs t (-(t : Int)) state.localRow = obs t (edge-t) row := by
     rw [← exactRead.translate t row edge]
     apply exactRead.agrees
@@ -350,9 +351,9 @@ theorem State.observeWith_exact (exactRead : reader.Exact obs)
     · rename_i ready
       exact (readCore_exact exactRead ..).trans (outcome (.inr ready))
     · rename_i short
-      have missing : ¬ ∀ z, edge+1-7-((2*t-13 : Nat) : Int) ≤ z → z < edge+1-7 → row z = true :=
-        fun live => short ((fits.1.1 (2*t-13) (by omega)).mpr live)
-      have dead : ∃ z, edge-2*(t : Int)+7 ≤ z ∧ z ≤ edge-7 ∧ row z = false := by
+      have missing : ¬ ∀ z, edge+1-6-((2*t-11 : Nat) : Int) ≤ z → z < edge+1-6 → row z = true :=
+        fun live => short ((fits.1.1 (2*t-11) (by omega)).mpr live)
+      have dead : ∃ z, edge-2*(t : Int)+6 ≤ z ∧ z ≤ edge-6 ∧ row z = false := by
         apply Classical.byContradiction
         intro noHole
         apply missing
@@ -363,14 +364,14 @@ theorem State.observeWith_exact (exactRead : reader.Exact obs)
       obtain ⟨z,lo,hi,off⟩ := dead
       exact (exactRead.coreHole t (edge-t) row z (by omega) (by omega) off).symm
 
-theorem pairRun_margin (lo hi : Int) (t : Nat) (x z : Int) (first : x-(t : Int)+7 ≤ z)
-    (last : z ≤ x+t-7) (outside : z < lo ∨ hi < z) :
+theorem pairRun_margin (lo hi : Int) (t : Nat) (x z : Int) (first : x-(t : Int)+6 ≤ z)
+    (last : z ≤ x+t-6) (outside : z < lo ∨ hi < z) :
     (liveInterval (lo+t) (hi-t) x,readRun lo hi t x) = (false,false) := by
   apply Prod.ext
   · exact decide_eq_false (by omega)
   · apply Bool.eq_false_iff.mpr
     intro lit
-    have bound := readRun_margin lo hi t x lit
+    have bound := readRun_margin_six lo hi t x lit
     omega
 
 theorem pairReadout_exact (rule : Rule) (supported : rule = life ∨ rule = highLife) :
@@ -386,8 +387,8 @@ theorem pairReadout_exact (rule : Rule) (supported : rule = life ∨ rule = high
   runMargin t x lo hi z := pairRun_margin lo hi t x z
 
 theorem dark_if_hole (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    (row : Int → Bool) (t : Nat) (x z : Int) (lo : x-(t : Int)+7 ≤ z)
-    (hi : z ≤ x+t-7) (hole : row z = false) : Obs rule t x row = (false,false) :=
+    (row : Int → Bool) (t : Nat) (x z : Int) (lo : x-(t : Int)+6 ≤ z)
+    (hi : z ≤ x+t-6) (hole : row z = false) : Obs rule t x row = (false,false) :=
   (pairReadout_exact rule supported).coreHole t x row z lo hi hole
 
 theorem State.observe_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
@@ -405,24 +406,24 @@ private theorem Fringe.load_fits (row : Int → Bool) (edge : Int) : (Fringe.loa
 The initial capped length comes from a nearest-hole search. -/
 def State.ofSparse (row : SparseRow p) (t : Nat) (edge : Int) : State t :=
   let values := fun z => row.alive (residue p z)
-  let processed := edge-7
+  let processed := edge-6
   let past := (FrontContinuation.sparseBlock row processed (2*t+1)).past
   ⟨⟨past,Fringe.load values processed,Fringe.load values (processed-(past.val : Int))⟩,Fringe.load values edge⟩
 
 theorem State.ofSparse_fits (row : SparseRow p) (t : Nat) (edge : Int) :
     (State.ofSparse row t edge).Fits (fun z => row.alive (residue p z)) edge := by
   simp only [State.ofSparse,State.Fits,History.Fits]
-  exact ⟨⟨(FrontContinuation.sparseBlock row (edge-7) (2*t+1)).exactPast,Fringe.load_fits _ _,
+  exact ⟨⟨(FrontContinuation.sparseBlock row (edge-6) (2*t+1)).exactPast,Fringe.load_fits _ _,
     fun _ => Fringe.load_fits _ _⟩,Fringe.load_fits _ _⟩
 
-/-- After the two seven-bit registers fill, a repeated live block only
+/-- After the two six-bit registers fill, a repeated live block only
 increments the capped length. A repeated dead block clears the state. -/
 def State.advanceBlock (state : State t) (value : Bool) (length : Nat) : State t :=
-  if length ≤ 14 then iterate (fun s => s.push value) length state
+  if length ≤ 12 then iterate (fun s => s.push value) length state
   else
-    let warm := iterate (fun s => s.push value) 14 state
-    let bits := Vector.replicate 7 value
-    if value then ⟨⟨FrontContinuation.jumpLive warm.past.run (length-14),bits,warm.past.boundary⟩,bits⟩
+    let warm := iterate (fun s => s.push value) 12 state
+    let bits := Vector.replicate 6 value
+    if value then ⟨⟨FrontContinuation.jumpLive warm.past.run (length-12),bits,warm.past.boundary⟩,bits⟩
     else ⟨⟨0,bits,bits⟩,bits⟩
 
 private theorem repeat_fits {state : State t} {row : Int → Bool} {edge : Int}
@@ -446,40 +447,40 @@ theorem State.advanceBlock_fits {state : State t} {row : Int → Bool} {edge : I
   split
   · exact repeat_fits fits value length constant
   · rename_i long
-    have warmed := repeat_fits fits value 14 (fun z lo hi => constant z lo (by omega))
+    have warmed := repeat_fits fits value 12 (fun z lo hi => constant z lo (by omega))
     dsimp only
-    generalize iterate (fun s => s.push value) 14 state = warm at warmed ⊢
-    have buffer (atEdge : Int) (contained : edge+7 ≤ atEdge ∧ atEdge ≤ edge+length) :
-        Fringe.Fits (Vector.replicate 7 value) row atEdge := by
+    generalize iterate (fun s => s.push value) 12 state = warm at warmed ⊢
+    have buffer (atEdge : Int) (contained : edge+6 ≤ atEdge ∧ atEdge ≤ edge+length) :
+        Fringe.Fits (Vector.replicate 6 value) row atEdge := by
       intro i within
       rw [Fringe.at_of_lt _ _ within,Vector.getElem_replicate]
       exact (constant _ (by omega) (by omega)).symm
     cases value with
     | false =>
       simp only [Bool.false_eq_true,if_false]
-      have closed : FrontContinuation.Fits row (edge+length-7) (0 : FrontContinuation.State (2*t+1)) := by
-        have stops : row (edge+length-7-(0 : Nat)-1) = false := constant _ (by omega) (by omega)
-        have zero := FrontContinuation.fits_at_dead (cap := 2*t+1) row (edge+length-7) 0 stops (fun z a b => by omega)
+      have closed : FrontContinuation.Fits row (edge+length-6) (0 : FrontContinuation.State (2*t+1)) := by
+        have stops : row (edge+length-6-(0 : Nat)-1) = false := constant _ (by omega) (by omega)
+        have zero := FrontContinuation.fits_at_dead (cap := 2*t+1) row (edge+length-6) 0 stops (fun z a b => by omega)
         simpa only [FrontContinuation.jumpLive,Fin.val_zero,Nat.add_zero,Nat.min_zero] using zero
-      have buffers := buffer (edge+length-7) ⟨by omega,by omega⟩
+      have buffers := buffer (edge+length-6) ⟨by omega,by omega⟩
       exact ⟨⟨closed,buffers,fun _ => by simpa only [Fin.val_zero,Int.natCast_zero,Int.sub_zero] using buffers⟩,
         buffer _ ⟨by omega,by omega⟩⟩
     | true =>
-      change (⟨⟨FrontContinuation.jumpLive warm.past.run (length-14),Vector.replicate 7 true,warm.past.boundary⟩,
-        Vector.replicate 7 true⟩ : State t).Fits row (edge+length)
-      have cursor : edge+14-7+((length-14 : Nat) : Int) = edge+length-7 := by omega
-      have past : FrontContinuation.Fits row (edge+14-7) warm.past.run := warmed.1.1
-      have correct := FrontContinuation.jumpLive_fits past (length-14)
+      change (⟨⟨FrontContinuation.jumpLive warm.past.run (length-12),Vector.replicate 6 true,warm.past.boundary⟩,
+        Vector.replicate 6 true⟩ : State t).Fits row (edge+length)
+      have cursor : edge+12-6+((length-12 : Nat) : Int) = edge+length-6 := by omega
+      have past : FrontContinuation.Fits row (edge+12-6) warm.past.run := warmed.1.1
+      have correct := FrontContinuation.jumpLive_fits past (length-12)
         (fun z lo hi => constant z (by omega) (by omega))
       rw [cursor] at correct
       refine ⟨⟨correct,buffer _ ⟨by omega,by omega⟩,?_⟩,buffer _ ⟨by omega,by omega⟩⟩
       intro under
-      change min (2*t+1) (warm.past.run.val+(length-14)) < 2*t+1 at under
-      have exactSum : warm.past.run.val+(length-14) ≤ 2*t+1 := by omega
-      change warm.past.boundary.Fits row ((edge+length-7)-((min (2*t+1) (warm.past.run.val+(length-14)) : Nat) : Int))
+      change min (2*t+1) (warm.past.run.val+(length-12)) < 2*t+1 at under
+      have exactSum : warm.past.run.val+(length-12) ≤ 2*t+1 := by omega
+      change warm.past.boundary.Fits row ((edge+length-6)-((min (2*t+1) (warm.past.run.val+(length-12)) : Nat) : Int))
       rw [Nat.min_eq_right exactSum,
-        show edge+length-7-((warm.past.run.val+(length-14) : Nat) : Int) =
-          edge+14-7-(warm.past.run.val : Int) by omega]
+        show edge+length-6-((warm.past.run.val+(length-12) : Nat) : Int) =
+          edge+12-6-(warm.past.run.val : Int) by omega]
       exact warmed.1.2.2 (by omega)
 
 structure Block where
@@ -618,7 +619,7 @@ private theorem pastLength_fits (row : Int → Bool) (cap : Nat) :
 /-- Construct the code from an unindexed past by reading only the capped
 suffix and the three fringes. The sparse initializer avoids the suffix scan. -/
 def State.ofSignal (row : Int → Bool) (t : Nat) (edge : Int) : State t :=
-  let atCut := edge-7
+  let atCut := edge-6
   let past := pastLength (fun z => row (atCut+z)) (2*t+1)
   ⟨⟨past,Fringe.load row atCut,Fringe.load row (atCut-(past.val : Int))⟩,Fringe.load row edge⟩
 
@@ -627,14 +628,14 @@ theorem State.ofSignal_fits (row : Int → Bool) (t : Nat) (edge : Int) :
   simp only [State.ofSignal,State.Fits,History.Fits]
   refine ⟨⟨?_,Fringe.load_fits _ _,fun _ => Fringe.load_fits _ _⟩,Fringe.load_fits _ _⟩
   intro width bound
-  have known := pastLength_fits (fun z => row (edge-7+z)) (2*t+1) width bound
+  have known := pastLength_fits (fun z => row (edge-6+z)) (2*t+1) width bound
   constructor
   · intro before z lo hi
-    have read := known.mp before (z-(edge-7)) (by omega) (by omega)
-    change row (edge-7+(z-(edge-7))) = true at read
-    rwa [show edge-7+(z-(edge-7)) = z by omega] at read
+    have read := known.mp before (z-(edge-6)) (by omega) (by omega)
+    change row (edge-6+(z-(edge-6))) = true at read
+    rwa [show edge-6+(z-(edge-6)) = z by omega] at read
   · intro live
-    exact known.mpr fun z lo hi => live (edge-7+z) (by omega) (by omega)
+    exact known.mpr fun z lo hi => live (edge-6+z) (by omega) (by omega)
 
 private theorem State.congrPast {state : State t} {a b : Int → Bool} {edge : Int}
     (fits : state.Fits a edge) (equal : ∀ z < edge, a z = b z) : state.Fits b edge := by

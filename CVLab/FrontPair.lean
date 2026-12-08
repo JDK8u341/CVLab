@@ -84,7 +84,7 @@ theorem prepareTrail_exact (lo hi : Int) (t : Nat) (x : Int) :
     (prepareTrail lo hi t).read x = readRun lo hi t x := by
   by_cases zero : t = 0
   · simp [prepareTrail,readRun,zero,TrailShape.read]
-  · simp only [prepareTrail,readRun,zero,false_or,if_false]
+  · simp only [prepareTrail,readRun,TrailCheckpoint.trail,zero,false_or,if_false]
     split
     · rfl
     · split
@@ -209,7 +209,7 @@ private theorem normalize (lo hi : Int) (time : Nat) (x : Int) :
 
 private theorem widthCheck (k : Nat) (hi : Int) (low : -3 ≤ hi) (high : hi ≤ -2) :
     trailCheckpoint (-2*((4*k+4 : Nat) : Int)) hi (4*k+4) =
-      ⟨-((4*k+4 : Nat) : Int)-3,hi-((4*k+4 : Nat) : Int)+3,3⟩ := by
+      ⟨-((4*k+4 : Nat) : Int)-3,hi-((4*k+4 : Nat) : Int)+3,3,k⟩ := by
   dsimp only [trailCheckpoint]
   have cycles : min ((4*k+4-1)/4) ((hi-1-(-2*((4*k+4 : Nat) : Int)+1)).toNat/8) = k := by omega
   rw [cycles]
