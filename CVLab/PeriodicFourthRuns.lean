@@ -389,4 +389,187 @@ theorem fourth_terminal_below_inner_thresholds (k : Nat) :
   rw [normalized 3 (.inl rfl),normalized 4 (.inr rfl)]
   cases stay : decide (0 < k) <;> decide
 
+private theorem wideRead_shift (carry : Bool) (a b : Int) (phase : Nat) (x : Int) :
+    wideRead carry (x+a) (x+b) phase x = wideRead carry a b phase 0 := by
+  match phase with
+  | 0 =>
+    cases carry
+    · rfl
+    · apply Bool.eq_iff_iff.mpr
+      simp only [wideRead,carriedMargin,if_pos rfl,if_true,endpointPair,decide_eq_true_eq]
+      omega
+  | 1 | 2 | n+3 =>
+    apply Bool.eq_iff_iff.mpr
+    simp only [wideRead,shoulders,endpointPair,Bool.or_eq_true,decide_eq_true_eq]
+    omega
+
+private def fourthAtCycle (left right n cycle : Nat) : Bool :=
+  let a : Int := (4*cycle+2 : Nat)-left
+  let b : Int := (right : Int)-(4*cycle+2 : Nat)
+  let phase := n-4*cycle
+  let carry := decide (0 < cycle)
+  if a+8 ≤ b then wideRead carry a b phase 0
+  else wordAt (terminalAt carry (b-a+1).toNat phase).2.2.2 (4-a)
+
+private def fourthPositive (left right n : Nat) : Bool :=
+  fourthAtCycle left right n (min (n/4) ((left+right-4)/8))
+
+private theorem fourthPositive_exact (left right n : Nat) (lp : 0 < left) (rp : 0 < right) (x : Int) :
+    fourthPositive left right n = readFourthDistances left right (n+1) x := by
+  have leftNZ : (left : Int) ≠ 0 := by omega
+  have rightNZ : (right : Int) ≠ 0 := by omega
+  simp only [readFourthDistances,leftNZ,rightNZ,or_false,if_false,readFourthRun,Nat.succ_ne_zero,
+    Nat.add_one_sub_one]
+  let a := x-(left : Int)+1+1
+  let b := x+(right : Int)-1-1
+  have width : (b-a).toNat = left+right-4 := by dsimp [a,b]; omega
+  let cycle := min (n/4) ((left+right-4)/8)
+  let actual := min (n/4) ((b-a).toNat/8)
+  have cycles : actual = cycle := by simp only [actual,width,cycle]
+  have phase : n+1-(1+4*cycle) = n-4*cycle := by omega
+  let l : Int := (4*cycle+2 : Nat)-left
+  let r : Int := (right : Int)-(4*cycle+2 : Nat)
+  have start : a+4*(cycle : Int) = x+l := by dsimp [a,l]; omega
+  have stop : b-4*(cycle : Int) = x+r := by dsimp [b,r]; omega
+  change fourthAtCycle left right n cycle = (if a+4*(actual : Int)+8 ≤ b-4*(actual : Int) then
+    wideRead (decide (0 < actual)) (a+4*(actual : Int)) (b-4*(actual : Int)) (n+1-(1+4*actual)) x
+    else wordAt (terminalAt (decide (0 < actual)) (b-4*(actual : Int)-(a+4*(actual : Int))+1).toNat
+      (n+1-(1+4*actual))).2.2.2 (x-(a+4*(actual : Int))+4))
+  rw [cycles,start,stop,phase,show x+r-(x+l)+1 = r-l+1 by omega,show x-(x+l)+4 = 4-l by omega]
+  simp only [wideRead_shift]
+  change (if l+8 ≤ r then _ else _) = (if x+l+8 ≤ x+r then _ else _)
+  by_cases wide : l+8 ≤ r
+  · rw [if_pos wide,if_pos (by omega : x+l+8 ≤ x+r)]
+  · rw [if_neg wide,if_neg (by omega : ¬ x+l+8 ≤ x+r)]
+
+private theorem wideRead_off (carry : Bool) (a b : Int) (phase : Nat) (wide : a+8 ≤ b)
+    (outside : 4 < a ∨ b+4 < 0) : wideRead carry a b phase 0 = false := by
+  match phase with
+  | 0 =>
+    cases carry <;> simp [wideRead,carriedMargin,endpointPair] <;> omega
+  | 1 | 2 | n+3 =>
+    simp only [wideRead,shoulders,endpointPair,Bool.or_eq_false_iff,decide_eq_false_iff_not] <;> omega
+
+private theorem terminalAt_fourth_expired (carry : Bool) (width age : Nat) (late : 9 ≤ age) :
+    (terminalAt carry width age).2.2.2 = 0 := by
+  cases age with
+  | zero => omega
+  | succ n => simp [terminalAt,show ¬ n < 8 by omega]
+
+private theorem fourthPositive_far (left right n : Nat) (lp : 0 < left) (rp : 0 < right)
+    (outside : left < 4*(n/4)-19 ∨ right < 4*(n/4)-19) :
+    fourthPositive left right n = false := by
+  let k := n/4
+  let space := (left+right-4)/8
+  let cycle := min k space
+  let a : Int := (4*cycle+2 : Nat)-left
+  let b : Int := (right : Int)-(4*cycle+2 : Nat)
+  change left < 4*k-19 ∨ right < 4*k-19 at outside
+  change (if a+8 ≤ b then wideRead (decide (0 < cycle)) a b (n-4*cycle) 0
+    else wordAt (terminalAt (decide (0 < cycle)) (b-a+1).toNat (n-4*cycle)).2.2.2 (4-a)) = false
+  have enough : a ≤ b+2 := by
+    have spaceLimit : cycle ≤ space := Nat.min_le_right ..
+    dsimp [a,b,space] at *
+    omega
+  by_cases recent : k ≤ cycle+2
+  · have off : 4 < a ∨ b+13 < 0 := by dsimp [a,b]; omega
+    split
+    · exact wideRead_off _ _ _ _ (by assumption) (by omega)
+    · have bad : ¬(0 ≤ 4-a ∧ 4-a < 16) := by omega
+      simp [wordAt,bad]
+  · have exhausted : cycle = space := Nat.min_eq_right (by omega)
+    have late : 9 ≤ n-4*cycle := by dsimp [k] at *; omega
+    have short : ¬ a+8 ≤ b := by dsimp [space] at exhausted; dsimp [a,b]; omega
+    simp [short,terminalAt_fourth_expired _ _ _ late,wordAt]
+
+private theorem fourthPositive_wide (left right n : Nat) (wide : 8*(n/4)+12 ≤ left+right) :
+    fourthPositive left right n = wideRead (decide (0 < n/4)) ((4*(n/4)+2 : Nat)-(left : Int))
+      ((right : Int)-(4*(n/4)+2 : Nat)) (n%4) 0 := by
+  have many : n/4 ≤ (left+right-4)/8 := by omega
+  have phase : n-4*(n/4) = n%4 := by omega
+  simp only [fourthPositive,Nat.min_eq_left many,fourthAtCycle,phase]
+  exact if_pos (by omega)
+
+private theorem fourthPositive_clip (left right n : Nat) (loL : 4*(n/4)-19 ≤ left) (loR : 4*(n/4)-19 ≤ right) :
+    fourthPositive left right n = fourthPositive (min left (4*(n/4)+33)) (min right (4*(n/4)+33)) n := by
+  let base := 4*(n/4)+2
+  let cap := 4*(n/4)+33
+  by_cases fit : left ≤ cap ∧ right ≤ cap
+  · rw [Nat.min_eq_left fit.1,Nat.min_eq_left fit.2]
+  · have wide : 8*(n/4)+12 ≤ left+right := by dsimp [cap] at *; omega
+    have clippedWide : 8*(n/4)+12 ≤ min left cap+min right cap := by dsimp [cap] at *; omega
+    rw [fourthPositive_wide _ _ _ wide,fourthPositive_wide _ _ _ clippedWide]
+    change wideRead (decide (0 < n/4)) ((base : Int)-left) ((right : Int)-base) (n%4) 0 =
+      wideRead (decide (0 < n/4)) ((base : Int)-(min left cap : Nat)) ((min right cap : Nat)-(base : Int)) (n%4) 0
+    have greater : base+4 < cap := by dsimp [base,cap]; omega
+    have phase : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+    rcases phase with h | h | h | h <;> rw [h]
+    · by_cases hold : 0 < n/4
+      · apply Bool.eq_iff_iff.mpr
+        by_cases keepLeft : left ≤ cap <;> by_cases keepRight : right ≤ cap <;>
+          simp [wideRead,carriedMargin,hold,endpointPair,Nat.min_def,keepLeft,keepRight] <;> omega
+      · simp [wideRead,carriedMargin,hold]
+    all_goals
+      apply Bool.eq_iff_iff.mpr
+      by_cases keepLeft : left ≤ cap <;> by_cases keepRight : right ≤ cap <;>
+        simp only [wideRead,shoulders,endpointPair,Bool.or_eq_true,decide_eq_true_eq,Nat.min_def,
+          keepLeft,keepRight,if_pos,if_neg,if_true,if_false] <;> omega
+
+/-- The fourth line depends only on a bounded band of age-dependent distance thresholds. -/
+def fourthDistanceRead (left right : Nat) : Nat → Bool
+  | 0 => false
+  | n+1 =>
+    if left < 4*(n/4)-19 ∨ right < 4*(n/4)-19 then false
+    else fourthPositive (min left (4*(n/4)+33)) (min right (4*(n/4)+33)) n
+
+theorem fourthDistanceRead_exact (left right age : Nat) (lp : 0 < left) (rp : 0 < right) (x : Int) :
+    fourthDistanceRead left right age = readFourthDistances left right age x := by
+  cases age with
+  | zero => simp [fourthDistanceRead,readFourthDistances,readFourthRun]
+  | succ n =>
+    rw [← fourthPositive_exact left right n lp rp x]
+    simp only [fourthDistanceRead]
+    split
+    · exact (fourthPositive_far _ _ _ lp rp (by assumption)).symm
+    · exact fourthPositive_clip _ _ _ (by omega) (by omega) |>.symm
+
+def fourthThresholds : Nat → List Nat
+  | 0 => []
+  | n+1 =>
+    let base := 4*(n/4)
+    List.range' (base-19) (base+34-(base-19))
+
+theorem fourthThresholds_length (age : Nat) : (fourthThresholds age).length ≤ 53 := by
+  cases age <;> simp [fourthThresholds] <;> omega
+
+theorem fourthDistanceRead_congr (age l r a b : Nat)
+    (left : ∀ c ∈ fourthThresholds age, c ≤ l ↔ c ≤ a)
+    (right : ∀ c ∈ fourthThresholds age, c ≤ r ↔ c ≤ b) :
+    fourthDistanceRead l r age = fourthDistanceRead a b age := by
+  cases age with
+  | zero => rfl
+  | succ n =>
+    let lo := 4*(n/4)-19
+    let hi := 4*(n/4)+33
+    have member (t : Nat) (lower : lo ≤ t) (upper : t ≤ hi) : t ∈ fourthThresholds (n+1) := by
+      simp only [fourthThresholds,List.mem_range'_1]
+      dsimp [lo,hi] at *
+      omega
+    have lowL := left lo (member lo (by omega) (by dsimp [lo,hi]; omega))
+    have lowR := right lo (member lo (by omega) (by dsimp [lo,hi]; omega))
+    have same (i j : Nat) (nearI : lo ≤ i) (nearJ : lo ≤ j)
+        (comp : ∀ c ∈ fourthThresholds (n+1), c ≤ i ↔ c ≤ j) : min i hi = min j hi := by
+      have capped (t : Nat) (lower : lo ≤ t) (upper : t ≤ hi) : t ≤ min i hi ↔ t ≤ min j hi := by
+        simp only [Nat.le_min,upper,and_true]
+        exact comp t (member t lower upper)
+      apply Nat.le_antisymm
+      · exact (capped (min i hi) (by dsimp [lo,hi] at *; omega) (Nat.min_le_right ..)).mp (Nat.le_refl _)
+      · exact (capped (min j hi) (by dsimp [lo,hi] at *; omega) (Nat.min_le_right ..)).mpr (Nat.le_refl _)
+    change (if l < lo ∨ r < lo then false else fourthPositive (min l hi) (min r hi) n) =
+      (if a < lo ∨ b < lo then false else fourthPositive (min a hi) (min b hi) n)
+    by_cases off : l < lo ∨ r < lo
+    · rw [if_pos off,if_pos (by omega : a < lo ∨ b < lo)]
+    · rw [if_neg off,if_neg (by omega : ¬(a < lo ∨ b < lo)),same l a (by omega) (by omega) left,
+        same r b (by omega) (by omega) right]
+
 end CVLab.PeriodicColumns

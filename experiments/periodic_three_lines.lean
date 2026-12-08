@@ -75,6 +75,24 @@ private def terminalChecks : IO Unit := do
   unless (solveHoles 6 [liveLater]).isSome && (solveHoles 6 (liveLater::terminal)).isNone do
     throw (IO.userError "The longer outer survival time must contradict the shared third-line terminal read")
 
+private def fourthThresholdCheck : IO Unit := do
+  let mut checks := 0
+  for total in List.range' 2 63 do
+    for left in List.range' 1 (total-1) do
+      let right := total-left
+      for age in [:81] do
+        let expected := readFourthDistances left right age (-13)
+        unless fourthDistanceRead left right age == expected do
+          throw (IO.userError s!"Fourth-line cutoff changed the read at age {age}, distances {left}, {right}")
+        checks := checks+1
+  let k : Nat := 10^100
+  let nearby := 4*k+3
+  let survivor := 4*k+4
+  let age := 4*k+9
+  unless !(fourthDistanceRead nearby nearby age) && fourthDistanceRead survivor survivor age do
+    throw (IO.userError "The large-clock fourth-line terminal pair must distinguish the two widths")
+  IO.println s!"{checks} fourth-line cutoff reads matched the original interval reader. The terminal pair differed at age 4*10^100+9."
+
 private def indexCheck (p : Nat) : IO Nat := do
   let first : List Reading := [.outer ⟨-2,⟨0,false,true,true⟩⟩,.inner 0 4 true false,
     .outer ⟨1,⟨2,true,false,false⟩⟩,.inner 3 5 false true]
@@ -171,5 +189,6 @@ def main (args : List String) : IO Unit := do
     edges := edges+(← indexCheck p)
   checks := checks+(← phaseCheck 35 [0,2^36-1,2^36-2,2^36-1-2^17-2^35,2^25-1,2^34-1])
   terminalChecks
+  fourthThresholdCheck
   hugeCheck (args.head?.bind String.toNat? |>.getD 128)
   IO.println s!"{checks} third-line reads matched both independent traces. For 896 mixed requests, the original range directory retained the matrix solver's full result and the direct directory matched exhaustive minima. {successes} direct witnesses passed planar replay. {edges} edges matched both direct and merged indexes."
