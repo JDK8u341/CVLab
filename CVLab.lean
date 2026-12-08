@@ -158,6 +158,7 @@ import CVLab.PeriodicFifthFacts
 import CVLab.PeriodicFifthInterfaces
 import CVLab.PeriodicFifthPulseInverse
 import CVLab.PeriodicFifthEdgeInverse
+import CVLab.PeriodicFifthEdgeAuto
 import CVLab.PeriodicFifthExpiry
 import CVLab.PeriodicFifthIndexed
 import CVLab.PeriodicSixthPiece

@@ -86,6 +86,65 @@ theorem firstCell_exact (row : Row p) (high : Bool) (z : Int) (wide : Bool)
     rw [if_neg (Nat.not_lt.mpr enough),show z+1-1 = z by omega]
     cases wide <;> simp_all
 
+private def reflectedRow (row : Row p) : Row p := fun i => row (residue p (-(i.val : Int)))
+
+private theorem reflectedRow_at (row : Row p) (x : Int) :
+    reflectedRow row (residue p x) = row (residue p (-x)) := by
+  unfold reflectedRow
+  congr 1
+  apply Fin.ext
+  apply Int.ofNat.inj
+  change (↑(residue p (-((residue p x).val : Int))).val : Int) = ↑(residue p (-x)).val
+  simp only [residue_value]
+  simpa only [Int.zero_sub] using (Int.sub_emod_emod (0 : Int) x (↑(p+1) : Int))
+
+private theorem leading_reflect (row : Row p) (age : Nat) (x : Int) :
+    leadingRow (reflectedRow row) age (-x) = leadingRow row age x := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [leadingRow_iff,reflectedRow_at]
+  constructor
+  · intro fits z lo hi
+    simpa using fits (-z) (by omega) (by omega)
+  · intro fits z lo hi
+    exact fits (-z) (by omega) (by omega)
+
+private theorem replay_reflect (high : Bool) (row : Int → Bool) (age : Nat) (x : Int) :
+    (fifthReplay (planarRule high) row age).2 x = (fifthReplay (planarRule high) (fun y => row (-y)) age).2 (-x) := by
+  rw [fifth_exact _ (ruleChoice high) row 0,fifth_exact _ (ruleChoice high) (fun y => row (-y)) 0,row_flip]
+  rfl
+
+private theorem pulse_reflect (row : Int → Bool) (x : Int) (dead : row x = false) :
+    fifthPulse row x = fifthPulse (fun y => row (-y)) (-x) := by
+  have reflected : (fun y => row (-y)) (-x) = false := by simpa using dead
+  have here : (fifthReplay (planarRule false) row 5).2 x = fifthPulse row x := fifth_hole_birth false row x dead
+  have across : (fifthReplay (planarRule false) (fun y => row (-y)) 5).2 (-x) =
+      fifthPulse (fun y => row (-y)) (-x) := fifth_hole_birth false _ _ reflected
+  exact here.symm.trans ((replay_reflect false row 5 x).trans across)
+
+def toward (hole : Int) (left : Bool) (distance : Int) : Int :=
+  if left then hole-distance else hole+distance
+
+/-- Horizontal reflection preserves the guarded read and exchanges the two live sides of the hole. -/
+theorem firstCell_side_exact (row : Row p) (high : Bool) (z : Int) (left wide : Bool)
+    (hole : row (residue p z) = false) (five : leadingRow row 2 (toward z left 3) = true)
+    (seven : leadingRow row 3 (toward z left 4) = wide) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (toward z left 1) =
+      if wide then !fifthPulse (fun y => row (residue p y)) z else fifthPulse (fun y => row (residue p y)) z := by
+  cases left
+  · exact firstCell_exact row high z wide hole five seven
+  · simp only [toward,if_true] at five seven ⊢
+    let seed := fun y => row (residue p y)
+    have dead : reflectedRow row (residue p (-z)) = false := by simpa [reflectedRow_at] using hole
+    have first : leadingRow (reflectedRow row) 2 (-z+3) = true := by
+      rwa [show -z+3 = -(z-3) by omega,leading_reflect]
+    have last : leadingRow (reflectedRow row) 3 (-z+4) = wide := by
+      rwa [show -z+4 = -(z-4) by omega,leading_reflect]
+    have value := firstCell_exact (reflectedRow row) high (-z) wide dead first last
+    simp only [reflectedRow_at] at value
+    rw [show -z+1 = -(z-1) by omega] at value
+    change (fifthReplay (planarRule high) seed 6).2 (z-1) = _
+    rw [replay_reflect high seed 6 (z-1),value,← pulse_reflect seed z hole]
+
 private def withGuards (readings : List ThreeLines.Reading) (requests : List Request) :=
   readings ++ requests.flatMap Request.guards
 

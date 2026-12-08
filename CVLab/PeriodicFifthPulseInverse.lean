@@ -73,31 +73,33 @@ private def step (readings : List ThreeLines.Reading) (requests : List Request) 
   if ThreeLines.allows (augmented readings requests) a b && permits requests a (pulse (kind incoming) outgoing)
     then some (code outgoing) else none
 
-private def coordinate (i : Fin (p+1)) : Int := i.val
+def coordinate (i : Fin (p+1)) : Int := i.val
 
-private theorem residue_coordinate (i : Fin (p+1)) : residue p (coordinate i) = i := by
+theorem residue_coordinate (i : Fin (p+1)) : residue p (coordinate i) = i := by
   apply Fin.ext
   apply Int.ofNat.inj
   change (↑(residue p (coordinate i)).val : Int) = i.val
   have bound := i.isLt
   rw [residue_value,Int.emod_eq_of_lt] <;> unfold coordinate <;> omega
 
+theorem residue_shift (p : Nat) (x offset : Int) :
+    residue p (coordinate (residue p x)+offset) = residue p (x+offset) := by
+  apply Fin.ext
+  apply Int.ofNat.inj
+  change (↑(residue p (coordinate (residue p x)+offset)).val : Int) = ↑(residue p (x+offset)).val
+  simp only [residue_value,coordinate]
+  exact Int.emod_add_emod ..
+
 private theorem pulse_residue (row : Row p) (x : Int) :
     fifthPulse (fun z => row (residue p z)) (coordinate (residue p x)) =
       fifthPulse (fun z => row (residue p z)) x := by
-  have shifted (offset : Int) : residue p (coordinate (residue p x)+offset) = residue p (x+offset) := by
-    apply Fin.ext
-    apply Int.ofNat.inj
-    change (↑(residue p (coordinate (residue p x)+offset)).val : Int) = ↑(residue p (x+offset)).val
-    simp only [residue_value,coordinate]
-    exact Int.emod_add_emod ..
   have side (direction : Int) (far : Bool) :
       holeSide (fun z => row (residue p z)) (coordinate (residue p x)) direction far =
         holeSide (fun z => row (residue p z)) x direction far := by
-    simp only [holeSide,rowErode,Int.sub_eq_add_neg,Int.add_assoc,shifted]
+    simp only [holeSide,rowErode,Int.sub_eq_add_neg,Int.add_assoc,residue_shift]
   simp only [fifthPulse,side]
 
-private theorem walk_iff_all {α : Type} (check : α → α → Bool) (finish start : α) (rest : List α) :
+theorem walk_iff_all {α : Type} (check : α → α → Bool) (finish start : α) (rest : List α) :
     OrderedCycles.Walk check finish start rest ↔ ∀ a b, (a,b) ∈ closingEdges finish start rest → check a b = true := by
   induction rest generalizing start with
   | nil => simp [OrderedCycles.Walk,closingEdges,Prod.mk.injEq]
@@ -110,7 +112,7 @@ private theorem walk_iff_all {α : Type} (check : α → α → Bool) (finish st
       · exact after a b used
     · exact fun all => ⟨all _ _ (.inl ⟨rfl,rfl⟩),fun a b used => all a b (.inr used)⟩
 
-private theorem closingEdges_sources {α : Type} (finish start : α) (rest : List α) :
+theorem closingEdges_sources {α : Type} (finish start : α) (rest : List α) :
     (closingEdges finish start rest).map Prod.fst = start::rest := by
   induction rest generalizing start with
   | nil => rfl

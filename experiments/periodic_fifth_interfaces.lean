@@ -1,5 +1,6 @@
 import CVLab.PeriodicFifthPulseInverse
 import CVLab.PeriodicFifthEdgeInverse
+import CVLab.PeriodicFifthEdgeAuto
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -220,6 +221,57 @@ private def checkLargeInterior : IO Unit := do
   unless !(wide.readSix false i) && !(wide.readSix true i) do
     throw (IO.userError "A single query must cross the large run width without allocating the run")
 
+private def checkAutoInterior (p : Nat) : IO Nat := do
+  let table := (List.range (2^(p+1))).map fun mask =>
+    let row : Row p := fun i => mask.testBit i.val
+    (row,FrontInverse.zeroCount row,trace p row false 6)
+  let x : Int := -3*(p+1 : Nat)
+  let mut successes := 0
+  for flags in [:16] do
+    let shift : Nat := if flags.testBit 3 then 3 else p+1
+    let y := x+(shift : Int)
+    let qs : List FifthEdgeAuto.Request := [⟨x,flags.testBit 0,false,true⟩,⟨y,flags.testBit 1,true,false⟩]
+    let readings : List ThreeLines.Reading := [.outer ⟨x+2,⟨0,false,flags.testBit 2,false⟩⟩]
+    let minimum := (table.filterMap fun (row,count,frames) =>
+      let interiors := qs.all fun q =>
+        !(row (residue p q.hole)) &&
+          ((List.range 5).all fun (j : Nat) => row (residue p (q.offset (1+(j : Int))))) &&
+          traceRead p frames (q.offset 1) 6 == q.live
+      if interiors && row (residue p (x+2)) == flags.testBit 2 then some count else none).min?
+    let actual := FifthEdgeAuto.compile p 13 readings qs
+    unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == minimum do
+      throw (IO.userError s!"Unannotated interior minimum disagreed at period {p+1}, flags {flags}")
+    if let some program := actual then
+      successes := successes+1
+      for high in [false,true] do
+        unless qs.all (fun q => (program.advance 6).read high (q.site 13) == q.live) &&
+            readings.all (fun r => (program.advance r.age).read high (r.site 13) == r.live) do
+          throw (IO.userError "An unannotated interior witness failed planar replay")
+  return successes
+
+private def checkLargeAuto : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let x : Int := -(period : Int)*10^100
+  let qs : List FifthEdgeAuto.Request := [⟨x,false,true,true⟩,⟨x+period,true,false,false⟩]
+  let readings : List ThreeLines.Reading := [.outer ⟨x-6,⟨0,false,false,true⟩⟩,
+    .outer ⟨x+8,⟨0,false,false,false⟩⟩,.fourth x (10^100+1) false false]
+  let start ← IO.monoNanosNow
+  let some holes := FifthEdgeAuto.solveHoles p readings qs
+    | throw (IO.userError "Expected a joint witness with two different run classes at one hole")
+  let done ← IO.monoNanosNow
+  unless holes == [residue p x,residue p (x+8),residue p (x-6)] do
+    throw (IO.userError "Automatic width selection lost forced endpoint identities")
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,9,0⟩
+  for high in [false,true] do
+    unless qs.all (fun q => (program.advance 6).read high (q.site 9) == q.live) &&
+        readings.all (fun q => (program.advance q.age).read high (q.site 9) == q.live) do
+      throw (IO.userError "The inferred widths or ordinary readings failed against the physical program")
+  let conflict : FifthEdgeAuto.Request := ⟨x,false,true,false⟩
+  unless (FifthEdgeAuto.compile p 9 readings (conflict::qs)).isNone do
+    throw (IO.userError "Two opposite observations at the same residue and live side must conflict")
+  IO.println s!"Automatic left width 5 and right width 7, period 2^90: {(FifthEdgeAuto.candidates p readings qs).length} candidates, {(done-start)/1000} μs."
+
 def main : IO Unit := do
   let mut count := 0
   for a in List.range 8 do
@@ -241,3 +293,8 @@ def main : IO Unit := do
     interiors := interiors+(← checkInteriorInverse p)
   checkLargeInterior
   IO.println s!"88 guarded age-six inverses matched exhaustive minima; {interiors} witnesses passed planar replay."
+  let mut noGuards := 0
+  for p in [:12] do
+    noGuards := noGuards+(← checkAutoInterior p)
+  checkLargeAuto
+  IO.println s!"192 unannotated age-six inverses matched exhaustive minima; {noGuards} witnesses passed planar replay."
