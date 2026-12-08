@@ -18,6 +18,22 @@ private def Separated.clipLeft (p : Separated) (bound : Int) : Separated :=
   ⟨max bound p.leftLo,p.leftHi,max bound p.rightLo,p.rightHi,
     Int.lt_of_lt_of_le p.gap (Int.le_max_right ..)⟩
 
+private def Separated.rightRun (p : Separated) (nonempty : p.rightLo ≤ p.rightHi) :
+    FrontPair.Run p.row := by
+  have gap := p.gap
+  refine ⟨p.rightLo,p.rightHi,?_,?_,?_⟩
+  · intro z lower upper
+    simp only [Separated.row,liveInterval,
+      decide_eq_true (show p.rightLo ≤ z ∧ z ≤ p.rightHi from ⟨lower,upper⟩),Bool.or_true]
+  · simp only [Separated.row,liveInterval,
+      decide_eq_false (by omega : ¬ (p.leftLo ≤ p.rightLo-1 ∧ p.rightLo-1 ≤ p.leftHi)),
+      decide_eq_false (by omega : ¬ (p.rightLo ≤ p.rightLo-1 ∧ p.rightLo-1 ≤ p.rightHi))]
+    rfl
+  · simp only [Separated.row,liveInterval,
+      decide_eq_false (by omega : ¬ (p.leftLo ≤ p.rightHi+1 ∧ p.rightHi+1 ≤ p.leftHi)),
+      decide_eq_false (by omega : ¬ (p.rightLo ≤ p.rightHi+1 ∧ p.rightHi+1 ≤ p.rightHi))]
+    rfl
+
 private def Separated.locate (p : Separated) (x : Int) : FrontStream.Located p.row x := by
   have gap := p.gap
   by_cases left : p.leftLo ≤ x ∧ x ≤ p.leftHi
@@ -32,18 +48,7 @@ private def Separated.locate (p : Separated) (x : Int) : FrontStream.Located p.r
         decide_eq_false (by omega : ¬ (p.rightLo ≤ p.leftHi+1 ∧ p.leftHi+1 ≤ p.rightHi))]
       rfl
   · by_cases right : p.rightLo ≤ x ∧ x ≤ p.rightHi
-    · refine .live ⟨p.rightLo,p.rightHi,?_,?_,?_⟩ right
-      · intro z lower upper
-        simp only [Separated.row,liveInterval,
-          decide_eq_true (show p.rightLo ≤ z ∧ z ≤ p.rightHi from ⟨lower,upper⟩),Bool.or_true]
-      · simp only [Separated.row,liveInterval,
-          decide_eq_false (by omega : ¬ (p.leftLo ≤ p.rightLo-1 ∧ p.rightLo-1 ≤ p.leftHi)),
-          decide_eq_false (by omega : ¬ (p.rightLo ≤ p.rightLo-1 ∧ p.rightLo-1 ≤ p.rightHi))]
-        rfl
-      · simp only [Separated.row,liveInterval,
-          decide_eq_false (by omega : ¬ (p.leftLo ≤ p.rightHi+1 ∧ p.rightHi+1 ≤ p.leftHi)),
-          decide_eq_false (by omega : ¬ (p.rightLo ≤ p.rightHi+1 ∧ p.rightHi+1 ≤ p.rightHi))]
-        rfl
+    · exact .live (p.rightRun (by omega)) right
     · exact .dead (by simp [Separated.row,liveInterval,left,right])
 
 private def Code.earlierBounds (c : Code t) (late : 12 ≤ t) : Int × Int :=
@@ -210,12 +215,12 @@ theorem Code.appendBlock_exact (c : Code t) (late : 12 ≤ t) (high bit : Bool) 
   · rename_i nonzero
     exact prepared_exact high late (Code.appendFits c late bit length (by omega)) _ future offset
 
-theorem Code.appendBlock_live (c : Code t) (late : 12 ≤ t) {length : Nat} (long : 7 ≤ length) :
+private theorem Code.appendLive_of_ge (c : Code t) (late : 12 ≤ t) {length : Nat} (positive : 0 < length)
+    (kept : 7 ≤ min (2*t) ((Code.suffix c late).val+length)) :
     Code.appendBlock c late true length =
       .inl ⟨min (2*t) ((Code.suffix c late).val+length)-7,by
         have := Nat.min_le_left (2*t) ((Code.suffix c late).val+length)
         omega⟩ := by
-  have kept : 7 ≤ min (2*t) ((Code.suffix c late).val+length) := by omega
   unfold Code.appendBlock
   rw [if_neg (by omega)]
   unfold encodePrepared
@@ -227,6 +232,79 @@ theorem Code.appendBlock_live (c : Code t) (late : 12 ≤ t) {length : Nat} (lon
   apply congrArg Sum.inl
   apply Fin.ext
   simp [Code.appendWidth,FrontContinuation.jumpLive]
+
+theorem Code.appendBlock_live (c : Code t) (late : 12 ≤ t) {length : Nat} (long : 7 ≤ length) :
+    Code.appendBlock c late true length =
+      .inl ⟨min (2*t) ((Code.suffix c late).val+length)-7,by
+        have := Nat.min_le_left (2*t) ((Code.suffix c late).val+length)
+        omega⟩ :=
+  Code.appendLive_of_ge c late (by omega) (by omega)
+
+def longIndex (i : Fin (2*t-6)) (length : Nat) : Fin (2*t-6) :=
+  ⟨min (2*t-7) (i.val+length),by have := i.isLt; omega⟩
+
+theorem Code.appendLive_long (i : Fin (2*t-6)) (late : 12 ≤ t) (length : Nat) :
+    Code.appendBlock (.inl i : Code t) late true length = .inl (longIndex i length) := by
+  have bound := i.isLt
+  by_cases zero : length = 0
+  · subst length
+    simp only [Code.appendBlock,if_pos rfl]
+    apply congrArg Sum.inl
+    apply Fin.ext
+    simp only [longIndex]
+    omega
+  · rw [Code.appendLive_of_ge _ late (by omega) (by
+      change 7 ≤ min (2*t) (i.val+7+length)
+      omega)]
+    apply congrArg Sum.inl
+    apply Fin.ext
+    change min (2*t) (i.val+7+length)-7 = min (2*t-7) (i.val+length)
+    omega
+
+theorem Code.appendDead_long (i : Fin (2*t-6)) (late : 12 ≤ t) :
+    Code.appendBlock (.inl i : Code t) late false 1 = firstDeadCode t (2*t-8-i.val) := by
+  let c : Code t := .inl i
+  let row := afterSegment (Code.representative t c) (fun _ => false) 1
+  let p := (Code.appendParts c late false 1).clipLeft (-2*(t : Int))
+  have view : olderView t row = p.row := Code.appendParts_clip c late false 1
+  have lo : p.rightLo = max (-2*(t : Int)) (-(i.val : Int)-8) := by
+    dsimp [p,Code.appendParts,Separated.clipLeft,c,Code.suffix]
+    rw [Int.natCast_add]
+    omega
+  have hi : p.rightHi = -2 := rfl
+  have leftHi : p.leftHi = -(i.val : Int)-10 := by
+    dsimp [p,Code.appendParts,Separated.clipLeft,c,Code.earlierBounds,Code.suffix]
+    rw [Int.natCast_add]
+    omega
+  have inside : p.rightLo ≤ -8 ∧ -8 ≤ p.rightHi := by omega
+  have outside : ¬ (p.leftLo ≤ -8 ∧ -8 ≤ p.leftHi) := by omega
+  have offset : (p.rightLo+2*(t : Int)).toNat = 2*t-8-i.val := by omega
+  have state : (FrontContinuation.jumpLive 0 (Code.appendWidth c late false 1) :
+      FrontContinuation.State (2*t)) = 0 := by
+    apply Fin.ext
+    simp [FrontContinuation.jumpLive,Code.appendWidth]
+  change Code.appendBlock c late false 1 = _
+  unfold Code.appendBlock
+  rw [if_neg (by decide : ¬ (1 : Nat) = 0),state]
+  suffices encodePrepared t (past := row) 0 (fun _ => view ▸ p.locate (-8)) = _ from this
+  generalize view = h
+  unfold Separated.locate
+  simp only [dif_neg outside,dif_pos inside]
+  -- The transport changes the certified row, leaving the endpoints intact.
+  have contract (q : Int → Bool) (eq : q = p.row)
+      (run : FrontPair.Run p.row) (fit : run.lo ≤ -8 ∧ -8 ≤ run.hi)
+      (begin : run.lo = p.rightLo) (finish : run.hi = p.rightHi) :
+      ∃ right : FrontPair.Run q, ∃ cert : right.lo ≤ -8 ∧ -8 ≤ right.hi,
+        (eq ▸ FrontStream.Located.live run fit) = FrontStream.Located.live right cert ∧
+          right.lo = p.rightLo ∧ right.hi = p.rightHi := by
+    subst q
+    exact ⟨run,fit,rfl,begin,finish⟩
+  let rightRun := p.rightRun (by omega)
+  obtain ⟨run,fit,eq,start,finish⟩ := contract _ h rightRun inside rfl rfl
+  calc
+    _ = encodePrepared t (past := row) 0 (fun _ => .live run fit) :=
+      congrArg (encodePrepared t (past := row) 0) (funext (fun _ => eq))
+    _ = _ := by rw [encodePrepared_firstDead t run fit (by omega) (finish.trans hi),start,offset]
 
 theorem Code.appendBlock_dead (c : Code t) (late : 12 ≤ t) {length : Nat} (long : 8 ≤ length) :
     Code.appendBlock c late false length = .inr ⟨0,none⟩ := by

@@ -435,6 +435,28 @@ def encodePrepared (t : Nat) {past : Int → Bool} (s : FrontContinuation.State 
     .inr ⟨⟨s.val,short⟩,earlyRun t ⟨s.val,short⟩ (locateEarlier ())⟩
   else .inl ⟨s.val-7,by have := s.isLt; omega⟩
 
+/-- After the first dead input following a long suffix, only the clipped
+    left endpoint of the earlier run can vary. -/
+def firstDeadCode (t offset : Nat) : Code t :=
+  .inr ⟨0,if kept : offset < 15 then some (⟨offset,kept⟩,⟨6,by decide⟩) else none⟩
+
+theorem encodePrepared_firstDead (t : Nat) {past : Int → Bool}
+    (run : FrontPair.Run (olderView t past)) (inside : run.lo ≤ -8 ∧ -8 ≤ run.hi)
+    (lower : -2*(t : Int) ≤ run.lo) (last : run.hi = -2) :
+    encodePrepared t 0 (fun _ => .live run inside) = firstDeadCode t (run.lo+2*(t : Int)).toNat := by
+  change (Sum.inr ⟨(0 : Fin 7),encodeRun t 0 run.lo run.hi⟩ : Code t) = _
+  have natOffset : ((run.lo+2*(t : Int)).toNat : Int) = run.lo+2*(t : Int) := by omega
+  have fit : 0 ≤ run.lo+2*(t : Int) ∧ run.lo+2*(t : Int) < 15 ∧ -8 ≤ run.hi ∧
+      run.hi ≤ -((0 : Fin 7).val : Int)-2 ↔ (run.lo+2*(t : Int)).toNat < 15 := by
+    change 0 ≤ run.lo+2*(t : Int) ∧ run.lo+2*(t : Int) < 15 ∧ -8 ≤ run.hi ∧ run.hi ≤ -2 ↔ _
+    omega
+  unfold firstDeadCode encodeRun
+  by_cases kept : (run.lo+2*(t : Int)).toNat < 15
+  · rw [dif_pos (fit.mpr kept),dif_pos kept]
+    simp only [last]
+    rfl
+  · rw [dif_neg (fun f => kept (fit.mp f)),dif_neg kept]
+
 def encode (t : Nat) (past : Int → Bool) : Code t :=
   encodePrepared t (FrontStream.suffixLength past (2*t) 0) (fun _ =>
     FrontStream.locate (FrontPair.join past blankFuture) (2*t-8) (-8) 0 (by omega)
@@ -676,6 +698,23 @@ private theorem canonical_early_dark (k s i : Nat) (ask : i+s < 7) :
     rw [FrontPair.join,if_pos (by omega : (i : Int)-(4*k+27 : Nat) < 0)]
     exact decide_eq_false (by omega)
   exact congrArg Prod.snd (atDead false (4*k+27) _ _ off (by omega))
+
+/-- Moving the left endpoint one column past the cutoff loses a visible
+    fifth-line pulse even when the final suffix is empty. -/
+theorem firstDeadCode_cutoff_distinct (k : Nat) :
+    (decode false (4*k+27) (firstDeadCode (4*k+27) 14) blankFuture 6).2 ≠
+      (decode false (4*k+27) (firstDeadCode (4*k+27) 15) blankFuture 6).2 := by
+  let t := 4*k+27
+  have seed : Code.representative t (firstDeadCode t 14) = spikeHistory k 0 6 := by
+    funext z
+    change (liveInterval (14-2*(t : Int)) (-2) z || canonical 0 z) = spikeHistory k 0 6 z
+    unfold spikeHistory spike
+    rw [show ((6 : Nat) : Int)-(4*k+27 : Nat)-(4*(k : Int)+19) = 14-2*(t : Int) by dsimp [t]; omega,
+      show ((6 : Nat) : Int)-(4*k+27 : Nat)+(4*(k : Int)+19) = -2 by omega]
+  rw [Code.representative_exact _ (by omega : 12 ≤ 4*k+27) false blankFuture 6,seed]
+  change (early false (4*k+27) (spikeHistory k 0 6) 6).2 ≠ false
+  rw [spike_read k 0 6 6 (by decide) (by decide)]
+  decide
 
 /-- The uniform guard distance of eight cannot be replaced with seven in Life. -/
 theorem seven_guard_insufficient (k : Nat) :
