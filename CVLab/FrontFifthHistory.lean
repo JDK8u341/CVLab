@@ -124,6 +124,26 @@ abbrev Equivalent (high : Bool) (t : Nat) (a b : Int → Bool) : Prop :=
     Obs high t ((offset : Int)-t) (FrontPair.join a future) =
       Obs high t ((offset : Int)-t) (FrontPair.join b future)
 
+/-- A dead guard at least eight columns behind the cut hides all earlier seed bits. -/
+theorem equivalent_at_guard (high : Bool) {t : Nat} (late : 12 ≤ t)
+    {a b : Int → Bool} {guard : Int} (behind : guard ≤ -8) (dead : a guard = false)
+    (agree : ∀ z, guard ≤ z → z < 0 → a z = b z) : Equivalent high t a b := by
+  intro future offset
+  let x : Int := (offset : Int)-t
+  let left := FrontPair.join a future
+  let right := FrontPair.join b future
+  have same (z : Int) (atRight : guard ≤ z) : left z = right z := by
+    by_cases before : z < 0
+    · simpa [left,right,FrontPair.join,before] using agree z atRight before
+    · simp [left,right,FrontPair.join,before]
+  have isDead : left guard = false := by simpa [left,FrontPair.join,show guard < 0 by omega] using dead
+  by_cases atRight : guard ≤ x
+  · exact side_agrees high true t late x guard left right atRight isDead same
+  · have lo : x-(t : Int)+8 ≤ guard := by omega
+    have hi : guard ≤ x+t-8 := by dsimp [x]; omega
+    exact (dark_if_hole high t x guard left lo hi isDead).trans
+      (dark_if_hole high t x guard right lo hi ((same guard (Int.le_refl _)).symm.trans isDead)).symm
+
 /-- The complete history invariant consists of a capped suffix and a
     fixed number of outputs in the short-suffix cases. -/
 theorem equivalent_iff (high : Bool) {t : Nat} (late : 12 ≤ t)
@@ -656,6 +676,25 @@ private theorem canonical_early_dark (k s i : Nat) (ask : i+s < 7) :
     rw [FrontPair.join,if_pos (by omega : (i : Int)-(4*k+27 : Nat) < 0)]
     exact decide_eq_false (by omega)
   exact congrArg Prod.snd (atDead false (4*k+27) _ _ off (by omega))
+
+/-- The uniform guard distance of eight cannot be replaced with seven in Life. -/
+theorem seven_guard_insufficient (k : Nat) :
+    ∃ a b : Int → Bool, a (-7) = false ∧
+      (∀ z, -7 ≤ z → z < 0 → a z = b z) ∧ ¬ Equivalent false (4*k+27) a b := by
+  have dark (z : Int) (near : -7 ≤ z) : spike k 0 z = false := by
+    apply decide_eq_false
+    change ¬ (_ ∧ z ≤ (0 : Int)-(4*k+27 : Nat)+(4*(k : Int)+19))
+    omega
+  refine ⟨spikeHistory k 0 0,canonical 0,?_,fun z near _ => ?_,?_⟩
+  · simp only [spikeHistory,dark (-7) (by omega),Bool.false_or]
+    decide
+  · simp only [spikeHistory,dark z near,Bool.false_or]
+  · intro same
+    have bit := congrArg Prod.snd (same blankFuture 0)
+    change (early false (4*k+27) (spikeHistory k 0 0) 0).2 =
+      (early false (4*k+27) (canonical 0) 0).2 at bit
+    rw [spike_read k 0 0 0 (by decide) (by decide),canonical_early_dark k 0 0 (by decide)] at bit
+    contradiction
 
 private def spikePairs : Vector (Fin 7 × Fin 7) 28 :=
   #v[(0,0),(0,1),(0,2),(0,3),(0,4),(0,5),(0,6),
