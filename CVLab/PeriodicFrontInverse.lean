@@ -13,14 +13,15 @@ structure Reading where
 def Reading.site (origin : Int) (q : Reading) : Point :=
   (q.column,if q.upper then origin+q.age else origin-q.age)
 
-private structure Span where
+/-- A non-wrapping half-open interval of natural addresses. -/
+structure Span where
   lo : Nat
   hi : Nat
 
-private def Span.has (span : Span) (i : Nat) : Prop :=
+def Span.has (span : Span) (i : Nat) : Prop :=
   span.lo ≤ i ∧ i < span.hi
 
-private def cyclicSpans (start : Fin (p+1)) (width : Nat) : List Span :=
+def cyclicSpans (start : Fin (p+1)) (width : Nat) : List Span :=
   let stop := start.val + min (p+1) width
   if stop ≤ p+1 then [⟨start.val,stop⟩] else [⟨0,stop-(p+1)⟩,⟨start.val,p+1⟩]
 
@@ -108,14 +109,14 @@ private theorem in_spans (start : Fin (p+1)) (width : Nat) (i : Fin (p+1)) :
         dsimp only
         exact ⟨by omega,by dsimp [stop]; omega⟩
 
-private def Reading.spans (p : Nat) (q : Reading) : List Span :=
+def Reading.spans (p : Nat) (q : Reading) : List Span :=
   cyclicSpans (residue p (q.column-q.age)) (2*q.age+1)
 
 /-- Residue-level dependence of a physical reading, independent of the side. -/
 def Reading.Uses (p : Nat) (q : Reading) (i : Fin (p+1)) : Prop :=
   i ∈ intervalResidues p (q.column-q.age) (2*q.age+1)
 
-private theorem Reading.uses_spans (q : Reading) (i : Fin (p+1)) :
+theorem Reading.uses_spans (q : Reading) (i : Fin (p+1)) :
     (∃ s ∈ q.spans p, s.has i.val) ↔ q.Uses p i := by
   unfold spans Uses
   rw [in_spans,intervalResidues]
@@ -129,7 +130,7 @@ private theorem Reading.uses_spans (q : Reading) (i : Fin (p+1)) :
 def Fits (requests : List Reading) (row : Row p) : Prop :=
   ∀ q ∈ requests, leadingRow row q.age q.column = q.live
 
-private theorem fits_constraints (requests : List Reading) (row : Row p) :
+theorem fits_constraints (requests : List Reading) (row : Row p) :
     Fits requests row ↔
       (∀ q ∈ requests, q.live = true → ∀ i, q.Uses p i → row i = true) ∧
       (∀ q ∈ requests, q.live = false → ∃ i, q.Uses p i ∧ row i = false) := by

@@ -1,4 +1,4 @@
-import CVLab.PeriodicFrontInverse
+import CVLab.PeriodicFrontMinimum
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FrontInverse
 
@@ -7,31 +7,63 @@ private def observation (slot : Nat) (mask : Nat) : Reading :=
   let column := ([-3,0,2,-1,7,4] : List Int)[slot]!
   ⟨column,time,mask.testBit slot,slot % 2 == 0⟩
 
-private def reference (p : Nat) (requests : List Reading) : Bool :=
-  (List.range (2^(p+1))).any fun bits =>
-    requests.all fun q =>
-      leadingRow (p := p) (fun i => bits.testBit i.val) q.age q.column == q.live
+private def referenceMinimum (p : Nat) (requests : List Reading) : Option Nat :=
+  (List.range (2^(p+1))).foldl (fun best bits =>
+    let row : Row p := fun i => bits.testBit i.val
+    if requests.all (fun q => leadingRow row q.age q.column == q.live) then
+      let holes := zeroCount row
+      some (best.elim holes (min holes))
+    else best) none
 
 private def smallCheck (p : Nat) : IO Nat := do
   let origin : Int := -7
   let mut admitted := 0
   for mask in [:64] do
     let requests := (List.range 6).map (fun i => observation i mask)
-    let result := compile p origin requests
-    unless result.isSome == reference p requests do
+    let best := referenceMinimum p requests
+    let feasible := compile p origin requests
+    let optimal := compileMin p origin requests
+    unless feasible.isSome == best.isSome && optimal.isSome == best.isSome do
       throw (IO.userError s!"Feasibility mismatch for period {p+1} and mask {mask}")
-    if let some program := result then
+    unless (solveMin p requests).map List.length == best do
+      throw (IO.userError s!"Minimum mismatch for period {p+1} and mask {mask}")
+    if best.isSome then
       let requested := requests.map Reading.live
       let future : List Reading := [⟨-12,4,false,true⟩,⟨9,1,false,false⟩,⟨1,0,false,true⟩]
       let reads := requests ++ future
-      unless replay program requests == requested do
-        throw (IO.userError "The admitted seed missed one of its requested bits")
-      for high in [false,true] do
-        let direct := reads.map (fun q => evolve (planarRule high) q.age program.initial (q.site origin))
-        unless replay program reads == direct do
-          throw (IO.userError "The endpoint witness disagreed with planar evolution")
+      for program in [feasible,optimal].filterMap id do
+        unless replay program requests == requested do
+          throw (IO.userError "The admitted seed missed one of its requested bits")
+        for high in [false,true] do
+          let direct := reads.map (fun q => evolve (planarRule high) q.age program.initial (q.site origin))
+          unless replay program reads == direct do
+            throw (IO.userError "The endpoint witness disagreed with planar evolution")
       admitted := admitted + 1
   return admitted
+
+private def sharedHoleCheck : IO Unit := do
+  let requests : List Reading := [⟨0,1,false,true⟩,⟨2,1,false,false⟩,⟨1,1,false,true⟩]
+  unless (solve 8 requests).map (List.map Fin.val) == some [0,1,0] &&
+      (solveMin 8 requests).map (List.map Fin.val) == some [1] do
+    throw (IO.userError "The three overlapping arcs should share residue 1")
+  let withLive : List Reading := ⟨1,0,true,true⟩ :: requests
+  unless (solveMin 8 withLive).map List.length == some 2 && referenceMinimum 8 withLive == some 2 do
+    throw (IO.userError "Forbidding the common residue should force two dead sites")
+  unless solveMin 8 [] == some [] do
+    throw (IO.userError "An empty request should leave every site live")
+  IO.println "Overlapping wraparound arcs used one dead residue instead of two. Forbidding that residue restored the minimum of two."
+
+private def nestedHoleCheck : IO Unit := do
+  let p := 2^90-1
+  let requested := 64
+  let center := requested-1
+  let requests : List Reading := (List.range requested).map fun i =>
+    ⟨Int.ofNat center,center-i,false,i % 2 == 0⟩
+  unless (solve p requests).map (List.map Fin.val) == some (List.range requested) do
+    throw (IO.userError "The feasibility solver should select each distinct left endpoint")
+  unless (solveMin p requests).map (List.map Fin.val) == some [center] do
+    throw (IO.userError "All nested arcs should share their unique common residue")
+  IO.println s!"At period 2^90, {requested} nested reads reduced from {requested} distinct dead residues to one."
 
 private def hugeCheck : IO Unit := do
   let period := 2^90
@@ -41,29 +73,33 @@ private def hugeCheck : IO Unit := do
   let requests : List Reading :=
     [⟨-1,1,true,true⟩,⟨Int.ofNat (period/2),(period-6)/2,true,false⟩,⟨2,0,true,false⟩,
      ⟨1,0,false,false⟩,⟨-(10^80),farAge,false,true⟩]
-  let start ← IO.monoNanosNow
-  let some holes := solve p requests
+  unless (solve p requests).map (List.map Fin.val) == some [1,1] do
+    throw (IO.userError "The feasibility solver should select residue 1 for both dead reads")
+  let some holes := solveMin p requests
     | throw (IO.userError "The huge interval system should admit the single dead residue")
-  unless holes.map Fin.val == [1,1] do
+  unless holes.map Fin.val == [1] do
     throw (IO.userError "The endpoints did not identify the only allowed dead residue")
-  let some program := compile p origin requests
+  let start ← IO.monoNanosNow
+  let some program := compileMin p origin requests
     | throw (IO.userError "Compiling the huge witness failed")
   let solved ← IO.monoNanosNow
   let probes := requests ++ [⟨-2,0,false,true⟩,⟨-(10^81),farAge+1,false,false⟩]
   let expected := requests.map Reading.live ++ [true,false]
   let readback := replay program probes
   let timed ← IO.monoNanosNow
-  unless readback == expected && (compile p origin (⟨0,farAge,true,false⟩ :: requests)).isNone do
+  unless readback == expected && (compileMin p origin (⟨0,farAge,true,false⟩ :: requests)).isNone do
     throw (IO.userError "The far-future readout or saturated conflict disagreed")
   for high in [false,true] do
     let actual := probes.map fun q => (program.advance q.age).read high (q.site origin)
     unless actual == expected do
       throw (IO.userError "The full decoder disagreed on a distant front position")
-  IO.println s!"Period 2^90, ages above 10^100, one distinct dead residue. Solve and compile {(solved-start)/1000} μs. Seven direct reads {(timed-solved)/1000} μs."
+  IO.println s!"Period 2^90, ages above 10^100, one minimum dead residue. Solve and compile {(solved-start)/1000} μs. Seven direct reads {(timed-solved)/1000} μs."
 
 def main : IO Unit := do
   let mut admitted := 0
   for p in [:6] do
     admitted := admitted + (← smallCheck p)
-  IO.println s!"384 finite request sets agreed with exhaustive feasibility. {admitted} sparse witnesses replayed under both rules."
+  IO.println s!"384 finite request sets agreed with exhaustive minima. For {admitted} feasible sets, both solvers' witnesses replayed under both rules."
+  sharedHoleCheck
+  nestedHoleCheck
   hugeCheck
