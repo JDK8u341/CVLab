@@ -251,6 +251,33 @@ theorem readRun_exact (lo hi : Int) (t : Nat) (x : Int) :
       rw [if_pos late,narrow_dies _ _ remain terminal late]
     · rw [if_neg late]
 
+/-- A live trailing read is at least `t-7` columns from both original run ends. -/
+theorem readRun_margin (lo hi : Int) (t : Nat) (x : Int) (lit : readRun lo hi t x = true) :
+    lo+(t : Int)-7 ≤ x ∧ x ≤ hi-(t : Int)+7 := by
+  unfold readRun at lit
+  split at lit
+  · contradiction
+  · dsimp only at lit
+    split at lit
+    · contradiction
+    · rename_i within
+      let step := trailCheckpoint lo hi t
+      have support : SupportedOn (pairedInterval step.lo step.hi) step.lo step.hi := by
+        intro z outside
+        simp [pairedInterval,liveInterval,show ¬ (step.lo ≤ z ∧ z ≤ step.hi) by omega]
+      have inside : step.lo ≤ x ∧ x ≤ step.hi := by
+        apply Classical.byContradiction
+        intro out
+        have off := (replay_supported _ _ _ support step.remain x (by omega)).2
+        change (iterate movingTick step.remain (pairedInterval step.lo step.hi)).2 x = true at lit
+        rw [off] at lit
+        contradiction
+      let cycles := min ((t-1)/4) ((hi-1-(lo+1)).toNat/8)
+      have time : cycles ≤ (t-1)/4 := Nat.min_le_left ..
+      have short : ¬ 8 ≤ t-(1+4*cycles) := within
+      change lo+1+4*(cycles : Int) ≤ x ∧ x ≤ hi-1-4*(cycles : Int) at inside
+      omega
+
 theorem moving_front_dead (row : Int → Bool) (t : Nat) (x z : Int)
     (dead : row z = false) (lo : x-t ≤ z) (hi : z ≤ x+t) :
     (movingReplay row t).1 x = false := by

@@ -311,6 +311,13 @@ private theorem basicPast (s : FrontContinuation.State cap) :
     (fun z lo hi => decide_eq_true ⟨by omega,by omega⟩)
   simpa only [restore] using cert
 
+theorem streaming_outer_bound (rule : Rule) (supported : rule = life ∨ rule = highLife) (t : Nat)
+    (encode : (Int → Bool) → Code) (decode : Code → (Int → Bool) → Nat → Bool × Bool)
+    (correct : Correct rule t encode decode) :
+    ∃ embed : Fin (2*t+1) → Code, ∀ a b, embed a = embed b → a = b :=
+  ⟨fun s => encode (liveInterval (-(s.val : Int)) (-1)),fun a b same =>
+    equal_past_states rule supported correct (basicPast a) (basicPast b) same⟩
+
 /-- Every simultaneous two-front past encoding needs at least one more value
 than the exact outer-front state count at ages divisible by four. -/
 theorem streaming_lower (rule : Rule) (supported : rule = life ∨ rule = highLife) (k : Nat)

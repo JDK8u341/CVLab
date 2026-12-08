@@ -168,6 +168,7 @@ import CVLab.FiniteSeamReader
 import CVLab.FiniteContextQuotient
 import CVLab.FrontContinuation
 import CVLab.FrontPair
+import CVLab.FrontStream
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths
 import CVLab.PeriodicFifthThirdBatch
