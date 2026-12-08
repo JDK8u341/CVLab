@@ -151,10 +151,11 @@ theorem fits_constraints (requests : List Reading) (row : Row p) :
       apply List.all_eq_false.mpr
       simpa only [Reading.Uses,Bool.not_eq_true] using dead q listed bit
 
-private def blocked (p : Nat) (requests : List Reading) : List Span :=
+/-- The linear pieces of the live readings, ordered by their left endpoints. -/
+def blocked (p : Nat) (requests : List Reading) : List Span :=
   ((requests.filter Reading.live).flatMap (Reading.spans p)).mergeSort (fun a b => decide (a.lo ≤ b.lo))
 
-private theorem blocked_ordered (p : Nat) (requests : List Reading) :
+theorem blocked_ordered (p : Nat) (requests : List Reading) :
     (blocked p requests).Pairwise (fun a b => a.lo ≤ b.lo) := by
   unfold blocked
   exact (List.sorted_mergeSort (le := fun a b : Span => decide (a.lo ≤ b.lo))
@@ -163,7 +164,7 @@ private theorem blocked_ordered (p : Nat) (requests : List Reading) :
 def Permitted (p : Nat) (requests : List Reading) (i : Fin (p+1)) : Prop :=
   ∀ q ∈ requests, q.live = true → ¬q.Uses p i
 
-private theorem not_blocked (requests : List Reading) (i : Fin (p+1)) :
+theorem not_blocked (requests : List Reading) (i : Fin (p+1)) :
     (∀ s ∈ blocked p requests, ¬ s.has i.val) ↔ Permitted p requests i := by
   simp only [blocked,List.mem_mergeSort,List.mem_flatMap,List.mem_filter]
   constructor

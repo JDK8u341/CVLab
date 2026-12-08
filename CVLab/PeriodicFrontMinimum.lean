@@ -32,11 +32,168 @@ private theorem permitted_exact (requests : List Reading) (i : Fin (p+1)) :
 private def endpoints (p : Nat) (requests : List Reading) : List Nat :=
   0 :: (requests.flatMap (Reading.spans p)).flatMap fun s => [s.lo,s.hi]
 
-private def candidates (p : Nat) (requests : List Reading) : List (Fin (p+1)) :=
+/-- Reference preparation checking every observation at each endpoint. -/
+def candidatesByCheck (p : Nat) (requests : List Reading) : List (Fin (p+1)) :=
   (endpoints p requests).filterMap fun i =>
     if fits : i < p+1 then
       if permitted requests ⟨i,fits⟩ then some ⟨i,fits⟩ else none
     else none
+
+private def freeAt (frontier : Nat) (pending : List Span) (x : Nat) : Bool :=
+  decide (frontier ≤ x) && !(pending.any fun span => decide (span.has x))
+
+private theorem freeAt_exact (frontier : Nat) (pending : List Span) (x : Nat) :
+    freeAt frontier pending x = true ↔ frontier ≤ x ∧ ∀ s ∈ pending, ¬s.has x := by
+  simp [freeAt,List.any_eq_false]
+
+private def consumeBlocked (position frontier : Nat) : List Span → Nat × List Span
+  | [] => (frontier,[])
+  | span::rest =>
+    if span.lo ≤ position then consumeBlocked position (max frontier span.hi) rest
+    else (frontier,span::rest)
+
+private theorem consumeBlocked_exact (position frontier : Nat) (pending : List Span)
+    (ordered : pending.Pairwise (fun a b => a.lo ≤ b.lo)) :
+    let after := consumeBlocked position frontier pending
+    after.2.Pairwise (fun a b => a.lo ≤ b.lo) ∧
+      (∀ s ∈ after.2, position < s.lo) ∧
+      ∀ x, position ≤ x → freeAt after.1 after.2 x = freeAt frontier pending x := by
+  induction pending generalizing frontier with
+  | nil => exact ⟨.nil,by simp [consumeBlocked],fun _ _ => rfl⟩
+  | cons span rest ih =>
+    by_cases reached : span.lo ≤ position
+    · rw [consumeBlocked,if_pos reached]
+      obtain ⟨sorted,behind,known⟩ := ih (max frontier span.hi) (List.pairwise_cons.mp ordered).2
+      refine ⟨sorted,behind,fun x grows => (known x grows).trans ?_⟩
+      have starts : span.lo ≤ x := Nat.le_trans reached grows
+      apply Bool.eq_iff_iff.mpr
+      simp only [freeAt_exact,Nat.max_le,List.forall_mem_cons,Span.has,starts,true_and,Nat.not_lt,and_assoc]
+    · rw [consumeBlocked,if_neg reached]
+      refine ⟨ordered,?_,fun _ _ => rfl⟩
+      intro s member
+      rcases List.mem_cons.mp member with rfl | later
+      · exact Nat.lt_of_not_ge reached
+      · exact Nat.lt_of_lt_of_le (Nat.lt_of_not_ge reached) (List.rel_of_pairwise_cons ordered later)
+
+private def scanFree (frontier : Nat) (pending : List Span) : List Nat → List Nat
+  | [] => []
+  | position::rest =>
+    let (right,unstarted) := consumeBlocked position frontier pending
+    if right ≤ position then position :: scanFree right unstarted rest else scanFree right unstarted rest
+
+private theorem consumeBlocked_length (position frontier : Nat) (pending : List Span) :
+    (consumeBlocked position frontier pending).2.length ≤ pending.length := by
+  induction pending generalizing frontier with
+  | nil => simp [consumeBlocked]
+  | cons span rest ih =>
+    by_cases reached : span.lo ≤ position
+    · rw [consumeBlocked,if_pos reached]
+      exact Nat.le_trans (ih _) (Nat.le_succ _)
+    · simp [consumeBlocked,reached]
+
+/-- Count each endpoint visit and each cursor iteration over the live pieces. -/
+private def scanFreeSteps (frontier : Nat) (pending : List Span) : List Nat → Nat
+  | [] => 0
+  | position::rest =>
+    let (right,unstarted) := consumeBlocked position frontier pending
+    2 + (pending.length-unstarted.length) + scanFreeSteps right unstarted rest
+
+private theorem scanFreeSteps_bound (frontier : Nat) (pending : List Span) (positions : List Nat) :
+    scanFreeSteps frontier pending positions ≤ pending.length + 2*positions.length := by
+  induction positions generalizing frontier pending with
+  | nil => simp [scanFreeSteps]
+  | cons position rest ih =>
+    cases shifted : consumeBlocked position frontier pending with
+    | mk right unstarted =>
+      have size := consumeBlocked_length position frontier pending
+      rw [shifted] at size
+      change unstarted.length ≤ pending.length at size
+      have later := ih right unstarted
+      simp only [scanFreeSteps,shifted,List.length_cons]
+      omega
+
+private theorem scanFree_exact (frontier : Nat) (pending : List Span) (positions : List Nat)
+    (sorted : positions.Pairwise (· ≤ ·)) (ordered : pending.Pairwise (fun a b => a.lo ≤ b.lo)) :
+    scanFree frontier pending positions = positions.filter (freeAt frontier pending) := by
+  induction positions generalizing frontier pending with
+  | nil => rfl
+  | cons position rest ih =>
+    cases step : consumeBlocked position frontier pending with
+    | mk right unstarted =>
+      obtain ⟨stillSorted,behind,equivalent⟩ := consumeBlocked_exact position frontier pending ordered
+      rw [step] at stillSorted behind equivalent
+      have restEq : rest.filter (freeAt right unstarted) = rest.filter (freeAt frontier pending) :=
+        List.filter_congr (fun x member => equivalent x (List.rel_of_pairwise_cons sorted member))
+      have now : freeAt frontier pending position = decide (right ≤ position) := by
+        rw [← equivalent position (Nat.le_refl _)]
+        apply Bool.eq_iff_iff.mpr
+        simp only [freeAt_exact,decide_eq_true_eq]
+        exact ⟨And.left,fun clears => ⟨clears,fun s member used => Nat.not_lt_of_ge used.1 (behind s member)⟩⟩
+      rw [scanFree,step,List.filter_cons,now]
+      simp only [decide_eq_true_eq,ih right unstarted (List.pairwise_cons.mp sorted).2 stillSorted,restEq]
+
+private structure EndpointLayout where
+  points : List Nat
+  forbidden : List Span
+
+private def EndpointLayout.prepare (p : Nat) (requests : List Reading) : EndpointLayout :=
+  let expanded := requests.map fun q => (q.live,q.spans p)
+  let points := 0 :: (expanded.flatMap Prod.snd).flatMap fun s => [s.lo,s.hi]
+  let live := (expanded.filter Prod.fst).flatMap Prod.snd
+  ⟨points,live.mergeSort fun a b => decide (a.lo ≤ b.lo)⟩
+
+private theorem EndpointLayout.points_exact (p : Nat) (requests : List Reading) :
+    (EndpointLayout.prepare p requests).points = endpoints p requests := by
+  simp [EndpointLayout.prepare,endpoints,List.flatMap_map,Function.comp_def]
+
+private theorem EndpointLayout.forbidden_exact (p : Nat) (requests : List Reading) :
+    (EndpointLayout.prepare p requests).forbidden = blocked p requests := by
+  simp [EndpointLayout.prepare,blocked,List.filter_map,List.flatMap_map,Function.comp_def]
+
+private def EndpointLayout.directory (layout : EndpointLayout) : Std.TreeSet Nat :=
+  let points := layout.points.mergeSort (fun a b => decide (a ≤ b))
+  Std.TreeSet.ofList (scanFree 0 layout.forbidden points)
+
+private theorem candidateDirectory_exact (p : Nat) (requests : List Reading) (i : Fin (p+1)) :
+    (EndpointLayout.prepare p requests).directory.contains i.val = true ↔
+      i.val ∈ endpoints p requests ∧ Permitted p requests i := by
+  simp only [EndpointLayout.directory,EndpointLayout.points_exact,EndpointLayout.forbidden_exact]
+  rw [scanFree_exact _ _ _
+    ((List.sorted_mergeSort (le := fun a b : Nat => decide (a ≤ b))
+      (fun _ _ _ => by simp; omega) (fun _ _ => by simp; omega) _).imp of_decide_eq_true)
+    (blocked_ordered p requests)]
+  simp only [Std.TreeSet.contains_ofList,List.contains_iff_mem,List.mem_filter,List.mem_mergeSort,
+    freeAt_exact,Nat.zero_le,true_and,not_blocked]
+
+/-- Prepare allowed endpoints by one ordered sweep and restore the source order. -/
+def candidates (p : Nat) (requests : List Reading) : List (Fin (p+1)) :=
+  let layout := EndpointLayout.prepare p requests
+  let directory := layout.directory
+  layout.points.filterMap fun i =>
+    if fits : i < p+1 then
+      if directory.contains i then some ⟨i,fits⟩ else none
+    else none
+
+theorem candidates_exact (p : Nat) (requests : List Reading) :
+    candidates p requests = candidatesByCheck p requests := by
+  have sameFilterMap {α β : Type} (xs : List α) (f g : α → Option β) (same : ∀ a ∈ xs, f a = g a) :
+      xs.filterMap f = xs.filterMap g := by
+    induction xs with
+    | nil => rfl
+    | cons a rest ih =>
+      rw [List.filterMap_cons,List.filterMap_cons,same a List.mem_cons_self,
+        ih (fun b mem => same b (List.mem_cons_of_mem _ mem))]
+  simp only [candidates,candidatesByCheck,EndpointLayout.points_exact]
+  apply sameFilterMap
+  intro i listed
+  by_cases fits : i < p+1
+  · have same : (EndpointLayout.prepare p requests).directory.contains i = permitted requests ⟨i,fits⟩ := by
+      apply Bool.eq_iff_iff.mpr
+      have identified : (EndpointLayout.prepare p requests).directory.contains i = true ↔ Permitted p requests ⟨i,fits⟩ := by
+        simpa only [listed,true_and] using candidateDirectory_exact p requests ⟨i,fits⟩
+      exact identified.trans (permitted_exact requests ⟨i,fits⟩).symm
+    rw [dif_pos fits,dif_pos fits,same]
+  · simp [fits]
 
 private theorem endpoints_length (p : Nat) (requests : List Reading) :
     (endpoints p requests).length ≤ 4*requests.length+1 := by
@@ -61,12 +218,13 @@ private theorem endpoints_length (p : Nat) (requests : List Reading) :
   omega
 
 private theorem candidates_length (p : Nat) (requests : List Reading) :
-    (candidates p requests).length ≤ 4*requests.length+1 :=
-  Nat.le_trans (List.length_filterMap_le _ _) (endpoints_length p requests)
+    (candidates p requests).length ≤ 4*requests.length+1 := by
+  rw [candidates_exact]
+  exact Nat.le_trans (List.length_filterMap_le _ _) (endpoints_length p requests)
 
 private theorem mem_candidates (requests : List Reading) (i : Fin (p+1)) :
     i ∈ candidates p requests ↔ i.val ∈ endpoints p requests ∧ Permitted p requests i := by
-  rw [candidates,List.mem_filterMap]
+  rw [candidates_exact,candidatesByCheck,List.mem_filterMap]
   constructor
   · rintro ⟨j,listed,picked⟩
     split at picked
@@ -2306,22 +2464,25 @@ private theorem countCut_exact (method : CountMethod) (pool : List (Fin (p+1))) 
     exact (JumpPowers.countBelow_exact _ _ anchor bound).trans
       ((JumpGraph.countBelow_exact _ ordered physical anchor bound).trans (JumpLayout.countBelow_exact _ _ _))
 
-private def chooseJump (p : Nat) (method : CountMethod) (requests : List Reading) : Option (JumpSelection p) :=
+private def chooseJumpWith (prepare : (p : Nat) → List Reading → List (Fin (p+1)))
+    (p : Nat) (method : CountMethod) (requests : List Reading) : Option (JumpSelection p) :=
   match deadRequests requests with
   | [] => some .allLive
   | q::rest =>
-    let pool := candidates p requests
+    let pool := prepare p requests
     let arcs := (CutLayout.prepare pool (q::rest)).nearest
     let layout := JumpLayout.prepare arcs
     let counter := CutCounter.prepare method layout
     let best := (pool.filter (uses q)).foldl (improveScore (countCut layout counter) (layout.fuel+2)) none
     best.map fun (anchor,count) => .cut layout anchor count
 
+private def chooseJump := chooseJumpWith candidates
+
 private theorem chooseJump_exact (p : Nat) (method : CountMethod) (requests : List Reading) :
     (chooseJump p method requests).bind JumpSelection.witness = solveMinJumpAll p requests ∧
       (chooseJump p method requests).map JumpSelection.count = (solveMinJumpAll p requests).map List.length := by
   cases dead : deadRequests requests with
-  | nil => simp [chooseJump,solveMinJumpAll,dead,JumpSelection.witness,JumpSelection.count]
+  | nil => simp [chooseJump,chooseJumpWith,solveMinJumpAll,dead,JumpSelection.witness,JumpSelection.count]
   | cons q rest =>
     let pool := candidates p requests
     let arcs := (CutLayout.prepare pool (q::rest)).nearest
@@ -2334,7 +2495,7 @@ private theorem chooseJump_exact (p : Nat) (method : CountMethod) (requests : Li
     change ActualScore layout.solve best at accurate
     change best.bind (layout.solve ∘ Prod.fst) = shortest layout.solve anchors at chosen
     have selected : chooseJump p method requests = best.map (fun (anchor,n) => .cut layout anchor n) := by
-      simp only [chooseJump,dead,best,anchors,pool,layout,arcs,counter]
+      simp only [chooseJump,chooseJumpWith,dead,best,anchors,pool,layout,arcs,counter]
     rw [selected,solveMinJumpAll,dead]
     change _ = shortest layout.solve anchors ∧ _ = (shortest layout.solve anchors).map List.length
     rw [← chosen]
@@ -2367,6 +2528,15 @@ def solveMinDoubling (p : Nat) (requests : List Reading) : Option (List (Fin (p+
 
 def minimumDeadCountDoubling (p : Nat) (requests : List Reading) : Option Nat :=
   (chooseJump p .doubling requests).map JumpSelection.count
+
+/-- The doubling counter with point-by-point endpoint preparation for comparison. -/
+def minimumDeadCountDoublingByCheck (p : Nat) (requests : List Reading) : Option Nat :=
+  (chooseJumpWith candidatesByCheck p .doubling requests).map JumpSelection.count
+
+theorem minimumDeadCountDoublingByCheck_exact (p : Nat) (requests : List Reading) :
+    minimumDeadCountDoublingByCheck p requests = minimumDeadCountDoubling p requests := by
+  have same : candidates = candidatesByCheck := funext fun p => funext (candidates_exact p)
+  simp only [minimumDeadCountDoublingByCheck,minimumDeadCountDoubling,chooseJump,same]
 
 theorem solveMinJump_exact (p : Nat) (requests : List Reading) :
     solveMinJump p requests = solveMin p requests :=

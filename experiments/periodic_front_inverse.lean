@@ -20,6 +20,8 @@ private def smallCheck (p : Nat) : IO Nat := do
   let mut admitted := 0
   for mask in [:64] do
     let requests := (List.range 6).map (fun i => observation i mask)
+    unless candidates p requests == candidatesByCheck p requests do
+      throw (IO.userError s!"The ordered sweep changed endpoint order at period {p+1} and mask {mask}")
     let best := referenceMinimum p requests
     let feasible := compile p origin requests
     let optimal := compileMin p origin requests
@@ -176,6 +178,15 @@ private def doublingCheck : IO Unit := do
       (minimumDeadCountDoubling 9 (requests ++ [⟨1,0,true,false⟩])).isNone do
     throw (IO.userError "The periodic entry must distinguish crossing zero, reaching a cut, and hitting a conflict")
 
+private def candidateCheck : IO Unit := do
+  let requests : List Reading :=
+    [⟨0,1,true,true⟩,⟨2,0,false,false⟩,⟨4,1,false,true⟩,⟨4,0,true,false⟩,⟨2,0,false,true⟩]
+  let prepared := candidates 7 requests
+  unless prepared.map Fin.val == [2,2,3,3,6,5,2,3] && prepared == candidatesByCheck 7 requests do
+    throw (IO.userError "Candidate preparation must retain the original order, duplicate occurrences, and half-open boundaries")
+  unless (candidates 7 (⟨0,5,true,true⟩ :: requests)).isEmpty && (candidates 0 []).map Fin.val == [0] do
+    throw (IO.userError "Candidate preparation should handle a saturated live arc and the length-one ring")
+
 private def nearestBenchmark (count : Nat) : IO Unit := do
   let p := 2^90-1
   let singletons : List Reading := (List.range count).map fun i => ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
@@ -255,7 +266,29 @@ private def doublingBenchmark (count : Nat) (dense : Bool) : IO Unit := do
     throw (IO.userError "Binary lifting changed the optimal count or the original witness order")
   IO.println s!"{count+1} arcs, optimum {expected}. Two-step summaries {(counted-start)/1000} μs. Doubling {(doubled-counted)/1000} μs."
 
+private def preparationBenchmark (pairs : Nat) : IO Unit := do
+  let p := 2^90-1
+  let live : List Reading := (List.range pairs).map fun i => ⟨Int.ofNat (4*i),0,true,true⟩
+  let dead : List Reading := (List.range pairs).map fun i => ⟨Int.ofNat (4*i+1),0,false,false⟩
+  let requests := live ++ dead
+  let start ← IO.monoNanosNow
+  let pointwise := candidatesByCheck p requests
+  let checked ← IO.monoNanosNow
+  let swept := candidates p requests
+  let prepared ← IO.monoNanosNow
+  let oldCount := minimumDeadCountDoublingByCheck p requests
+  let oldDone ← IO.monoNanosNow
+  let newCount := minimumDeadCountDoubling p requests
+  let newDone ← IO.monoNanosNow
+  unless pointwise == swept && pointwise.length == 3*pairs && oldCount == some pairs && newCount == oldCount do
+    throw (IO.userError "Endpoint preparation changed the candidate order or the exact minimum")
+  IO.println s!"{2*pairs} readings, {swept.length} candidate records, optimum {pairs}. Preparation by checks {(checked-start)/1000} μs. Preparation by sweep {(prepared-checked)/1000} μs. Full count by checks {(oldDone-prepared)/1000} μs. Full count by sweep {(newDone-oldDone)/1000} μs."
+
 def main (args : List String) : IO Unit := do
+  if args == ["preparation"] then
+    for pairs in [128,256] do
+      preparationBenchmark pairs
+    return
   if args == ["doubling"] then
     doublingBenchmark 192 false
     doublingBenchmark 192 true
@@ -290,6 +323,7 @@ def main (args : List String) : IO Unit := do
   countSelectionCheck
   graphCheck
   doublingCheck
+  candidateCheck
   sharedHoleCheck
   nestedHoleCheck
   hugeCheck
