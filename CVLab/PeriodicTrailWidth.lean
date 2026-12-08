@@ -57,7 +57,7 @@ private def RightTest.forbidden (test : RightTest) (left cap : Nat) (want : Bool
     if want then [⟨left+1,min cap (left+position)⟩,⟨max (left+1) (left+position+1),cap⟩]
     else [⟨max (left+1) (left+position),min cap (left+position+1)⟩]
 
-private def Covered (spans : List Span) (width : Nat) : Prop := ∃ span ∈ spans, span.has width
+def Covered (spans : List Span) (width : Nat) : Prop := ∃ span ∈ spans, span.has width
 
 private theorem covered_cons (head : Span) (tail : List Span) (width : Nat) :
     Covered (head::tail) width ↔ head.has width ∨ Covered tail width := by
@@ -246,25 +246,35 @@ private theorem normalizeWidths_length (spans : List Span) : (normalizeWidths sp
   unfold normalizeWidths
   simpa using mergeSorted_length (spans.mergeSort (fun a b => decide (a.lo ≤ b.lo)))
 
-/-- Disjoint forbidden width intervals in increasing order. -/
-structure WidthIndex (start : Fin (p+1)) (probes : List Probe) where
+/-- Disjoint forbidden width intervals in increasing order. The input list is used only in proofs. -/
+structure WidthIntervals (input : List Span) where
   private spans : Array Span
   private proper : ∀ s ∈ spans.toList, s.lo < s.hi
   private separated : spans.toList.Pairwise (fun a b => a.hi < b.lo)
-  private exactCover : ∀ w, Covered spans.toList w ↔ Covered (forbiddenWidths start probes) w
+  private exactCover : ∀ w, Covered spans.toList w ↔ Covered input w
 
-def WidthIndex.prepare (start : Fin (p+1)) (probes : List Probe) : WidthIndex start probes :=
-  let pieces := normalizeWidths (forbiddenWidths start probes)
-  let spec := normalizeWidths_spec (forbiddenWidths start probes) (forbiddenWidths_proper start probes)
+def WidthIntervals.prepare (input : List Span) (proper : ∀ s ∈ input, s.lo < s.hi) : WidthIntervals input :=
+  let pieces := normalizeWidths input
+  let spec := normalizeWidths_spec input proper
   ⟨pieces.toArray,by simpa using spec.1,by simpa using spec.2.1,by simpa using spec.2.2⟩
 
-def WidthIndex.size (index : WidthIndex start probes) : Nat := index.spans.size
+def WidthIntervals.size (index : WidthIntervals input) : Nat := index.spans.size
+
+theorem WidthIntervals.prepare_size (input : List Span) (proper : ∀ s ∈ input, s.lo < s.hi) :
+    (WidthIntervals.prepare input proper).size ≤ input.length := normalizeWidths_length input
+
+abbrev WidthIndex (start : Fin (p+1)) (probes : List Probe) := WidthIntervals (forbiddenWidths start probes)
+
+def WidthIndex.prepare (start : Fin (p+1)) (probes : List Probe) : WidthIndex start probes :=
+  WidthIntervals.prepare _ (forbiddenWidths_proper start probes)
+
+abbrev WidthIndex.size (index : WidthIndex start probes) : Nat := WidthIntervals.size index
 
 theorem WidthIndex.prepare_size (start : Fin (p+1)) (probes : List Probe) :
     (WidthIndex.prepare start probes).size ≤ 2*probes.length :=
   Nat.le_trans (normalizeWidths_length _) (forbiddenWidths_length start probes)
 
-private theorem WidthIndex.lo_ordered (index : WidthIndex start probes) :
+private theorem WidthIntervals.lo_ordered (index : WidthIntervals input) :
     index.spans.toList.Pairwise (fun a b => decide (a.lo ≤ b.lo) = true) := by
   apply (List.pairwise_iff_getElem.mpr ?_)
   intro a b first second before
@@ -273,7 +283,7 @@ private theorem WidthIndex.lo_ordered (index : WidthIndex start probes) :
   exact decide_eq_true (by omega)
 
 /-- Combine separately prepared batches by merging their sorted width intervals. -/
-def WidthIndex.append (a : WidthIndex start first) (b : WidthIndex start second) : WidthIndex start (first ++ second) :=
+def WidthIntervals.append (a : WidthIntervals first) (b : WidthIntervals second) : WidthIntervals (first ++ second) :=
   let sorted := a.spans.toList.merge b.spans.toList (fun s t => decide (s.lo ≤ t.lo))
   have isSorted : sorted.Pairwise (fun s t => s.lo ≤ t.lo) :=
     (List.sorted_merge (fun _ _ _ => by simp; omega) (fun _ _ => by simp; omega) _ _ a.lo_ordered b.lo_ordered).imp
@@ -287,28 +297,40 @@ def WidthIndex.append (a : WidthIndex start first) (b : WidthIndex start second)
     have split (xs ys : List Span) : Covered (xs ++ ys) width ↔ Covered xs width ∨ Covered ys width := by
       simp only [Covered,List.mem_append,or_and_right,exists_or]
     simp only [sorted,Covered,List.mem_merge,or_and_right,exists_or]
-    change Covered a.spans.toList width ∨ Covered b.spans.toList width ↔
-      Covered (forbiddenWidths start (first ++ second)) width
+    change Covered a.spans.toList width ∨ Covered b.spans.toList width ↔ Covered (first ++ second) width
     rw [a.exactCover,b.exactCover]
-    simpa only [forbiddenWidths,List.flatMap_append] using
-      (split (forbiddenWidths start first) (forbiddenWidths start second)).symm⟩
+    exact (split first second).symm⟩
+
+theorem WidthIntervals.append_size (a : WidthIntervals first) (b : WidthIntervals second) :
+    (a.append b).size ≤ a.size+b.size := by
+  simpa [WidthIntervals.append,WidthIntervals.size] using
+    mergeSorted_length (a.spans.toList.merge b.spans.toList (fun s t => decide (s.lo ≤ t.lo)))
+
+/-- Change the reference list without rebuilding the stored intervals. -/
+def WidthIntervals.relabel (index : WidthIntervals first) (same : first = second) : WidthIntervals second :=
+  ⟨index.spans,index.proper,index.separated,fun w => same ▸ index.exactCover w⟩
+
+@[simp] theorem WidthIntervals.relabel_size (index : WidthIntervals first) (same : first = second) :
+    (index.relabel same).size = index.size := rfl
+
+def WidthIndex.append (a : WidthIndex start first) (b : WidthIndex start second) : WidthIndex start (first ++ second) :=
+  (WidthIntervals.append a b).relabel (by simp [forbiddenWidths,List.flatMap_append])
 
 theorem WidthIndex.append_size (a : WidthIndex start first) (b : WidthIndex start second) :
     (a.append b).size ≤ a.size+b.size := by
-  simpa [WidthIndex.append,WidthIndex.size] using
-    mergeSorted_length (a.spans.toList.merge b.spans.toList (fun s t => decide (s.lo ≤ t.lo)))
+  simpa only [WidthIndex.append,WidthIndex.size,WidthIntervals.relabel_size] using WidthIntervals.append_size a b
 
-private theorem WidthIndex.ordered (index : WidthIndex start probes) (a b : Nat) (before : a < b) (within : b < index.size) :
+private theorem WidthIntervals.ordered (index : WidthIntervals input) (a b : Nat) (before : a < b) (within : b < index.size) :
     (index.spans[a]'(Nat.lt_trans before within)).hi < index.spans[b].lo := by
   have order := List.pairwise_iff_getElem.mp index.separated a b
     (by have bound : a < index.spans.size := Nat.lt_trans before within; simpa using bound)
     (by have bound : b < index.spans.size := within; simpa using bound) before
   simpa using order
 
-private def WidthIndex.after (index : WidthIndex start probes) (width i : Nat) : Bool :=
+private def WidthIntervals.after (index : WidthIntervals input) (width i : Nat) : Bool :=
   if h : i < index.spans.size then decide (width < index.spans[i].hi) else true
 
-private theorem WidthIndex.after_mono (index : WidthIndex start probes) (width a b : Nat)
+private theorem WidthIntervals.after_mono (index : WidthIntervals input) (width a b : Nat)
     (increasing : a ≤ b) (hit : index.after width a = true) : index.after width b = true := by
   by_cases last : b < index.spans.size
   · by_cases same : a = b
@@ -316,21 +338,21 @@ private theorem WidthIndex.after_mono (index : WidthIndex start probes) (width a
     · have first : a < index.spans.size := by omega
       have order := index.ordered a b (by omega) last
       have proper := index.proper index.spans[b] (List.getElem_mem (l := index.spans.toList) (by simpa using last))
-      simp only [WidthIndex.after,dif_pos first,decide_eq_true_eq] at hit
-      simp only [WidthIndex.after,dif_pos last,decide_eq_true_eq]
+      simp only [WidthIntervals.after,dif_pos first,decide_eq_true_eq] at hit
+      simp only [WidthIntervals.after,dif_pos last,decide_eq_true_eq]
       omega
-  · simp [WidthIndex.after,last]
+  · simp [WidthIntervals.after,last]
 
-private def WidthIndex.search (index : WidthIndex start probes) (width : Nat) : MonotoneSearch.Result :=
+private def WidthIntervals.search (index : WidthIntervals input) (width : Nat) : MonotoneSearch.Result :=
   MonotoneSearch.search (index.after width) 0 index.spans.size
 
 /-- Test a width and report the number of binary-search comparisons. -/
-def WidthIndex.read (index : WidthIndex start probes) (width : Nat) : Bool × Nat :=
+def WidthIntervals.read (index : WidthIntervals input) (width : Nat) : Bool × Nat :=
   let result := index.search width
   let blocked := if h : result.index < index.spans.size then decide (index.spans[result.index].lo ≤ width) else false
   (!blocked,result.comparisons)
 
-theorem WidthIndex.read_comparisons (index : WidthIndex start probes) (width : Nat) :
+theorem WidthIntervals.read_comparisons (index : WidthIntervals input) (width : Nat) :
     (index.read width).2 ≤ index.size.log2+1 := by
   apply MonotoneSearch.comparison_bound
   change index.size-0 < 2^(index.size.log2+1)
@@ -338,15 +360,14 @@ theorem WidthIndex.read_comparisons (index : WidthIndex start probes) (width : N
   · simp [empty]
   · simpa using (Nat.log2_lt empty).mp (Nat.lt_succ_self _)
 
-theorem WidthIndex.read_exact (index : WidthIndex start probes) (width : Nat) :
-    (index.read width).1 = true ↔ ¬ ∃ span ∈ forbiddenWidths start probes, span.has width := by
+theorem WidthIntervals.read_exact (index : WidthIntervals input) (width : Nat) :
+    (index.read width).1 = true ↔ ¬Covered input width := by
   let j := (index.search width).index
   have split := MonotoneSearch.search_spec (index.after width) (index.after_mono width) 0 index.spans.size (Nat.zero_le _)
   change 0 ≤ j ∧ j ≤ index.spans.size ∧ _ at split
   have preceding (i : Nat) (inRange : i < index.spans.size) (before : i < j) : index.spans[i].hi ≤ width := by
     have off := split.2.2.1 i (Nat.zero_le _) before
-    simpa [WidthIndex.after,inRange] using off
-  change (index.read width).1 = true ↔ ¬Covered (forbiddenWidths start probes) width
+    simpa [WidthIntervals.after,inRange] using off
   rw [← index.exactCover width]
   change (!(if inRange : j < index.spans.size then decide (index.spans[j].lo ≤ width) else false)) = true ↔
     ¬Covered index.spans.toList width
@@ -354,7 +375,7 @@ theorem WidthIndex.read_exact (index : WidthIndex start probes) (width : Nat) :
   · rw [dif_pos inRange,Bool.not_eq_true',decide_eq_false_iff_not]
     have beforeEnd : width < index.spans[j].hi := by
       have yes := split.2.2.2 j (Nat.le_refl _) inRange
-      simpa [WidthIndex.after,inRange] using yes
+      simpa [WidthIntervals.after,inRange] using yes
     constructor
     · intro no ⟨span,used,here⟩
       obtain ⟨i,bound,rfl⟩ := List.mem_iff_getElem.mp used
@@ -378,6 +399,15 @@ theorem WidthIndex.read_exact (index : WidthIndex start probes) (width : Nat) :
     have iFits : i < index.spans.size := by simpa using bound
     rw [Array.getElem_toList iFits] at here
     exact Nat.not_lt_of_ge (preceding i iFits (by omega)) here.2
+
+abbrev WidthIndex.read (index : WidthIndex start probes) (width : Nat) : Bool × Nat := WidthIntervals.read index width
+
+theorem WidthIndex.read_comparisons (index : WidthIndex start probes) (width : Nat) :
+    (index.read width).2 ≤ index.size.log2+1 := WidthIntervals.read_comparisons index width
+
+theorem WidthIndex.read_exact (index : WidthIndex start probes) (width : Nat) :
+    (index.read width).1 = true ↔ ¬ ∃ span ∈ forbiddenWidths start probes, span.has width :=
+  WidthIntervals.read_exact index width
 
 def WidthIndex.compatible {start : Fin (p+1)} (index : WidthIndex start probes) (stop : Fin (p+1)) : Bool :=
   (index.read (Gap.mk start stop).width).1
@@ -494,36 +524,47 @@ private theorem complement_length (cursor cap : Nat) (stops : List Span) :
       omega
 
 /-- Forward arcs use ordinary residue order, so allowed lengths translate into contiguous endpoint ranges. -/
-def WidthIndex.forwardRanges {start : Fin (p+1)} (index : WidthIndex start probes) : List Interval :=
+def WidthIntervals.forwardRanges (index : WidthIntervals input) (start : Fin (p+1)) : List Interval :=
   (complement 1 (p+1) index.spans.toList).map fun span => ⟨start.val+span.lo,start.val+span.hi⟩
 
-theorem WidthIndex.forwardRanges_length {start : Fin (p+1)} (index : WidthIndex start probes) :
-    index.forwardRanges.length ≤ index.size+1 := by
-  simpa [WidthIndex.forwardRanges,WidthIndex.size] using complement_length 1 (p+1) index.spans.toList
+theorem WidthIntervals.forwardRanges_length (index : WidthIntervals input) (start : Fin (p+1)) :
+    (index.forwardRanges start).length ≤ index.size+1 := by
+  simpa [WidthIntervals.forwardRanges,WidthIntervals.size] using complement_length 1 (p+1) index.spans.toList
 
-theorem WidthIndex.forwardRanges_ordered {start : Fin (p+1)} (index : WidthIndex start probes) :
-    index.forwardRanges.Pairwise (fun a b => a.hi ≤ b.lo) :=
+theorem WidthIntervals.forwardRanges_ordered (index : WidthIntervals input) (start : Fin (p+1)) :
+    (index.forwardRanges start).Pairwise (fun a b => a.hi ≤ b.lo) :=
   (complement_order 1 (p+1) index.spans.toList index.proper).1.map _ (fun _ _ h => Nat.add_le_add_left h _)
 
-theorem WidthIndex.forwardRanges_exact {start : Fin (p+1)} (index : WidthIndex start probes) (stop : Fin (p+1))
-    (forward : start.val < stop.val) : index.forwardRanges.any (·.contains stop.val) = index.compatible stop := by
+theorem WidthIntervals.forwardRanges_exact (index : WidthIntervals input) (start stop : Fin (p+1))
+    (forward : start.val < stop.val) : (index.forwardRanges start).any (·.contains stop.val) = (index.read (Gap.mk start stop).width).1 := by
   let width := stop.val-start.val
   have widthEq : (Gap.mk start stop).width = width := by
     have unequal : start ≠ stop := fun same => Nat.ne_of_lt forward (congrArg Fin.val same)
     simp [Gap.width,clockwise,unequal,Nat.le_of_lt forward,width]
   have domain : 1 ≤ width ∧ width < p+1 := by have bound := stop.isLt; dsimp [width]; omega
   apply Bool.eq_iff_iff.mpr
-  rw [WidthIndex.compatible,widthEq,index.read_exact]
-  change _ ↔ ¬ Covered (forbiddenWidths start probes) width
-  rw [← index.exactCover width]
+  rw [widthEq,index.read_exact,← index.exactCover width]
   have views : ∀ s : Interval,
       (Interval.mk (start.val+s.lo) (start.val+s.hi)).contains stop.val = s.contains width := by
     intro s
     apply Bool.eq_iff_iff.mpr
     simp only [Interval.contains,decide_eq_true_eq,width]
     omega
-  rw [WidthIndex.forwardRanges,List.any_map]
+  rw [WidthIntervals.forwardRanges,List.any_map]
   simp only [Function.comp_def,views,complement_exact _ _ _ index.proper index.separated,domain,true_and]
+
+abbrev WidthIndex.forwardRanges {start : Fin (p+1)} (index : WidthIndex start probes) : List Interval :=
+  WidthIntervals.forwardRanges index start
+
+theorem WidthIndex.forwardRanges_length {start : Fin (p+1)} (index : WidthIndex start probes) :
+    (WidthIndex.forwardRanges index).length ≤ index.size+1 := WidthIntervals.forwardRanges_length index start
+
+theorem WidthIndex.forwardRanges_ordered {start : Fin (p+1)} (index : WidthIndex start probes) :
+    (WidthIndex.forwardRanges index).Pairwise (fun a b => a.hi ≤ b.lo) := WidthIntervals.forwardRanges_ordered index start
+
+theorem WidthIndex.forwardRanges_exact {start : Fin (p+1)} (index : WidthIndex start probes) (stop : Fin (p+1))
+    (forward : start.val < stop.val) : (WidthIndex.forwardRanges index).any (·.contains stop.val) = index.compatible stop :=
+  WidthIntervals.forwardRanges_exact index start stop forward
 
 private def prepareRows (pool : Array (Fin (p+1))) (probes : List Probe) :
     Vector (Σ start : Fin (p+1), WidthIndex start probes) pool.size :=
@@ -566,11 +607,11 @@ theorem compileByWidth_exact (p : Nat) (origin : Int) (probes : List Probe) (cac
 
 private def forwardOfRows {pool : Array (Fin (p+1))} {probes : List Probe}
     (rows : Vector (Σ start : Fin (p+1), WidthIndex start probes) pool.size) : Vector (List Interval) pool.size :=
-  Vector.ofFn fun i => rows[i.val].2.forwardRanges
+  Vector.ofFn fun i => WidthIndex.forwardRanges rows[i.val].2
 
 private theorem forwardOfRows_get {pool : Array (Fin (p+1))} {probes : List Probe}
     (rows : Vector (Σ start : Fin (p+1), WidthIndex start probes) pool.size) (i : Fin pool.size) :
-    (forwardOfRows (pool := pool) rows)[i.val] = rows[i.val].2.forwardRanges := by
+    (forwardOfRows (pool := pool) rows)[i.val] = WidthIndex.forwardRanges rows[i.val].2 := by
   unfold forwardOfRows
   rw [Vector.getElem_ofFn]
 

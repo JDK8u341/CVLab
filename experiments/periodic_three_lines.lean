@@ -55,7 +55,9 @@ private def solveCheck (p : Nat) : IO Nat := do
       .inner (3+2*(p+1 : Nat)) 9 (flags.testBit 6) false]
     let expected := (reference.filterMap fun (count,frames) =>
       if qs.all fun q => expectedRead q frames == q.live then some count else none).min?
-    let actual := ThreeLines.compile p origin qs
+    unless solveHolesByRanges p qs == solveHoles p qs do
+      throw (IO.userError s!"Range solver changed the chosen holes at period {p+1}, flags {flags}")
+    let actual := compileByRanges p origin qs
     unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == expected do
       throw (IO.userError s!"Mixed three-line minimum disagreed at period {p+1}, flags {flags}")
     if let some program := actual then
@@ -73,7 +75,32 @@ private def terminalChecks : IO Unit := do
   unless (solveHoles 6 [liveLater]).isSome && (solveHoles 6 (liveLater::terminal)).isNone do
     throw (IO.userError "The longer outer survival time must contradict the shared third-line terminal read")
 
-private def hugeCheck : IO Unit := do
+private def indexCheck (p : Nat) : IO Nat := do
+  let first : List Reading := [.outer ⟨-2,⟨0,false,true,true⟩⟩,.inner 0 4 true false,
+    .outer ⟨1,⟨2,true,false,false⟩⟩,.inner 3 5 false true]
+  let second : List Reading := [.inner (-5) 2 true false,.inner (3+2*(p+1 : Nat)) 9 false false,
+    .outer ⟨-1,⟨1,false,false,false⟩⟩]
+  let mut checks := 0
+  for start in List.finRange (p+1) do
+    let a := GapIndex.prepare start first
+    let b := GapIndex.prepare start second
+    let joined := a.append b
+    let direct := GapIndex.prepare start (first ++ second)
+    unless joined.widths.size ≤ a.widths.size+b.widths.size do
+      throw (IO.userError "Merging prepared widths increased their total count")
+    for stop in List.finRange (p+1) do
+      let expected := ThreeLines.allows (first ++ second) start stop
+      unless joined.allows stop == expected && direct.allows stop == expected &&
+          (a.allows stop && b.allows stop) == expected do
+        throw (IO.userError s!"Composed width membership disagreed at period {p+1}, edge {start.val} → {stop.val}")
+      if start.val < stop.val then
+        unless joined.forward.any (·.contains stop.val) == expected &&
+            direct.forward.any (·.contains stop.val) == expected do
+          throw (IO.userError s!"Successor ranges disagreed at period {p+1}, edge {start.val} → {stop.val}")
+      checks := checks+1
+  return checks
+
+private def hugeCheck (copies : Nat) : IO Unit := do
   let period : Nat := 2^90
   let p := period-1
   let k := period/32
@@ -85,10 +112,15 @@ private def hugeCheck : IO Unit := do
     .outer ⟨y,⟨4*k+2,false,true,false⟩⟩,.inner y (4*k+4) true true,
     .outer ⟨x,⟨4*k+3,true,true,false⟩⟩,.inner x (10^100+1) false true,
     .inner (y+(period : Int)*10^52) (4*k+4) true true]
+  let repeated := List.replicate copies (Reading.inner x (10^100+1) false true) ++ qs
   let start ← IO.monoNanosNow
-  let some holes := solveHoles p qs
+  let old := solveHoles p repeated
+  let afterMatrix ← IO.monoNanosNow
+  let some holes := solveHolesByRanges p repeated
     | throw (IO.userError "The large three-line request should have a sparse joint witness")
   let done ← IO.monoNanosNow
+  unless old == some holes do
+    throw (IO.userError "The range solver changed the large witness")
   let forced := [residue p (x-radius),residue p (x+radius),residue p (y-radius),residue p (y+radius)]
   unless holes.length == 4 && forced.all holes.contains do
     throw (IO.userError "The two distant terminal probes must require their four exact endpoints")
@@ -99,15 +131,22 @@ private def hugeCheck : IO Unit := do
   let atX := qs.filter fun q => q.column == x
   unless replayAt program x atX == atX.map Reading.live do
     throw (IO.userError "Shared three-line replay disagreed with the physical checks")
-  IO.println s!"Period 2^90, seven mixed probes, ages above 10^100, four forced dead residues and {(TrailColumns.candidates p (layout qs)).length} candidates. Solved in {(done-start)/1000} μs."
+  let candidates := TrailColumns.candidates p (layout repeated)
+  let (blocked,forward) := candidates.foldl (fun (blocked,forward) start =>
+    let index := GapIndex.prepare start repeated
+    (blocked+index.widths.size,forward+index.forward.length)) (0,0)
+  IO.println s!"Period 2^90, {repeated.length} mixed probes, ages above 10^100, four forced dead residues and {candidates.length} candidates. Matrix {(afterMatrix-start)/1000} μs, ranges {(done-afterMatrix)/1000} μs."
+  IO.println s!"Interval index stored {blocked} forbidden width intervals and {forward} allowed forward ranges for {candidates.length^2} possible edges."
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
   let mut checks := 0
   let mut successes := 0
+  let mut edges := 0
   for p in [:7] do
     checks := checks+(← phaseCheck p (List.range (2^(p+1))))
     successes := successes+(← solveCheck p)
+    edges := edges+(← indexCheck p)
   checks := checks+(← phaseCheck 35 [0,2^36-1,2^36-2,2^36-1-2^17-2^35,2^25-1,2^34-1])
   terminalChecks
-  hugeCheck
-  IO.println s!"{checks} third-line reads matched both independent traces. 896 mixed requests matched exhaustive minima and {successes} feasible witnesses passed planar replay."
+  hugeCheck (args.head?.bind String.toNat? |>.getD 128)
+  IO.println s!"{checks} third-line reads matched both independent traces. 896 mixed requests matched exhaustive minima and retained the matrix solver's full result. {successes} witnesses passed planar replay. {edges} edges matched both direct and merged indexes."

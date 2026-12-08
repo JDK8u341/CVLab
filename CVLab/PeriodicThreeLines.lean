@@ -1,4 +1,5 @@
 import CVLab.PeriodicTrailCycle
+import CVLab.PeriodicWidthSpans
 
 namespace CVLab.PeriodicColumns.ThreeLines
 
@@ -172,7 +173,8 @@ private theorem uniformFits_exact (p : Nat) (readings : List Reading) :
   rw [← q.test_uniform]
   exact iff_of_eq (congrArg (· = q.live) (q.test_exact life (.inl rfl) _ .uniform matched))
 
-private def allows (readings : List Reading) (a b : Fin (p+1)) : Bool :=
+/-- Check the reads owned by the arc between this pair of endpoints. -/
+def allows (readings : List Reading) (a b : Fin (p+1)) : Bool :=
   let gap : Gap p := ⟨a,b⟩
   readings.all fun q => match gap.readWith q.run q.column with
     | some bit => bit == q.live
@@ -283,5 +285,156 @@ theorem compile_physical {p : Nat} {origin : Int} {readings : List Reading} {pro
   intro q used
   rw [FrontProgram.initial,start,← q.readFor_physical rule supported,← q.rules_agree rule supported]
   exact fit q used
+
+open TrailColumns (WidthIntervals Covered)
+open FrontInverse (Span)
+open OrderedRangeFold (Interval)
+
+private def Reading.rejectedWidths (q : Reading) (start : Fin (p+1)) : List Span :=
+  q.test.rejectedWidths (TrailColumns.clockwise start (residue p q.column)) (p+2) q.live
+
+def forbiddenWidths (start : Fin (p+1)) (readings : List Reading) : List Span :=
+  readings.flatMap fun q => q.rejectedWidths start
+
+theorem forbiddenWidths_length (start : Fin (p+1)) (readings : List Reading) :
+    (forbiddenWidths start readings).length ≤ 21*readings.length := by
+  induction readings with
+  | nil => simp [forbiddenWidths]
+  | cons q rest ih =>
+    have size : q.test.thresholds.length ≤ 20 := by
+      cases q with
+      | outer probe => simp [Reading.test,Probe.test,TrailDistance.Query.boundaries]
+      | inner x age live upper => exact innerThresholds_length age
+    have head := q.test.rejectedWidths_length (TrailColumns.clockwise start (residue p q.column)) (p+2) q.live
+    change (q.rejectedWidths start).length ≤ _ at head
+    simp only [forbiddenWidths,List.flatMap_cons,List.length_append,List.length_cons] at ih ⊢
+    omega
+
+private theorem forbiddenWidths_valid (start : Fin (p+1)) (readings : List Reading) :
+    ∀ span ∈ forbiddenWidths start readings, span.lo < span.hi := by
+  intro span used
+  obtain ⟨q,_,found⟩ := List.mem_flatMap.mp used
+  exact q.test.rejectedWidths_valid _ _ _ span found
+
+theorem forbiddenWidths_exact (gap : Gap p) (readings : List Reading) :
+    allows readings gap.start gap.stop = true ↔ ¬Covered (forbiddenWidths gap.start readings) gap.width := by
+  cases gap with
+  | mk a b =>
+    simp only [allows,List.all_eq_true,Covered,forbiddenWidths,List.mem_flatMap]
+    constructor
+    · rintro good ⟨span,⟨q,used,listed⟩,bad⟩
+      obtain ⟨bit,here,wrong⟩ := (q.test.rejectedWidths_gap ⟨a,b⟩ q.column q.live).mp ⟨span,listed,bad⟩
+      rw [Gap.readTest,q.test_run] at here
+      have accepted := good q used
+      rw [here,beq_iff_eq] at accepted
+      exact wrong accepted
+    · intro clear q used
+      cases here : (Gap.mk a b).readWith q.run q.column with
+      | none => rfl
+      | some bit =>
+        apply beq_iff_eq.mpr
+        apply Classical.byContradiction
+        intro wrong
+        have readTest : (Gap.mk a b).readTest q.test q.column = some bit := by
+          rwa [Gap.readTest,q.test_run]
+        obtain ⟨span,listed,bad⟩ := (q.test.rejectedWidths_gap ⟨a,b⟩ q.column q.live).mpr ⟨bit,readTest,wrong⟩
+        exact clear ⟨span,⟨q,used,listed⟩,bad⟩
+
+/-- A prepared batch for one possible gap start. Forward ranges and closing lookups share the same forbidden spans. -/
+structure GapIndex (start : Fin (p+1)) (readings : List Reading) where
+  widths : WidthIntervals (forbiddenWidths start readings)
+  forward : List Interval
+  exactForward : forward = widths.forwardRanges start
+
+def GapIndex.prepare (start : Fin (p+1)) (readings : List Reading) : GapIndex start readings :=
+  let widths := WidthIntervals.prepare (forbiddenWidths start readings) (forbiddenWidths_valid start readings)
+  ⟨widths,widths.forwardRanges start,rfl⟩
+
+theorem GapIndex.prepare_size (start : Fin (p+1)) (readings : List Reading) :
+    (GapIndex.prepare start readings).widths.size ≤ 21*readings.length :=
+  Nat.le_trans (WidthIntervals.prepare_size _ (forbiddenWidths_valid start readings)) (forbiddenWidths_length start readings)
+
+/-- Reuse two batches with the same starting hole by merging their prepared intervals. -/
+def GapIndex.append (a : GapIndex start first) (b : GapIndex start second) : GapIndex start (first ++ second) :=
+  let widths := (a.widths.append b.widths).relabel (by simp [forbiddenWidths,List.flatMap_append])
+  ⟨widths,widths.forwardRanges start,rfl⟩
+
+theorem GapIndex.append_size (a : GapIndex start first) (b : GapIndex start second) :
+    (a.append b).widths.size ≤ a.widths.size+b.widths.size := by
+  simpa only [GapIndex.append,WidthIntervals.relabel_size] using WidthIntervals.append_size a.widths b.widths
+
+def GapIndex.allows {start : Fin (p+1)} (index : GapIndex start readings) (stop : Fin (p+1)) : Bool :=
+  (index.widths.read (Gap.mk start stop).width).1
+
+theorem GapIndex.allows_exact {start : Fin (p+1)} (index : GapIndex start readings) (stop : Fin (p+1)) :
+    index.allows stop = ThreeLines.allows readings start stop :=
+  Bool.eq_iff_iff.mpr ((index.widths.read_exact _).trans (forbiddenWidths_exact ⟨start,stop⟩ readings).symm)
+
+theorem GapIndex.append_allows {start : Fin (p+1)} (a : GapIndex start first) (b : GapIndex start second)
+    (stop : Fin (p+1)) : (a.append b).allows stop = (a.allows stop && b.allows stop) := by
+  simp only [GapIndex.allows_exact,ThreeLines.allows,List.all_append]
+
+theorem GapIndex.append_assoc_allows {start : Fin (p+1)} (a : GapIndex start first) (b : GapIndex start second)
+    (c : GapIndex start third) (stop : Fin (p+1)) :
+    ((a.append b).append c).allows stop = (a.append (b.append c)).allows stop := by
+  simp only [GapIndex.append_allows,Bool.and_assoc]
+
+theorem GapIndex.forward_length {start : Fin (p+1)} (index : GapIndex start readings) :
+    index.forward.length ≤ index.widths.size+1 := by
+  rw [index.exactForward]
+  exact index.widths.forwardRanges_length start
+
+theorem GapIndex.forward_ordered {start : Fin (p+1)} (index : GapIndex start readings) :
+    index.forward.Pairwise (fun a b => a.hi ≤ b.lo) := by
+  rw [index.exactForward]
+  exact index.widths.forwardRanges_ordered start
+
+theorem GapIndex.forward_exact {start : Fin (p+1)} (index : GapIndex start readings) (stop : Fin (p+1))
+    (forward : start.val < stop.val) : index.forward.any (·.contains stop.val) = index.allows stop := by
+  rw [index.exactForward]
+  exact index.widths.forwardRanges_exact start stop forward
+
+private def prepareGapRows (pool : Array (Fin (p+1))) (readings : List Reading) :
+    Vector (Σ start : Fin (p+1), GapIndex start readings) pool.size :=
+  Vector.ofFn fun i => ⟨pool[i.val],GapIndex.prepare pool[i.val] readings⟩
+
+private theorem prepareGapRows_start (pool : Array (Fin (p+1))) (readings : List Reading) (i : Fin pool.size) :
+    (prepareGapRows pool readings)[i.val].1 = pool[i.val] := by
+  rw [prepareGapRows,Vector.getElem_ofFn]
+
+private def solveFromRanges (pool : Array (Fin (p+1))) (readings : List Reading) : Option (List (Fin (p+1))) :=
+  let rows := prepareGapRows pool readings
+  OrderedCycles.solveIndexedByRanges pool Fin.val (fun a b => rows[a.val].2.allows pool[b.val])
+    (fun a => rows[a.val].2.forward)
+
+private theorem solveFromRanges_exact (pool : Array (Fin (p+1))) (readings : List Reading)
+    (ordered : pool.toList.Pairwise (fun a b => a.val < b.val)) :
+    solveFromRanges pool readings = OrderedCycles.solveCached (allows readings) pool := by
+  simp only [solveFromRanges,OrderedCycles.solveCached_eq_indexed]
+  rw [OrderedCycles.solveIndexedByRanges_exact _ _ _ _ ordered]
+  · apply OrderedCycles.solveIndexed_congr
+    intro i j
+    rw [GapIndex.allows_exact,prepareGapRows_start]
+  · exact fun i => GapIndex.forward_ordered _
+  · intro i j forward
+    apply GapIndex.forward_exact
+    rwa [prepareGapRows_start]
+
+/-- Use whole allowed successor ranges while preserving the original choice of witness. -/
+def solveHolesByRanges (p : Nat) (readings : List Reading) : Option (List (Fin (p+1))) :=
+  if uniformFits readings then some []
+  else solveFromRanges (TrailColumns.candidates p (layout readings)).toArray readings
+
+theorem solveHolesByRanges_exact (p : Nat) (readings : List Reading) : solveHolesByRanges p readings = solveHoles p readings := by
+  have order : (TrailColumns.candidates p (layout readings)).toArray.toList.Pairwise (fun a b => a.val < b.val) := by
+    simpa using TrailColumns.candidates_ordered p (layout readings)
+  simp only [solveHolesByRanges,solveHoles,solveFromRanges_exact _ _ order]
+
+def compileByRanges (p : Nat) (origin : Int) (readings : List Reading) : Option (FrontProgram p) :=
+  (solveHolesByRanges p readings).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
+
+theorem compileByRanges_exact (p : Nat) (origin : Int) (readings : List Reading) :
+    compileByRanges p origin readings = compile p origin readings := by
+  simp only [compileByRanges,solveHolesByRanges_exact,compile]
 
 end CVLab.PeriodicColumns.ThreeLines
