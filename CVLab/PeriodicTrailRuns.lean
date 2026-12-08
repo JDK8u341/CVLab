@@ -383,7 +383,7 @@ def leftDistance {p : Nat} (x : Int) (i : Fin (p+1)) : Int :=
 def rightDistance {p : Nat} (x : Int) (i : Fin (p+1)) : Int :=
   ((i.val : Int)-x) % ((p+1 : Nat) : Int)
 
-private theorem residue_leftDistance {p : Nat} (x : Int) (i : Fin (p+1)) :
+theorem residue_leftDistance {p : Nat} (x : Int) (i : Fin (p+1)) :
     residue p (x-leftDistance x i) = i := by
   apply Fin.ext
   apply Int.ofNat.inj
@@ -391,7 +391,7 @@ private theorem residue_leftDistance {p : Nat} (x : Int) (i : Fin (p+1)) :
   rw [residue_value,leftDistance,Int.sub_emod_emod,
     show x-(x-(i.val : Int)) = i.val by omega,Int.emod_eq_of_lt (by omega) (by have := i.isLt; omega)]
 
-private theorem residue_rightDistance {p : Nat} (x : Int) (i : Fin (p+1)) :
+theorem residue_rightDistance {p : Nat} (x : Int) (i : Fin (p+1)) :
     residue p (x+rightDistance x i) = i := by
   apply Fin.ext
   apply Int.ofNat.inj

@@ -367,6 +367,24 @@ theorem SparseRow.readSeparated_exact (row : SparseRow p) (x : Int)
       simpa only [SparseRow.readSeparated,leftHit,rightHit] using
         runExact left right (l.symm ▸ lSpec) (r.symm ▸ rSpec)
 
+/-- A uniform row or two certified nearest-hole distances at a column. -/
+inductive RowSeparation (row : Row p) (x : Int) where
+  | uniform (full : ∀ i, row i = true)
+  | nearest (left right : Int)
+      (leftNear : DeadDistance row (leftDistance x) left)
+      (rightNear : DeadDistance row (rightDistance x) right)
+
+def SparseRow.separation (row : SparseRow p) (x : Int) : RowSeparation row.alive x := by
+  cases row.nearestLeft (residue p x) with
+  | full all => exact .uniform all
+  | found left leftSpec =>
+    cases row.nearestRight (residue p x) with
+    | full all => exact .uniform all
+    | found right rightSpec =>
+      have nearLeft : (leftDistance x : Fin (p+1) → Int) = ringGap (residue p x) := funext (leftDistance_gap x)
+      have nearRight : (rightDistance x : Fin (p+1) → Int) = fun i => ringGap i (residue p x) := funext (rightDistance_gap x)
+      exact .nearest left right (nearLeft.symm ▸ leftSpec) (nearRight.symm ▸ rightSpec)
+
 /-- Second moving row. An unsuccessful search wraps at most once per direction. -/
 def SparseRow.trail (row : SparseRow p) (t : Nat) (x : Int) : Bool :=
   row.readSeparated x (t%2 == 1) (fun left right => readTrailDistances left right t x)

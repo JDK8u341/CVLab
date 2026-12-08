@@ -145,6 +145,7 @@ import CVLab.PeriodicColumnDegree
 import CVLab.PeriodicFrontProgram
 import CVLab.PeriodicFrontInverse
 import CVLab.PeriodicFrontMinimum
+import CVLab.PeriodicTrailInverse
 import CVLab.PeriodicFrontBand
 import CVLab.PeriodicTrailProgram
 import CVLab.PeriodicFifthFacts
