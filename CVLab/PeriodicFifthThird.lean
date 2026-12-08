@@ -8,7 +8,7 @@ open FifthCenterInverse (Request)
 def seedWidthSeven (row : Row p) (start : Int) : Bool :=
   leadingRow row 3 (start+3) && !row (residue p (start+7))
 
-private theorem seedWidthSeven_iff (row : Row p) (start : Int) :
+theorem seedWidthSeven_iff (row : Row p) (start : Int) :
     seedWidthSeven row start = true ↔
       (∀ x : Int, start ≤ x → x < start+7 → row (residue p x) = true) ∧
       row (residue p (start+7)) = false := by

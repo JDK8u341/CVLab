@@ -263,7 +263,7 @@ private def step (readings : List ThreeLines.Reading) (mixed : List FifthMixedIn
   then some (carry next pulse) else none
 
 /-- Both arcs ending at one certified dead residue have the same width. -/
-private theorem sameWidth_before (row : Row p) (a b : Gap p) (same : a.stop = b.stop)
+theorem sameWidth_before (row : Row p) (a b : Gap p) (same : a.stop = b.stop)
     (first : a.Clear row) (second : b.Clear row) : a.width = b.width := by
   have not_lt (g h : Gap p) (same : g.stop = h.stop) (gc : g.Clear row) (hc : h.Clear row) :
       ¬g.width < h.width := by
@@ -449,7 +449,7 @@ private theorem cycle_fits (readings : List ThreeLines.Reading) (mixed : List Fi
       exact beq_iff_eq.mpr ((centerExact fit a b used q listed (beq_iff_eq.mp placed) stored).trans (reads q listed))
     · simp [centerCheck,centerPermits,stored]
 
-private def windowCuts (p : Nat) (q : Request) : List Nat :=
+def windowCuts (p : Nat) (q : Request) : List Nat :=
   (List.range 17).flatMap fun (j : Nat) => TrailColumns.columnCuts p (q.anchor-5+(j : Int)) []
 
 private def cuts (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
@@ -476,17 +476,12 @@ theorem candidates_length (p : Nat) (readings : List ThreeLines.Reading) (mixed 
   have span := samples centers
   exact Nat.le_trans (TrailColumns.candidatesAtCuts_length p _) (by simp only [cuts,List.length_append]; omega)
 
-private theorem compress_fits (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
-    (centers : List Request) (inferWidth : Bool) (holes : List (Fin (p+1))) (high : Bool)
-    (fit : Fits readings mixed centers (SparseRow.ofZeros p holes).alive high inferWidth) :
-    Fits readings mixed centers
-      (SparseRow.ofZeros p (TrailColumns.compressAtCuts p (cuts p readings mixed centers inferWidth) holes)).alive high inferWidth := by
-  let directory := cuts p readings mixed centers inferWidth
+theorem compress_read_of_cuts (q : Request) (directory : List Nat) (holes : List (Fin (p+1)))
+    (high : Bool) (covers : windowCuts p q ⊆ directory) :
+    q.readFor (SparseRow.ofZeros p (TrailColumns.compressAtCuts p directory holes)).alive high =
+      q.readFor (SparseRow.ofZeros p holes).alive high := by
   let row := (SparseRow.ofZeros p holes).alive
   let small := (SparseRow.ofZeros p (TrailColumns.compressAtCuts p directory holes)).alive
-  refine ⟨FifthMixedInverse.compress_fits_of_cuts (augment readings centers inferWidth) mixed directory holes high
-    (fun _ found => List.mem_append.mpr (.inl found)) fit.1,?_⟩
-  intro q used
   have values (d : Int) (lo : -8 ≤ d) (hi : d ≤ 8) :
       small (residue p (q.anchor+3+d)) = row (residue p (q.anchor+3+d)) := by
     let j := (d+8).toNat
@@ -494,12 +489,25 @@ private theorem compress_fits (readings : List ThreeLines.Reading) (mixed : List
     have lifted : q.anchor+3+d = q.anchor-5+(j : Int) := by dsimp [j]; omega
     have includes : TrailColumns.columnCuts p (q.anchor+3+d) [] ⊆ directory := by
       intro c hit
-      refine List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨q,used,List.mem_flatMap.mpr ⟨j,within,?_⟩⟩))
+      apply covers
+      refine List.mem_flatMap.mpr ⟨j,within,?_⟩
       rwa [← lifted]
     exact TrailColumns.compressAtCuts_alive directory _ holes
       (includes (by simp [TrailColumns.columnCuts])) (includes (by simp [TrailColumns.columnCuts]))
-  have stable := FifthMixedInverse.sameRead (planarRule high) (fun x => small (residue p x)) (fun x => row (residue p x))
+  exact FifthMixedInverse.sameRead (planarRule high) (fun x => small (residue p x)) (fun x => row (residue p x))
     (q.anchor+3) 8 values
+
+private theorem compress_fits (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
+    (centers : List Request) (inferWidth : Bool) (holes : List (Fin (p+1))) (high : Bool)
+    (fit : Fits readings mixed centers (SparseRow.ofZeros p holes).alive high inferWidth) :
+    Fits readings mixed centers
+      (SparseRow.ofZeros p (TrailColumns.compressAtCuts p (cuts p readings mixed centers inferWidth) holes)).alive high inferWidth := by
+  let directory := cuts p readings mixed centers inferWidth
+  refine ⟨FifthMixedInverse.compress_fits_of_cuts (augment readings centers inferWidth) mixed directory holes high
+    (fun _ found => List.mem_append.mpr (.inl found)) fit.1,?_⟩
+  intro q used
+  have stable := compress_read_of_cuts q directory holes high (fun _ hit =>
+    List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨q,used,hit⟩)))
   exact stable.trans (fit.2 q used)
 
 def solveHoles (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)

@@ -5,6 +5,7 @@ import CVLab.PeriodicFifthMixedInterfaces
 import CVLab.PeriodicFifthMixedInverse
 import CVLab.PeriodicFifthCenterInverse
 import CVLab.PeriodicFifthThird
+import CVLab.PeriodicFifthThirdBatch
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -599,6 +600,85 @@ private def checkRoutedLarge : IO Unit := do
     throw (IO.userError "Crossing lowering accepted contradictory requests at the shared residue")
   IO.println s!"Unrouted crossing query at period 2^90 recovered the three shared holes in {(done-start)/1000} μs."
 
+private def checkUnroutedBatch (p : Nat) : IO Nat := do
+  let table := (List.range (2^(p+1))).map fun mask =>
+    let row : Row p := fun i => mask.testBit i.val
+    (row,FrontInverse.zeroCount row,trace p row false 8)
+  let x : Int := -2*(p+1 : Nat)
+  let mut count := 0
+  for flags in [:16] do
+    let y : Int := x+(p+1 : Nat)+(if flags.testBit 3 then 3 else 1)
+    let queries : List FifthCenterInverse.Request := [⟨x,flags.testBit 0,true⟩,⟨y,flags.testBit 1,false⟩]
+    let mixed : FifthMixedInverse.Request := ⟨x+(p+1 : Nat),.firstAtSix,flags.testBit 2,false,true⟩
+    let optimum := (table.filterMap fun (row,n,frames) =>
+      if queries.all (fun q => !(row (residue p q.anchor)) && traceRead p frames (q.anchor+3) 8 == q.live) &&
+        traceRead p frames (x+1) 6 == mixed.live then some n else none).min?
+    let holes := FifthThirdBatch.solve p [] [mixed] queries
+    unless holes == FifthThirdBatch.solveEdges p [] [mixed] queries && holes.map List.length == optimum do
+      throw (IO.userError s!"Unrouted batch changed the witness or minimum at period {p+1}, flags {flags}")
+    if let some found := holes then
+      let program : FrontProgram p := ⟨SparseRow.ofZeros p found,11,0⟩
+      count := count+1
+      for high in [false,true] do
+        unless queries.all (fun q => !(program.row.alive (residue p q.anchor)) &&
+            (program.advance 8).read high (q.site 11) == q.live) &&
+            (program.advance mixed.age).read high (mixed.site 11) == mixed.live do
+          throw (IO.userError "The shared unrouted witness failed physical replay")
+  return count
+
+private def checkBatchLarge : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let x : Int := -(period : Int)*10^100
+  let crossing : FifthCenterInverse.Request := ⟨x,true,true⟩
+  let centered : FifthCenterInverse.Request := ⟨x+9,true,false⟩
+  let primary := [crossing,⟨x+1,false,false⟩,centered,⟨x+15,false,true⟩]
+  let copies := (List.range 64).map fun i =>
+    let query := if i % 2 = 0 then crossing else centered
+    {query with anchor := query.anchor+(period : Int)*(i+1 : Nat), upper := i % 3 = 0}
+  let readings : List ThreeLines.Reading := [.outer ⟨x+10,⟨0,false,true,false⟩⟩,
+    .outer ⟨x+19,⟨0,false,false,false⟩⟩,.fourth x (10^100+1) false false]
+  let requests := primary ++ copies
+  let start ← IO.monoNanosNow
+  let some holes := FifthThirdBatch.solve p readings [] requests
+    | throw (IO.userError "The unannotated batch could not share the crossing and centered witnesses")
+  let done ← IO.monoNanosNow
+  unless holes == [residue p x,residue p (x+1),residue p (x+9),residue p (x+15),residue p (x+19)] do
+    throw (IO.userError "The two delayed checks did not recover the forced endpoints")
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,11,0⟩
+  for high in [false,true] do
+    unless requests.all (fun q => !(program.row.alive (residue p q.anchor)) &&
+        (program.advance 8).read high (q.site 11) == q.live) &&
+        readings.all (fun r => (program.advance r.age).read high (r.site 11) == r.live) do
+      throw (IO.userError "The large unannotated batch failed sparse physical replay")
+  let contrary : FifthMixedInverse.Request := ⟨x+period+1,.secondAtSeven,false,false,false⟩
+  unless (FifthThirdBatch.solve p readings [contrary] primary).isNone &&
+      (FifthThirdBatch.solve p readings [] ({crossing with anchor := x+period, live := false}::primary)).isNone do
+    throw (IO.userError "A simultaneous contradiction survived a cyclically shared anchor")
+  for p in [0,5] do
+    let dark : FifthCenterInverse.Request := ⟨0,false,false⟩
+    let some program := FifthThirdBatch.compile p 11 [] [] [dark]
+      | throw (IO.userError s!"The period {p+1} self-loop was rejected")
+    unless FrontInverse.zeroCount program.row.alive == 1 &&
+        [false,true].all (fun high => !(program.advance 8).read high (dark.site 11)) do
+      throw (IO.userError "A self-loop changed its age-eight reading")
+  IO.println s!"Period 2^90 handled {requests.length} unrouted requests with {holes.length} shared holes in {(done-start)/1000} μs."
+
+private def checkBatchWrap : IO Unit := do
+  let p := 23
+  let crossing : FifthCenterInverse.Request := ⟨-1,true,true⟩
+  let centered : FifthCenterInverse.Request := ⟨8,true,false⟩
+  let queries := [crossing,⟨0,false,false⟩,centered,⟨14,false,true⟩]
+  let reads : List ThreeLines.Reading := [.outer ⟨9,⟨0,false,true,false⟩⟩,.outer ⟨18,⟨0,false,false,false⟩⟩]
+  let some holes := FifthThirdBatch.solve p reads [] queries
+    | throw (IO.userError "The incoming width-one label was lost when closing the ring")
+  unless holes.map Fin.val == [0,8,14,18,23] do
+    throw (IO.userError "The wrapped continuation did not recover the expected minimum witness")
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,11,0⟩
+  unless [false,true].all (fun high => queries.all (fun q =>
+      (program.advance 8).read high (q.site 11) == q.live)) do
+    throw (IO.userError "The wrapped seam disagreed with the physical reader")
+
 private def checkInferredWidth : IO Unit := do
   let dark : FifthCenterInverse.Request := ⟨0,false,false⟩
   let bright := {dark with live := true}
@@ -688,3 +768,9 @@ def main : IO Unit := do
     unrouted := unrouted+(← checkUnrouted p)
   checkRoutedLarge
   IO.println s!"192 unrouted age-eight inverses matched exhaustive minima. {unrouted} witnesses passed both rules."
+  let mut batches := 0
+  for p in [:12] do
+    batches := batches+(← checkUnroutedBatch p)
+  checkBatchLarge
+  checkBatchWrap
+  IO.println s!"192 unrouted batches preserved the complete edge-scan result and matched exhaustive minima. {batches} witnesses passed both rules."
