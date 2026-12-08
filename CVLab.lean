@@ -147,6 +147,7 @@ import CVLab.PeriodicFrontInverse
 import CVLab.PeriodicFrontMinimum
 import CVLab.PeriodicTrailInverse
 import CVLab.PeriodicTrailPhases
+import CVLab.PeriodicTrailDistance
 import CVLab.PeriodicFrontBand
 import CVLab.PeriodicTrailProgram
 import CVLab.PeriodicFifthFacts

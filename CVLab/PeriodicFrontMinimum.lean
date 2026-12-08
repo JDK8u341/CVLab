@@ -239,10 +239,11 @@ private theorem mem_candidates (requests : List Reading) (i : Fin (p+1)) :
     refine ⟨i.val,listed,?_⟩
     rw [dif_pos i.isLt,if_pos ((permitted_exact ..).mpr allowed)]
 
-private def maxBelow (i : Nat) (xs : List Nat) : Nat :=
+/-- Greatest listed endpoint at most `i`, using zero when there is none. -/
+def maxBelow (i : Nat) (xs : List Nat) : Nat :=
   (xs.filter fun j => decide (j ≤ i)).foldr max 0
 
-private theorem maxBelow_spec (i : Nat) (xs : List Nat) :
+theorem maxBelow_spec (i : Nat) (xs : List Nat) :
     maxBelow i xs ≤ i ∧ (maxBelow i xs = 0 ∨ maxBelow i xs ∈ xs) ∧
       ∀ j ∈ xs, j ≤ i → j ≤ maxBelow i xs := by
   induction xs with

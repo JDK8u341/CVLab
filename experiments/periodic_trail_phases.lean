@@ -1,4 +1,4 @@
-import CVLab.PeriodicTrailPhases
+import CVLab.PeriodicTrailDistance
 
 open CVLab CVLab.PeriodicColumns
 open CVLab.PeriodicColumns.FrontInverse (Reading)
@@ -23,11 +23,16 @@ private def phaseCheck (p : Nat) : IO Nat := do
   let mut checks := 0
   for mask in [:2^(p+1)] do
     let row : Row p := fun i => mask.testBit i.val
+    let sparse := SparseRow.encode p row
     let actual := trace p mask 20
-    for age in [:21] do
-      for i in List.finRange (p+1) do
-        let x : Int := (i.val : Int)-(p+1 : Nat)
+    for i in List.finRange (p+1) do
+      let x : Int := (i.val : Int)-(p+1 : Nat)
+      let branch := (TrailInverse.Branch.ofSparse sparse x).val
+      for age in [:21] do
         let expected := actual[age]!.2 i
+        let q : TrailDistance.Query := ⟨age,true,expected,false⟩
+        unless q.branchRead branch == expected do
+          throw (IO.userError s!"Distance formula mismatch at period {p+1}, mask {mask}, age {age}, column {x}")
         if age%4 == 1 then
           unless expected == (leadingRow row age x || TrailPhases.terminalOne row (age/4) x) do
             throw (IO.userError s!"Phase-one exception mismatch at period {p+1}, mask {mask}, age {age}")
@@ -100,12 +105,96 @@ private def hugeCheck : IO Unit := do
       throw (IO.userError "Large-period automatic replay must agree with the total decoder")
   IO.println s!"Period 2^90, ages above 10^100, no annotations. Compile {(built-start)/1000} μs. Four indexed reads {(done-built)/1000} μs."
 
+private def distanceCheck (p : Nat) : IO Nat := do
+  let origin : Int := 17
+  let x : Int := -23
+  let i := residue p x
+  let traces := (List.range (2^(p+1))).map fun mask =>
+    (FrontInverse.zeroCount (fun j : Fin (p+1) => mask.testBit j.val),trace p mask 7)
+  let mut successes := 0
+  for flags in [:256] do
+    let qs : List TrailDistance.Query := [⟨0,false,flags.testBit 0,false⟩,⟨3,false,flags.testBit 1,true⟩,
+      ⟨1,true,flags.testBit 2,true⟩,⟨2,true,flags.testBit 3,false⟩,⟨3,true,flags.testBit 4,true⟩,
+      ⟨4,true,flags.testBit 5,false⟩,⟨5,true,flags.testBit 6,true⟩,⟨7,true,flags.testBit 7,false⟩]
+    let expected := (traces.filterMap fun (score,frames) =>
+      if qs.all fun q => (if q.trail then frames[q.age]!.2 i else frames[q.age]!.1 i) == q.live then
+        some score
+      else none).min?
+    let actual := TrailDistance.compile p origin x qs
+    unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == expected do
+      throw (IO.userError s!"Same-column minimum mismatch at period {p+1}, flag mask {flags}")
+    if let some program := actual then
+      successes := successes+1
+      let shared := TrailDistance.replayInitial program x qs
+      unless shared == qs.map TrailDistance.Query.live &&
+        shared == TrailDistance.replayInitial program x (qs.take 3) ++ TrailDistance.replayInitial program x (qs.drop 3) do
+        throw (IO.userError "Batch and composed same-column replay must agree")
+      for high in [false,true] do
+        unless qs.all (fun q => (program.advance q.age).read high (q.site origin x) == q.live) do
+          throw (IO.userError "A same-column witness disagreed with the indexed planar decoder")
+  return successes
+
+private def jointChecks : IO Unit := do
+  let front : TrailDistance.Query := ⟨2,false,true,false⟩
+  let trail : TrailDistance.Query := ⟨2,true,true,true⟩
+  unless (TrailDistance.compile 7 5 0 [front]).isSome && (TrailDistance.compile 7 5 0 [trail]).isSome &&
+    (TrailDistance.compile 7 5 0 [front,trail]).isNone do
+    throw (IO.userError "The two probes must be individually feasible but jointly infeasible")
+  let terminal : List TrailDistance.Query := [⟨4,true,true,false⟩,⟨5,false,false,false⟩,⟨5,true,true,true⟩]
+  let one := TrailDistance.compile 7 (-5) (-23) terminal
+  let two := TrailDistance.compile 8 (-5) (-23) terminal
+  unless one.map (fun program => FrontInverse.zeroCount program.row.alive) == some 1 &&
+    two.map (fun program => FrontInverse.zeroCount program.row.alive) == some 2 do
+    throw (IO.userError "The terminal run must distinguish coincident endpoints from distinct endpoints")
+  let q : TrailDistance.Query := ⟨4,true,true,false⟩
+  let i : Fin 8 := 0
+  for mask in [223,239] do
+    let sparse := SparseRow.encode 7 (fun j => mask.testBit j.val)
+    let branch := (TrailInverse.Branch.ofSparse sparse 0).val
+    unless (trace 7 mask 4)[4]!.2 i && q.branchRead branch do
+      throw (IO.userError "The asymmetric and equal-distance phase-zero cases must both light up")
+
+private def hugeDistanceCheck : IO Unit := do
+  let period : Nat := 2^90
+  let origin : Int := -(10^70)
+  let x : Int := -(10^60)*(period : Int)+19
+  let age := period/4+2
+  let late := 10^100
+  let qs : List TrailDistance.Query := [⟨age-1,false,true,true⟩,⟨age,true,true,false⟩,
+    ⟨age,false,false,false⟩,⟨late+1,true,false,true⟩]
+  let start ← IO.monoNanosNow
+  let some program := TrailDistance.compile (period-1) origin x qs
+    | throw (IO.userError "The even-phase measurements should have a common witness")
+  let built ← IO.monoNanosNow
+  unless TrailDistance.replayInitial program x qs == qs.map TrailDistance.Query.live do
+    throw (IO.userError "The large same-column result failed shared replay")
+  let shared ← IO.monoNanosNow
+  for high in [false,true] do
+    unless qs.all (fun q => (program.advance q.age).read high (q.site origin x) == q.live) do
+      throw (IO.userError "The large same-column result failed indexed replay")
+  let done ← IO.monoNanosNow
+  IO.println s!"Same column, period 2^90 and ages above 10^100. Compile {(built-start)/1000} μs. Four shared reads {(shared-built)/1000} μs. Eight planar indexed reads {(done-shared)/1000} μs."
+  let repeated := (List.replicate 64 qs).flatten
+  let startBatch ← IO.monoNanosNow
+  let batch := TrailDistance.replayInitial program x repeated
+  let endBatch ← IO.monoNanosNow
+  let separate := repeated.flatMap fun q => TrailDistance.replayInitial program x [q]
+  let endSeparate ← IO.monoNanosNow
+  unless batch == separate && batch == repeated.map TrailDistance.Query.live do
+    throw (IO.userError "Shared and separate same-column replay disagree at the large period")
+  IO.println s!"256 reads with one endpoint lookup {(endBatch-startBatch)/1000} μs, or separate lookups {(endSeparate-endBatch)/1000} μs."
+
 def main : IO Unit := do
   let mut checks := 0
   let mut successes := 0
+  let mut distances := 0
   for p in [:6] do
     checks := checks+(← phaseCheck p)
     successes := successes+(← compilerCheck p)
+    distances := distances+(← distanceCheck p)
   exceptionCheck
+  jointChecks
   hugeCheck
+  hugeDistanceCheck
   IO.println s!"Checked {checks} seed/age/residue combinations. 192 automatic mixtures matched exhaustive minima, with {successes} successes replayed under both rules."
+  IO.println s!"1536 same-column mixtures matched exhaustive minima. {distances} successes replayed under both rules."

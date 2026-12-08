@@ -96,6 +96,82 @@ private theorem pairedTwo (a b x : Int) :
   · have wide : a+8 ≤ b := by omega
     simp [iterate,movingTick,pairedInterval,trail_from_pair a b wide,trail_after_pair a b wide]
 
+private def thirdFromPair (a b x : Int) : Bool :=
+  decide ((a+5 ≤ b ∧ (x = a+1 ∨ x = b-1)) ∨ (b = a+4 ∧ a+1 ≤ x ∧ x ≤ b-1))
+
+private theorem terminalFirst (w x : Fin 8) :
+    (iterate movingTick 1 (pairedInterval 0 (w.val : Int))).2 (x.val : Int) =
+      decide (0 < w.val ∧ (x.val = 0 ∨ x.val = w.val)) := by decide +revert
+
+private theorem terminalThird (w x : Fin 8) :
+    (iterate movingTick 3 (pairedInterval 0 (w.val : Int))).2 (x.val : Int) =
+      thirdFromPair 0 (w.val : Int) (x.val : Int) := by decide +revert
+
+private theorem terminalFive (w x : Fin 8) :
+    (iterate movingTick 5 (pairedInterval 0 (w.val : Int))).2 (x.val : Int) = false := by decide +revert
+
+private theorem terminalSeven (w x : Fin 8) :
+    (iterate movingTick 7 (pairedInterval 0 (w.val : Int))).2 (x.val : Int) = false := by decide +revert
+
+private theorem translateTerminal (read : Int → Int → Int → Bool) (t : Nat)
+    (outside : ∀ a b x, x < a ∨ b < x → read a b x = false)
+    (shift : ∀ a b x, read a b x = read 0 (b-a) (x-a))
+    (checked : ∀ w x : Fin 8, (iterate movingTick t (pairedInterval 0 w.val)).2 x.val = read 0 w.val x.val)
+    (a b x : Int) (short : b < a+8) : (iterate movingTick t (pairedInterval a b)).2 x = read a b x := by
+  by_cases within : a ≤ x ∧ x ≤ b
+  · let w : Fin 8 := ⟨(b-a).toNat,by omega⟩
+    let i : Fin 8 := ⟨(x-a).toNat,by omega⟩
+    have toWidth : (w.val : Int) = b-a := Int.toNat_of_nonneg (by omega)
+    have toIndex : (i.val : Int) = x-a := Int.toNat_of_nonneg (by omega)
+    have exactAt := checked w i
+    rw [toWidth,toIndex] at exactAt
+    rw [pairedShift,shift]
+    exact exactAt
+  · have off : x < a ∨ b < x := by omega
+    rw [(supportedReplay _ _ _ (supportedInterval a b) t x off).2,outside a b x off]
+
+private def firstFromPair (a b x : Int) : Bool := decide (a < b ∧ (x = a ∨ x = b))
+
+private theorem pairedFirst (a b x : Int) :
+    (iterate movingTick 1 (pairedInterval a b)).2 x = firstFromPair a b x := by
+  by_cases short : b < a+8
+  · apply translateTerminal firstFromPair 1 _ _ _ a b x short
+    · intro a b x off
+      exact decide_eq_false (by omega)
+    · intro a b x
+      apply Bool.eq_iff_iff.mpr
+      simp only [firstFromPair,decide_eq_true_eq]
+      omega
+    · intro w x
+      have same : (0 < (w.val : Int) ∧ ((x.val : Int) = 0 ∨ (x.val : Int) = w.val)) ↔
+          (0 < w.val ∧ (x.val = 0 ∨ x.val = w.val)) := by omega
+      rw [terminalFirst]
+      exact Bool.eq_iff_iff.mpr (by simp only [firstFromPair,decide_eq_true_eq]; exact same.symm)
+  · have wide : a+8 ≤ b := by omega
+    simp only [iterate,movingTick,pairedInterval,trail_from_pair a b wide]
+    apply Bool.eq_iff_iff.mpr
+    simp only [firstFromPair,endpointPair,decide_eq_true_eq]
+    omega
+
+private theorem pairedThird (a b x : Int) :
+    (iterate movingTick 3 (pairedInterval a b)).2 x = thirdFromPair a b x := by
+  by_cases short : b < a+8
+  · apply translateTerminal thirdFromPair 3 _ _ terminalThird a b x short
+    · intro a b x off
+      exact decide_eq_false (by omega)
+    · intro a b x
+      apply Bool.eq_iff_iff.mpr
+      simp only [thirdFromPair,decide_eq_true_eq]
+      omega
+  · have wide : a+8 ≤ b := by omega
+    have left : a+1+1 = a+2 := by omega
+    have right : b-1-1 = b-2 := by omega
+    simp only [iterate,movingTick,pairedInterval,erode_interval,left,right,trail_from_pair a b wide,
+      trail_after_pair a b wide,trail_after_thick a b wide]
+    apply Bool.eq_iff_iff.mpr
+    simp only [thirdFromPair,endpointPair,decide_eq_true_eq]
+    omega
+
 theorem readRun_three (lo hi x : Int) (k : Nat) :
     readRun lo hi (4*k+3) x = liveInterval (lo+4*(k : Int)+2) (hi-4*(k : Int)-2) x := by
   let width := (hi-1-(lo+1)).toNat/8
@@ -169,7 +245,107 @@ theorem readRun_one (lo hi x : Int) (k : Nat) :
       dsimp [width] at *
       omega
 
-private theorem leadingRun (row : Row p) (x : Int) (l r : Fin (p+1)) (lp : 0 < l.val) (rp : 0 < r.val)
+private theorem readRun_two (lo hi x : Int) (k : Nat) :
+    readRun lo hi (4*k+2) x = decide (lo+4*(k : Int)+2 ≤ hi-4*(k : Int)-1 ∧
+      (x = lo+4*(k : Int)+1 ∨ x = hi-4*(k : Int)-1)) := by
+  let width := (hi-1-(lo+1)).toNat/8
+  let rounds := min k width
+  let a := lo+1+4*(rounds : Int)
+  let b := hi-1-4*(rounds : Int)
+  have age : (4*k+2-1)/4 = k := by omega
+  have nonzero : 4*k+2 ≠ 0 := by omega
+  simp only [readRun,if_neg nonzero,age]
+  change (if 8 ≤ 4*k+2-(1+4*rounds) then false else (iterate movingTick (4*k+2-(1+4*rounds))
+    (pairedInterval a b)).2 x) = _
+  by_cases enough : k ≤ width
+  · have completed : rounds = k := Nat.min_eq_left enough
+    have rest : 4*k+2-(1+4*rounds) = 1 := by omega
+    rw [rest,if_neg (by decide : ¬8 ≤ 1),pairedFirst]
+    apply Bool.eq_iff_iff.mpr
+    simp only [firstFromPair,decide_eq_true_eq]
+    dsimp only [a,b]
+    omega
+  · have atLast : rounds = width := Nat.min_eq_right (by omega)
+    have cut : b < a+8 := by dsimp [a,b,width] at *; omega
+    have blank : ¬(lo+4*(k : Int)+2 ≤ hi-4*(k : Int)-1 ∧
+        (x = lo+4*(k : Int)+1 ∨ x = hi-4*(k : Int)-1)) := by dsimp [width] at *; omega
+    rw [decide_eq_false blank]
+    by_cases one : k = rounds+1
+    · have rest : 4*k+2-(1+4*rounds) = 5 := by omega
+      rw [rest,if_neg (by decide : ¬8 ≤ 5)]
+      exact translateTerminal (fun _ _ _ => false) 5 (by intros; rfl) (by intros; rfl) terminalFive a b x cut
+    · rw [if_pos (by omega)]
+
+private theorem readRun_four (lo hi x : Int) (k : Nat) :
+    readRun lo hi (4*k+4) x = thirdFromPair (lo+4*(k : Int)+1) (hi-4*(k : Int)-1) x := by
+  let width := (hi-1-(lo+1)).toNat/8
+  let rounds := min k width
+  let a := lo+1+4*(rounds : Int)
+  let b := hi-1-4*(rounds : Int)
+  have age : (4*k+4-1)/4 = k := by omega
+  have nonzero : 4*k+4 ≠ 0 := by omega
+  simp only [readRun,if_neg nonzero,age]
+  change (if 8 ≤ 4*k+4-(1+4*rounds) then false else (iterate movingTick (4*k+4-(1+4*rounds))
+    (pairedInterval a b)).2 x) = _
+  by_cases enough : k ≤ width
+  · have completed : rounds = k := Nat.min_eq_left enough
+    have rest : 4*k+4-(1+4*rounds) = 3 := by omega
+    rw [rest,if_neg (by decide : ¬8 ≤ 3),pairedThird]
+    congr 1 <;> dsimp [a,b] <;> omega
+  · have atLast : rounds = width := Nat.min_eq_right (by omega)
+    have cut : b < a+8 := by dsimp [a,b,width] at *; omega
+    have blank : thirdFromPair (lo+4*(k : Int)+1) (hi-4*(k : Int)-1) x = false := by
+      unfold thirdFromPair
+      apply decide_eq_false
+      dsimp [width] at *
+      omega
+    rw [blank]
+    by_cases one : k = rounds+1
+    · have rest : 4*k+4-(1+4*rounds) = 7 := by omega
+      rw [rest,if_neg (by decide : ¬8 ≤ 7)]
+      exact translateTerminal (fun _ _ _ => false) 7 (by intros; rfl) (by intros; rfl) terminalSeven a b x cut
+    · rw [if_pos (by omega)]
+
+theorem readDistances_one (l r k : Nat) (x : Int) (lp : 0 < l) (rp : 0 < r) :
+    readTrailDistances l r (4*k+1) x =
+      decide ((4*k+1 < l ∧ 4*k+1 < r) ∨ (0 < k ∧ l = 4*k ∧ r = 4*k)) := by
+  have lPos : (l : Int) ≠ 0 := by omega
+  have rPos : (r : Int) ≠ 0 := by omega
+  simp only [readTrailDistances,lPos,rPos,or_false,if_false,readRun_one]
+  apply Bool.eq_iff_iff.mpr
+  simp only [liveInterval,Bool.or_eq_true,decide_eq_true_eq]
+  omega
+
+theorem readDistances_two (l r k : Nat) (x : Int) (lp : 0 < l) (rp : 0 < r) :
+    readTrailDistances l r (4*k+2) x =
+      decide ((l = 4*k+2 ∧ 4*k+2 < r) ∨ (r = 4*k+2 ∧ 4*k+2 < l)) := by
+  have lPos : (l : Int) ≠ 0 := by omega
+  have rPos : (r : Int) ≠ 0 := by omega
+  simp only [readTrailDistances,lPos,rPos,or_false,if_false,readRun_two]
+  apply Bool.eq_iff_iff.mpr
+  simp only [decide_eq_true_eq]
+  omega
+
+theorem readDistances_three (l r k : Nat) (x : Int) (lp : 0 < l) (rp : 0 < r) :
+    readTrailDistances l r (4*k+3) x = decide (4*k+2 < l ∧ 4*k+2 < r) := by
+  have lPos : (l : Int) ≠ 0 := by omega
+  have rPos : (r : Int) ≠ 0 := by omega
+  simp only [readTrailDistances,lPos,rPos,or_false,if_false,readRun_three]
+  apply Bool.eq_iff_iff.mpr
+  simp only [liveInterval,decide_eq_true_eq]
+  omega
+
+theorem readDistances_four (l r k : Nat) (x : Int) (lp : 0 < l) (rp : 0 < r) :
+    readTrailDistances l r (4*k+4) x =
+      decide ((l = 4*k+3 ∧ 4*k+4 < r) ∨ (r = 4*k+3 ∧ 4*k+4 < l) ∨ (l = 4*k+4 ∧ r = 4*k+4)) := by
+  have lPos : (l : Int) ≠ 0 := by omega
+  have rPos : (r : Int) ≠ 0 := by omega
+  simp only [readTrailDistances,lPos,rPos,or_false,if_false,readRun_four]
+  apply Bool.eq_iff_iff.mpr
+  simp only [thirdFromPair,decide_eq_true_eq]
+  omega
+
+theorem leadingRun (row : Row p) (x : Int) (l r : Fin (p+1)) (lp : 0 < l.val) (rp : 0 < r.val)
     (matched : (TrailInverse.Branch.run l r lp rp).Matches row x) (radius : Nat) :
     leadingRow row radius x = decide (radius < l.val ∧ radius < r.val) := by
   apply Bool.eq_iff_iff.mpr
@@ -191,10 +367,10 @@ private theorem leadingRun (row : Row p) (x : Int) (l r : Fin (p+1)) (lp : 0 < l
   · rintro ⟨left,right⟩ z lo hi
     exact inside z (by omega) (by omega)
 
-private theorem leadingFull (row : Row p) (all : ∀ i, row i = true) (t : Nat) (x : Int) :
+theorem leadingFull (row : Row p) (all : ∀ i, row i = true) (t : Nat) (x : Int) :
     leadingRow row t x = true := (leadingRow_iff ..).mpr (fun z _ _ => all (residue p z))
 
-private theorem leadingHole (row : Row p) (x : Int) (t : Nat) (hole : row (residue p x) = false) :
+theorem leadingHole (row : Row p) (x : Int) (t : Nat) (hole : row (residue p x) = false) :
     leadingRow row t x = false := by
   apply Bool.eq_false_iff.mpr
   intro live
