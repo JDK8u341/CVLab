@@ -26,16 +26,16 @@ private def smallCheck (p : Nat) : IO Nat := do
     unless feasible.isSome == best.isSome && optimal.isSome == best.isSome do
       throw (IO.userError s!"Feasibility mismatch for period {p+1} and mask {mask}")
     let swept := solveMin p requests
-    unless swept == solveMinJump p requests && swept == solveMinJumpAll p requests &&
+    unless swept == solveMinGraph p requests && swept == solveMinJump p requests && swept == solveMinJumpAll p requests &&
         swept == solveMinCircular p requests && swept == solveMinSorted p requests && swept == solveMinReference p requests do
       throw (IO.userError s!"The sweep changed the returned witness for period {p+1} and mask {mask}")
-    unless swept.map List.length == best && minimumDeadCount p requests == best do
+    unless swept.map List.length == best && minimumDeadCount p requests == best && minimumDeadCountGraph p requests == best do
       throw (IO.userError s!"Minimum mismatch for period {p+1} and mask {mask}")
     if best.isSome then
       let requested := requests.map Reading.live
       let future : List Reading := [⟨-12,4,false,true⟩,⟨9,1,false,false⟩,⟨1,0,false,true⟩]
       let reads := requests ++ future
-      for program in [feasible,optimal,compileMinJump p origin requests].filterMap id do
+      for program in [feasible,optimal,compileMinGraph p origin requests].filterMap id do
         unless replay program requests == requested do
           throw (IO.userError "The admitted seed missed one of its requested bits")
         for high in [false,true] do
@@ -83,7 +83,7 @@ private def hugeCheck : IO Unit := do
     | throw (IO.userError "The huge interval system should admit the single dead residue")
   unless holes.map Fin.val == [1] do
     throw (IO.userError "The endpoints did not identify the only allowed dead residue")
-  let some jumps := compileMinJump p origin requests
+  let some jumps := compileMinGraph p origin requests
     | throw (IO.userError "Compiling the huge witness through the jump index failed")
   let start ← IO.monoNanosNow
   let some program := compileMin p origin requests
@@ -149,6 +149,15 @@ private def countSelectionCheck : IO Unit := do
   unless minimumDeadCount 6 [] == some 0 && (minimumDeadCount 6 [⟨1,0,false,true⟩,⟨1,0,true,false⟩]).isNone do
     throw (IO.userError "The count-only entry must distinguish the all-live witness from infeasibility")
 
+private def graphCheck : IO Unit := do
+  let fixed : List Reading := [⟨8,0,false,true⟩,⟨9,0,false,true⟩,⟨0,0,false,false⟩,⟨1,0,false,true⟩]
+  unless (solveMinGraph 9 fixed).map (List.map Fin.val) == some [8,9,0,1] &&
+      minimumDeadCountGraph 9 fixed == some 4 do
+    throw (IO.userError "An ordinal transition should cross residue zero and stop before reusing the initial cut")
+  let conflict := fixed ++ [⟨0,0,true,false⟩]
+  unless (solveMinGraph 9 conflict).isNone && (minimumDeadCountGraph 9 conflict).isNone do
+    throw (IO.userError "A blocked second selection should remain a conflict when its endpoint is within the cut")
+
 private def nearestBenchmark (count : Nat) : IO Unit := do
   let p := 2^90-1
   let singletons : List Reading := (List.range count).map fun i => ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
@@ -196,7 +205,27 @@ private def countBenchmark (count : Nat) (dense : Bool) : IO Unit := do
     throw (IO.userError "Bounded comparison changed the best length or the exact witness")
   IO.println s!"{count+1} arcs, optimum {expected}. Count only {(counted-start)/1000} μs. Count and replay {(replayed-counted)/1000} μs. All witnesses {(materialized-replayed)/1000} μs."
 
+private def graphBenchmark (count : Nat) (dense : Bool) : IO Unit := do
+  let p := 2^90-1
+  let probes : List Reading := (List.range count).map fun i =>
+    if dense then ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
+    else ⟨0,i,false,i % 2 == 0⟩
+  let requests := ⟨0,p,false,true⟩ :: probes
+  let expected := if dense then count else 1
+  let start ← IO.monoNanosNow
+  let reference := solveMinJump p requests
+  let scanned ← IO.monoNanosNow
+  let graph := solveMinGraph p requests
+  let linked ← IO.monoNanosNow
+  unless graph == reference && graph.map List.length == some expected do
+    throw (IO.userError "Sharing ordinal transitions changed the chosen witness")
+  IO.println s!"{count+1} arcs, optimum {expected}. Threshold queries {(scanned-start)/1000} μs. Shared transitions {(linked-scanned)/1000} μs."
+
 def main (args : List String) : IO Unit := do
+  if args == ["graph"] then
+    for dense in [false,true] do
+      graphBenchmark 192 dense
+    return
   if args == ["count"] then
     for dense in [false,true] do
       countBenchmark 192 dense
@@ -220,6 +249,7 @@ def main (args : List String) : IO Unit := do
   cutEndpointCheck
   predecessorCheck
   countSelectionCheck
+  graphCheck
   sharedHoleCheck
   nestedHoleCheck
   hugeCheck

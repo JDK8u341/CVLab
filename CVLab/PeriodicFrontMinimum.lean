@@ -1411,6 +1411,19 @@ private theorem pickedWithin (anchor : Fin (p+1)) (entry : SelectedArc p)
   rw [lo,hi]
   exact ⟨Nat.add_le_add_left inside.1 _,Nat.add_lt_add_left inside.2 _⟩
 
+private def LiftedArc.position (row : LiftedArc p) (point : Fin (p+1)) : Nat :=
+  row.hi-rightDistance row.entry.1.right point
+
+private theorem liftAt_position (anchor : Fin (p+1)) (entry : SelectedArc p)
+    (i : Fin (p+1)) (rightBound : entry.1.right < p+1) (fits : absolutePoint anchor i < (liftAt anchor entry).hi) :
+    (liftAt anchor entry).position i = absolutePoint anchor i := by
+  have anchorBound := anchor.isLt
+  have pointBound := i.isLt
+  change (liftAt anchor entry).hi-rightDistance entry.1.right i = absolutePoint anchor i
+  simp only [liftAt,liftArc,absolutePoint,offset,rightDistance] at fits ⊢
+  by_cases first : anchor.val < entry.1.right <;> by_cases second : anchor.val ≤ i.val <;>
+    by_cases third : i.val < entry.1.right <;> simp only [first,second,third,if_true,if_false] at fits ⊢ <;> omega
+
 private def scanLifted (anchor : Fin (p+1)) (position : Nat) : List (LiftedArc p) → Option (List (Fin (p+1)))
   | [] => some []
   | row::rest =>
@@ -1622,6 +1635,218 @@ private theorem JumpLayout.solve_size (layout : JumpLayout p) (anchor : Fin (p+1
   simp only [List.length_cons]
   omega
 
+private structure ArcEdge (p : Nat) where
+  last : Nat
+  advance : Option (Option Nat)
+
+private def ArcEdge.prepare (index : PersistentRangeMaximum.OrderedThreshold (LiftedArc p))
+    (row : LiftedArc p) : ArcEdge p :=
+  ⟨row.hi,row.pick.map fun point => index.findIndex (row.position point)⟩
+
+private structure ArcBlock where
+  last : Nat
+  target : Option Nat
+
+private def ArcBlock.join (left right : ArcBlock) : ArcBlock :=
+  ⟨max left.last right.last,right.target⟩
+
+private theorem ArcBlock.join_assoc (a b c : ArcBlock) : (a.join b).join c = a.join (b.join c) := by
+  simp [ArcBlock.join,Nat.max_assoc]
+
+private def paired (edges : Array (ArcEdge p)) (first : ArcEdge p) : Option ArcBlock := do
+  let some middle ← first.advance | none
+  let second ← edges[middle]?
+  let target ← second.advance
+  pure ((ArcBlock.mk first.last (some middle)).join ⟨second.last,target⟩)
+
+private structure JumpGraph (p : Nat) where
+  edges : Array (ArcEdge p)
+  pairs : Array (Option ArcBlock)
+  start : Nat → Option Nat
+  pairs_exact : pairs = edges.map (paired edges)
+
+private def JumpGraph.prepare (index : PersistentRangeMaximum.OrderedThreshold (LiftedArc p)) : JumpGraph p :=
+  let edges := index.mapRows (ArcEdge.prepare index)
+  ⟨edges,edges.map (paired edges),index.findIndex,rfl⟩
+
+private def JumpGraph.next (graph : JumpGraph p) (limit : Nat) (cursor : Option Nat) : Option (ArcEdge p) :=
+  (cursor.bind fun i => graph.edges[i]?).filter fun edge => decide (edge.last ≤ limit)
+
+private theorem JumpGraph.next_exact (index : PersistentRangeMaximum.OrderedThreshold (LiftedArc p))
+    (anchor : Fin (p+1)) (position : Nat) :
+    let graph := prepare index
+    graph.next (anchor.val+(p+1)) (graph.start position) =
+      (nextLift index anchor position).map (ArcEdge.prepare index) := by
+  simp only [JumpGraph.prepare,JumpGraph.next,PersistentRangeMaximum.OrderedThreshold.getElem?_mapRows,nextLift,
+    PersistentRangeMaximum.OrderedThreshold.find]
+  generalize index.findIndex position = result
+  cases result with
+  | none => rfl
+  | some i =>
+    cases record : index.atIndex i with
+    | none => simp [record,Option.bind,Option.filter,Option.map]
+    | some row =>
+      by_cases fits : row.hi ≤ anchor.val+(p+1) <;> simp [record,Option.bind,Option.filter,Option.map,ArcEdge.prepare,
+        fits]
+
+private def JumpGraph.remaining (graph : JumpGraph p) (limit : Nat) : Nat → Nat → Option Nat → Option Nat
+  | _, 0, _ => none
+  | 0, budget+1, _ => some (budget+1)
+  | fuel+1, budget+1, cursor =>
+    match graph.next limit cursor with
+    | none => some (budget+1)
+    | some edge =>
+      match edge.advance with
+      | none => none
+      | some target => remaining graph limit fuel budget target
+
+private def JumpGraph.pair (graph : JumpGraph p) (limit : Nat) (cursor : Option Nat) : Option ArcBlock :=
+  (cursor.bind fun i => graph.pairs[i]?.join).filter fun block => decide (block.last ≤ limit)
+
+private theorem JumpGraph.pair_sound (graph : JumpGraph p) (limit : Nat) (cursor : Option Nat) (block : ArcBlock)
+    (found : graph.pair limit cursor = some block) :
+    ∃ first middle second, graph.next limit cursor = some first ∧ first.advance = some (some middle) ∧
+      graph.next limit (some middle) = some second ∧ second.advance = some block.target := by
+  cases cursor with
+  | none => contradiction
+  | some cursor =>
+    have joinMap (edge : Option (ArcEdge p)) :
+        (edge.map (paired graph.edges)).join = edge.bind (paired graph.edges) := by cases edge <;> rfl
+    have raw : (graph.edges[cursor]?.bind (paired graph.edges)).filter
+        (fun b => decide (b.last ≤ limit)) = some block := by
+      simpa only [pair,Option.bind_some,graph.pairs_exact,Array.getElem?_map,joinMap] using found
+    obtain ⟨returned,inRange⟩ := Option.filter_eq_some.mp raw
+    obtain ⟨first,firstRow,build⟩ := Option.bind_eq_some.mp (Option.mem_iff.mp returned)
+    unfold paired at build
+    obtain ⟨choice,firstAdvance,middleStep⟩ := Option.bind_eq_some.mp build
+    cases choice with
+    | none => contradiction
+    | some middle =>
+      obtain ⟨second,secondRow,secondStep⟩ := Option.bind_eq_some.mp middleStep
+      obtain ⟨target,secondAdvance,equal⟩ := Option.bind_eq_some.mp secondStep
+      have same : (⟨max first.last second.last,target⟩ : ArcBlock) = block := Option.some.inj equal
+      subst block
+      obtain ⟨firstFits,secondFits⟩ := Nat.max_le.mp (of_decide_eq_true inRange)
+      exact ⟨first,middle,second,by simp [JumpGraph.next,firstRow,Option.filter,firstFits],firstAdvance,
+        by simp [JumpGraph.next,secondRow,Option.filter,secondFits],secondAdvance⟩
+
+/-- Take two compiled advances when both fit, with a single-edge fallback. -/
+private def JumpGraph.remainingPaired (graph : JumpGraph p) (limit : Nat) : Nat → Nat → Option Nat → Option Nat
+  | _, 0, _ => none
+  | 0, budget+1, _ => some (budget+1)
+  | fuel+1, budget+1, cursor =>
+    let batch := if 0 < fuel ∧ 0 < budget then graph.pair limit cursor else none
+    match batch with
+    | some block => remainingPaired graph limit (fuel-1) (budget-1) block.target
+    | none =>
+      match graph.next limit cursor with
+      | none => some (budget+1)
+      | some edge =>
+        match edge.advance with
+        | none => none
+        | some target => remainingPaired graph limit fuel budget target
+termination_by fuel _ _ => fuel
+decreasing_by all_goals omega
+
+private theorem JumpGraph.remainingPaired_exact (graph : JumpGraph p) (limit fuel budget : Nat) (cursor : Option Nat) :
+    graph.remainingPaired limit fuel budget cursor = graph.remaining limit fuel budget cursor := by
+  induction fuel using Nat.strongRecOn generalizing budget cursor with
+  | ind fuel ih =>
+    cases budget with
+    | zero => rw [remainingPaired,remaining]
+    | succ budget =>
+      cases fuel with
+      | zero => rw [remainingPaired,remaining]
+      | succ fuel =>
+        have fallback :
+            (match graph.next limit cursor with
+              | none => some (budget+1)
+              | some edge => match edge.advance with
+                | none => none
+                | some target => graph.remainingPaired limit fuel budget target) =
+            (match graph.next limit cursor with
+              | none => some (budget+1)
+              | some edge => match edge.advance with
+                | none => none
+                | some target => graph.remaining limit fuel budget target) := by
+          cases graph.next limit cursor with
+          | none => rfl
+          | some edge =>
+            cases advance : edge.advance with
+            | none => simp only [advance]
+            | some target => simpa only [advance] using ih fuel (Nat.lt_succ_self _) budget target
+        rw [remainingPaired,remaining]
+        by_cases enough : 0 < fuel ∧ 0 < budget
+        · rw [if_pos enough]
+          cases batch : graph.pair limit cursor with
+          | none => exact fallback
+          | some block =>
+            obtain ⟨first,middle,second,entered,tookFirst,continued,tookSecond⟩ := graph.pair_sound limit cursor block batch
+            have f : fuel = (fuel-1)+1 := by omega
+            have b : budget = (budget-1)+1 := by omega
+            have hop : graph.remaining limit ((fuel-1)+1) ((budget-1)+1) (some middle) =
+                graph.remaining limit (fuel-1) (budget-1) block.target := by
+              rw [remaining,continued]
+              simp only [tookSecond]
+            rw [← f,← b] at hop
+            rw [entered]
+            simp only [tookFirst,hop]
+            exact ih (fuel-1) (by omega) (budget-1) block.target
+        · rw [if_neg enough]
+          exact fallback
+
+private theorem JumpGraph.remaining_exact (arcs : List (SelectedArc p))
+    (ordered : arcs.Pairwise (fun a b => a.1.right ≤ b.1.right))
+    (physical : ∀ e ∈ arcs, ∃ q : Reading, CutArc.prepare p q = e.1) (anchor : Fin (p+1))
+    (fuel budget position : Nat) (after : anchor.val ≤ position) :
+    let graph := prepare (prepareNext arcs)
+    graph.remaining (anchor.val+(p+1)) fuel budget (graph.start position) =
+      countLifted anchor (nextLift (prepareNext arcs) anchor) fuel budget position := by
+  dsimp only
+  induction fuel generalizing budget position with
+  | zero => cases budget <;> rfl
+  | succ fuel ih =>
+    cases budget with
+    | zero => rfl
+    | succ budget =>
+      rw [remaining,next_exact,countLifted]
+      cases hit : nextLift (prepareNext arcs) anchor position with
+      | none => rfl
+      | some row =>
+        cases picked : row.pick with
+        | none => simp [ArcEdge.prepare,picked]
+        | some point =>
+          have listed := List.mem_of_find?_eq_some ((nextLift_exact arcs ordered physical anchor position after).symm.trans hit)
+          obtain ⟨entry,mem,rfl⟩ := List.mem_map.mp listed
+          obtain ⟨original,missed⟩ := mem_rotateNearest anchor arcs entry mem
+          obtain ⟨q,made⟩ := physical entry original
+          have inside := (pickedWithin anchor entry missed ⟨q,made⟩ point picked).2
+          have rightBound : entry.1.right < p+1 := by rw [← made]; exact rightResidue_lt p q
+          have address := liftAt_position anchor entry point rightBound inside
+          have edge : (ArcEdge.prepare (prepareNext arcs) (liftAt anchor entry)).advance =
+              some ((prepareNext arcs).findIndex (absolutePoint anchor point)) := by
+            unfold ArcEdge.prepare
+            rw [picked]
+            change some ((prepareNext arcs).findIndex ((liftAt anchor entry).position point)) = _
+            rw [address]
+          change (match (ArcEdge.prepare (prepareNext arcs) (liftAt anchor entry)).advance with
+            | none => none
+            | some target => (prepare (prepareNext arcs)).remaining (anchor.val+(p+1)) fuel budget target) = _
+          rw [edge]
+          have continued := ih budget (absolutePoint anchor point) (Nat.le_add_right _ _)
+          simpa only [picked] using continued
+
+private def JumpGraph.countBelow (graph : JumpGraph p) (fuel : Nat) (anchor : Fin (p+1)) (bound : Nat) : Option Nat :=
+  (graph.remainingPaired (anchor.val+(p+1)) fuel (bound-1) (graph.start anchor.val)).map (bound-·)
+
+private theorem JumpGraph.countBelow_exact (arcs : List (SelectedArc p))
+    (ordered : arcs.Pairwise (fun a b => a.1.right ≤ b.1.right))
+    (physical : ∀ e ∈ arcs, ∃ q : Reading, CutArc.prepare p q = e.1) (anchor : Fin (p+1)) (bound : Nat) :
+    (prepare (prepareNext arcs)).countBelow (2*arcs.length) anchor bound = (JumpLayout.prepare arcs).countBelow anchor bound := by
+  unfold countBelow JumpLayout.countBelow JumpLayout.prepare
+  rw [remainingPaired_exact]
+  exact congrArg (Option.map (bound-·)) (remaining_exact arcs ordered physical anchor _ _ _ (Nat.le_refl _))
+
 private theorem JumpLayout.solve_exact (arcs : List (SelectedArc p))
     (ordered : arcs.Pairwise (fun a b => a.1.right ≤ b.1.right))
     (physical : ∀ e ∈ arcs, ∃ q : Reading, CutArc.prepare p q = e.1) (anchor : Fin (p+1)) :
@@ -1651,8 +1876,10 @@ private theorem JumpLayout.solve_exact (arcs : List (SelectedArc p))
   have scanEq := scanLifted_exact anchor rotated none original misses listedOrder starts
   exact congrArg (Option.map (anchor :: ·)) (indexed.trans scanEq)
 
-private theorem CutLayout.jump_exact (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1)) :
-    (JumpLayout.prepare (CutLayout.prepare pool dead).nearest).solve anchor = anchorSolve pool dead anchor := by
+private theorem CutLayout.nearest_ordered (pool : List (Fin (p+1))) (dead : List Reading) :
+    let arcs := (CutLayout.prepare pool dead).nearest
+    arcs.Pairwise (fun a b => a.1.right ≤ b.1.right) ∧
+      ∀ e ∈ arcs, ∃ q : Reading, CutArc.prepare p q = e.1 := by
   let layout := CutLayout.prepare pool dead
   let arcs := layout.nearest
   have arcList : arcs.map Prod.fst = layout.arcs := attachNearest_arcs ..
@@ -1666,7 +1893,12 @@ private theorem CutLayout.jump_exact (pool : List (Fin (p+1))) (dead : List Read
     have mapped := (mem_orderedBy ..).mp listed
     obtain ⟨q,_,same⟩ := List.mem_map.mp mapped
     exact ⟨q,same⟩
-  exact (JumpLayout.solve_exact arcs ordered physical anchor).trans (CutLayout.nearest_exact pool dead anchor)
+  exact ⟨ordered,physical⟩
+
+private theorem CutLayout.jump_exact (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1)) :
+    (JumpLayout.prepare (CutLayout.prepare pool dead).nearest).solve anchor = anchorSolve pool dead anchor := by
+  obtain ⟨ordered,physical⟩ := CutLayout.nearest_ordered pool dead
+  exact (JumpLayout.solve_exact _ ordered physical anchor).trans (CutLayout.nearest_exact pool dead anchor)
 
 private theorem anchorSolve_sound (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1))
     (included : anchor ∈ pool) (points : List (Fin (p+1))) (found : anchorSolve pool dead anchor = some points) :
@@ -1917,31 +2149,54 @@ private def JumpSelection.count : JumpSelection p → Nat
   | .allLive => 0
   | .cut _ _ count => count
 
-private def chooseJump (p : Nat) (requests : List Reading) : Option (JumpSelection p) :=
+private def prepareGraph (shared : Bool) (layout : JumpLayout p) : Option (JumpGraph p) :=
+  if shared then some (JumpGraph.prepare layout.index) else none
+
+private def countCut (layout : JumpLayout p) (graph : Option (JumpGraph p)) : Fin (p+1) → Nat → Option Nat :=
+  match graph with
+  | some prepared => prepared.countBelow layout.fuel
+  | none => layout.countBelow
+
+private theorem countCut_exact (shared : Bool) (pool : List (Fin (p+1))) (dead : List Reading)
+    (anchor : Fin (p+1)) (bound : Nat) :
+    let arcs := (CutLayout.prepare pool dead).nearest
+    let layout := JumpLayout.prepare arcs
+    countCut layout (prepareGraph shared layout) anchor bound = boundedLength bound 0 (layout.solve anchor) := by
+  cases shared with
+  | false => exact JumpLayout.countBelow_exact _ _ _
+  | true =>
+    obtain ⟨ordered,physical⟩ := CutLayout.nearest_ordered pool dead
+    exact (JumpGraph.countBelow_exact _ ordered physical anchor bound).trans (JumpLayout.countBelow_exact _ _ _)
+
+private def chooseJump (p : Nat) (shared : Bool) (requests : List Reading) : Option (JumpSelection p) :=
   match deadRequests requests with
   | [] => some .allLive
   | q::rest =>
     let pool := candidates p requests
-    let layout := JumpLayout.prepare (CutLayout.prepare pool (q::rest)).nearest
-    let best := (pool.filter (uses q)).foldl (improveScore layout.countBelow (layout.fuel+2)) none
+    let arcs := (CutLayout.prepare pool (q::rest)).nearest
+    let layout := JumpLayout.prepare arcs
+    let graph := prepareGraph shared layout
+    let best := (pool.filter (uses q)).foldl (improveScore (countCut layout graph) (layout.fuel+2)) none
     best.map fun (anchor,count) => .cut layout anchor count
 
-private theorem chooseJump_exact (p : Nat) (requests : List Reading) :
-    (chooseJump p requests).bind JumpSelection.witness = solveMinJumpAll p requests ∧
-      (chooseJump p requests).map JumpSelection.count = (solveMinJumpAll p requests).map List.length := by
+private theorem chooseJump_exact (p : Nat) (shared : Bool) (requests : List Reading) :
+    (chooseJump p shared requests).bind JumpSelection.witness = solveMinJumpAll p requests ∧
+      (chooseJump p shared requests).map JumpSelection.count = (solveMinJumpAll p requests).map List.length := by
   cases dead : deadRequests requests with
   | nil => simp [chooseJump,solveMinJumpAll,dead,JumpSelection.witness,JumpSelection.count]
   | cons q rest =>
     let pool := candidates p requests
-    let layout := JumpLayout.prepare (CutLayout.prepare pool (q::rest)).nearest
+    let arcs := (CutLayout.prepare pool (q::rest)).nearest
+    let layout := JumpLayout.prepare arcs
+    let graph := prepareGraph shared layout
     let anchors := pool.filter (uses q)
-    let best := anchors.foldl (improveScore layout.countBelow (layout.fuel+2)) none
-    obtain ⟨accurate,chosen⟩ := chooseScore_exact layout.solve layout.countBelow layout.countBelow_exact
+    let best := anchors.foldl (improveScore (countCut layout graph) (layout.fuel+2)) none
+    obtain ⟨accurate,chosen⟩ := chooseScore_exact layout.solve (countCut layout graph) (countCut_exact shared pool (q::rest))
       (layout.fuel+2) layout.solve_size anchors none trivial
     change ActualScore layout.solve best at accurate
     change best.bind (layout.solve ∘ Prod.fst) = shortest layout.solve anchors at chosen
-    have selected : chooseJump p requests = best.map (fun (anchor,n) => .cut layout anchor n) := by
-      simp only [chooseJump,dead,best,anchors,pool,layout]
+    have selected : chooseJump p shared requests = best.map (fun (anchor,n) => .cut layout anchor n) := by
+      simp only [chooseJump,dead,best,anchors,pool,layout,arcs,graph]
     rw [selected,solveMinJumpAll,dead]
     change _ = shortest layout.solve anchors ∧ _ = (shortest layout.solve anchors).map List.length
     rw [← chosen]
@@ -1955,19 +2210,34 @@ private theorem chooseJump_exact (p : Nat) (requests : List Reading) :
 
 /-- Count with a strict incumbent bound, then reconstruct only the winning cut. -/
 def solveMinJump (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
-  (chooseJump p requests).bind JumpSelection.witness
+  (chooseJump p false requests).bind JumpSelection.witness
 
 /-- Return the optimal number of dead residues, without reconstructing a witness. -/
 def minimumDeadCount (p : Nat) (requests : List Reading) : Option Nat :=
-  (chooseJump p requests).map JumpSelection.count
+  (chooseJump p false requests).map JumpSelection.count
+
+/-- Compare cuts with shared ordinal transitions, then reconstruct the winning witness. -/
+def solveMinGraph (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+  (chooseJump p true requests).bind JumpSelection.witness
+
+def minimumDeadCountGraph (p : Nat) (requests : List Reading) : Option Nat :=
+  (chooseJump p true requests).map JumpSelection.count
 
 theorem solveMinJump_exact (p : Nat) (requests : List Reading) :
     solveMinJump p requests = solveMin p requests :=
-  (chooseJump_exact p requests).1.trans (solveMinJumpAll_exact p requests)
+  (chooseJump_exact p false requests).1.trans (solveMinJumpAll_exact p requests)
 
 theorem minimumDeadCount_exact (p : Nat) (requests : List Reading) :
     minimumDeadCount p requests = (solveMin p requests).map List.length := by
-  rw [minimumDeadCount,(chooseJump_exact p requests).2,solveMinJumpAll_exact]
+  rw [minimumDeadCount,(chooseJump_exact p false requests).2,solveMinJumpAll_exact]
+
+theorem solveMinGraph_exact (p : Nat) (requests : List Reading) :
+    solveMinGraph p requests = solveMinJump p requests :=
+  (chooseJump_exact p true requests).1.trans (chooseJump_exact p false requests).1.symm
+
+theorem minimumDeadCountGraph_exact (p : Nat) (requests : List Reading) :
+    minimumDeadCountGraph p requests = minimumDeadCount p requests :=
+  (chooseJump_exact p true requests).2.trans (chooseJump_exact p false requests).2.symm
 
 theorem solveMin_eq_circular (p : Nat) (requests : List Reading) :
     solveMin p requests = solveMinCircular p requests := by
@@ -2151,6 +2421,13 @@ def compileMin (p : Nat) (origin : Int) (requests : List Reading) : Option (Fron
 
 def compileMinJump (p : Nat) (origin : Int) (requests : List Reading) : Option (FrontProgram p) :=
   (solveMinJump p requests).map fun points => ⟨SparseRow.ofZeros p points,origin,0⟩
+
+def compileMinGraph (p : Nat) (origin : Int) (requests : List Reading) : Option (FrontProgram p) :=
+  (solveMinGraph p requests).map fun points => ⟨SparseRow.ofZeros p points,origin,0⟩
+
+theorem compileMinGraph_exact (p : Nat) (origin : Int) (requests : List Reading) :
+    compileMinGraph p origin requests = compileMinJump p origin requests := by
+  rw [compileMinGraph,solveMinGraph_exact,compileMinJump]
 
 theorem compileMinJump_exact (p : Nat) (origin : Int) (requests : List Reading) :
     compileMinJump p origin requests = compileMin p origin requests := by

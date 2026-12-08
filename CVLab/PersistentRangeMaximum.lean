@@ -414,8 +414,21 @@ structure OrderedThreshold (α : Type u) where
 def OrderedThreshold.prepare (key : α → Nat) (xs : List α) : OrderedThreshold α :=
   ⟨xs.toArray,Root.fromArrayAt (xs.toArray.map key) 0 (xs.toArray.size.log2+1)⟩
 
+def OrderedThreshold.findIndex (index : OrderedThreshold α) (threshold : Nat) : Option Nat :=
+  (index.tree.firstAbove threshold).index
+
+def OrderedThreshold.atIndex (index : OrderedThreshold α) (i : Nat) : Option α := index.rows[i]?
+
+def OrderedThreshold.mapRows (index : OrderedThreshold α) (f : α → β) : Array β := index.rows.map f
+
+theorem OrderedThreshold.getElem?_mapRows (index : OrderedThreshold α) (f : α → β) (i : Nat) :
+    (index.mapRows f)[i]? = (index.atIndex i).map f := Array.getElem?_map
+
 def OrderedThreshold.find (index : OrderedThreshold α) (threshold : Nat) : Option α :=
-  (index.tree.firstAbove threshold).index.bind fun i => index.rows[i]?
+  (index.findIndex threshold).bind index.atIndex
+
+theorem OrderedThreshold.atIndex_prepare (key : α → Nat) (xs : List α) (i : Nat) :
+    (OrderedThreshold.prepare key xs).atIndex i = xs[i]? := List.getElem?_toArray
 
 private theorem find_viaIndex (xs : List α) (p : α → Bool) :
     (xs.findIdx? p).bind (fun i => xs[i]?) = xs.find? p := by
@@ -428,8 +441,8 @@ private theorem find_viaIndex (xs : List α) (p : α → Bool) :
       simp only [List.findIdx?_cons,List.find?,hit,Bool.false_eq_true,if_false,← ih]
       cases rest.findIdx? p <;> rfl
 
-theorem OrderedThreshold.find_prepare (key : α → Nat) (xs : List α) (threshold : Nat) :
-    (OrderedThreshold.prepare key xs).find threshold = xs.find? (fun x => decide (threshold < key x)) := by
+theorem OrderedThreshold.findIndex_prepare (key : α → Nat) (xs : List α) (threshold : Nat) :
+    (OrderedThreshold.prepare key xs).findIndex threshold = xs.findIdx? (fun x => decide (threshold < key x)) := by
   let idx := OrderedThreshold.prepare key xs
   let result := idx.tree.firstAbove threshold
   let pred := fun x => decide (threshold < key x)
@@ -438,8 +451,8 @@ theorem OrderedThreshold.find_prepare (key : α → Nat) (xs : List α) (thresho
     simpa only [idx,OrderedThreshold.prepare,List.size_toArray,Nat.zero_add,Array.getElem?_map,
       List.getElem?_toArray] using Root.get_fromArrayAt (xs.toArray.map key) 0 (xs.length.log2+1) j fit
   have capacity : xs.length < 2^(xs.length.log2+1) := Nat.lt_log2_self
-  have found : result.index = xs.findIdx? pred := by
-    cases h : result.index with
+  change result.index = xs.findIdx? pred
+  cases h : result.index with
     | none =>
       symm
       apply List.findIdx?_eq_none_iff.mpr
@@ -476,8 +489,11 @@ theorem OrderedThreshold.find_prepare (key : α → Nat) (xs : List α) (thresho
       rw [h] at hk
       have same := Option.some.inj hk
       omega
-  change result.index.bind (fun i => xs.toArray[i]?) = xs.find? pred
-  rw [found,← find_viaIndex]
-  simp only [List.getElem?_toArray]
+
+theorem OrderedThreshold.find_prepare (key : α → Nat) (xs : List α) (threshold : Nat) :
+    (OrderedThreshold.prepare key xs).find threshold = xs.find? (fun x => decide (threshold < key x)) := by
+  have indices : (OrderedThreshold.prepare key xs).atIndex = (fun i => xs[i]?) :=
+    funext (OrderedThreshold.atIndex_prepare key xs)
+  rw [OrderedThreshold.find,OrderedThreshold.findIndex_prepare,indices,find_viaIndex]
 
 end CVLab.PersistentRangeMaximum
