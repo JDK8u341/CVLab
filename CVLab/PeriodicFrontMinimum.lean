@@ -1343,6 +1343,24 @@ private theorem nextLift_exact (arcs : List (SelectedArc p))
       rw [← same]
       exact rightResidue_lt p q)),inCut_twice anchor arcs physical]
 
+/-- A larger position can only move the next required arc forward in right-end order. -/
+private theorem nextEnd_mono (rows : List (LiftedArc p))
+    (ordered : rows.Pairwise (fun a b => a.hi ≤ b.hi)) (x y : Nat) (grows : x ≤ y)
+    (a b : LiftedArc p)
+    (foundA : rows.find? (fun row => decide (x < row.lo)) = some a)
+    (foundB : rows.find? (fun row => decide (y < row.lo)) = some b) : a.hi ≤ b.hi := by
+  have needed : y < b.lo :=
+    of_decide_eq_true (List.find?_some (p := fun row : LiftedArc p => decide (y < row.lo)) foundB)
+  have inRows := List.mem_of_find?_eq_some foundB
+  obtain ⟨_,before,after,split,skipped⟩ := List.find?_eq_some_iff_append.mp foundA
+  rw [split] at inRows ordered
+  rcases List.mem_append.mp inRows with early | later
+  · have missed := skipped b early
+    simp [Nat.lt_of_le_of_lt grows needed] at missed
+  · rcases List.mem_cons.mp later with rfl | inside
+    · exact Nat.le_refl _
+    · exact List.rel_of_pairwise_cons (List.pairwise_append.mp ordered).2.1 inside
+
 private def absolutePoint (anchor i : Fin (p+1)) : Nat := anchor.val + offset anchor i
 
 private def LiftedArc.pick (row : LiftedArc p) : Option (Fin (p+1)) := nearestPick row.entry.1 row.entry.2
@@ -1412,6 +1430,71 @@ private def followLifted (anchor : Fin (p+1)) (next : Nat → Option (LiftedArc 
       let i ← row.pick
       let tail ← followLifted anchor next fuel (absolutePoint anchor i)
       pure (i::tail)
+
+private def boundedLength (bound used : Nat) (result : Option (List α)) : Option Nat := do
+  let points ← result
+  if points.length < bound then some (used+points.length) else none
+
+/-- Return the remaining budget after a strictly improving continuation. -/
+private def countLifted (anchor : Fin (p+1)) (next : Nat → Option (LiftedArc p)) :
+    Nat → Nat → Nat → Option Nat
+  | _, 0, _ => none
+  | 0, budget+1, _ => some (budget+1)
+  | fuel+1, budget+1, position =>
+    match next position with
+    | none => some (budget+1)
+    | some row =>
+      match row.pick with
+      | none => none
+      | some point => countLifted anchor next fuel budget (absolutePoint anchor point)
+
+private def remainingLength (budget : Nat) (result : Option (List α)) : Option Nat := do
+  let points ← result
+  if points.length < budget then some (budget-points.length) else none
+
+private theorem countLifted_exact (anchor : Fin (p+1)) (next : Nat → Option (LiftedArc p))
+    (fuel budget position : Nat) :
+    countLifted anchor next fuel budget position = remainingLength budget (followLifted anchor next fuel position) := by
+  induction fuel generalizing budget position with
+  | zero => cases budget <;> simp [countLifted,followLifted,remainingLength,bind,Option.bind]
+  | succ fuel ih =>
+    cases budget with
+    | zero => cases followLifted anchor next (fuel+1) position <;>
+        simp [countLifted,remainingLength,bind,Option.bind]
+    | succ budget =>
+      cases seek : next position with
+      | none => simp [countLifted,followLifted,remainingLength,seek,bind,Option.bind]
+      | some row =>
+        cases selected : row.pick with
+        | none => simp [countLifted,followLifted,remainingLength,seek,selected,bind,Option.bind]
+        | some point =>
+          simp only [countLifted,followLifted,seek,selected,ih,bind,Option.bind]
+          cases continuation : followLifted anchor next fuel (absolutePoint anchor point) with
+          | none => rfl
+          | some rest =>
+            have equal : budget+1-(rest.length+1) = budget-rest.length := by omega
+            by_cases fits : rest.length < budget
+            · have more : rest.length+1 < budget+1 := by omega
+              simp [remainingLength,bind,Option.bind,pure,equal,fits,more]
+            · have full : ¬rest.length+1 < budget+1 := by omega
+              simp [remainingLength,bind,Option.bind,pure,equal,fits,full]
+
+private theorem followLifted_size (anchor : Fin (p+1)) (next : Nat → Option (LiftedArc p))
+    (fuel position : Nat) (points : List (Fin (p+1)))
+    (found : followLifted anchor next fuel position = some points) : points.length ≤ fuel := by
+  induction fuel generalizing position points with
+  | zero => cases Option.some.inj found; exact Nat.zero_le _
+  | succ fuel ih =>
+    cases seek : next position with
+    | none =>
+      have empty : [] = points := Option.some.inj (by simpa only [followLifted,seek] using found)
+      simp [← empty]
+    | some row =>
+      simp only [followLifted,seek] at found
+      obtain ⟨i,_,more⟩ := Option.bind_eq_some.mp found
+      obtain ⟨rest,walk,equal⟩ := Option.bind_eq_some.mp more
+      cases Option.some.inj equal
+      exact Nat.succ_le_succ (ih _ _ walk)
 
 private theorem followLifted_exact (anchor : Fin (p+1)) (next : Nat → Option (LiftedArc p))
     (rows : List (LiftedArc p)) (position fuel : Nat) (fits : rows.length ≤ fuel)
@@ -1515,6 +1598,29 @@ private def JumpLayout.prepare (arcs : List (SelectedArc p)) : JumpLayout p :=
 
 private def JumpLayout.solve (layout : JumpLayout p) (anchor : Fin (p+1)) : Option (List (Fin (p+1))) :=
   (followLifted anchor (nextLift layout.index anchor) layout.fuel anchor.val).map (anchor :: ·)
+
+private def JumpLayout.countBelow (layout : JumpLayout p) (anchor : Fin (p+1)) (bound : Nat) : Option Nat :=
+  (countLifted anchor (nextLift layout.index anchor) layout.fuel (bound-1) anchor.val).map (bound-·)
+
+private theorem JumpLayout.countBelow_exact (layout : JumpLayout p) (anchor : Fin (p+1)) (bound : Nat) :
+    layout.countBelow anchor bound = boundedLength bound 0 (layout.solve anchor) := by
+  rw [JumpLayout.countBelow,countLifted_exact]
+  unfold JumpLayout.solve
+  cases jumped : followLifted anchor (nextLift layout.index anchor) layout.fuel anchor.val with
+  | none => rfl
+  | some points =>
+    have fits : points.length < bound-1 ↔ points.length+1 < bound := by omega
+    by_cases below : points.length+1 < bound
+    · have used : bound-(bound-1-points.length) = points.length+1 := by omega
+      simp [boundedLength,remainingLength,bind,Option.bind,Option.map,fits,below,used]
+    · simp [boundedLength,remainingLength,bind,Option.bind,Option.map,fits,below]
+
+private theorem JumpLayout.solve_size (layout : JumpLayout p) (anchor : Fin (p+1)) (points : List (Fin (p+1)))
+    (found : layout.solve anchor = some points) : points.length < layout.fuel+2 := by
+  obtain ⟨tail,hit,rfl⟩ := Option.map_eq_some'.mp found
+  have size := followLifted_size anchor (nextLift layout.index anchor) _ _ _ hit
+  simp only [List.length_cons]
+  omega
 
 private theorem JumpLayout.solve_exact (arcs : List (SelectedArc p))
     (ordered : arcs.Pairwise (fun a b => a.1.right ≤ b.1.right))
@@ -1647,6 +1753,86 @@ private def shortest (trial : α → Option (List β)) : List α → Option (Lis
   | [] => none
   | a::rest => shorter (trial a) (shortest trial rest)
 
+private theorem shorter_assoc (a b c : Option (List α)) :
+    shorter (shorter a b) c = shorter a (shorter b c) := by
+  cases a with
+  | none => rfl
+  | some a =>
+    cases b with
+    | none => rfl
+    | some b =>
+      cases c with
+      | none =>
+        by_cases ab : a.length ≤ b.length <;> simp [shorter,ab]
+      | some c =>
+        by_cases ab : a.length ≤ b.length <;> by_cases bc : b.length ≤ c.length <;>
+          by_cases ac : a.length ≤ c.length <;> simp [shorter,ab,bc,ac] <;> omega
+
+private def improveScore (count : α → Nat → Option Nat) (limit : Nat)
+    (best : Option (α × Nat)) (candidate : α) : Option (α × Nat) :=
+  let bound := (best.map Prod.snd).getD limit
+  match count candidate bound with
+  | none => best
+  | some cost => some (candidate,cost)
+
+private def ActualScore (trial : α → Option (List β)) : Option (α × Nat) → Prop
+  | none => True
+  | some (candidate,cost) => ∃ points, trial candidate = some points ∧ cost = points.length
+
+private theorem improveScore_exact (trial : α → Option (List β)) (count : α → Nat → Option Nat)
+    (counts : ∀ cut bound, count cut bound = boundedLength bound 0 (trial cut))
+    (limit : Nat) (best : Option (α × Nat)) (candidate : α)
+    (valid : ActualScore trial best) (fits : ∀ xs, trial candidate = some xs → xs.length < limit) :
+    let updated := improveScore count limit best candidate
+    ActualScore trial updated ∧
+      updated.bind (trial ∘ Prod.fst) = shorter (best.bind (trial ∘ Prod.fst)) (trial candidate) := by
+  cases answer : trial candidate with
+  | none =>
+    have unchanged : improveScore count limit best candidate = best := by
+      simp [improveScore,counts,answer,boundedLength,bind,Option.bind]
+    rw [unchanged]
+    refine ⟨valid,?_⟩
+    cases best.bind (trial ∘ Prod.fst) <;> rfl
+  | some points =>
+    cases best with
+    | none =>
+      have accepted : improveScore count limit none candidate = some (candidate,points.length) := by
+        simp [improveScore,counts,answer,boundedLength,fits points answer,bind,Option.bind]
+      rw [accepted]
+      exact ⟨⟨points,answer,rfl⟩,answer⟩
+    | some record =>
+      obtain ⟨earlier,cost⟩ := record
+      obtain ⟨incumbent,found,rfl⟩ := valid
+      by_cases wins : points.length < incumbent.length
+      · have accepted : improveScore count limit (some (earlier,incumbent.length)) candidate =
+            some (candidate,points.length) := by simp [improveScore,counts,answer,boundedLength,wins,bind,Option.bind]
+        rw [accepted]
+        refine ⟨⟨points,answer,rfl⟩,?_⟩
+        simp [Function.comp_def,found,answer,shorter,Nat.not_le_of_gt wins]
+      · have retained : improveScore count limit (some (earlier,incumbent.length)) candidate =
+            some (earlier,incumbent.length) := by simp [improveScore,counts,answer,boundedLength,wins,bind,Option.bind]
+        rw [retained]
+        refine ⟨⟨incumbent,found,rfl⟩,?_⟩
+        simp [Function.comp_def,found,answer,shorter,Nat.le_of_not_gt wins]
+
+private theorem chooseScore_exact (trial : α → Option (List β)) (count : α → Nat → Option Nat)
+    (counts : ∀ cut bound, count cut bound = boundedLength bound 0 (trial cut))
+    (limit : Nat) (fits : ∀ cut xs, trial cut = some xs → xs.length < limit)
+    (candidates : List α) (best : Option (α × Nat)) (valid : ActualScore trial best) :
+    let selected := candidates.foldl (improveScore count limit) best
+    ActualScore trial selected ∧
+      selected.bind (trial ∘ Prod.fst) = shorter (best.bind (trial ∘ Prod.fst)) (shortest trial candidates) := by
+  induction candidates generalizing best with
+  | nil =>
+    refine ⟨valid,?_⟩
+    simp only [List.foldl_nil,shortest]
+    cases best.bind (trial ∘ Prod.fst) <;> rfl
+  | cons cut rest ih =>
+    have ⟨validUpdate,equalUpdate⟩ := improveScore_exact trial count counts limit best cut valid (fits cut)
+    have ⟨validWinner,equalWinner⟩ := ih _ validUpdate
+    simp only [List.foldl_cons,shortest]
+    exact ⟨validWinner,equalWinner.trans (by rw [equalUpdate,shorter_assoc])⟩
+
 private theorem shortest_origin (trial : α → Option (List β)) (candidates : List α) (points : List β)
     (found : shortest trial candidates = some points) : ∃ a ∈ candidates, trial a = some points := by
   induction candidates with
@@ -1700,8 +1886,8 @@ def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
     let entries := (CutLayout.prepare pool (q::rest)).nearest
     shortest (solveNearest entries) (pool.filter (uses q))
 
-/-- Jump to the next required arc using a shared threshold index for both turns. -/
-def solveMinJump (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+/-- The jump solver that materializes a witness for each candidate cut. -/
+def solveMinJumpAll (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
   match deadRequests requests with
   | [] => some []
   | q::rest =>
@@ -1709,15 +1895,79 @@ def solveMinJump (p : Nat) (requests : List Reading) : Option (List (Fin (p+1)))
     let layout := JumpLayout.prepare (CutLayout.prepare pool (q::rest)).nearest
     shortest layout.solve (pool.filter (uses q))
 
-theorem solveMinJump_exact (p : Nat) (requests : List Reading) :
-    solveMinJump p requests = solveMin p requests := by
+theorem solveMinJumpAll_exact (p : Nat) (requests : List Reading) :
+    solveMinJumpAll p requests = solveMin p requests := by
   cases dead : deadRequests requests with
-  | nil => simp [solveMinJump,solveMin,dead]
+  | nil => simp [solveMinJumpAll,solveMin,dead]
   | cons q rest =>
-    simp only [solveMinJump,solveMin,dead]
+    simp only [solveMinJumpAll,solveMin,dead]
     congr 1
     funext anchor
     exact (CutLayout.jump_exact _ _ anchor).trans (CutLayout.nearest_exact _ _ anchor).symm
+
+private inductive JumpSelection (p : Nat) where
+  | allLive
+  | cut (layout : JumpLayout p) (anchor : Fin (p+1)) (count : Nat)
+
+private def JumpSelection.witness : JumpSelection p → Option (List (Fin (p+1)))
+  | .allLive => some []
+  | .cut layout anchor _ => layout.solve anchor
+
+private def JumpSelection.count : JumpSelection p → Nat
+  | .allLive => 0
+  | .cut _ _ count => count
+
+private def chooseJump (p : Nat) (requests : List Reading) : Option (JumpSelection p) :=
+  match deadRequests requests with
+  | [] => some .allLive
+  | q::rest =>
+    let pool := candidates p requests
+    let layout := JumpLayout.prepare (CutLayout.prepare pool (q::rest)).nearest
+    let best := (pool.filter (uses q)).foldl (improveScore layout.countBelow (layout.fuel+2)) none
+    best.map fun (anchor,count) => .cut layout anchor count
+
+private theorem chooseJump_exact (p : Nat) (requests : List Reading) :
+    (chooseJump p requests).bind JumpSelection.witness = solveMinJumpAll p requests ∧
+      (chooseJump p requests).map JumpSelection.count = (solveMinJumpAll p requests).map List.length := by
+  cases dead : deadRequests requests with
+  | nil => simp [chooseJump,solveMinJumpAll,dead,JumpSelection.witness,JumpSelection.count]
+  | cons q rest =>
+    let pool := candidates p requests
+    let layout := JumpLayout.prepare (CutLayout.prepare pool (q::rest)).nearest
+    let anchors := pool.filter (uses q)
+    let best := anchors.foldl (improveScore layout.countBelow (layout.fuel+2)) none
+    obtain ⟨accurate,chosen⟩ := chooseScore_exact layout.solve layout.countBelow layout.countBelow_exact
+      (layout.fuel+2) layout.solve_size anchors none trivial
+    change ActualScore layout.solve best at accurate
+    change best.bind (layout.solve ∘ Prod.fst) = shortest layout.solve anchors at chosen
+    have selected : chooseJump p requests = best.map (fun (anchor,n) => .cut layout anchor n) := by
+      simp only [chooseJump,dead,best,anchors,pool,layout]
+    rw [selected,solveMinJumpAll,dead]
+    change _ = shortest layout.solve anchors ∧ _ = (shortest layout.solve anchors).map List.length
+    rw [← chosen]
+    cases outcome : best with
+    | none => exact ⟨rfl,rfl⟩
+    | some score =>
+      obtain ⟨anchor,n⟩ := score
+      rw [outcome] at accurate
+      obtain ⟨points,found,equal⟩ := accurate
+      exact ⟨rfl,by simp [Function.comp_def,JumpSelection.count,found,equal]⟩
+
+/-- Count with a strict incumbent bound, then reconstruct only the winning cut. -/
+def solveMinJump (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+  (chooseJump p requests).bind JumpSelection.witness
+
+/-- Return the optimal number of dead residues, without reconstructing a witness. -/
+def minimumDeadCount (p : Nat) (requests : List Reading) : Option Nat :=
+  (chooseJump p requests).map JumpSelection.count
+
+theorem solveMinJump_exact (p : Nat) (requests : List Reading) :
+    solveMinJump p requests = solveMin p requests :=
+  (chooseJump_exact p requests).1.trans (solveMinJumpAll_exact p requests)
+
+theorem minimumDeadCount_exact (p : Nat) (requests : List Reading) :
+    minimumDeadCount p requests = (solveMin p requests).map List.length := by
+  rw [minimumDeadCount,(chooseJump_exact p requests).2,solveMinJumpAll_exact]
 
 theorem solveMin_eq_circular (p : Nat) (requests : List Reading) :
     solveMin p requests = solveMinCircular p requests := by
@@ -1863,6 +2113,30 @@ theorem solveMin_count {requests : List Reading} {points : List (Fin (p+1))}
     intro absent
     simp [(SparseRow.ofZeros_alive p points i).mpr absent] at dead
   · exact solveMin_optimal found _ (solveMin_sound found)
+
+theorem minimumDeadCount_spec (p : Nat) (requests : List Reading) (n : Nat) :
+    minimumDeadCount p requests = some n ↔
+      (∃ row : Row p, Fits requests row ∧ zeroCount row = n) ∧
+      (∀ row : Row p, Fits requests row → n ≤ zeroCount row) := by
+  rw [minimumDeadCount_exact]
+  constructor
+  · intro chosen
+    obtain ⟨points,found,rfl⟩ := Option.map_eq_some'.mp chosen
+    exact ⟨⟨_,solveMin_sound found,solveMin_count found⟩,solveMin_optimal found⟩
+  · rintro ⟨⟨row,fit,count⟩,optimal⟩
+    obtain ⟨points,found⟩ := Option.isSome_iff_exists.mp ((solveMin_complete p requests).mpr ⟨row,fit⟩)
+    have upper := solveMin_optimal found row fit
+    rw [count] at upper
+    have lower := optimal _ (solveMin_sound found)
+    rw [solveMin_count found] at lower
+    simp [found,Nat.le_antisymm upper lower]
+
+theorem minimumDeadCount_physical (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (p : Nat) (origin : Int) (requests : List Reading) (n : Nat) :
+    minimumDeadCount p requests = some n ↔
+      (∃ row : Row p, Holds rule origin requests (rowSeed origin (fun x => row (residue p x))) ∧ zeroCount row = n) ∧
+      (∀ row : Row p, Holds rule origin requests (rowSeed origin (fun x => row (residue p x))) → n ≤ zeroCount row) := by
+  simp only [minimumDeadCount_spec,fits_physical rule supported origin requests]
 
 theorem solveMin_size {requests : List Reading} {points : List (Fin (p+1))}
     (found : solveMin p requests = some points) : points.length ≤ (requests.filter fun q => !q.live).length := by

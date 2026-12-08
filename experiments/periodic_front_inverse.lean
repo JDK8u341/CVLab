@@ -26,10 +26,10 @@ private def smallCheck (p : Nat) : IO Nat := do
     unless feasible.isSome == best.isSome && optimal.isSome == best.isSome do
       throw (IO.userError s!"Feasibility mismatch for period {p+1} and mask {mask}")
     let swept := solveMin p requests
-    unless swept == solveMinJump p requests && swept == solveMinCircular p requests && swept == solveMinSorted p requests &&
-        swept == solveMinReference p requests do
+    unless swept == solveMinJump p requests && swept == solveMinJumpAll p requests &&
+        swept == solveMinCircular p requests && swept == solveMinSorted p requests && swept == solveMinReference p requests do
       throw (IO.userError s!"The sweep changed the returned witness for period {p+1} and mask {mask}")
-    unless swept.map List.length == best do
+    unless swept.map List.length == best && minimumDeadCount p requests == best do
       throw (IO.userError s!"Minimum mismatch for period {p+1} and mask {mask}")
     if best.isSome then
       let requested := requests.map Reading.live
@@ -138,6 +138,17 @@ private def predecessorCheck : IO Unit := do
   unless (solveMinJump 6 blocked).isNone && (solveMinCircular 6 blocked).isNone do
     throw (IO.userError "A wrapped predecessor outside the arc must not count as a hit")
 
+private def countSelectionCheck : IO Unit := do
+  -- Cut zero needs two holes. Cuts two and three both yield one.
+  let requests : List Reading := [⟨2,2,false,true⟩,⟨4,2,false,false⟩,⟨7,4,false,true⟩]
+  let expected := some [2]
+  unless (solveMinJump 6 requests).map (List.map Fin.val) == expected &&
+      (solveMinJumpAll 6 requests).map (List.map Fin.val) == expected &&
+      minimumDeadCount 6 requests == some 1 do
+    throw (IO.userError "The count-first selector must replace cut zero and keep the first tied optimum at cut two")
+  unless minimumDeadCount 6 [] == some 0 && (minimumDeadCount 6 [⟨1,0,false,true⟩,⟨1,0,true,false⟩]).isNone do
+    throw (IO.userError "The count-only entry must distinguish the all-live witness from infeasibility")
+
 private def nearestBenchmark (count : Nat) : IO Unit := do
   let p := 2^90-1
   let singletons : List Reading := (List.range count).map fun i => ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
@@ -159,7 +170,7 @@ private def indexedBenchmark (count : Nat) (dense : Bool) : IO Unit := do
   let requests := ⟨0,p,false,true⟩ :: probes
   let expected := if dense then count else 1
   let start ← IO.monoNanosNow
-  let indexed := solveMinJump p requests
+  let indexed := solveMinJumpAll p requests
   let indexedEnd ← IO.monoNanosNow
   let scanned := solveMin p requests
   let scannedEnd ← IO.monoNanosNow
@@ -167,7 +178,29 @@ private def indexedBenchmark (count : Nat) (dense : Bool) : IO Unit := do
     throw (IO.userError "The jump index changed the optimum or the chosen witness")
   IO.println s!"{count+1} arcs, optimum {expected}. Indexed {(indexedEnd-start)/1000} μs. Scanned {(scannedEnd-indexedEnd)/1000} μs."
 
+private def countBenchmark (count : Nat) (dense : Bool) : IO Unit := do
+  let p := 2^90-1
+  let probes : List Reading := (List.range count).map fun i =>
+    if dense then ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
+    else ⟨0,i,false,i % 2 == 0⟩
+  let requests := ⟨0,p,false,true⟩ :: probes
+  let expected := if dense then count else 1
+  let start ← IO.monoNanosNow
+  let best := minimumDeadCount p requests
+  let counted ← IO.monoNanosNow
+  let chosen := solveMinJump p requests
+  let replayed ← IO.monoNanosNow
+  let all := solveMinJumpAll p requests
+  let materialized ← IO.monoNanosNow
+  unless best == some expected && chosen == all && chosen.map List.length == best do
+    throw (IO.userError "Bounded comparison changed the best length or the exact witness")
+  IO.println s!"{count+1} arcs, optimum {expected}. Count only {(counted-start)/1000} μs. Count and replay {(replayed-counted)/1000} μs. All witnesses {(materialized-replayed)/1000} μs."
+
 def main (args : List String) : IO Unit := do
+  if args == ["count"] then
+    for dense in [false,true] do
+      countBenchmark 192 dense
+    return
   if args == ["jump"] then
     for dense in [false,true] do
       indexedBenchmark 192 dense
@@ -186,6 +219,7 @@ def main (args : List String) : IO Unit := do
   IO.println s!"384 finite request sets agreed with exhaustive minima. For {admitted} feasible sets, the compiled witnesses replayed under both rules."
   cutEndpointCheck
   predecessorCheck
+  countSelectionCheck
   sharedHoleCheck
   nestedHoleCheck
   hugeCheck
