@@ -1520,6 +1520,301 @@ theorem GuardLayout.queryMasked_terminal_failure {schedule : List Point} {keys :
     (by simpa only [Nat.zero_add] using fun depth (_ : 0 ≤ depth) => early depth)
     (by simpa only [Nat.zero_add] using late)
 
+/-- Precomputed original write positions. Positions do not change when
+some of the writes are deactivated. -/
+structure WriteRanks (schedule : List Point) where
+  private mk ::
+  private positions : TreeMap Point Nat
+  private exactRanks : positions = lastWrites schedule 0
+
+def WriteRanks.prepare (schedule : List Point) : WriteRanks schedule :=
+  ⟨lastWrites schedule 0,rfl⟩
+
+@[inline] def WriteRanks.ready (geometry : WriteRanks schedule) (support : List Point) : Nat :=
+  readySites geometry.positions support
+
+theorem WriteRanks.ready_exact (geometry : WriteRanks schedule) (q : LocalClause Point) :
+    geometry.ready q.sites = guardDepth schedule q := by
+  rw [ready,geometry.exactRanks]
+  rfl
+
+private abbrev RankedBuckets (n : Nat) := TreeMap Nat (TreeSet (Fin n))
+
+private def rankedAt (buckets : RankedBuckets n) (depth : Nat) : TreeSet (Fin n) :=
+  buckets[depth]?.getD ∅
+
+private def insertRank (buckets : RankedBuckets n) (depth : Nat) (id : Fin n) : RankedBuckets n :=
+  buckets.insert depth ((rankedAt buckets depth).insert id)
+
+private def eraseRank (buckets : RankedBuckets n) (depth : Nat) (id : Fin n) : RankedBuckets n :=
+  buckets.insert depth ((rankedAt buckets depth).erase id)
+
+private theorem mem_insertRank (buckets : RankedBuckets n) (destination depth : Nat) (id guard : Fin n) :
+    guard ∈ rankedAt (insertRank buckets destination id) depth ↔
+      (destination = depth ∧ guard = id) ∨ guard ∈ rankedAt buckets depth := by
+  by_cases same : destination = depth
+  · subst destination
+    simp only [insertRank,rankedAt,TreeMap.getElem?_insert_self,Option.getD_some,TreeSet.mem_insert,
+      compare_eq_iff_eq, true_and]
+    exact or_congr (eq_comm) Iff.rfl
+  · simp [insertRank,rankedAt,TreeMap.getElem?_insert,compare_eq_iff_eq,same]
+
+private theorem mem_eraseRank (buckets : RankedBuckets n) (origin depth : Nat) (id guard : Fin n) :
+    guard ∈ rankedAt (eraseRank buckets origin id) depth ↔
+      ¬(origin = depth ∧ guard = id) ∧ guard ∈ rankedAt buckets depth := by
+  by_cases same : origin = depth
+  · subst origin
+    simp only [eraseRank,rankedAt,TreeMap.getElem?_insert_self,Option.getD_some,TreeSet.mem_erase,
+      compare_eq_iff_eq, true_and]
+    rw [ne_eq,compare_eq_iff_eq,eq_comm]
+  · simp [eraseRank,rankedAt,TreeMap.getElem?_insert,compare_eq_iff_eq,same]
+
+private def moveRank (old new : Fin n → Nat) (id : Fin n) (buckets : RankedBuckets n) : RankedBuckets n :=
+  let origin := old id
+  let destination := new id
+  if origin = destination then buckets else insertRank (eraseRank buckets origin id) destination id
+
+private theorem moveRank_fold (old new : Fin n → Nat) (ids : List (Fin n)) (buckets : RankedBuckets n)
+    (exactAt : ∀ depth id, id ∈ rankedAt buckets depth ↔ old id = depth) (depth : Nat) (guard : Fin n) :
+    guard ∈ rankedAt (ids.foldr (moveRank old new) buckets) depth ↔
+      (if guard ∈ ids then new guard else old guard) = depth := by
+  induction ids with
+  | nil => simpa using exactAt depth guard
+  | cons id rest ih =>
+    rw [List.foldr_cons,moveRank]
+    by_cases same : old id = new id
+    · rw [if_pos same,ih]
+      by_cases eq : guard = id
+      · subst guard
+        simp [same]
+      · simp [eq]
+    · rw [if_neg same,mem_insertRank,mem_eraseRank,ih]
+      by_cases eq : guard = id
+      · subst guard
+        simp only [List.mem_cons_self,if_true,true_and]
+        by_cases dest : new id = depth
+        · simp [dest]
+        · by_cases src : old id = depth <;> by_cases inside : id ∈ rest <;> simp [dest,src,inside]
+      · simp [eq]
+
+/-- A persistent guard table in original write coordinates. Each bucket
+is ordered by catalog index, including guards that migrate into it. -/
+structure RankedGuards (rank : Fin n → Nat) where
+  private mk ::
+  private buckets : RankedBuckets n
+  private exactAt : ∀ depth id, id ∈ rankedAt buckets depth ↔ rank id = depth
+
+private theorem all_finRange (id : Fin n) : id ∈ List.finRange n := by
+  apply List.mem_iff_getElem?.mpr
+  refine ⟨id.val,?_⟩
+  rw [List.getElem?_eq_getElem (by simp),List.getElem_finRange]
+  exact congrArg some (Fin.ext rfl)
+
+def RankedGuards.prepare (rank : Fin n → Nat) : RankedGuards rank :=
+  ⟨(List.finRange n).foldr (fun id tab => insertRank tab (rank id) id) ∅,by
+    intro depth guard
+    have build (ids : List (Fin n)) :
+        guard ∈ rankedAt (ids.foldr (fun id tab => insertRank tab (rank id) id) ∅) depth ↔
+          guard ∈ ids ∧ rank guard = depth := by
+      induction ids with
+      | nil => simp [rankedAt]
+      | cons id rest ih =>
+        rw [List.foldr_cons,mem_insertRank,ih]
+        by_cases same : guard = id
+        · subst guard
+          simp
+        · simp [same]
+    simpa [all_finRange] using build (List.finRange n)⟩
+
+@[inline] def RankedGuards.reindex {old new : Fin n → Nat} (layout : RankedGuards old) (ids : List (Fin n))
+    (outside : ∀ id ∉ ids, old id = new id) : RankedGuards new :=
+  ⟨ids.foldr (moveRank old new) layout.buckets,by
+    intro depth id
+    rw [moveRank_fold old new ids _ layout.exactAt]
+    by_cases found : id ∈ ids
+    · simp [found]
+    · simp [found,outside id found]⟩
+
+def RankedGuards.bucket {rank : Fin n → Nat} (layout : RankedGuards rank) (depth : Nat) : List (Fin n) :=
+  (rankedAt layout.buckets depth).toList
+
+private theorem sortedFin_ext (a b : List (Fin n)) (left : a.Pairwise (· < ·))
+    (right : b.Pairwise (· < ·)) (members : ∀ i, i ∈ a ↔ i ∈ b) : a = b := by
+  induction a generalizing b with
+  | nil =>
+    symm
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro i hits
+    exact List.not_mem_nil ((members i).mpr hits)
+  | cons i first ih =>
+    cases b with
+    | nil => exact (List.not_mem_nil ((members i).mp List.mem_cons_self)).elim
+    | cons j rest =>
+      obtain ⟨near,sortedFirst⟩ := List.pairwise_cons.mp left
+      obtain ⟨far,sortedRest⟩ := List.pairwise_cons.mp right
+      have same : i = j := by
+        apply Decidable.byContradiction
+        intro unequal
+        have inFirst := (List.mem_cons.mp ((members j).mpr List.mem_cons_self)).resolve_left (Ne.symm unequal)
+        have inRest := (List.mem_cons.mp ((members i).mp List.mem_cons_self)).resolve_left unequal
+        exact Fin.lt_asymm (near _ inFirst) (far _ inRest)
+      subst j
+      apply congrArg (i :: ·)
+      apply ih rest sortedFirst sortedRest
+      intro k
+      by_cases same : k = i
+      · subst k
+        exact ⟨fun h => (Fin.lt_irrefl _ (near _ h)).elim,fun h => (Fin.lt_irrefl _ (far _ h)).elim⟩
+      · simpa [same] using members k
+
+theorem RankedGuards.bucket_exact {rank : Fin n → Nat} (layout : RankedGuards rank) (depth : Nat) :
+    layout.bucket depth = (List.finRange n).filter (fun id => decide (rank id = depth)) := by
+  let target := (List.finRange n).filter (fun id => decide (rank id = depth))
+  have sorted : (List.finRange n).Pairwise (fun a b : Fin n => a < b) := by
+    apply List.pairwise_iff_getElem.mpr
+    intro i j hi hj earlier
+    rw [List.getElem_finRange,List.getElem_finRange]
+    exact earlier
+  have ordered : (layout.bucket depth).Pairwise (fun a b : Fin n => a < b) := by
+    unfold bucket
+    apply (TreeSet.ordered_toList (t := rankedAt layout.buckets depth)).imp
+    intro a b earlier
+    change compare a.val b.val = .lt at earlier
+    exact Nat.compare_eq_lt.mp earlier
+  have members (i : Fin n) : i ∈ layout.bucket depth ↔ i ∈ target := by
+    simp [bucket,target,layout.exactAt,all_finRange]
+  exact sortedFin_ext _ _ ordered (sorted.filter _) members
+
+private def activeCuts (enabled : Point → Bool) : List Point → Nat → List Nat
+  | [], _ => []
+  | point::rest, depth =>
+    let later := activeCuts enabled rest (depth+1)
+    if enabled point then (depth+1)::later else later
+
+private theorem activeCuts_length (enabled : Point → Bool) (schedule : List Point) (start : Nat) :
+    (activeCuts enabled schedule start).length = (schedule.filter enabled).length := by
+  induction schedule generalizing start with
+  | nil => rfl
+  | cons point rest ih =>
+    by_cases selected : enabled point = true <;> simp [activeCuts,List.filter_cons,selected,ih]
+
+private theorem activeCuts_origin (enabled : Point → Bool) (schedule : List Point)
+    {start j depth : Nat} (hit : (activeCuts enabled schedule start)[j]? = some depth) :
+    ∃ i, depth = start+i+1 ∧
+      ((schedule.take i).filter enabled).length = j ∧
+      ((schedule.take (i+1)).filter enabled).length = j+1 := by
+  induction schedule generalizing start j with
+  | nil => simp [activeCuts] at hit
+  | cons point rest ih =>
+    by_cases selected : enabled point = true
+    · rw [activeCuts,if_pos selected] at hit
+      cases j with
+      | zero =>
+        have same : depth = start+1 := (Option.some.inj hit).symm
+        exact ⟨0,by simpa using same,rfl,by simp [selected]⟩
+      | succ j =>
+        obtain ⟨i,whereAt,before,after⟩ := ih (start := start+1) (j := j) hit
+        exact ⟨i+1,by omega,by simp [selected,before],by simp [selected,after]⟩
+    · rw [activeCuts,if_neg selected] at hit
+      obtain ⟨i,whereAt,before,after⟩ := ih (start := start+1) hit
+      exact ⟨i+1,by omega,by simp [selected,before],by simp [selected,after]⟩
+
+private theorem drop_active (enabled : Point → Bool) (schedule : List Point) (depth : Nat) :
+    (schedule.filter enabled).drop (((schedule.take depth).filter enabled).length) =
+      (schedule.drop depth).filter enabled := by
+  have whole := congrArg (List.filter enabled) (List.take_append_drop depth schedule)
+  rw [List.filter_append] at whole
+  exact whole ▸ List.drop_left
+
+private theorem ready_filter_le (enabled : Point → Bool) (schedule : List Point)
+    (q : LocalClause Point) (included : ∀ p ∈ q.sites, enabled p = true) (depth : Nat) :
+    guardDepth schedule q ≤ depth ↔
+      guardDepth (schedule.filter enabled) q ≤ ((schedule.take depth).filter enabled).length := by
+  rw [guardDepth,guardDepth,ready_iff,ready_iff,drop_active]
+  simp only [List.mem_filter]
+  exact ⟨fun stable point used found => stable point used found.1,
+    fun stable point used found => stable point used ⟨found,included point used⟩⟩
+
+private def rankProjection (schedule : List Point) (enabled : Point → Bool) : Array Nat :=
+  (0 :: activeCuts enabled schedule 0).toArray
+
+private theorem ready_filter_eq (enabled : Point → Bool) (schedule : List Point)
+    (q : LocalClause Point) (included : ∀ p ∈ q.sites, enabled p = true) (depth : Nat) :
+    guardDepth schedule q = ((rankProjection schedule enabled)[depth]?).getD (schedule.length+1) ↔
+      guardDepth (schedule.filter enabled) q = depth := by
+  cases depth with
+  | zero =>
+    simp only [rankProjection,List.getElem?_toArray,List.getElem?_cons_zero,Option.getD_some]
+    simpa only [Nat.le_zero,List.take_zero,List.filter_nil,List.length_nil] using
+      ready_filter_le enabled schedule q included 0
+  | succ d =>
+    simp only [rankProjection,List.getElem?_toArray,List.getElem?_cons_succ]
+    cases hit : (activeCuts enabled schedule 0)[d]? with
+    | none =>
+      have tooHigh : (schedule.filter enabled).length ≤ d := by
+        simpa only [activeCuts_length] using List.getElem?_eq_none_iff.mp hit
+      have within (steps : List Point) : guardDepth steps q ≤ steps.length := by
+        exact (ready_iff steps q steps.length).mpr (by simp)
+      have stable := within schedule
+      have compact := within (schedule.filter enabled)
+      simp only [Option.getD_none]
+      omega
+    | some atDepth =>
+      obtain ⟨i,whereAt,before,after⟩ := activeCuts_origin enabled schedule hit
+      have prev := ready_filter_le enabled schedule q included i
+      have next := ready_filter_le enabled schedule q included (i+1)
+      rw [before] at prev
+      rw [after] at next
+      simp only [Option.getD_some]
+      omega
+
+/-- Compile only the projection to a dense write sequence. Guard buckets
+remain indexed by their stable positions and disabled slots are omitted. -/
+@[inline] def RankedGuards.query {n : Nat} {rank : Fin n → Nat} (layout : RankedGuards rank)
+    (schedule : List Point) (enabled : Point → Bool) (probe : GuardProbe (Fin n) σ) (row : Config) (state : σ) :
+    Option Config × σ × PrefixWork :=
+  let projection := rankProjection schedule enabled
+  let outside := schedule.length+1
+  let (answer,work,next) := runWith (fun depth config => checkNamed probe config
+    (layout.bucket (projection[depth]?.getD outside))) (fun _ => true) (schedule.filter enabled) 0 row state
+  (answer,next,work)
+
+theorem RankedGuards.query_exact {n : Nat} {rank : Fin n → Nat} (layout : RankedGuards rank)
+    (schedule : List Point) (enabled : Point → Bool) (probe : GuardProbe (Fin n) σ)
+    (tree : SeparatorTree Point) (denote : Fin n → LocalClause Point)
+    (ordered : tree.localClauses = (List.finRange n).map denote)
+    (ranks : ∀ i, rank i = guardDepth schedule (denote i))
+    (included : ∀ i, ∀ point ∈ (denote i).sites, enabled point = true)
+    (sound : ∀ i row state, (probe i row state).1 = (denote i).accepts row) (row : Config) (state : σ) :
+    let found := layout.query schedule enabled probe row state
+    let direct := (PrefixPlan.compile tree (schedule.filter enabled)).search row
+    found.1 = direct.1 ∧ found.2.2.trace = direct.2.trace := by
+  apply runWith_exact
+  intro depth config prior
+  let original := ((rankProjection schedule enabled)[depth]?).getD (schedule.length+1)
+  let plan := PrefixPlan.compile tree (schedule.filter enabled)
+  have guards : (layout.bucket original).map denote = plan.guardsAt depth := by
+    rw [RankedGuards.bucket_exact,PrefixPlan.guardsAt_compile,ordered,List.filter_map]
+    apply congrArg (List.map denote)
+    apply List.filter_congr
+    intro i _
+    simp only [Function.comp_def,ranks,original]
+    apply Bool.eq_iff_iff.mpr
+    simpa only [decide_eq_true_eq] using ready_filter_eq enabled schedule (denote i) (included i) depth
+  change _ = (checkGuards config (plan.guardsAt depth)).1 ∧
+    _ = (checkGuards config (plan.guardsAt depth)).2 ∧ _
+  rw [← guards]
+  exact checkNamed_exact probe denote sound config _ prior
+
+theorem RankedGuards.query_entries {n : Nat} {rank : Fin n → Nat} (layout : RankedGuards rank)
+    (schedule : List Point) (enabled : Point → Bool) (probe : GuardProbe (Fin n) σ) (size : σ → Nat)
+    (charge : ∀ key row state, let result := probe key row state
+      size result.2.2 = size state + (if result.2.1 then 0 else 1)) (row : Config) (state : σ) :
+    let found := layout.query schedule enabled probe row state
+    size found.2.1 + found.2.2.cacheHits = size state + found.2.2.guardChecks :=
+  runWith_charge _ (fun _ => true) size (fun _ config prior => checkNamed_charge probe size charge config _ prior)
+    (schedule.filter enabled) 0 row state
+
 theorem GuardLayout.query_entries {schedule : List Point} {keys : List κ} {support : κ → List Point}
     (layout : GuardLayout schedule keys support) (probe : GuardProbe κ σ) (size : σ → Nat)
     (charge : ∀ key row state, let result := probe key row state

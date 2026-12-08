@@ -1510,53 +1510,48 @@ private theorem mem_exposedSites (tree : SeparatorTree Point) (expose : List Poi
   simp only [exposedSites,Std.TreeSet.mem_toList,Std.TreeSet.mem_iff_contains,Std.TreeSet.contains_ofList,
     List.contains_iff_mem,SeparatorTree.mem_restrict]
 
-/-- The full cone layout is independent of the current pin mask.
-Newly pinned writes can be skipped without redistributing the guards. -/
-structure EditablePinPrefix (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
+private structure PinMaskFrame (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
     (expose : List Point) where
-  private mk ::
   snapshot : PinKeySnapshot requests
-  private outer : List Point
-  private candidates : List Point
-  private layout : SeparatorTree.GuardLayout candidates (List.finRange (n+1)) (fun i => coneSites (requests.get i))
-  private outer_eq : outer = exposedSites (fullCatalog requests) expose
-  private candidates_eq : candidates = (fullCatalog requests).freeWrites outer
+  outer : List Point
+  candidates : List Point
+  outer_eq : outer = exposedSites (fullCatalog requests) expose
+  candidates_eq : candidates = (fullCatalog requests).freeWrites outer
 
-def EditablePinPrefix.prepare (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
-    (pins : List (Point × Bool)) (expose : List Point) : EditablePinPrefix requests rule expose :=
+private def PinMaskFrame.prepare (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
+    (pins : List (Point × Bool)) (expose : List Point) : PinMaskFrame requests rule expose :=
   let snapshot := (PinGeometry.prepare requests).snapshot pins
   let tree := fullCatalog requests
   let outer := exposedSites tree expose
   let candidates := tree.freeWrites outer
-  ⟨snapshot,outer,candidates,
-    SeparatorTree.GuardLayout.prepare candidates (List.finRange _) (fun i => coneSites (requests.get i)),rfl,rfl⟩
+  ⟨snapshot,outer,candidates,rfl,rfl⟩
 
-def EditablePinPrefix.setPin (plan : EditablePinPrefix requests rule expose) (point : Point)
-    (value : Option Bool) : EditablePinPrefix requests rule expose :=
+private def PinMaskFrame.setPin (plan : PinMaskFrame requests rule expose) (point : Point)
+    (value : Option Bool) : PinMaskFrame requests rule expose :=
   {plan with snapshot := plan.snapshot.setPin point value}
 
-private def EditablePinPrefix.enabled (plan : EditablePinPrefix requests rule expose) (point : Point) : Bool :=
+private def PinMaskFrame.enabled (plan : PinMaskFrame requests rule expose) (point : Point) : Bool :=
   (plan.snapshot.readPin point).isNone
 
-def EditablePinPrefix.choices (plan : EditablePinPrefix requests rule expose) : Nat :=
+private def PinMaskFrame.choices (plan : PinMaskFrame requests rule expose) : Nat :=
   (plan.candidates.filter plan.enabled).length
 
-private theorem EditablePinPrefix.mem_currentBoundary (plan : EditablePinPrefix requests rule expose) (point : Point) :
+private theorem PinMaskFrame.mem_currentBoundary (plan : PinMaskFrame requests rule expose) (point : Point) :
     point ∈ exposedSites (plan.snapshot.tree rule) expose ↔ point ∈ plan.outer ∧ plan.enabled point = true := by
   rw [plan.outer_eq,mem_exposedSites,mem_exposedSites,← plan.snapshot.scope_filter rule,List.mem_filter]
   exact and_assoc.symm
 
-private theorem EditablePinPrefix.schedule_eq (plan : EditablePinPrefix requests rule expose) :
+private theorem PinMaskFrame.schedule_eq (plan : PinMaskFrame requests rule expose) :
     plan.candidates.filter plan.enabled =
       (plan.snapshot.tree rule).freeWrites (exposedSites (plan.snapshot.tree rule) expose) := by
   rw [plan.candidates_eq]
   exact SeparatorTree.freeWrites_filter _ _ _ _ plan.enabled (plan.snapshot.scope_filter rule)
     plan.mem_currentBoundary
 
-private def EditablePinPrefix.seed (plan : EditablePinPrefix requests rule expose) (pin : Config) : Config :=
+private def PinMaskFrame.seed (plan : PinMaskFrame requests rule expose) (pin : Config) : Config :=
   pasteRegion plan.outer (fun point => if plan.enabled point then pin point else false) (fun _ => false)
 
-private theorem EditablePinPrefix.seed_eq (plan : EditablePinPrefix requests rule expose) (pin : Config) :
+private theorem PinMaskFrame.seed_eq (plan : PinMaskFrame requests rule expose) (pin : Config) :
     plan.seed pin = pasteRegion (exposedSites (plan.snapshot.tree rule) expose) pin (fun _ => false) := by
   funext point
   unfold seed
@@ -1571,25 +1566,55 @@ private theorem EditablePinPrefix.seed_eq (plan : EditablePinPrefix requests rul
       fun found => outer ((plan.mem_currentBoundary point).mp found).1
     simp only [pasteRegion,if_neg outer,if_neg absent]
 
+private def PinMaskFrame.reference (frame : PinMaskFrame requests rule expose) (pin : Config) :
+    Option Config × SeparatorTree.PrefixWork :=
+  let tree := frame.snapshot.tree rule
+  let boundary := exposedSites tree expose
+  let result := (SeparatorTree.PrefixPlan.withBoundary tree boundary).search (pasteRegion boundary pin (fun _ => false))
+  (result.1.map frame.snapshot.decode,result.2)
+
+/-- The full cone layout is independent of the current pin mask.
+Newly pinned writes can be skipped without redistributing the guards. -/
+structure EditablePinPrefix (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
+    (expose : List Point) where
+  private mk ::
+  private frame : PinMaskFrame requests rule expose
+  private layout : SeparatorTree.GuardLayout frame.candidates (List.finRange (n+1)) (fun i => coneSites (requests.get i))
+
+def EditablePinPrefix.prepare (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
+    (pins : List (Point × Bool)) (expose : List Point) : EditablePinPrefix requests rule expose :=
+  let frame := PinMaskFrame.prepare requests rule pins expose
+  ⟨frame,SeparatorTree.GuardLayout.prepare frame.candidates (List.finRange _) (fun i => coneSites (requests.get i))⟩
+
+def EditablePinPrefix.snapshot (plan : EditablePinPrefix requests rule expose) : PinKeySnapshot requests :=
+  plan.frame.snapshot
+
+def EditablePinPrefix.setPin (plan : EditablePinPrefix requests rule expose) (point : Point)
+    (value : Option Bool) : EditablePinPrefix requests rule expose :=
+  ⟨plan.frame.setPin point value,plan.layout⟩
+
+def EditablePinPrefix.choices (plan : EditablePinPrefix requests rule expose) : Nat :=
+  plan.frame.choices
+
 def EditablePinPrefix.reference (plan : EditablePinPrefix requests rule expose) (pin : Config) : Option Config :=
-  ((PinPrefix.prepareSnapshot plan.snapshot rule expose).reference pin).1
+  (plan.frame.reference pin).1
 
 @[nospecialize] def EditablePinPrefix.query {rule : LocalPolynomialRule r}
     (plan : EditablePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
     Option Config × PinCheckCache p rule × SeparatorTree.PrefixWork :=
-  let (answer,next,work) := plan.layout.queryMasked plan.enabled
-    (fun i row state => state.query plan.snapshot i row) (plan.seed pin) memo
+  let (answer,next,work) := plan.layout.queryMasked plan.frame.enabled
+    (fun i row state => state.query plan.snapshot i row) (plan.frame.seed pin) memo
   (answer.map plan.snapshot.decode,next,work)
 
 theorem EditablePinPrefix.query_reference {rule : LocalPolynomialRule r}
     (plan : EditablePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
     (plan.query memo pin).1 = plan.reference pin := by
-  have first := plan.layout.queryMasked_first plan.enabled (fun i row state => state.query plan.snapshot i row)
+  have first := plan.layout.queryMasked_first plan.frame.enabled (fun i row state => state.query plan.snapshot i row)
     (catalogTree (plan.snapshot.fullGuard rule)) (plan.snapshot.fullGuard rule) (catalogTree_clauses _)
-    (fun _ => rfl) (fun i row state => state.query_exact plan.snapshot i row) (plan.seed pin) memo
+    (fun _ => rfl) (fun i row state => state.query_exact plan.snapshot i row) (plan.frame.seed pin) memo
   unfold query
   dsimp only
-  rw [first,SeparatorTree.firstSolution_congr _ _ (plan.snapshot.full_accepts rule),plan.schedule_eq,plan.seed_eq]
+  rw [first,SeparatorTree.firstSolution_congr _ _ (plan.snapshot.full_accepts rule),plan.frame.schedule_eq,plan.frame.seed_eq]
   exact congrArg (Option.map plan.snapshot.decode)
     ((SeparatorTree.PrefixPlan.withBoundary (plan.snapshot.tree rule) (exposedSites (plan.snapshot.tree rule) expose)).search_first _).symm
 
@@ -1607,8 +1632,122 @@ def EditablePinPrefix.Satisfies {rule : LocalPolynomialRule r}
 theorem EditablePinPrefix.query_exists {rule : LocalPolynomialRule r}
     (plan : EditablePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
     (plan.query memo pin).1.isSome = true ↔ ∃ grid, plan.Satisfies pin grid := by
-  rw [plan.query_reference memo pin,reference,← ((PinPrefix.prepareSnapshot plan.snapshot rule expose).query_reference memo pin).1]
+  rw [plan.query_reference memo pin]
+  change ((PinPrefix.prepareSnapshot plan.snapshot rule expose).reference pin).1.isSome = true ↔ _
+  rw [← ((PinPrefix.prepareSnapshot plan.snapshot rule expose).query_reference memo pin).1]
   exact (PinPrefix.prepareSnapshot plan.snapshot rule expose).query_exists memo pin
+
+private theorem PinKeySnapshot.support_sameMask {requests : Vector (Reading p) n}
+    (snapshot : PinKeySnapshot requests) (point : Point) (value : Option Bool)
+    (same : (snapshot.readPin point).isSome = value.isSome) (i : Fin n) :
+    snapshot.support i = (snapshot.setPin point value).support i := by
+  apply List.filter_congr
+  intro other _
+  rw [snapshot.setPin_read]
+  split
+  · rename_i eq
+    subst other
+    cases prior : snapshot.readPin point <;> cases value <;> simp_all
+  · rfl
+
+private theorem PinKeySnapshot.support_unaffected {requests : Vector (Reading p) n}
+    (snapshot : PinKeySnapshot requests) (rule : LocalPolynomialRule r) (point : Point)
+    (value : Option Bool) (i : Fin n) (absent : i ∉ snapshot.changes point value) :
+    snapshot.support i = (snapshot.setPin point value).support i := by
+  rw [snapshot.support_guard rule i,(snapshot.setPin point value).support_guard rule i,
+    (snapshot.key_setPin_iff point value i).mpr absent]
+
+/-- Maintain earliest check times in the original sparse write coordinates.
+Only observations that use the edited representative need reconsideration. -/
+structure AdaptivePinPrefix (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
+    (expose : List Point) where
+  private mk ::
+  private base : PinMaskFrame requests rule expose
+  private positions : SeparatorTree.WriteRanks base.candidates
+  private guards : SeparatorTree.RankedGuards (fun i => positions.ready (base.snapshot.support i))
+
+def AdaptivePinPrefix.prepare (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
+    (pins : List (Point × Bool)) (expose : List Point) : AdaptivePinPrefix requests rule expose :=
+  let base := PinMaskFrame.prepare requests rule pins expose
+  let positions := SeparatorTree.WriteRanks.prepare base.candidates
+  ⟨base,positions,SeparatorTree.RankedGuards.prepare (fun i => positions.ready (base.snapshot.support i))⟩
+
+def AdaptivePinPrefix.choices (plan : AdaptivePinPrefix requests rule expose) : Nat :=
+  plan.base.choices
+
+/-- The affected occurrences are found directly by address. Changing an
+already fixed bit changes local signatures but cannot change their ranks. -/
+def AdaptivePinPrefix.rankUpdates {requests : Vector (Reading p) (n+1)}
+    (plan : AdaptivePinPrefix requests rule expose) (point : Point)
+    (value : Option Bool) : List (Fin (n+1)) :=
+  if (plan.base.snapshot.readPin point).isSome = value.isSome then [] else
+    plan.base.snapshot.changes point value
+
+def AdaptivePinPrefix.setPin (plan : AdaptivePinPrefix requests rule expose) (point : Point)
+    (value : Option Bool) : AdaptivePinPrefix requests rule expose :=
+  let next := plan.base.setPin point value
+  ⟨next,plan.positions,plan.guards.reindex (plan.rankUpdates point value) (by
+    intro i absent
+    apply congrArg plan.positions.ready
+    change plan.base.snapshot.support i = (plan.base.snapshot.setPin point value).support i
+    unfold rankUpdates at absent
+    split at absent
+    · rename_i same
+      exact plan.base.snapshot.support_sameMask point value same i
+    · exact plan.base.snapshot.support_unaffected rule point value i absent)⟩
+
+def AdaptivePinPrefix.reference (plan : AdaptivePinPrefix requests rule expose) (pin : Config) :
+    Option Config × SeparatorTree.PrefixWork :=
+  plan.base.reference pin
+
+@[nospecialize] def AdaptivePinPrefix.query {rule : LocalPolynomialRule r}
+    (plan : AdaptivePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
+    Option Config × PinCheckCache p rule × SeparatorTree.PrefixWork :=
+  let (answer,next,work) := plan.guards.query plan.base.candidates plan.base.enabled
+    (fun i row memo => memo.query plan.base.snapshot i row) (plan.base.seed pin) memo
+  (answer.map plan.base.snapshot.decode,next,work)
+
+theorem AdaptivePinPrefix.query_reference {rule : LocalPolynomialRule r} {requests : Vector (Reading p) (n+1)}
+    (plan : AdaptivePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
+    (plan.query memo pin).1 = (plan.reference pin).1 ∧
+      (plan.query memo pin).2.2.trace = (plan.reference pin).2.trace := by
+  let snapshot := plan.base.snapshot
+  let denote (i : Fin (n+1)) := readingGuard rule (snapshot.key i)
+  have ranks (i : Fin (n+1)) : plan.positions.ready (snapshot.support i) =
+      SeparatorTree.guardDepth plan.base.candidates (denote i) := by
+    rw [snapshot.support_guard rule i]
+    exact plan.positions.ready_exact (denote i)
+  have included (i : Fin (n+1)) (point : Point) (used : point ∈ (denote i).sites) :
+      plan.base.enabled point = true := by
+    change point ∈ (readingGuard rule (snapshot.key i)).sites at used
+    rw [← snapshot.support_guard rule i] at used
+    exact (List.mem_filter.mp used).2
+  obtain ⟨answer,work⟩ := plan.guards.query_exact plan.base.candidates plan.base.enabled
+    (fun i row memo => memo.query snapshot i row) (snapshot.tree rule) denote (catalogTree_clauses _)
+    ranks included (fun i row memo => memo.query_exact snapshot i row) (plan.base.seed pin) memo
+  rw [plan.base.schedule_eq] at answer work
+  simpa only [query,reference,PinMaskFrame.reference,
+    SeparatorTree.PrefixPlan.withBoundary,← plan.base.seed_eq] using
+      And.intro (congrArg (Option.map snapshot.decode) answer) work
+
+theorem AdaptivePinPrefix.query_entries {rule : LocalPolynomialRule r}
+    (plan : AdaptivePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
+    let result := plan.query memo pin
+    result.2.1.entries + result.2.2.cacheHits = memo.entries + result.2.2.guardChecks :=
+  plan.guards.query_entries _ _ _ PinCheckCache.entries (fun i row memo =>
+    memo.query_entries plan.base.snapshot i row) _ _
+
+def AdaptivePinPrefix.Satisfies {rule : LocalPolynomialRule r}
+    (plan : AdaptivePinPrefix (p := p) requests rule expose) (pin grid : Config) : Prop :=
+  (PinPrefix.prepareSnapshot plan.base.snapshot rule expose).Satisfies pin grid
+
+theorem AdaptivePinPrefix.query_exists {rule : LocalPolynomialRule r}
+    (plan : AdaptivePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
+    (plan.query memo pin).1.isSome = true ↔ ∃ grid, plan.Satisfies pin grid := by
+  rw [(plan.query_reference memo pin).1]
+  change ((PinPrefix.prepareSnapshot plan.base.snapshot rule expose).reference pin).1.isSome = true ↔ _
+  rw [← ((PinPrefix.prepareSnapshot plan.base.snapshot rule expose).query_reference memo pin).1]
+  exact (PinPrefix.prepareSnapshot plan.base.snapshot rule expose).query_exists memo pin
 
 /-- Only free representatives used by the tree are part of its external interface. -/
 def ReadingTree.boundary (tree : ReadingTree p) (rule : LocalPolynomialRule r) (expose : List Point) : List Point :=

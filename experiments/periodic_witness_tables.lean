@@ -526,7 +526,28 @@ private def editablePrefixRegression (rule : LocalPolynomialRule r) : IO Unit :=
   unless port.choices == 0 && imposed.choices == 0 && (port.reference input).isNone &&
       forced.map (fun grid => grid shared) == some true && unforced.isNone do
     throw (IO.userError "a newly fixed representative did not override its boundary value")
-  IO.println "Adding or removing a pin preserved the cold first witness and recovered prior checks."
+  let adaptive := AdaptivePinPrefix.prepare catalog rule fixed expose
+  let (initial,rankWarm,initialWork) := adaptive.query (PinCheckCache.empty 15 rule) input
+  let occupied := adaptive.setPin shared (some true)
+  let (incompatible,rankFail,failWork) := occupied.query rankWarm input
+  let compatible := occupied.setPin shared (some false)
+  let (current,rankUpdated,updatedWork) := compatible.query rankFail input
+  let opened := compatible.setPin shared none
+  let (old,_,openedWork) := opened.query rankUpdated input
+  let initialRef := adaptive.reference input
+  let failRef := occupied.reference input
+  let updatedRef := compatible.reference input
+  let openedRef := opened.reference input
+  unless adaptive.rankUpdates shared (some true) == [1,2] &&
+      (occupied.rankUpdates shared (some false)).isEmpty &&
+      compatible.rankUpdates shared none == [1,2] && adaptive.choices == 1 &&
+      occupied.choices == 0 && compatible.choices == 0 && opened.choices == 1 &&
+      reads initial == reads before && incompatible.isNone && reads current == reads accepted && reads old == reads before &&
+      initialWork.trace == initialRef.2.trace && failWork.trace == failRef.2.trace &&
+      updatedWork.trace == updatedRef.2.trace && openedWork.trace == openedRef.2.trace &&
+      openedWork.guardChecks == 3 && openedWork.cacheHits == 3 do
+    throw (IO.userError "an incrementally ranked bucket disagreed with recompilation after a pin edit")
+  IO.println "Adding or removing a pin preserved the first witness and restored the direct search trace."
 
 private def delayedMaskRejection (rule : LocalPolynomialRule r) (free : Nat) : IO Unit := do
   let catalog : Vector (Reading 15) (free+1) := Vector.ofFn fun i =>
@@ -540,10 +561,50 @@ private def delayedMaskRejection (rule : LocalPolynomialRule r) (free : Nat) : I
   let seed : Config := fun _ => false
   let (answer,_,work) := plan.query (PinCheckCache.empty 15 rule) seed
   let (ref,directWork) := compact.reference seed
+  let adaptive := AdaptivePinPrefix.prepare catalog rule [] expose
+  let fixed := adaptive.setPin late (some false)
+  let (fixedAnswer,after,rankWork) := fixed.query (PinCheckCache.empty 15 rule) seed
+  let (restored,_,restoredWork) := (fixed.setPin late none).query after seed
+  let restoredRef := adaptive.reference seed
   unless plan.choices == free && compact.choices == free && answer.isNone && ref.isNone &&
-      work.leafChecks == 2^free && directWork.leafChecks == 0 && directWork.guardChecks == 1 do
+      work.leafChecks == 2^free && directWork.leafChecks == 0 && directWork.guardChecks == 1 &&
+      rankWork.trace == directWork.trace && fixedAnswer.isNone && fixed.choices == free &&
+      adaptive.choices == free+1 && (adaptive.rankUpdates late (some false)).length == 1 &&
+      restored.map (fun row => row late) == some true &&
+      restoredWork.trace == restoredRef.2.trace do
     throw (IO.userError "the late fixed guard did not expose the expected pruning gap")
-  IO.println s!"{free} free bits. Full layout reached {work.leafChecks} leaves. Recompiled layout checked one guard and reached none."
+  IO.println s!"{free} free bits. Full layout reached {work.leafChecks} leaves. One moved guard recovered the direct one-check rejection."
+
+private def adaptivePrefixBenchmark (rule : LocalPolynomialRule r) : IO Unit := do
+  let catalog : Vector (Reading 15) 24 := Vector.ofFn fun i => ⟨11*Int.ofNat i.val,7,4,false⟩
+  let point : Point := (7,0)
+  let other : Point := (7,11)
+  let expose := ((List.finRange 24).flatMap fun i => coneSites (catalog.get i)).filter (fun p => p != point && p != other)
+  let outside : Config := fun _ => false
+  let empty := PinCheckCache.empty 15 rule
+  let startPrepare ← IO.monoNanosNow
+  let plan := AdaptivePinPrefix.prepare catalog rule [] expose
+  let endPrepare ← IO.monoNanosNow
+  let (before,warm,initial) := plan.query empty outside
+  unless before.isSome && initial.guardChecks == 24 && warm.entries == 24 && plan.choices == 2 &&
+      (plan.rankUpdates point (some true)) == [0] do
+    throw (IO.userError "the benchmark should have one movable guard and two hidden bits")
+  let startEdit ← IO.monoNanosNow
+  let edited := plan.setPin point (some true)
+  let endEdit ← IO.monoNanosNow
+  let (answer,cache,warmWork) := edited.query warm outside
+  let endWarm ← IO.monoNanosNow
+  let (coldAnswer,_,coldWork) := edited.query empty outside
+  let endCold ← IO.monoNanosNow
+  let (reference,refWork) := edited.reference outside
+  let endRef ← IO.monoNanosNow
+  let reads (grid : Option Config) := grid.map fun g => [point,other].map g
+  unless edited.choices == 1 && warmWork.cacheHits == 23 && coldWork.cacheHits == 0 &&
+      cache.entries == 25 && reads answer == some [true,false] && reads coldAnswer == reads answer &&
+      reads reference == reads answer && warmWork.trace == coldWork.trace && warmWork.trace == refWork.trace do
+    throw (IO.userError "the incrementally ranked plan disagreed with the compiled benchmark")
+  IO.println s!"One guard revisited and {warmWork.cacheHits}/{warmWork.guardChecks} checks reused."
+  IO.println s!"Preparation {(endPrepare-startPrepare)/1000} μs. Edit {(endEdit-startEdit)/1000} μs. Warm {(endWarm-endEdit)/1000} μs. Cold {(endCold-endWarm)/1000} μs. Reference with compilation {(endRef-endCold)/1000} μs."
 
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
@@ -1290,6 +1351,8 @@ def main (args : List String) : IO Unit := do
     editablePrefixRegression highLifeLocalPolynomial
     delayedMaskRejection lifeLocalPolynomial 8
     delayedMaskRejection highLifeLocalPolynomial 8
+    adaptivePrefixBenchmark lifeLocalPolynomial
+    adaptivePrefixBenchmark highLifeLocalPolynomial
     return
   if args == ["prefix-pinned-search"] then
     pinnedPrefixEdit lifeLocalPolynomial
