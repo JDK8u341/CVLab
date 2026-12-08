@@ -398,6 +398,133 @@ theorem WidthIndex.append_assoc_read {start : Fin (p+1)} (a : WidthIndex start f
   rw [append_compatible (a.append b) c stop,append_compatible a b stop,
     append_compatible a (b.append c) stop,append_compatible b c stop,Bool.and_assoc]
 
+open OrderedRangeFold (Interval)
+
+private def lastRange (lo hi : Nat) : List Interval := if lo < hi then [⟨lo,hi⟩] else []
+
+private def complement (cursor cap : Nat) : List Span → List Interval
+  | [] => lastRange cursor cap
+  | stop::rest =>
+    if cap ≤ stop.lo then lastRange cursor cap
+    else lastRange cursor stop.lo ++ complement (max cursor stop.hi) cap rest
+
+private theorem lastRange_contains (lo hi w : Nat) :
+    (lastRange lo hi).any (·.contains w) = true ↔ lo ≤ w ∧ w < hi := by
+  unfold lastRange
+  split <;> simp [Interval.contains] <;> omega
+
+private theorem lastRange_separated (lo hi : Nat) : (lastRange lo hi).Pairwise (fun a b => a.hi ≤ b.lo) := by
+  unfold lastRange
+  split <;> simp
+
+private theorem lastRange_edges (lo hi : Nat) (span : Interval) (used : span ∈ lastRange lo hi) :
+    span.lo = lo ∧ span.hi = hi := by
+  unfold lastRange at used
+  split at used <;> simp_all
+
+private theorem complement_order (cursor cap : Nat) (stops : List Span) (proper : ∀ s ∈ stops, s.lo < s.hi) :
+    (complement cursor cap stops).Pairwise (fun a b => a.hi ≤ b.lo) ∧
+      ∀ span ∈ complement cursor cap stops, cursor ≤ span.lo := by
+  induction stops generalizing cursor with
+  | nil =>
+    exact ⟨lastRange_separated _ _,fun a used => Nat.le_of_eq (lastRange_edges _ _ a used).1.symm⟩
+  | cons stop rest ih =>
+    have valid := proper stop List.mem_cons_self
+    have ⟨tailOrd,tailStart⟩ := ih (max cursor stop.hi) (fun s used => proper s (List.mem_cons_of_mem _ used))
+    by_cases far : cap ≤ stop.lo
+    · simp only [complement,if_pos far]
+      exact ⟨lastRange_separated _ _,fun a used => Nat.le_of_eq (lastRange_edges _ _ a used).1.symm⟩
+    · simp only [complement,if_neg far,List.pairwise_append]
+      refine ⟨⟨lastRange_separated _ _,tailOrd,?_⟩,?_⟩
+      · intro a inA b inB
+        have first := (lastRange_edges _ _ a inA).2
+        have last := tailStart b inB
+        omega
+      · intro a seen
+        rcases List.mem_append.mp seen with first | last
+        · exact Nat.le_of_eq (lastRange_edges _ _ a first).1.symm
+        · exact Nat.le_trans (Nat.le_max_left ..) (tailStart a last)
+
+private theorem complement_exact (cursor cap : Nat) (stops : List Span) (proper : ∀ s ∈ stops, s.lo < s.hi)
+    (sorted : stops.Pairwise (fun a b => a.hi < b.lo)) (w : Nat) :
+    (complement cursor cap stops).any (·.contains w) = true ↔ cursor ≤ w ∧ w < cap ∧ ¬Covered stops w := by
+  induction stops generalizing cursor with
+  | nil => rw [complement,lastRange_contains]; exact ⟨fun h => ⟨h.1,h.2,covered_nil _⟩,fun h => ⟨h.1,h.2.1⟩⟩
+  | cons stop rest ih =>
+    have valid := proper stop List.mem_cons_self
+    have first (s : Span) (used : s ∈ rest) : stop.lo ≤ s.lo := by
+      have h := List.rel_of_pairwise_cons sorted used
+      omega
+    have before (h : w < stop.lo) : ¬ Covered rest w := by
+      intro ⟨s,used,hit⟩
+      exact Nat.not_lt_of_ge (Nat.le_trans (first s used) hit.1) h
+    by_cases far : cap ≤ stop.lo
+    · simp only [complement,if_pos far,lastRange_contains,covered_cons,Span.has]
+      constructor
+      · rintro ⟨lo,hi⟩
+        exact ⟨lo,hi,fun bad => bad.elim (fun hit => by omega) (before (by omega))⟩
+      · exact fun ⟨lo,hi,_⟩ => ⟨lo,hi⟩
+    · have refineTail := ih (max cursor stop.hi) (fun s used => proper s (List.mem_cons_of_mem _ used))
+        (List.pairwise_cons.mp sorted).2
+      simp only [complement,if_neg far,List.any_append,Bool.or_eq_true,lastRange_contains,refineTail,covered_cons,Span.has]
+      constructor
+      · rintro (⟨lo,hi⟩ | ⟨lo,hi,clear⟩)
+        · exact ⟨lo,by omega,fun bad => bad.elim (fun hit => by omega) (before hi)⟩
+        · exact ⟨by omega,hi,fun bad => bad.elim (fun hit => by omega) clear⟩
+      · rintro ⟨lo,hi,clear⟩
+        by_cases earlier : w < stop.lo
+        · exact .inl ⟨lo,earlier⟩
+        · have later : stop.hi ≤ w := by
+            by_cases fits : stop.hi ≤ w
+            · exact fits
+            · exact (clear (.inl ⟨by omega,by omega⟩)).elim
+          exact .inr ⟨Nat.max_le.mpr ⟨lo,later⟩,hi,fun bad => clear (.inr bad)⟩
+
+private theorem complement_length (cursor cap : Nat) (stops : List Span) :
+    (complement cursor cap stops).length ≤ stops.length+1 := by
+  have one (a b : Nat) : (lastRange a b).length ≤ 1 := by unfold lastRange; split <;> simp
+  induction stops generalizing cursor with
+  | nil => exact one ..
+  | cons stop rest ih =>
+    by_cases far : cap ≤ stop.lo
+    · simpa only [complement,if_pos far] using Nat.le_trans (one cursor cap) (by omega : 1 ≤ (stop::rest).length+1)
+    · have tail := ih (max cursor stop.hi)
+      have head := one cursor stop.lo
+      simp only [complement,if_neg far,List.length_append,List.length_cons]
+      omega
+
+/-- Forward arcs use ordinary residue order, so allowed lengths translate into contiguous endpoint ranges. -/
+def WidthIndex.forwardRanges {start : Fin (p+1)} (index : WidthIndex start probes) : List Interval :=
+  (complement 1 (p+1) index.spans.toList).map fun span => ⟨start.val+span.lo,start.val+span.hi⟩
+
+theorem WidthIndex.forwardRanges_length {start : Fin (p+1)} (index : WidthIndex start probes) :
+    index.forwardRanges.length ≤ index.size+1 := by
+  simpa [WidthIndex.forwardRanges,WidthIndex.size] using complement_length 1 (p+1) index.spans.toList
+
+theorem WidthIndex.forwardRanges_ordered {start : Fin (p+1)} (index : WidthIndex start probes) :
+    index.forwardRanges.Pairwise (fun a b => a.hi ≤ b.lo) :=
+  (complement_order 1 (p+1) index.spans.toList index.proper).1.map _ (fun _ _ h => Nat.add_le_add_left h _)
+
+theorem WidthIndex.forwardRanges_exact {start : Fin (p+1)} (index : WidthIndex start probes) (stop : Fin (p+1))
+    (forward : start.val < stop.val) : index.forwardRanges.any (·.contains stop.val) = index.compatible stop := by
+  let width := stop.val-start.val
+  have widthEq : (Gap.mk start stop).width = width := by
+    have unequal : start ≠ stop := fun same => Nat.ne_of_lt forward (congrArg Fin.val same)
+    simp [Gap.width,clockwise,unequal,Nat.le_of_lt forward,width]
+  have domain : 1 ≤ width ∧ width < p+1 := by have bound := stop.isLt; dsimp [width]; omega
+  apply Bool.eq_iff_iff.mpr
+  rw [WidthIndex.compatible,widthEq,index.read_exact]
+  change _ ↔ ¬ Covered (forbiddenWidths start probes) width
+  rw [← index.exactCover width]
+  have views : ∀ s : Interval,
+      (Interval.mk (start.val+s.lo) (start.val+s.hi)).contains stop.val = s.contains width := by
+    intro s
+    apply Bool.eq_iff_iff.mpr
+    simp only [Interval.contains,decide_eq_true_eq,width]
+    omega
+  rw [WidthIndex.forwardRanges,List.any_map]
+  simp only [Function.comp_def,views,complement_exact _ _ _ index.proper index.separated,domain,true_and]
+
 private def prepareRows (pool : Array (Fin (p+1))) (probes : List Probe) :
     Vector (Σ start : Fin (p+1), WidthIndex start probes) pool.size :=
   Vector.ofFn fun i => ⟨pool[i.val],WidthIndex.prepare pool[i.val] probes⟩
@@ -406,6 +533,10 @@ private theorem prepareRows_exact (pool : Array (Fin (p+1))) (probes : List Prob
     (prepareRows pool probes)[i.val].2.compatible pool[j.val] = compatible probes pool[i.val] pool[j.val] := by
   rw [prepareRows,Vector.getElem_ofFn]
   exact WidthIndex.compatible_exact _ _
+
+private theorem prepareRows_start (pool : Array (Fin (p+1))) (probes : List Probe) (i : Fin pool.size) :
+    (prepareRows pool probes)[i.val].1 = pool[i.val] := by
+  rw [prepareRows,Vector.getElem_ofFn]
 
 private def solveFromWidths (pool : Array (Fin (p+1))) (probes : List Probe) (cache : Bool) : Option (List (Fin (p+1))) :=
   let rows := prepareRows pool probes
@@ -432,5 +563,50 @@ def compileByWidth (p : Nat) (origin : Int) (probes : List Probe) (cache : Bool 
 theorem compileByWidth_exact (p : Nat) (origin : Int) (probes : List Probe) (cache : Bool) :
     compileByWidth p origin probes cache = compile p origin probes := by
   simp only [compileByWidth,solveHolesByWidth_exact,compile]
+
+private def forwardOfRows {pool : Array (Fin (p+1))} {probes : List Probe}
+    (rows : Vector (Σ start : Fin (p+1), WidthIndex start probes) pool.size) : Vector (List Interval) pool.size :=
+  Vector.ofFn fun i => rows[i.val].2.forwardRanges
+
+private theorem forwardOfRows_get {pool : Array (Fin (p+1))} {probes : List Probe}
+    (rows : Vector (Σ start : Fin (p+1), WidthIndex start probes) pool.size) (i : Fin pool.size) :
+    (forwardOfRows (pool := pool) rows)[i.val] = rows[i.val].2.forwardRanges := by
+  unfold forwardOfRows
+  rw [Vector.getElem_ofFn]
+
+private def solveFromRanges (pool : Array (Fin (p+1))) (probes : List Probe) : Option (List (Fin (p+1))) :=
+  let rows := prepareRows pool probes
+  let forwards := forwardOfRows (pool := pool) rows
+  OrderedCycles.solveIndexedByRanges pool Fin.val (fun i j => rows[i.val].2.compatible pool[j.val])
+    (fun i => forwards[i.val])
+
+private theorem solveFromRanges_exact (pool : Array (Fin (p+1))) (probes : List Probe)
+    (ordered : pool.toList.Pairwise (fun a b => a.val < b.val)) :
+    solveFromRanges pool probes = OrderedCycles.solveCached (compatible probes) pool := by
+  simp only [solveFromRanges,OrderedCycles.solveCached_eq_indexed]
+  rw [OrderedCycles.solveIndexedByRanges_exact _ _ _ _ ordered]
+  · exact OrderedCycles.solveIndexed_congr _ _ _ (prepareRows_exact pool probes)
+  · intro i
+    rw [forwardOfRows_get]
+    exact WidthIndex.forwardRanges_ordered _
+  · intro i j forward
+    rw [forwardOfRows_get]
+    exact WidthIndex.forwardRanges_exact _ _ (by rw [prepareRows_start]; exact forward)
+
+/-- Compute the same stable optimum by taking minima over whole ranges of forward successors. -/
+def solveHolesByRanges (p : Nat) (probes : List Probe) : Option (List (Fin (p+1))) :=
+  if check p probes [] then some [] else solveFromRanges (candidates p probes).toArray probes
+
+theorem solveHolesByRanges_exact (p : Nat) (probes : List Probe) : solveHolesByRanges p probes = solveHoles p probes := by
+  have order : (candidates p probes).toArray.toList.Pairwise (fun a b => a.val < b.val) := by
+    simpa using candidates_ordered p probes
+  simp only [solveHolesByRanges,solveHoles,solveFromRanges_exact _ _ order]
+
+def compileByRanges (p : Nat) (origin : Int) (probes : List Probe) : Option (FrontProgram p) :=
+  (solveHolesByRanges p probes).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
+
+theorem compileByRanges_exact (p : Nat) (origin : Int) (probes : List Probe) :
+    compileByRanges p origin probes = compile p origin probes := by
+  simp only [compileByRanges,solveHolesByRanges_exact,compile]
 
 end CVLab.PeriodicColumns.TrailColumns

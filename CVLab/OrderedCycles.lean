@@ -1,4 +1,4 @@
-import Std
+import CVLab.OrderedRangeFold
 
 namespace CVLab.OrderedCycles
 
@@ -277,5 +277,141 @@ theorem solveCached_le (edge : α → α → Bool) (pool : Array α) (path : Lis
   obtain ⟨indices,inside,rfl⟩ := List.sublist_map_iff.mp within
   obtain ⟨best,hit,bound⟩ := solve_le _ _ _ inside ((cycle_map (byIndex pool) edge _).mp cycle)
   exact ⟨best.map (byIndex pool),by simp [solveCached_unfold,hit],by simpa only [List.length_map] using bound⟩
+
+open OrderedRangeFold (Interval Forest)
+
+private theorem prefer_assoc (a b c : Option (Route α)) : prefer (prefer a b) c = prefer a (prefer b c) := by
+  cases a <;> cases b <;> cases c <;> try rfl
+  case some.some.none =>
+    rename_i x y
+    by_cases h : x.count ≤ y.count <;> simp [prefer,h]
+  case some.some.some =>
+    rename_i x y z
+    by_cases ab : x.count ≤ y.count <;> by_cases bc : y.count ≤ z.count <;> by_cases ac : x.count ≤ z.count <;>
+      simp only [prefer,ab,bc,ac,if_true,if_false] <;> omega
+
+private theorem prefer_right_none (a : Option (Route α)) : prefer a none = a := by cases a <;> rfl
+
+private abbrev RouteForest (α : Type u) := Forest (Option (Route α))
+
+private def toEntries (key : α → Nat) (table : Table α) : List (Nat × Option (Route α)) :=
+  table.map fun (vertex,answer) => (key vertex,answer.map (Route.prepend vertex))
+
+private theorem extend_as_fold (key : α → Nat) (edge : α → α → Bool) (ranges : α → List Interval)
+    (start : α) (table : Table α) (forward : ∀ a b, key a < key b → (ranges a).any (·.contains (key b)) = edge a b)
+    (higher : ∀ e ∈ table, key start < key e.1) :
+    OrderedRangeFold.fold prefer none ((toEntries key table).filter fun e => (ranges start).any (·.contains e.1)) =
+      extend edge start table := by
+  induction table with
+  | nil => rfl
+  | cons entry rest ih =>
+    rcases entry with ⟨next,answer⟩
+    have step := forward start next (higher _ List.mem_cons_self)
+    have subsequent := ih (fun e found => higher e (List.mem_cons_of_mem _ found))
+    cases hit : edge start next <;> simp [extend,toEntries,List.filter_cons,step,hit,OrderedRangeFold.fold] at subsequent ⊢ <;>
+      rw [subsequent]
+
+private def bestFromRanges (edge : α → α → Bool) (ranges : α → List Interval)
+    (finish start : α) (forest : RouteForest α) : Option (Route α) :=
+  if edge start finish then some Route.empty else OrderedRangeFold.queryMany prefer none forest (ranges start)
+
+private theorem bestFromRanges_exact (key : α → Nat) (edge : α → α → Bool) (ranges : α → List Interval)
+    (finish start : α) (forest : RouteForest α) (table : Table α) (ok : forest.Good prefer)
+    (aligned : OrderedRangeFold.entries forest = toEntries key table)
+    (separated : ∀ a, (ranges a).Pairwise (fun a b => a.hi ≤ b.lo))
+    (forward : ∀ a b, key a < key b → (ranges a).any (·.contains (key b)) = edge a b)
+    (higher : ∀ e ∈ table, key start < key e.1) :
+    bestFromRanges edge ranges finish start forest = bestFrom edge finish start table := by
+  unfold bestFromRanges bestFrom
+  split
+  · rfl
+  · rw [OrderedRangeFold.queryMany_exact _ _ _ _ ok (separated start) prefer_assoc (fun _ => rfl) prefer_right_none,aligned]
+    exact extend_as_fold key edge ranges start table forward higher
+
+private def prepareRanges (key : α → Nat) (edge : α → α → Bool) (ranges : α → List Interval)
+    (finish : α) : List α → RouteForest α
+  | [] => []
+  | next::rest =>
+    let tail := prepareRanges key edge ranges finish rest
+    let route := bestFromRanges edge ranges finish next tail
+    OrderedRangeFold.push prefer (key next) (route.map (Route.prepend next)) tail
+
+private theorem prepare_vertices (edge : α → α → Bool) (finish : α) (pool : List α) :
+    (prepare edge finish pool).map Prod.fst = pool := by
+  induction pool with
+  | nil => rfl
+  | cons next rest ih => simp [prepare,ih]
+
+private theorem all_higher (key : α → Nat) (edge : α → α → Bool) (finish start : α) (rest : List α)
+    (ordered : (start::rest).Pairwise (fun a b => key a < key b)) :
+    ∀ e ∈ prepare edge finish rest, key start < key e.1 := by
+  intro e found
+  apply List.rel_of_pairwise_cons ordered
+  rw [← prepare_vertices edge finish rest]
+  exact List.mem_map.mpr ⟨e,found,rfl⟩
+
+private theorem prepareRanges_exact (key : α → Nat) (edge : α → α → Bool) (ranges : α → List Interval)
+    (finish : α) (pool : List α) (ordered : pool.Pairwise (fun a b => key a < key b))
+    (separated : ∀ a, (ranges a).Pairwise (fun a b => a.hi ≤ b.lo))
+    (forward : ∀ a b, key a < key b → (ranges a).any (·.contains (key b)) = edge a b) :
+    let forest := prepareRanges key edge ranges finish pool
+    forest.Good prefer ∧ OrderedRangeFold.Ranked forest ∧
+      OrderedRangeFold.entries forest = toEntries key (prepare edge finish pool) := by
+  induction pool with
+  | nil => exact ⟨OrderedRangeFold.Forest.empty_good prefer,.nil,rfl⟩
+  | cons next rest ih =>
+    obtain ⟨ok,ranked,aligned⟩ := ih (List.pairwise_cons.mp ordered).2
+    have higher := all_higher key edge finish next rest ordered
+    have choice := bestFromRanges_exact key edge ranges finish next _ _ ok aligned separated forward higher
+    simp only [prepareRanges,prepare]
+    rw [choice]
+    refine ⟨OrderedRangeFold.push_good _ _ _ _ ok ?_,OrderedRangeFold.push_ranked _ _ _ _ ranked,?_⟩
+    · intro entry found
+      rw [aligned] at found
+      obtain ⟨e,used,rfl⟩ := List.mem_map.mp found
+      exact higher e used
+    · rw [OrderedRangeFold.push_entries,aligned]
+      rfl
+
+private def solveRoutesByRanges (key : α → Nat) (edge : α → α → Bool) (ranges : α → List Interval) : List α → Option (Route α)
+  | [] => none
+  | anchor::rest =>
+    let atAnchor := bestFromRanges edge ranges anchor anchor (prepareRanges key edge ranges anchor rest)
+    prefer (atAnchor.map (Route.prepend anchor)) (solveRoutesByRanges key edge ranges rest)
+
+/-- Inspect ranges of increasing successors; test the returning edge separately. -/
+def solveByRanges (key : α → Nat) (edge : α → α → Bool) (ranges : α → List Interval) (pool : List α) : Option (List α) :=
+  (solveRoutesByRanges key edge ranges pool).map Route.nodes
+
+theorem solveByRanges_exact (key : α → Nat) (edge : α → α → Bool) (ranges : α → List Interval)
+    (pool : List α) (ordered : pool.Pairwise (fun a b => key a < key b))
+    (separated : ∀ a, (ranges a).Pairwise (fun a b => a.hi ≤ b.lo))
+    (forward : ∀ a b, key a < key b → (ranges a).any (·.contains (key b)) = edge a b) :
+    solveByRanges key edge ranges pool = solve edge pool := by
+  have same : solveRoutesByRanges key edge ranges pool = solveRoutes edge pool := by
+    induction pool with
+    | nil => rfl
+    | cons anchor rest ih =>
+      have tailOrder := (List.pairwise_cons.mp ordered).2
+      obtain ⟨ok,_,aligned⟩ := prepareRanges_exact key edge ranges anchor rest tailOrder separated forward
+      have choice := bestFromRanges_exact key edge ranges anchor anchor _ _ ok aligned separated forward
+        (all_higher key edge anchor anchor rest ordered)
+      simp only [solveRoutesByRanges,solveRoutes,choice,ih tailOrder]
+  simp only [solveByRanges,solve,same]
+
+/-- Use prepared edge and interval readers indexed by the position in a supplied array. -/
+def solveIndexedByRanges (pool : Array α) (key : α → Nat) (edge : Fin pool.size → Fin pool.size → Bool)
+    (ranges : Fin pool.size → List Interval) : Option (List α) :=
+  (solveByRanges (fun i => key (byIndex pool i)) edge ranges (List.finRange pool.size)).map (List.map (byIndex pool))
+
+theorem solveIndexedByRanges_exact (pool : Array α) (key : α → Nat) (edge : Fin pool.size → Fin pool.size → Bool)
+    (ranges : Fin pool.size → List Interval) (ordered : pool.toList.Pairwise (fun a b => key a < key b))
+    (separated : ∀ a, (ranges a).Pairwise (fun a b => a.hi ≤ b.lo))
+    (forward : ∀ (i j : Fin pool.size), key pool[i.val] < key pool[j.val] →
+      (ranges i).any (·.contains (key pool[j.val])) = edge i j) :
+    solveIndexedByRanges pool key edge ranges = solveIndexed pool edge := by
+  have ord := List.pairwise_map.mp (positions pool ▸ ordered :
+    ((List.finRange pool.size).map (byIndex pool)).Pairwise (fun a b => key a < key b))
+  rw [solveIndexedByRanges,solveIndexed,solveByRanges_exact _ _ _ _ ord separated forward]
 
 end CVLab.OrderedCycles

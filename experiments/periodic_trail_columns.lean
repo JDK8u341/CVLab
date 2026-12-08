@@ -84,7 +84,8 @@ private def solverCheck (p : Nat) : IO Nat := do
     let solved := solveHoles p qs
     let byWidth := solveHolesByWidth p qs
     let materialized := solveHolesByWidth p qs true
-    unless solved.map List.length == optimum && byWidth == solved && materialized == solved do
+    let byRanges := solveHolesByRanges p qs
+    unless solved.map List.length == optimum && byWidth == solved && materialized == solved && byRanges == solved do
       throw (IO.userError s!"Minimum cycle disagreed at period {p+1}, observation mask {flags}")
     if let some holes := solved then
       let some program := TrailColumns.compile p origin qs
@@ -116,6 +117,9 @@ private def widthCheck (p : Nat) : IO Nat := do
         unless accepted == compatible qs start stop && accepted == combined.compatible stop &&
           comparisons ≤ index.size.log2+1 do
           throw (IO.userError s!"Width lookup disagreed with direct arc replay at period {p+1}, seed {seed}")
+        if start.val < stop.val then
+          unless (index.forwardRanges.any (·.contains stop.val)) == accepted do
+            throw (IO.userError "Complemented forward ranges disagreed with the edge lookup")
         checks := checks+1
   return checks
 
@@ -129,8 +133,43 @@ private def graphCheck : IO Unit := do
       | [] => none
       | start::rest =>
         if (List.zip path (rest ++ [start])).all (fun (a,b) => edge a b) then some path.length else none).min?
-    unless (OrderedCycles.solveCached edge pool).map List.length == reference do
+    let cached := OrderedCycles.solveCached edge pool
+    let ranges (a : Nat) := (pool.toList.filter fun b => a < b && edge a b).map
+      fun b : Nat => (⟨b,b+1⟩ : CVLab.OrderedRangeFold.Interval)
+    unless cached.map List.length == reference &&
+      OrderedCycles.solveByRanges id edge ranges pool.toList == cached do
       throw (IO.userError s!"Ordered graph optimum disagreed for edge mask {edges}")
+
+private def longRangeCheck (n : Nat) : IO Unit := do
+  let pool := List.range n
+  let edge (a b : Nat) := decide (a < b ∨ (a+1 = n ∧ b = 0))
+  let ranges (a : Nat) : List CVLab.OrderedRangeFold.Interval := [⟨a+1,n⟩]
+  let start ← IO.monoNanosNow
+  let old := OrderedCycles.solveCached edge pool.toArray
+  let oldEnd ← IO.monoNanosNow
+  let new := OrderedCycles.solveByRanges id edge ranges pool
+  let newEnd ← IO.monoNanosNow
+  unless old == some [0,n-1] && old == new do
+    throw (IO.userError "A dense forward graph with one wrap edge should return the same two vertices")
+  IO.println s!"{n} vertices, all forward edges, one closing edge. Cached edge scan {(oldEnd-start)/1000} μs. Range minima {(newEnd-oldEnd)/1000} μs."
+
+private def rangeIndexCheck : IO Unit := do
+  let n := 4093
+  let stride := 2^90
+  let pool := List.range n
+  let forest := pool.foldr (fun i store => OrderedRangeFold.push max (stride*i) (i+1) store) []
+  let requests : List OrderedRangeFold.Interval :=
+    [⟨0,n*stride⟩,⟨1,n*stride-1⟩,⟨19*stride+1,19*stride+2⟩,⟨17*stride,3999*stride+1⟩,
+      ⟨256*stride,256*stride⟩,⟨(n-1)*stride,(n-1)*stride+1⟩,⟨n*stride,(n+1)*stride⟩]
+  let mut most := 0
+  for window in requests do
+    let expected := pool.foldl (fun best i => if window.contains (stride*i) then max best (i+1) else best) 0
+    let indexed := OrderedRangeFold.query max 0 window.lo window.hi forest
+    let visits := OrderedRangeFold.visits forest window.lo window.hi
+    unless indexed == expected && visits ≤ 5*n.log2+1 do
+      throw (IO.userError "Range query value or structural visit bound failed")
+    most := max most visits
+  IO.println s!"{n} indexed values with stride 2^90. Largest observed range-query visit count {most}."
 
 private def hugeCheck : IO Unit := do
   let period : Nat := 2^90
@@ -195,11 +234,13 @@ private def hugeSolve : IO Unit := do
   let lazyEnd ← IO.monoNanosNow
   let denseIndex := solveHolesByWidth p repeated true
   let denseEnd ← IO.monoNanosNow
-  unless direct == some answer && lazyIndex == direct && denseIndex == direct do
+  let ranges := solveHolesByRanges p repeated
+  let rangesEnd ← IO.monoNanosNow
+  unless direct == some answer && lazyIndex == direct && denseIndex == direct && ranges == direct do
     throw (IO.userError "The interval modes must preserve the entire chosen witness")
-  IO.println s!"{repeated.length} probes, {pool.length} candidates, {segmentCount} disjoint intervals for {pool.length^2} possible edges. Direct {(directEnd-directStart)/1000} μs. Intervals on demand {(lazyEnd-directEnd)/1000} μs. Interval-built edge table {(denseEnd-lazyEnd)/1000} μs."
+  IO.println s!"{repeated.length} probes, {pool.length} candidates, {segmentCount} disjoint intervals for {pool.length^2} possible edges. Direct {(directEnd-directStart)/1000} μs. Intervals on demand {(lazyEnd-directEnd)/1000} μs. Interval-built edge table {(denseEnd-lazyEnd)/1000} μs. Range minima {(rangesEnd-denseEnd)/1000} μs."
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
   let mut reads := 0
   let mut arcs := 0
   let mut successes := 0
@@ -212,6 +253,8 @@ def main : IO Unit := do
     edges := edges+(← widthCheck p)
   jointConflict
   graphCheck
+  longRangeCheck (max 2 ((args.head?.bind String.toNat?).getD 192))
+  rangeIndexCheck
   hugeCheck
   hugeSolve
   IO.println s!"Verified {reads} multi-column reads under both rules, including {arcs} uniquely owned gap reads."
