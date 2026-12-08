@@ -38,6 +38,12 @@ private theorem clockwise_mod (start stop : Fin (p+1)) :
     dsimp [gap]
     omega
 
+theorem clockwise_lt_period (start stop : Fin (p+1)) : clockwise start stop < p+1 := by
+  have hf := start.isLt
+  have ht := stop.isLt
+  unfold clockwise
+  split <;> omega
+
 theorem leftDistance_clockwise (x : Int) (i : Fin (p+1)) :
     leftDistance x i = (clockwise i (residue p x) : Int) := by
   rw [clockwise_mod,residue_value,Int.emod_sub_emod,leftDistance]
@@ -78,20 +84,18 @@ private theorem Probe.cutpoint_in (probes : List Probe) (probe : Probe) (listed 
     (c : Nat) (found : c ∈ probe.cutpoints p) : c ∈ layoutCuts p probes :=
   List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨probe,listed,found⟩)
 
-private theorem Probe.center_preserved (probes : List Probe) (probe : Probe) (listed : probe ∈ probes)
-    (i : Fin (p+1)) :
-    representative (layoutCuts p probes) i = residue p probe.column ↔ i = residue p probe.column := by
-  let z := (residue p probe.column).val
-  have first := representative_comparison (layoutCuts p probes) i (probe.cutpoint_in probes listed p z (by simp [Probe.cutpoints,z]))
-  have second := representative_comparison (layoutCuts p probes) i
-    (probe.cutpoint_in probes listed p (z+1) (by simp [Probe.cutpoints,z]))
+private theorem representative_center (cuts : List Nat) (i center : Fin (p+1))
+    (atCenter : center.val ∈ cuts) (afterCenter : center.val+1 ∈ cuts) :
+    representative cuts i = center ↔ i = center := by
+  have first := representative_comparison cuts i atCenter
+  have second := representative_comparison cuts i afterCenter
   constructor
   · intro eq
-    have value : (representative (layoutCuts p probes) i).val = z := congrArg Fin.val eq
-    exact Fin.ext (by change i.val = z; omega)
+    have value := congrArg Fin.val eq
+    exact Fin.ext (by omega)
   · intro eq
-    have value : i.val = z := congrArg Fin.val eq
-    exact Fin.ext (by change (representative (layoutCuts p probes) i).val = z; omega)
+    have value := congrArg Fin.val eq
+    exact Fin.ext (by omega)
 
 private theorem Probe.distances_preserved (probes : List Probe) (probe : Probe) (listed : probe ∈ probes)
     (i : Fin (p+1)) (c : Nat) (threshold : c ∈ probe.query.boundaries) :
@@ -138,80 +142,106 @@ private theorem distinct_ordered (xs : List (Fin (p+1))) : (distinct xs).Pairwis
 private theorem distinct_length (xs : List (Fin (p+1))) : (distinct xs).length ≤ xs.length :=
   nodup_length_of_subset _ _ (distinct_nodup xs) fun i => (distinct_members xs i).mp
 
+/-- The in-period representatives of an address partition. -/
+def candidatesAtCuts (p : Nat) (cuts : List Nat) : List (Fin (p+1)) :=
+  distinct (cuts.filterMap fun c => if h : c < p+1 then some ⟨c,h⟩ else none)
+
+theorem candidatesAtCuts_length (p : Nat) (cuts : List Nat) :
+    (candidatesAtCuts p cuts).length ≤ cuts.length :=
+  Nat.le_trans (distinct_length _) (List.length_filterMap_le _ _)
+
+theorem candidatesAtCuts_ordered (p : Nat) (cuts : List Nat) :
+    (candidatesAtCuts p cuts).Pairwise fun a b => a.val < b.val := distinct_ordered _
+
+theorem candidatesAtCuts_subset (p : Nat) {a b : List Nat} (contained : a ⊆ b) :
+    candidatesAtCuts p a ⊆ candidatesAtCuts p b := by
+  intro i used
+  simp only [candidatesAtCuts,distinct_members,List.mem_filterMap] at used ⊢
+  obtain ⟨c,listed,eq⟩ := used
+  exact ⟨c,contained listed,eq⟩
+
 /-- Only these sorted and distinct addresses are needed by the multi-column observations. -/
-def candidates (p : Nat) (probes : List Probe) : List (Fin (p+1)) :=
-  distinct ((layoutCuts p probes).filterMap fun c => if h : c < p+1 then some ⟨c,h⟩ else none)
+def candidates (p : Nat) (probes : List Probe) : List (Fin (p+1)) := candidatesAtCuts p (layoutCuts p probes)
 
 theorem candidates_length (p : Nat) (probes : List Probe) :
     (candidates p probes).length ≤ 14*probes.length+1 := by
-  unfold candidates
-  rw [← layoutCuts_length p probes]
-  exact Nat.le_trans (distinct_length _) (List.length_filterMap_le _ _)
+  simpa only [candidates,layoutCuts_length] using candidatesAtCuts_length p (layoutCuts p probes)
 
 theorem candidates_ordered (p : Nat) (probes : List Probe) :
     (candidates p probes).Pairwise fun a b => a.val < b.val := by
-  exact distinct_ordered _
+  exact candidatesAtCuts_ordered ..
 
-private theorem representative_in_candidates (probes : List Probe) (i : Fin (p+1)) :
-    representative (layoutCuts p probes) i ∈ candidates p probes := by
-  let chosen := representative (layoutCuts p probes) i
-  obtain ⟨_,listed,_⟩ := FrontInverse.maxBelow_spec i.val (layoutCuts p probes)
-  have source : chosen.val ∈ layoutCuts p probes := by
-    rcases listed with zero | present
-    · change chosen.val = 0 at zero
-      rw [zero]
-      exact List.mem_cons_self
+private theorem representative_in_candidates (cuts : List Nat) (zero : 0 ∈ cuts) (i : Fin (p+1)) :
+    representative cuts i ∈ candidatesAtCuts p cuts := by
+  let chosen := representative cuts i
+  obtain ⟨_,listed,_⟩ := FrontInverse.maxBelow_spec i.val cuts
+  have source : chosen.val ∈ cuts := by
+    rcases listed with atZero | present
+    · change chosen.val = 0 at atZero
+      rwa [atZero]
     · exact present
   apply (distinct_members _ _).mpr
   exact List.mem_filterMap.mpr ⟨chosen.val,source,dif_pos chosen.isLt⟩
 
 /-- Project each explicit dead residue to the representative of its coordinate segment. -/
-def compress (p : Nat) (probes : List Probe) (holes : List (Fin (p+1))) : List (Fin (p+1)) :=
-  let cuts := layoutCuts p probes
+def compressAtCuts (p : Nat) (cuts : List Nat) (holes : List (Fin (p+1))) : List (Fin (p+1)) :=
   distinct (holes.map (representative cuts))
 
-private theorem compress_members (probes : List Probe) (holes : List (Fin (p+1))) (j : Fin (p+1)) :
-    j ∈ compress p probes holes ↔ ∃ i ∈ holes, representative (layoutCuts p probes) i = j := by
-  simp only [compress,distinct_members,List.mem_map]
+private theorem compress_members (cuts : List Nat) (holes : List (Fin (p+1))) (j : Fin (p+1)) :
+    j ∈ compressAtCuts p cuts holes ↔ ∃ i ∈ holes, representative cuts i = j := by
+  simp only [compressAtCuts,distinct_members,List.mem_map]
+
+theorem compressAtCuts_subset (cuts : List Nat) (zero : 0 ∈ cuts) (holes : List (Fin (p+1))) :
+    ∀ j ∈ compressAtCuts p cuts holes, j ∈ candidatesAtCuts p cuts := by
+  intro j listed
+  obtain ⟨i,_,rfl⟩ := (compress_members cuts holes j).mp listed
+  exact representative_in_candidates cuts zero i
+
+theorem compressAtCuts_length (cuts : List Nat) (holes : List (Fin (p+1))) :
+    (compressAtCuts p cuts holes).length ≤ holes.length := by
+  simpa only [compressAtCuts,List.length_map] using distinct_length (holes.map (representative cuts))
+
+theorem compressAtCuts_ordered (cuts : List Nat) (holes : List (Fin (p+1))) :
+    (compressAtCuts p cuts holes).Pairwise (fun a b => a.val < b.val) := distinct_ordered _
+
+def compress (p : Nat) (probes : List Probe) (holes : List (Fin (p+1))) : List (Fin (p+1)) :=
+  compressAtCuts p (layoutCuts p probes) holes
 
 theorem compress_subset (probes : List Probe) (holes : List (Fin (p+1))) :
-    ∀ j ∈ compress p probes holes, j ∈ candidates p probes := by
-  intro j listed
-  obtain ⟨i,_,rfl⟩ := (compress_members probes holes j).mp listed
-  exact representative_in_candidates probes i
+    ∀ j ∈ compress p probes holes, j ∈ candidates p probes :=
+  compressAtCuts_subset _ List.mem_cons_self holes
 
 theorem compress_length (probes : List Probe) (holes : List (Fin (p+1))) :
-    (compress p probes holes).length ≤ holes.length := by
-  unfold compress
-  simpa only [List.length_map] using distinct_length (holes.map (representative (layoutCuts p probes)))
+    (compress p probes holes).length ≤ holes.length := compressAtCuts_length ..
 
 theorem compress_ordered (probes : List Probe) (holes : List (Fin (p+1))) :
-    (compress p probes holes).Pairwise (fun a b => a.val < b.val) := distinct_ordered _
+    (compress p probes holes).Pairwise (fun a b => a.val < b.val) := compressAtCuts_ordered ..
 
 theorem dead_ofZeros (holes : List (Fin (p+1))) (i : Fin (p+1)) :
     (SparseRow.ofZeros p holes).alive i = false ↔ i ∈ holes := by
   rw [← Bool.not_eq_true,SparseRow.ofZeros_alive]
   exact Classical.not_not
 
-private theorem compressed_exists (probes : List Probe) (holes : List (Fin (p+1)))
+private theorem compressed_exists (cuts : List Nat) (holes : List (Fin (p+1)))
     (keep : Fin (p+1) → Prop) :
-    (∃ j ∈ compress p probes holes, keep j) ↔ ∃ i ∈ holes, keep (representative (layoutCuts p probes) i) := by
+    (∃ j ∈ compressAtCuts p cuts holes, keep j) ↔ ∃ i ∈ holes, keep (representative cuts i) := by
   constructor
   · rintro ⟨j,used,found⟩
-    obtain ⟨i,listed,rfl⟩ := (compress_members probes holes j).mp used
+    obtain ⟨i,listed,rfl⟩ := (compress_members cuts holes j).mp used
     exact ⟨i,listed,found⟩
   · rintro ⟨i,listed,found⟩
-    exact ⟨_,(compress_members probes holes _).mpr ⟨i,listed,rfl⟩,found⟩
+    exact ⟨_,(compress_members cuts holes _).mpr ⟨i,listed,rfl⟩,found⟩
 
-private theorem Probe.compressed_center (probes : List Probe) (probe : Probe) (listed : probe ∈ probes)
-    (holes : List (Fin (p+1))) : residue p probe.column ∈ compress p probes holes ↔ residue p probe.column ∈ holes := by
+private theorem compressed_center (cuts : List Nat) (center : Fin (p+1))
+    (atCenter : center.val ∈ cuts) (afterCenter : center.val+1 ∈ cuts)
+    (holes : List (Fin (p+1))) : center ∈ compressAtCuts p cuts holes ↔ center ∈ holes := by
   rw [compress_members]
   constructor
   · rintro ⟨i,used,hit⟩
-    cases (probe.center_preserved probes listed i).mp hit
+    cases (representative_center cuts i center atCenter afterCenter).mp hit
     exact used
   · intro used
-    exact ⟨_,used,(probe.center_preserved probes listed _).mpr rfl⟩
+    exact ⟨_,used,(representative_center cuts center center atCenter afterCenter).mpr rfl⟩
 
 private theorem nearest_lt (holes : List (Fin (p+1))) (measure : Fin (p+1) → Int) (d c : Int)
     (nearest : DeadDistance (SparseRow.ofZeros p holes).alive measure d) :
@@ -223,12 +253,12 @@ private theorem nearest_lt (holes : List (Fin (p+1))) (measure : Fin (p+1) → I
   · rintro ⟨i,used,below⟩
     exact Int.lt_of_le_of_lt (nearest.least i ((dead_ofZeros ..).mpr used)) below
 
-private theorem nearest_compression (probes : List Probe) (holes : List (Fin (p+1))) (cuts : List Nat)
+private theorem nearest_compression (cuts : List Nat) (holes : List (Fin (p+1))) (thresholds : List Nat)
     (measure : Fin (p+1) → Int) (old new : Nat)
     (before : DeadDistance (SparseRow.ofZeros p holes).alive measure old)
-    (after : DeadDistance (SparseRow.ofZeros p (compress p probes holes)).alive measure new)
-    (stable : ∀ c ∈ cuts, ∀ i, measure (representative (layoutCuts p probes) i) < (c : Int) ↔ measure i < (c : Int)) :
-    SameCuts cuts old new := by
+    (after : DeadDistance (SparseRow.ofZeros p (compressAtCuts p cuts holes)).alive measure new)
+    (stable : ∀ c ∈ thresholds, ∀ i, measure (representative cuts i) < (c : Int) ↔ measure i < (c : Int)) :
+    SameCuts thresholds old new := by
   intro c listed
   have same : (new : Int) < (c : Int) ↔ (old : Int) < (c : Int) := by
     rw [nearest_lt _ _ _ _ after,nearest_lt _ _ _ _ before,compressed_exists]
@@ -255,22 +285,23 @@ theorem BranchTest.sparse_eq (test : BranchTest) (row : SparseRow p) (x : Int) (
   unfold BranchTest.sparse
   rw [Branch.matches_unique row.alive x _ branch (Branch.ofSparse row x).property matched]
 
-/-- One projected hole set preserves any reader whose distance tests are covered by the layout. -/
-theorem compress_test (probes : List Probe) (test : BranchTest) (x : Int) (anchor : Probe) (listed : anchor ∈ probes)
-    (atColumn : anchor.column = x) (thresholds : ∀ c ∈ test.thresholds, ∃ q ∈ probes, q.column = x ∧ c ∈ q.query.boundaries)
+private theorem compressAtCuts_stable (cuts : List Nat) (test : BranchTest) (x : Int)
+    (atCenter : (residue p x).val ∈ cuts) (afterCenter : (residue p x).val+1 ∈ cuts)
+    (comparisons : ∀ c ∈ test.thresholds, ∀ i : Fin (p+1),
+      (leftDistance x (representative cuts i) < (c : Int) ↔ leftDistance x i < (c : Int)) ∧
+      (rightDistance x (representative cuts i) < (c : Int) ↔ rightDistance x i < (c : Int)))
     (holes : List (Fin (p+1))) :
-    test.sparse (SparseRow.ofZeros p (compress p probes holes)) x = test.sparse (SparseRow.ofZeros p holes) x := by
+    test.sparse (SparseRow.ofZeros p (compressAtCuts p cuts holes)) x = test.sparse (SparseRow.ofZeros p holes) x := by
   let row := SparseRow.ofZeros p holes
-  let small := SparseRow.ofZeros p (compress p probes holes)
+  let small := SparseRow.ofZeros p (compressAtCuts p cuts holes)
   obtain ⟨new,newFit⟩ := Branch.ofSparse small x
   obtain ⟨old,oldFit⟩ := Branch.ofSparse row x
-  have center := anchor.compressed_center probes listed holes
-  rw [atColumn] at center
+  have center := compressed_center cuts (residue p x) atCenter afterCenter holes
   have empty (full : ∀ (i : Fin (p+1)), row.alive i = true) : ∀ i, small.alive i = true := by
     intro i
     apply (SparseRow.ofZeros_alive ..).mpr
     intro used
-    obtain ⟨j,dead,_⟩ := (compress_members probes holes i).mp used
+    obtain ⟨j,dead,_⟩ := (compress_members cuts holes i).mp used
     exact ((SparseRow.ofZeros_alive ..).mp (full j)) dead
   change test.sparse small x = test.sparse row x
   rw [test.sparse_eq row x old oldFit]
@@ -285,7 +316,7 @@ theorem compress_test (probes : List Probe) (test : BranchTest) (x : Int) (ancho
     cases new with
     | uniform =>
       have dead := (dead_ofZeros ..).mp oldFit.1
-      have member := (compress_members probes holes _).mpr ⟨_,dead,rfl⟩
+      have member := (compress_members cuts holes _).mpr ⟨_,dead,rfl⟩
       exact False.elim (((SparseRow.ofZeros_alive ..).mp (newFit _)) member)
     | hole =>
       have kept := center.mp ((dead_ofZeros ..).mp newFit)
@@ -294,16 +325,126 @@ theorem compress_test (probes : List Probe) (test : BranchTest) (x : Int) (ancho
     | run l' r' lp' rp' =>
       obtain ⟨aLeft,aRight⟩ := TrailInverse.runDistances row.alive x l r lp rp oldFit
       obtain ⟨bLeft,bRight⟩ := TrailInverse.runDistances small.alive x l' r' lp' rp' newFit
-      have comparisons (c : Nat) (inCuts : c ∈ test.thresholds) (i : Fin (p+1)) :
-          (leftDistance x (representative (layoutCuts p probes) i) < (c : Int) ↔ leftDistance x i < (c : Int)) ∧
-          (rightDistance x (representative (layoutCuts p probes) i) < (c : Int) ↔ rightDistance x i < (c : Int)) := by
-        obtain ⟨q,used,col,cut⟩ := thresholds c inCuts
-        simpa only [col] using q.distances_preserved probes used i c cut
-      have left := nearest_compression probes holes test.thresholds (leftDistance x) l.val l'.val aLeft bLeft
+      have left := nearest_compression cuts holes test.thresholds (leftDistance x) l.val l'.val aLeft bLeft
         (fun c inCuts i => (comparisons c inCuts i).1)
-      have right := nearest_compression probes holes test.thresholds (rightDistance x) r.val r'.val aRight bRight
+      have right := nearest_compression cuts holes test.thresholds (rightDistance x) r.val r'.val aRight bRight
         (fun c inCuts i => (comparisons c inCuts i).2)
       exact (test.stable l.val r.val l'.val r'.val left right).symm
+
+/-- One projected hole set preserves any reader whose distance tests are covered by the layout. -/
+theorem compress_test (probes : List Probe) (test : BranchTest) (x : Int) (anchor : Probe) (listed : anchor ∈ probes)
+    (atColumn : anchor.column = x) (thresholds : ∀ c ∈ test.thresholds, ∃ q ∈ probes, q.column = x ∧ c ∈ q.query.boundaries)
+    (holes : List (Fin (p+1))) :
+    test.sparse (SparseRow.ofZeros p (compress p probes holes)) x = test.sparse (SparseRow.ofZeros p holes) x := by
+  apply compressAtCuts_stable
+  · rw [← atColumn]
+    exact anchor.cutpoint_in probes listed p _ (by simp [Probe.cutpoints])
+  · rw [← atColumn]
+    exact anchor.cutpoint_in probes listed p _ (by simp [Probe.cutpoints])
+  · intro c used i
+    obtain ⟨q,listed,col,cut⟩ := thresholds c used
+    simpa only [col] using q.distances_preserved probes listed i c cut
+
+private def leftCut (period center threshold : Nat) : Nat :=
+  if threshold ≤ center+1 then center+1-threshold else period+center+1-threshold
+
+private def rightCut (period center threshold : Nat) : Nat :=
+  if center+threshold < period then center+threshold else center+threshold-period
+
+private def circularCuts (period center threshold : Nat) : List Nat :=
+  if 0 < threshold ∧ threshold < period then
+    [leftCut period center threshold,rightCut period center threshold]
+  else []
+
+/-- Anchor a column and add the changing boundary for each directed distance test. -/
+def columnCuts (p : Nat) (x : Int) (thresholds : List Nat) : List Nat :=
+  let center := (residue p x).val
+  center :: (center+1) :: thresholds.flatMap (circularCuts (p+1) center)
+
+theorem columnCuts_length (p : Nat) (x : Int) (thresholds : List Nat) :
+    (columnCuts p x thresholds).length ≤ 2+2*thresholds.length := by
+  have size (cs : List Nat) : (cs.flatMap (circularCuts (p+1) (residue p x).val)).length ≤ 2*cs.length := by
+    induction cs with
+    | nil => simp
+    | cons c rest ih =>
+      have pair : (circularCuts (p+1) (residue p x).val c).length ≤ 2 := by
+        unfold circularCuts
+        split <;> simp
+      simp only [List.flatMap_cons,List.length_append,List.length_cons]
+      omega
+  have bound := size thresholds
+  simp only [columnCuts,List.length_cons]
+  omega
+
+theorem columnCuts_subset_layout (probes : List Probe) (p : Nat) (x : Int) (thresholds : List Nat)
+    (anchored : ∃ a ∈ probes, a.column = x)
+    (covered : ∀ c ∈ thresholds, ∃ q ∈ probes, q.column = x ∧ c ∈ q.query.boundaries) :
+    columnCuts p x thresholds ⊆ layoutCuts p probes := by
+  intro k used
+  obtain ⟨anchor,listed,col⟩ := anchored
+  simp only [columnCuts,List.mem_cons,List.mem_flatMap] at used
+  rcases used with rfl | rfl | ⟨c,tested,boundary⟩
+  · exact anchor.cutpoint_in probes listed p _ (by simp [Probe.cutpoints,col])
+  · exact anchor.cutpoint_in probes listed p _ (by simp [Probe.cutpoints,col])
+  · obtain ⟨q,present,same,threshold⟩ := covered c tested
+    apply q.cutpoint_in probes present p k
+    apply List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨c,threshold,?_⟩))
+    simp only [circularCuts] at boundary
+    split at boundary
+    · rcases List.mem_cons.mp boundary with rfl | right
+      · simp only [distanceCuts,same,leftCut]
+        split <;> simp
+      · have eq := List.mem_singleton.mp right
+        subst k
+        simp only [distanceCuts,same,rightCut]
+        split <;> simp
+    · contradiction
+
+private theorem direct_distances_preserved (cuts : List Nat) (x : Int) (thresholds : List Nat)
+    (covers : columnCuts p x thresholds ⊆ cuts) (c : Nat) (tested : c ∈ thresholds) (i : Fin (p+1)) :
+    (leftDistance x (representative cuts i) < (c : Int) ↔ leftDistance x i < (c : Int)) ∧
+    (rightDistance x (representative cuts i) < (c : Int) ↔ rightDistance x i < (c : Int)) := by
+  rw [leftDistance_clockwise,leftDistance_clockwise,rightDistance_clockwise,rightDistance_clockwise]
+  simp only [Int.ofNat_lt]
+  by_cases active : 0 < c ∧ c < p+1
+  · let center := residue p x
+    let z := center.val
+    let j := representative cuts i
+    have atZ := representative_comparison cuts i (covers (by simp [columnCuts,z,center] : z ∈ columnCuts p x thresholds))
+    have afterZ := representative_comparison cuts i
+      (covers (by simp [columnCuts,z,center] : z+1 ∈ columnCuts p x thresholds))
+    have atCut (boundary : Nat) (used : boundary ∈ circularCuts (p+1) z c) : boundary ≤ j.val ↔ boundary ≤ i.val :=
+      representative_comparison cuts i (covers (List.mem_cons_of_mem _ (List.mem_cons_of_mem _
+        (List.mem_flatMap.mpr ⟨c,tested,used⟩))))
+    have atLeft := atCut (leftCut (p+1) z c) (by simp [circularCuts,active])
+    have atRight := atCut (rightCut (p+1) z c) (by simp [circularCuts,active])
+    have hi := i.isLt
+    have hj := j.isLt
+    have hz : z < p+1 := center.isLt
+    change ((if j.val ≤ z then z-j.val else p+1+z-j.val) < c ↔
+        (if i.val ≤ z then z-i.val else p+1+z-i.val) < c) ∧
+      ((if z ≤ j.val then j.val-z else p+1+j.val-z) < c ↔
+        (if z ≤ i.val then i.val-z else p+1+i.val-z) < c)
+    change z ≤ j.val ↔ z ≤ i.val at atZ
+    change z+1 ≤ j.val ↔ z+1 ≤ i.val at afterZ
+    constructor
+    · unfold leftCut at atLeft
+      split at atLeft <;> split <;> split <;> omega
+    · unfold rightCut at atRight
+      split at atRight <;> split <;> split <;> omega
+  · by_cases zero : c = 0
+    · simp [zero]
+    · have large : p+1 ≤ c := by omega
+      exact ⟨iff_of_true (Nat.lt_of_lt_of_le (clockwise_lt_period ..) large)
+          (Nat.lt_of_lt_of_le (clockwise_lt_period ..) large),
+        iff_of_true (Nat.lt_of_lt_of_le (clockwise_lt_period ..) large)
+          (Nat.lt_of_lt_of_le (clockwise_lt_period ..) large)⟩
+
+theorem compressAtCuts_test (cuts : List Nat) (test : BranchTest) (x : Int) (holes : List (Fin (p+1)))
+    (covers : columnCuts p x test.thresholds ⊆ cuts) :
+    test.sparse (SparseRow.ofZeros p (compressAtCuts p cuts holes)) x = test.sparse (SparseRow.ofZeros p holes) x :=
+  compressAtCuts_stable cuts test x (covers (by simp [columnCuts])) (covers (by simp [columnCuts]))
+    (direct_distances_preserved cuts x test.thresholds covers) holes
 
 def Probe.test (probe : Probe) : BranchTest :=
   ⟨probe.query.branchRead (.uniform : Branch 0),probe.query.readRun,probe.query.boundaries,probe.query.readRun_congr⟩

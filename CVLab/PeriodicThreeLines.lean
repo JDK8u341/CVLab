@@ -46,6 +46,11 @@ def Reading.test : Reading → BranchTest
   | .inner _ age _ _ => ⟨age%2 == 1,fun l r => innerDistanceRead l r age,
     innerThresholds age,innerDistanceRead_congr age⟩
 
+private theorem Reading.thresholds_length (q : Reading) : q.test.thresholds.length ≤ 20 := by
+  cases q with
+  | outer probe => simp [Reading.test,Probe.test,TrailDistance.Query.boundaries]
+  | inner x age live upper => exact innerThresholds_length age
+
 private theorem Reading.test_uniform (q : Reading) : q.test.uniform = q.uniform := by cases q <;> rfl
 
 private theorem Reading.test_run (q : Reading) : q.test.run = q.run := by cases q <;> rfl
@@ -146,6 +151,56 @@ theorem compress_read (readings : List Reading) (holes : List (Fin (p+1))) (q : 
       exact ⟨probe,List.mem_flatMap.mpr ⟨q,used,inLayout⟩,atColumn,boundary⟩) holes
   simpa only [BranchTest.sparse,q.test_exact rule supported _ _ (Branch.ofSparse _ _).property] using hit
 
+/-- Derive address cuts from the actual reads and their true distance thresholds. -/
+def directCuts (p : Nat) (readings : List Reading) : List Nat :=
+  0 :: readings.flatMap fun q => TrailColumns.columnCuts p q.column q.test.thresholds
+
+def directCandidates (p : Nat) (readings : List Reading) : List (Fin (p+1)) :=
+  TrailColumns.candidatesAtCuts p (directCuts p readings)
+
+theorem directCuts_length (p : Nat) (readings : List Reading) :
+    (directCuts p readings).length ≤ 42*readings.length+1 := by
+  induction readings with
+  | nil => simp [directCuts]
+  | cons q rest ih =>
+    have thresholdCount := q.thresholds_length
+    have bound := TrailColumns.columnCuts_length p q.column q.test.thresholds
+    simp only [directCuts,List.flatMap_cons,List.length_cons,List.length_append] at ih ⊢
+    omega
+
+theorem directCandidates_length (p : Nat) (readings : List Reading) :
+    (directCandidates p readings).length ≤ 42*readings.length+1 :=
+  Nat.le_trans (TrailColumns.candidatesAtCuts_length p _) (directCuts_length p readings)
+
+theorem directCandidates_ordered (p : Nat) (readings : List Reading) :
+    (directCandidates p readings).Pairwise (fun a b => a.val < b.val) :=
+  TrailColumns.candidatesAtCuts_ordered p _
+
+theorem directCandidates_sublist (p : Nat) (readings : List Reading) :
+    (directCandidates p readings).Sublist (TrailColumns.candidates p (layout readings)) := by
+  apply TrailColumns.ordered_sublist _ _ (directCandidates_ordered p readings) (TrailColumns.candidates_ordered p _)
+  apply TrailColumns.candidatesAtCuts_subset
+  intro k used
+  simp only [directCuts,List.mem_cons,List.mem_flatMap] at used
+  rcases used with rfl | ⟨q,present,cut⟩
+  · exact List.mem_cons_self
+  · obtain ⟨⟨anchor,listed,col⟩,thresholds⟩ := q.layout_covers
+    have covered := TrailColumns.columnCuts_subset_layout (layout readings) p q.column q.test.thresholds
+      ⟨anchor,List.mem_flatMap.mpr ⟨q,present,listed⟩,col⟩ (by
+        intro c tested
+        obtain ⟨probe,source,column,threshold⟩ := thresholds c tested
+        exact ⟨probe,List.mem_flatMap.mpr ⟨q,present,source⟩,column,threshold⟩)
+    exact covered cut
+
+theorem compressDirect_read (readings : List Reading) (holes : List (Fin (p+1))) (q : Reading) (used : q ∈ readings)
+    (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    q.readFor rule (SparseRow.ofZeros p (TrailColumns.compressAtCuts p (directCuts p readings) holes)).alive =
+      q.readFor rule (SparseRow.ofZeros p holes).alive := by
+  have covers : TrailColumns.columnCuts p q.column q.test.thresholds ⊆ directCuts p readings :=
+    fun _ present => List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨q,used,present⟩)
+  have hit := TrailColumns.compressAtCuts_test (directCuts p readings) q.test q.column holes covers
+  simpa only [BranchTest.sparse,q.test_exact rule supported _ _ (Branch.ofSparse _ _).property] using hit
+
 /-- One sparse row and one nearest-hole branch serve all three moving-line readers at a column. -/
 def replayAt (program : FrontProgram p) (column : Int) (readings : List Reading) : List Bool :=
   let branch := (Branch.ofSparse program.row column).val
@@ -207,49 +262,62 @@ private theorem cycle_fits (readings : List Reading) (holes : List (Fin (p+1)))
     have clear := TrailColumns.ringGaps_clear holes sorted gap listed
     exact (allows_exact readings gap _ clear).mpr (fun q used _ => fit q used)
 
-/-- Solve joint requests on the three moving lines using the same ordered-cycle recurrence. -/
-def solveHoles (p : Nat) (readings : List Reading) : Option (List (Fin (p+1))) :=
+private def solveHolesOn (pool : List (Fin (p+1))) (readings : List Reading) : Option (List (Fin (p+1))) :=
   if uniformFits readings then some []
-  else OrderedCycles.solveCached (allows readings) (TrailColumns.candidates p (layout readings)).toArray
+  else OrderedCycles.solveCached (allows readings) pool.toArray
 
-theorem solveHoles_sound {p : Nat} {readings : List Reading} {holes : List (Fin (p+1))}
-    (hit : solveHoles p readings = some holes) :
+private theorem solveHolesOn_sound {pool : List (Fin (p+1))} {readings : List Reading} {holes : List (Fin (p+1))}
+    (ordered : pool.Pairwise (fun a b => a.val < b.val)) (hit : solveHolesOn pool readings = some holes) :
     holes.Pairwise (fun a b => a.val < b.val) ∧ Fits readings (SparseRow.ofZeros p holes).alive := by
-  unfold solveHoles at hit
+  unfold solveHolesOn at hit
   split at hit
   · rename_i allLive
     cases Option.some.inj hit
     exact ⟨.nil,(uniformFits_exact p readings).mp allLive⟩
   · obtain ⟨sub,walk⟩ := OrderedCycles.solveCached_sound _ _ _ hit
-    have sub : holes.Sublist (TrailColumns.candidates p (layout readings)) := by simpa using sub
-    have order := (TrailColumns.candidates_ordered p (layout readings)).sublist sub
+    have sub : holes.Sublist pool := by simpa using sub
+    have order := ordered.sublist sub
     have nonempty : holes ≠ [] := by intro empty; simp [empty,OrderedCycles.Cycle] at walk
     exact ⟨order,(cycle_fits readings holes order nonempty).mp walk⟩
 
-theorem solveHoles_le (p : Nat) (readings : List Reading) (row : Row p) (fit : Fits readings row) :
-    ∃ holes, solveHoles p readings = some holes ∧ holes.length ≤ FrontInverse.zeroCount row := by
-  unfold solveHoles
+private theorem solveHolesOn_le {pool holes : List (Fin (p+1))} (readings : List Reading)
+    (ordered : pool.Pairwise (fun a b => a.val < b.val)) (available : holes.Sublist pool)
+    (fit : Fits readings (SparseRow.ofZeros p holes).alive) :
+    ∃ answer, solveHolesOn pool readings = some answer ∧ answer.length ≤ holes.length := by
+  unfold solveHolesOn
   split
   · exact ⟨[],rfl,Nat.zero_le _⟩
   · rename_i notFull
-    let holes := (List.finRange (p+1)).filter fun i => !row i
-    let short := TrailColumns.compress p (layout readings) holes
-    have same : (SparseRow.ofZeros p holes).alive = row := funext (SparseRow.alive_encode p row)
-    have fits : Fits readings (SparseRow.ofZeros p short).alive := by
-      intro q used
-      rw [compress_read readings holes q used life (.inl rfl),same]
-      exact fit q used
-    have nonempty : short ≠ [] := by
+    have nonempty : holes ≠ [] := by
       intro empty
-      rw [empty] at fits
-      exact notFull ((uniformFits_exact p readings).mpr fits)
-    have order := TrailColumns.compress_ordered (layout readings) holes
-    have sub := TrailColumns.ordered_sublist short (TrailColumns.candidates p (layout readings)) order
-      (TrailColumns.candidates_ordered p (layout readings)) (TrailColumns.compress_subset (layout readings) holes)
-    have walk := (cycle_fits readings short order nonempty).mpr fits
-    obtain ⟨answer,selected,bound⟩ := OrderedCycles.solveCached_le (allows readings)
-      (TrailColumns.candidates p (layout readings)).toArray short (by simpa using sub) walk
-    exact ⟨answer,selected,Nat.le_trans bound (TrailColumns.compress_length (layout readings) holes)⟩
+      rw [empty] at fit
+      exact notFull ((uniformFits_exact p readings).mpr fit)
+    have walk := (cycle_fits readings holes (ordered.sublist available) nonempty).mpr fit
+    exact OrderedCycles.solveCached_le (allows readings) pool.toArray holes (by simpa using available) walk
+
+/-- Solve joint requests on the three moving lines using the same ordered-cycle recurrence. -/
+def solveHoles (p : Nat) (readings : List Reading) : Option (List (Fin (p+1))) :=
+  solveHolesOn (TrailColumns.candidates p (layout readings)) readings
+
+theorem solveHoles_sound {p : Nat} {readings : List Reading} {holes : List (Fin (p+1))}
+    (hit : solveHoles p readings = some holes) :
+    holes.Pairwise (fun a b => a.val < b.val) ∧ Fits readings (SparseRow.ofZeros p holes).alive :=
+  solveHolesOn_sound (TrailColumns.candidates_ordered p _) hit
+
+theorem solveHoles_le (p : Nat) (readings : List Reading) (row : Row p) (fit : Fits readings row) :
+    ∃ holes, solveHoles p readings = some holes ∧ holes.length ≤ FrontInverse.zeroCount row := by
+  let holes := (List.finRange (p+1)).filter fun i => !row i
+  let short := TrailColumns.compress p (layout readings) holes
+  have same : (SparseRow.ofZeros p holes).alive = row := funext (SparseRow.alive_encode p row)
+  have fits : Fits readings (SparseRow.ofZeros p short).alive := by
+    intro q used
+    rw [compress_read readings holes q used life (.inl rfl),same]
+    exact fit q used
+  have order := TrailColumns.candidates_ordered p (layout readings)
+  have sub := TrailColumns.ordered_sublist short _ (TrailColumns.compress_ordered (layout readings) holes) order
+    (TrailColumns.compress_subset (layout readings) holes)
+  obtain ⟨answer,selected,bound⟩ := solveHolesOn_le readings order sub fits
+  exact ⟨answer,selected,Nat.le_trans bound (TrailColumns.compress_length (layout readings) holes)⟩
 
 def compile (p : Nat) (origin : Int) (readings : List Reading) : Option (FrontProgram p) :=
   (solveHoles p readings).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
@@ -301,10 +369,7 @@ theorem forbiddenWidths_length (start : Fin (p+1)) (readings : List Reading) :
   induction readings with
   | nil => simp [forbiddenWidths]
   | cons q rest ih =>
-    have size : q.test.thresholds.length ≤ 20 := by
-      cases q with
-      | outer probe => simp [Reading.test,Probe.test,TrailDistance.Query.boundaries]
-      | inner x age live upper => exact innerThresholds_length age
+    have size := q.thresholds_length
     have head := q.test.rejectedWidths_length (TrailColumns.clockwise start (residue p q.column)) (p+2) q.live
     change (q.rejectedWidths start).length ≤ _ at head
     simp only [forbiddenWidths,List.flatMap_cons,List.length_append,List.length_cons] at ih ⊢
@@ -428,7 +493,7 @@ def solveHolesByRanges (p : Nat) (readings : List Reading) : Option (List (Fin (
 theorem solveHolesByRanges_exact (p : Nat) (readings : List Reading) : solveHolesByRanges p readings = solveHoles p readings := by
   have order : (TrailColumns.candidates p (layout readings)).toArray.toList.Pairwise (fun a b => a.val < b.val) := by
     simpa using TrailColumns.candidates_ordered p (layout readings)
-  simp only [solveHolesByRanges,solveHoles,solveFromRanges_exact _ _ order]
+  simp only [solveHolesByRanges,solveHoles,solveHolesOn,solveFromRanges_exact _ _ order]
 
 def compileByRanges (p : Nat) (origin : Int) (readings : List Reading) : Option (FrontProgram p) :=
   (solveHolesByRanges p readings).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
@@ -436,5 +501,90 @@ def compileByRanges (p : Nat) (origin : Int) (readings : List Reading) : Option 
 theorem compileByRanges_exact (p : Nat) (origin : Int) (readings : List Reading) :
     compileByRanges p origin readings = compile p origin readings := by
   simp only [compileByRanges,solveHolesByRanges_exact,compile]
+
+/-- Run the range recurrence on the quotient induced by the actual distance tests. -/
+def solveHolesDirect (p : Nat) (readings : List Reading) : Option (List (Fin (p+1))) :=
+  if uniformFits readings then some []
+  else solveFromRanges (directCandidates p readings).toArray readings
+
+private theorem solveHolesDirect_eq (p : Nat) (readings : List Reading) :
+    solveHolesDirect p readings = solveHolesOn (directCandidates p readings) readings := by
+  have order : (directCandidates p readings).toArray.toList.Pairwise (fun a b => a.val < b.val) := by
+    simpa using directCandidates_ordered p readings
+  simp only [solveHolesDirect,solveHolesOn,solveFromRanges_exact _ _ order]
+
+theorem solveHolesDirect_sound {p : Nat} {readings : List Reading} {holes : List (Fin (p+1))}
+    (hit : solveHolesDirect p readings = some holes) :
+    holes.Pairwise (fun a b => a.val < b.val) ∧ Fits readings (SparseRow.ofZeros p holes).alive :=
+  solveHolesOn_sound (directCandidates_ordered p _) ((solveHolesDirect_eq p readings) ▸ hit)
+
+theorem solveHolesDirect_le (p : Nat) (readings : List Reading) (row : Row p) (fit : Fits readings row) :
+    ∃ holes, solveHolesDirect p readings = some holes ∧ holes.length ≤ FrontInverse.zeroCount row := by
+  rw [solveHolesDirect_eq]
+  let holes := (List.finRange (p+1)).filter fun i => !row i
+  let cuts := directCuts p readings
+  let short := TrailColumns.compressAtCuts p cuts holes
+  have same : (SparseRow.ofZeros p holes).alive = row := funext (SparseRow.alive_encode p row)
+  have fits : Fits readings (SparseRow.ofZeros p short).alive := by
+    intro q used
+    rw [compressDirect_read readings holes q used life (.inl rfl),same]
+    exact fit q used
+  have order := directCandidates_ordered p readings
+  have sub := TrailColumns.ordered_sublist short _ (TrailColumns.compressAtCuts_ordered cuts holes) order
+    (TrailColumns.compressAtCuts_subset cuts List.mem_cons_self holes)
+  obtain ⟨answer,selected,bound⟩ := solveHolesOn_le readings order sub fits
+  exact ⟨answer,selected,Nat.le_trans bound (TrailColumns.compressAtCuts_length cuts holes)⟩
+
+theorem solveHolesDirect_minimum (p : Nat) (readings : List Reading) :
+    (solveHolesDirect p readings).map List.length = (solveHoles p readings).map List.length := by
+  cases legacy : solveHoles p readings with
+  | none =>
+    cases direct : solveHolesDirect p readings with
+    | none => rfl
+    | some holes =>
+      obtain ⟨_,chosen,_⟩ := solveHoles_le p readings _ (solveHolesDirect_sound direct).2
+      rw [legacy] at chosen
+      contradiction
+  | some holes =>
+    obtain ⟨legacyOrdered,legacyFit⟩ := solveHoles_sound legacy
+    obtain ⟨short,direct,lower⟩ := solveHolesDirect_le p readings _ legacyFit
+    obtain ⟨directOrdered,directFit⟩ := solveHolesDirect_sound direct
+    obtain ⟨back,selected,upper⟩ := solveHoles_le p readings _ directFit
+    rw [legacy] at selected
+    cases Option.some.inj selected
+    rw [TrailColumns.zeroCount_exact _ legacyOrdered] at lower
+    rw [TrailColumns.zeroCount_exact _ directOrdered] at upper
+    rw [direct]
+    exact congrArg some (Nat.le_antisymm lower upper)
+
+def compileDirect (p : Nat) (origin : Int) (readings : List Reading) : Option (FrontProgram p) :=
+  (solveHolesDirect p readings).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
+
+theorem compileDirect_complete (p : Nat) (origin : Int) (readings : List Reading) :
+    (compileDirect p origin readings).isSome = true ↔ ∃ row : Row p, Fits readings row := by
+  constructor
+  · intro success
+    obtain ⟨program,hit⟩ := Option.isSome_iff_exists.mp success
+    obtain ⟨holes,chosen,rfl⟩ := Option.map_eq_some'.mp hit
+    exact ⟨_,(solveHolesDirect_sound chosen).2⟩
+  · rintro ⟨row,fit⟩
+    obtain ⟨holes,chosen,_⟩ := solveHolesDirect_le p readings row fit
+    simp [compileDirect,chosen]
+
+theorem compileDirect_optimal {p : Nat} {origin : Int} {readings : List Reading} {program : FrontProgram p}
+    (hit : compileDirect p origin readings = some program) (row : Row p) (fit : Fits readings row) :
+    FrontInverse.zeroCount program.row.alive ≤ FrontInverse.zeroCount row := by
+  obtain ⟨holes,chosen,rfl⟩ := Option.map_eq_some'.mp hit
+  obtain ⟨other,success,smaller⟩ := solveHolesDirect_le p readings row fit
+  rw [TrailColumns.zeroCount_exact holes (solveHolesDirect_sound chosen).1,Option.some.inj (chosen.symm.trans success)]
+  exact smaller
+
+theorem compileDirect_physical {p : Nat} {origin : Int} {readings : List Reading} {program : FrontProgram p}
+    (hit : compileDirect p origin readings = some program) (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    ∀ q ∈ readings, evolve rule q.age program.initial (q.site origin) = q.live := by
+  obtain ⟨holes,chosen,rfl⟩ := Option.map_eq_some'.mp hit
+  intro q used
+  rw [FrontProgram.initial,← q.readFor_physical rule supported,← q.rules_agree rule supported]
+  exact (solveHolesDirect_sound chosen).2 q used
 
 end CVLab.PeriodicColumns.ThreeLines

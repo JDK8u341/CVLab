@@ -57,7 +57,7 @@ private def solveCheck (p : Nat) : IO Nat := do
       if qs.all fun q => expectedRead q frames == q.live then some count else none).min?
     unless solveHolesByRanges p qs == solveHoles p qs do
       throw (IO.userError s!"Range solver changed the chosen holes at period {p+1}, flags {flags}")
-    let actual := compileByRanges p origin qs
+    let actual := compileDirect p origin qs
     unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == expected do
       throw (IO.userError s!"Mixed three-line minimum disagreed at period {p+1}, flags {flags}")
     if let some program := actual then
@@ -121,6 +121,11 @@ private def hugeCheck (copies : Nat) : IO Unit := do
   let done ← IO.monoNanosNow
   unless old == some holes do
     throw (IO.userError "The range solver changed the large witness")
+  let directStart ← IO.monoNanosNow
+  let direct := solveHolesDirect p repeated
+  let directDone ← IO.monoNanosNow
+  unless direct == some holes do
+    throw (IO.userError "The direct directory did not recover the four forced endpoints")
   let forced := [residue p (x-radius),residue p (x+radius),residue p (y-radius),residue p (y+radius)]
   unless holes.length == 4 && forced.all holes.contains do
     throw (IO.userError "The two distant terminal probes must require their four exact endpoints")
@@ -132,11 +137,29 @@ private def hugeCheck (copies : Nat) : IO Unit := do
   unless replayAt program x atX == atX.map Reading.live do
     throw (IO.userError "Shared three-line replay disagreed with the physical checks")
   let candidates := TrailColumns.candidates p (layout repeated)
+  let compact := directCandidates p repeated
   let (blocked,forward) := candidates.foldl (fun (blocked,forward) start =>
     let index := GapIndex.prepare start repeated
     (blocked+index.widths.size,forward+index.forward.length)) (0,0)
   IO.println s!"Period 2^90, {repeated.length} mixed probes, ages above 10^100, four forced dead residues and {candidates.length} candidates. Matrix {(afterMatrix-start)/1000} μs, ranges {(done-afterMatrix)/1000} μs."
   IO.println s!"Interval index stored {blocked} forbidden width intervals and {forward} allowed forward ranges for {candidates.length^2} possible edges."
+  IO.println s!"Direct cuts left {compact.length} candidates and solved in {(directDone-directStart)/1000} μs."
+  let lateColumn := x+(period/4 : Nat)
+  let late := (List.range 8).map fun i => Reading.inner lateColumn (period+64+40*i) false (i%2 == 0)
+  let extra := qs ++ late
+  let rangeStart ← IO.monoNanosNow
+  let legacyExtra := solveHolesByRanges p extra
+  let rangeDone ← IO.monoNanosNow
+  let directExtra := solveHolesDirect p extra
+  let compactDone ← IO.monoNanosNow
+  let legacySize := (TrailColumns.candidates p (layout extra)).length
+  let compactSize := (directCandidates p extra).length
+  unless legacyExtra == some holes && directExtra == some holes && compactSize < legacySize do
+    throw (IO.userError "Discarding out-of-period cuts did not preserve the four-endpoint witness")
+  for high in [false,true] do
+    unless late.all (fun q => (program.advance q.age).read high (q.site origin) == q.live) do
+      throw (IO.userError "A discarded cut failed physical replay")
+  IO.println s!"Eight added late probes: old directory {legacySize} candidates and {(rangeDone-rangeStart)/1000} μs, direct directory {compactSize} candidates and {(compactDone-rangeDone)/1000} μs. Both use range minima."
 
 def main (args : List String) : IO Unit := do
   let mut checks := 0
@@ -149,4 +172,4 @@ def main (args : List String) : IO Unit := do
   checks := checks+(← phaseCheck 35 [0,2^36-1,2^36-2,2^36-1-2^17-2^35,2^25-1,2^34-1])
   terminalChecks
   hugeCheck (args.head?.bind String.toNat? |>.getD 128)
-  IO.println s!"{checks} third-line reads matched both independent traces. 896 mixed requests matched exhaustive minima and retained the matrix solver's full result. {successes} witnesses passed planar replay. {edges} edges matched both direct and merged indexes."
+  IO.println s!"{checks} third-line reads matched both independent traces. For 896 mixed requests, the original range directory retained the matrix solver's full result and the direct directory matched exhaustive minima. {successes} direct witnesses passed planar replay. {edges} edges matched both direct and merged indexes."
