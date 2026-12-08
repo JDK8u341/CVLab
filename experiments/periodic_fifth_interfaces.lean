@@ -26,6 +26,48 @@ private def trace (p : Nat) (row : Row p) (high : Bool) (horizon : Nat) : Array 
 private def traceRead (p : Nat) (frames : Array (Array FifthColumn)) (x : Int) (age : Nat) : Bool :=
   ((frames[age]!).getD (residue p x).val (.seed false)).fifth
 
+private def checkGeneratedReader : IO Unit := do
+  let small : FiniteSeamReader.Reader 3 1 :=
+    ⟨fun prev inc => prev == 1 && inc != 1,fun inc _ pulse _ => if inc = 2 then none else some pulse⟩
+  unless small.descriptors == [(0,false),(1,false),(2,false),(0,true)] do
+    throw (IO.userError "The generator retained an unreachable or unobservable payload")
+  let synthetic := small.table
+  for prev in List.finRange 3 do
+    for inc in List.finRange 3 do
+      let s := small.rank prev inc
+      for out in List.finRange 3 do
+        unless synthetic.reads[s.val][out.val][0] == small.observe inc out (small.emit prev inc) 0 &&
+            synthetic.next[s.val][out.val] == small.rank inc out do
+          throw (IO.userError "The generated table changed a synthetic guarded read or continuation")
+      let future : List (Fin 3) := [0,2,1,0,1]
+      let replay := (synthetic.replay s future).map fun bits => bits.toArray.toList
+      let direct := (small.observeFuture prev inc future).map fun bits => bits.toArray.toList
+      unless replay == direct do
+        throw (IO.userError "The generated catalogue changed a complete continuation")
+  let width (t : Fin 7) := (#[2,4,6,7,8,9,1] : Array Nat)[t.val]'t.isLt
+  let reader := FifthThirdBatch.reader
+  let table := reader.table
+  unless reader.descriptors.length == 8 do
+    throw (IO.userError "The physical reader generated an unexpected number of states")
+  for prev in List.finRange 7 do
+    for incoming in List.finRange 7 do
+      let s := reader.rank prev incoming
+      for out in List.finRange 7 do
+        let left : Int := -(width incoming : Int)
+        let far : Int := left-(width prev : Int)
+        let row : Row 27 := fun i => i != 0 && i != residue 27 left &&
+          i != residue 27 far && i != residue 27 (width out : Int)
+        for high in [false,true] do
+          let frames := trace 27 row high 8
+          let context := table.reads[s.val][out.val]
+          let expected := [some (traceRead 27 frames 1 6),some (traceRead 27 frames (-1) 6),
+            some (traceRead 27 frames 2 7),some (traceRead 27 frames (-2) 7),
+            if width incoming == 1 then some (traceRead 27 frames 2 8) else none,
+            if width incoming == 6 then some (traceRead 27 frames (-3) 8) else none]
+          unless context.toList == expected && table.next[s.val][out.val] == reader.rank incoming out do
+            throw (IO.userError s!"Generated context disagreed with direct stepping at {prev}, {incoming}, {out}")
+  IO.println "Generated eight states and checked 343 label triples in each of Life and HighLife."
+
 private def checkTriple (a b c : Nat) (positive : 0 < a ∧ 0 < b ∧ 0 < c) (large : Bool) : IO Nat := do
   have posA := positive.1
   have posB := positive.2.1
@@ -705,6 +747,7 @@ private def checkInferredWidth : IO Unit := do
   IO.println s!"Inferred width-three run at period 2^90 from {(FifthCenterInverse.candidates p readings [] centers true).length} candidates."
 
 def main : IO Unit := do
+  checkGeneratedReader
   let mut count := 0
   for a in List.range 8 do
     for b in List.range 8 do

@@ -164,6 +164,7 @@ import CVLab.PeriodicFifthMixedInterfaces
 import CVLab.PeriodicFifthMixedInverse
 import CVLab.PeriodicFifthCenterInverse
 import CVLab.PeriodicFifthThird
+import CVLab.FiniteSeamReader
 import CVLab.PeriodicFifthThirdBatch
 import CVLab.PeriodicFifthExpiry
 import CVLab.PeriodicFifthIndexed

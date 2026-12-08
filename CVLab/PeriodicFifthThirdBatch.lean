@@ -1,4 +1,5 @@
 import CVLab.PeriodicFifthThird
+import CVLab.FiniteSeamReader
 
 namespace CVLab.PeriodicColumns.FifthThirdBatch
 
@@ -191,6 +192,155 @@ private def transition (mixed : List FifthMixedInverse.Request) (requests : List
   if FifthMixedInverse.permits mixed atHole (coarse incoming) (coarse out) &&
       (starts requests atHole out && ends requests atHole incoming out (incomingPulse state) rightPulse)
   then some (carry out rightPulse) else none
+
+private def mixedChannel (obs : FifthMixedInterfaces.Observation) (left : Bool) : Fin 6 :=
+  match obs,left with
+  | .firstAtSix,false => 0
+  | .firstAtSix,true => 1
+  | .secondAtSeven,false => 2
+  | .secondAtSeven,true => 3
+
+/-- Four incidence reads and the two guarded arrivals from the age-eight formula. -/
+def reader : FiniteSeamReader.Reader 7 6 where
+  emit incoming out := seamPulse (coarse incoming) (coarse out)
+  observe incoming out pulse channel :=
+    let inCoarse := coarse incoming
+    let outCoarse := coarse out
+    match channel.val with
+    | 0 => some (FifthMixedInterfaces.read .firstAtSix inCoarse outCoarse false)
+    | 1 => some (FifthMixedInterfaces.read .firstAtSix inCoarse outCoarse true)
+    | 2 => some (FifthMixedInterfaces.read .secondAtSeven inCoarse outCoarse false)
+    | 3 => some (FifthMixedInterfaces.read .secondAtSeven inCoarse outCoarse true)
+    | 4 => if incoming = 6 then some (out == 4) else none
+    | _ => if incoming = 2 then some (pulse || seamPulse inCoarse outCoarse) else none
+
+theorem reader_split : ∀ a : Fin 7, reader.splits a = (a == 2) := by decide +kernel
+
+theorem reader_states : reader.descriptors.length = 8 := by decide +kernel
+
+private def sampleWidth (a : Fin 7) : Nat := (#[2,4,6,7,8,9,1] : Array Nat)[a.val]'a.isLt
+
+private theorem sampleWidth_exact : ∀ a : Fin 7,
+    0 < sampleWidth a ∧ sampleWidth a ≤ 9 ∧ arcLabel (sampleWidth a) = a := by decide +kernel
+
+private theorem forwardWidth (a b : Fin (p+1)) (before : a.val < b.val) :
+    (Gap.mk a b).width = b.val-a.val := by
+  have distinct : a ≠ b := fun eq => Nat.ne_of_lt before (congrArg Fin.val eq)
+  simp [Gap.width,distinct,TrailColumns.clockwise,Nat.le_of_lt before]
+
+/-- Every triple of generated labels is present in a common period-28 seed.
+The two incident-pair computations share the actual intermediate arc. -/
+theorem reader_context_realized (previous incoming outgoing : Fin 7) :
+    ∃ (row : Row 27) (left right : FifthInterfaces.Seam 27),
+      left.outgoing = right.incoming ∧ right.outgoing.start = 0 ∧
+      left.incoming.Clear row ∧ right.incoming.Clear row ∧ right.outgoing.Clear row ∧
+      arcLabel left.incoming.width = previous ∧ arcLabel right.incoming.width = incoming ∧
+      arcLabel right.outgoing.width = outgoing := by
+  let a := sampleWidth previous
+  let b := sampleWidth incoming
+  let c := sampleWidth outgoing
+  have ha := sampleWidth_exact previous
+  have hb := sampleWidth_exact incoming
+  have hc := sampleWidth_exact outgoing
+  change 0 < a ∧ a ≤ 9 ∧ arcLabel a = previous at ha
+  change 0 < b ∧ b ≤ 9 ∧ arcLabel b = incoming at hb
+  change 0 < c ∧ c ≤ 9 ∧ arcLabel c = outgoing at hc
+  let far : Fin 28 := ⟨28-b-a,by omega⟩
+  let near : Fin 28 := ⟨28-b,by omega⟩
+  let stop : Fin 28 := ⟨c,by omega⟩
+  let holes : List (Fin 28) := [0,stop,far,near]
+  let left : FifthInterfaces.Seam 27 := ⟨⟨far,near⟩,⟨near,0⟩,rfl⟩
+  let right : FifthInterfaces.Seam 27 := ⟨⟨near,0⟩,⟨0,stop⟩,rfl⟩
+  have sorted : holes.Pairwise (fun first last => first.val < last.val) := by
+    simp [holes,far,near,stop] <;> omega
+  have cert (first last : Fin 28) (used : (first,last) ∈ closingEdges 0 0 [stop,far,near]) :
+      (Gap.mk first last).Clear (SparseRow.ofZeros 27 holes).alive :=
+    TrailColumns.ringGaps_clear holes sorted _ (TrailColumns.closingEdges_mem_ringGaps _ _ _ _ used)
+  have w₀ : (Gap.mk far near).width = a := by
+    rw [forwardWidth _ _ (by change 28-b-a < 28-b; omega)]
+    change 28-b-(28-b-a) = a
+    omega
+  have w₁ : (Gap.mk near (0 : Fin 28)).width = b := by
+    have later : (0 : Fin 28).val < near.val := by change 0 < 28-b; omega
+    have unequal : near ≠ 0 := fun same => Nat.ne_of_gt later (congrArg Fin.val same)
+    simp only [Gap.width,if_neg unequal,TrailColumns.clockwise,if_neg (Nat.not_le_of_gt later)]
+    change 28+0-(28-b) = b
+    omega
+  have w₂ : (Gap.mk (0 : Fin 28) stop).width = c := by
+    rw [forwardWidth _ _ (by change 0 < c; omega)]
+    simp [stop]
+  exact ⟨_,left,right,rfl,rfl,cert far near (by simp [closingEdges]),cert near 0 (by simp [closingEdges]),
+    cert 0 stop (by simp [closingEdges]),w₀ ▸ ha.2.2,w₁ ▸ hb.2.2,w₂ ▸ hc.2.2⟩
+
+private def generatedTable : FiniteSeamReader.Reader.Table 7 6 8 := reader.table
+
+private theorem contexts_separate : ∀ a b : Fin 8,
+    (∀ out : Fin 7, ∀ channel : Fin 6,
+      generatedTable.reads[a.val][out.val][channel.val] = generatedTable.reads[b.val][out.val][channel.val]) →
+    a = b := by decide +kernel
+
+/-- If all six guarded channels can be queried, even a code with no explicit
+label readout must distinguish all eight states. -/
+theorem channel_code_injective {Code : Type} (encode : Fin 8 → Code)
+    (decode : Code → Fin 7 → Fin 6 → Option Bool)
+    (exactRead : ∀ s out channel, decode (encode s) out channel = reader.table.reads[s.val][out.val][channel.val]) :
+    ∀ a b, encode a = encode b → a = b := by
+  intro a b same
+  apply contexts_separate
+  intro out channel
+  exact (exactRead a out channel).symm.trans
+    ((congrArg (fun code => decode code out channel) same).trans (exactRead b out channel))
+
+private theorem generated_carry : ∀ (state : Fin 8) (out : Fin 7),
+    generatedTable.next[state.val][out.val] =
+      carry out (seamPulse (coarse (incomingLabel state)) (coarse out)) := by
+  decide +kernel
+
+private theorem generated_mixed (obs : FifthMixedInterfaces.Observation) (left : Bool)
+    (state : Fin 8) (out : Fin 7) :
+    generatedTable.reads[state.val][out.val][(mixedChannel obs left).val] =
+      some (FifthMixedInterfaces.read obs (coarse (incomingLabel state)) (coarse out) left) := by
+  revert state out
+  cases obs <;> cases left <;> decide +kernel
+
+private theorem generated_crossing : ∀ (state : Fin 8) (out : Fin 7),
+    generatedTable.reads[state.val][out.val][4] =
+      if incomingLabel state = 6 then some (out == 4) else none := by
+  decide +kernel
+
+private theorem generated_center : ∀ (state : Fin 8) (out : Fin 7),
+    generatedTable.reads[state.val][out.val][5] = if incomingLabel state = 2 then
+      some (incomingPulse state || seamPulse (coarse (incomingLabel state)) (coarse out)) else none := by
+  decide +kernel
+
+private def checkArrival (requests : List Request) (atHole : Fin (p+1)) (offset : Nat) : Option Bool → Bool
+  | none => true
+  | some bit => (requests.filter fun q => residue p (q.anchor+offset) == atHole).all fun q => bit == q.live
+
+private def generatedTransition (table : FiniteSeamReader.Reader.Table 7 6 8)
+    (mixed : List FifthMixedInverse.Request) (requests : List Request)
+    (atHole : Fin (p+1)) (state : Fin 8) (out : Fin 7) : Option (Fin 8) :=
+  let bits := table.reads[state.val][out.val]
+  let earlier := (mixed.filter fun q => residue p q.anchor == atHole).all fun q =>
+    bits[(mixedChannel q.observation q.left).val] == some q.live
+  if earlier && (starts requests atHole out &&
+      (checkArrival requests atHole 1 bits[4] && checkArrival requests atHole 6 bits[5]))
+  then some table.next[state.val][out.val] else none
+
+private theorem generatedTransition_exact (mixed : List FifthMixedInverse.Request) (requests : List Request)
+    (atHole : Fin (p+1)) (state : Fin 8) (out : Fin 7) :
+    generatedTransition generatedTable mixed requests atHole state out = transition mixed requests atHole state out := by
+  have checks (q : FifthMixedInverse.Request) :
+      (generatedTable.reads[state.val][out.val][(mixedChannel q.observation q.left).val] == some q.live) =
+        (FifthMixedInterfaces.read q.observation (coarse (incomingLabel state)) (coarse out) q.left == q.live) := by
+    rw [generated_mixed]
+    rfl
+  simp only [generatedTransition,transition,FifthMixedInverse.permits,checks,generated_carry,
+    generated_crossing,generated_center,ends]
+  by_cases first : incomingLabel state = 6
+  · have other : incomingLabel state ≠ 2 := fun h => by rw [first] at h; contradiction
+    simp [first,other,checkArrival]
+  by_cases center : incomingLabel state = 2 <;> simp [first,center,checkArrival]
 
 private def step (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
     (requests : List Request) (a b : Fin (p+1)) (state : Fin 8) : Option (Fin 8) :=
@@ -509,11 +659,8 @@ private theorem labelBands_ordered (start : Fin (p+1)) :
 
 private theorem labelBands_exact (start stop : Fin (p+1)) (forward : start.val < stop.val) :
     taggedAt (labelBands start) stop.val = some (arcLabel (Gap.mk start stop).width) := by
-  have growing : start.val ≤ stop.val := Nat.le_of_lt forward
-  have distinct : start ≠ stop := fun eq => Nat.ne_of_lt forward (congrArg Fin.val eq)
-  have width : (Gap.mk start stop).width = stop.val-start.val := by simp [Gap.width,distinct,TrailColumns.clockwise,growing]
   have below := stop.isLt
-  rw [width,OrderedRangeFold.taggedAt_eq_some (labelBands_ordered start)]
+  rw [forwardWidth _ _ forward,OrderedRangeFold.taggedAt_eq_some (labelBands_ordered start)]
   by_cases one : stop.val-start.val = 1
   · refine ⟨⟨start.val+1,start.val+2⟩,by simp [labelBands,arcLabel,one],?_⟩
     simp [Interval.contains] <;> omega
@@ -537,20 +684,31 @@ private theorem labelBands_exact (start stop : Fin (p+1)) (forward : start.val <
 
 def rangeLayout (p : Nat) : SeamRanges.Layout p 7 := ⟨arcLabel,labelBands,labelBands_ordered,labelBands_exact⟩
 
-/-- One shared eight-state solve for an arbitrary batch, without route assignments. -/
+/-- The generated eight-state table is shared by all candidate sites in the batch. -/
 def solve (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
     (requests : List Request) : Option (List (Fin (p+1))) :=
   match requests with
   | [] => FifthMixedInverse.solveHolesByRanges p readings mixed
-  | _::_ => SeamRanges.solveTransitions (rangeLayout p) (candidates p readings mixed requests)
-    (FifthMixedInverse.augmented (augment readings requests) mixed) (transition mixed requests)
+  | _::_ =>
+    let table := generatedTable
+    SeamRanges.solveTransitions (rangeLayout p) (candidates p readings mixed requests)
+      (FifthMixedInverse.augmented (augment readings requests) mixed) (generatedTransition table mixed requests)
 
 theorem solve_exact (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
     (requests : List Request) : solve p readings mixed requests = solveEdges p readings mixed requests := by
   cases requests with
   | nil => rfl
   | cons q rest =>
-    exact SeamRanges.solveTransitions_exact _ _ _ _ (TrailColumns.candidatesAtCuts_ordered p _)
+    change SeamRanges.solveTransitions (rangeLayout p) (candidates p readings mixed (q::rest))
+      (FifthMixedInverse.augmented (augment readings (q::rest)) mixed)
+      (generatedTransition generatedTable mixed (q::rest)) =
+      OrderedCycles.WithState.solve (step readings mixed (q::rest)) (candidates p readings mixed (q::rest))
+    have sorted : (candidates p readings mixed (q::rest)).Pairwise (fun a b => a.val < b.val) :=
+      TrailColumns.candidatesAtCuts_ordered p _
+    rw [SeamRanges.solveTransitions_exact _ _ _ _ sorted]
+    apply OrderedCycles.WithState.solve_congr
+    intro a b state
+    simp only [step,rangeLayout,generatedTransition_exact]
 
 theorem solve_sound {p : Nat} {readings : List ThreeLines.Reading} {mixed : List FifthMixedInverse.Request}
     {requests : List Request} {holes : List (Fin (p+1))} (hit : solve p readings mixed requests = some holes)
