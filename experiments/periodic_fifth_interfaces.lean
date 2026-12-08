@@ -13,6 +13,34 @@ import CVLab.PeriodicFrontProgram
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
 open CVLab.PeriodicColumns.TrailColumns (Gap)
 
+private def labelWords (labels : Nat) : Nat → List (List (Fin labels))
+  | 0 => [[]]
+  | depth+1 => (List.finRange labels).flatMap fun a => (labelWords labels depth).map (a::·)
+
+private def checkContextQuotient : IO Unit := do
+  let machine := FifthThirdBatch.eighthMachine
+  let some certificate := machine.certify 3
+    | throw (IO.userError "The guarded age-eight machine did not stabilize")
+  unless (machine.certify 2).isNone && certificate.depth == 2 &&
+      certificate.classes.representatives.toArray.map Fin.val == #[0,1,2,6,7] do
+    throw (IO.userError "The depth or canonical representatives of the age-eight quotient changed")
+  let packed := certificate.pack
+  let codes := certificate.classes.codes
+  let words := (List.range 4).flatMap (labelWords 7)
+  for s in List.finRange 8 do
+    for word in words do
+      unless packed.trace codes[s.val] word == machine.trace s word do
+        throw (IO.userError "The packed guarded response disagreed with the full machine")
+  let chain : FiniteContextQuotient.Machine 13 1 Bool := {
+    read := fun s _ => s.val == 12
+    next := fun s _ => ⟨min (s.val+1) 12,by omega⟩
+  }
+  let some later := chain.certify 13
+    | throw (IO.userError "A unary chain did not reach its final partition")
+  unless (chain.certify 12).isNone && later.depth == 12 && later.classes.size == 13 do
+    throw (IO.userError "Refinement stopped before a distant response reached every chain state")
+  IO.println s!"Guarded continuation quotient checked {8*words.length} traces. The unary chain needed {later.depth} refinement rounds."
+
 private def trace (p : Nat) (row : Row p) (high : Bool) (horizon : Nat) : Array (Array FifthColumn) := Id.run do
   let addresses := (List.finRange (p+1)).toArray
   let mut previous := addresses.map fun i => FifthColumn.seed (row i)
@@ -881,6 +909,7 @@ private def checkInferredWidth : IO Unit := do
   IO.println s!"Inferred width-three run at period 2^90 from {(FifthCenterInverse.candidates p readings [] centers true).length} candidates."
 
 def main : IO Unit := do
+  checkContextQuotient
   checkLocalQuotient
   let mut coneReads := 0
   for p in [:8] do coneReads := coneReads+(← checkConeWindow p)

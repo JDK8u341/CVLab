@@ -1,5 +1,6 @@
 import CVLab.PeriodicFifthThird
 import CVLab.FiniteSeamReader
+import CVLab.FiniteContextQuotient
 
 namespace CVLab.PeriodicColumns.FifthThirdBatch
 
@@ -808,6 +809,39 @@ private def eighthChecks (s : Fin 8) (a : Fin 7) : Bool × Option Bool × Option
 
 private def future (s : Fin 8) (a : Fin 7) : Fin 8 := carry a (rightPulse s a)
 
+/-- The observed response includes the applicability of each delayed check. -/
+def eighthMachine : FiniteContextQuotient.Machine 8 7 (Bool × Option Bool × Option Bool) :=
+  ⟨eighthChecks,future⟩
+
+def eighthCertificate : FiniteContextQuotient.Certificate eighthMachine :=
+  eighthMachine.certifyAll
+
+theorem eighth_refinement :
+    ((eighthMachine.compare 1).leaders.map Fin.val = [0,2,6,7]) ∧
+    eighthCertificate.depth = 2 ∧ eighthCertificate.classes.size = 5 := by
+  decide +kernel
+
+/-- One outgoing label does not suffice to distinguish these two incoming histories. -/
+theorem eighth_two_steps :
+    (eighthMachine.compare 1).same 0 1 = true ∧
+    eighthMachine.trace 0 [2,0] ≠ eighthMachine.trace 1 [2,0] := by decide +kernel
+
+private def generatedCode (s : Fin 8) : Fin 5 := eighthCertificate.classes.codes[s.val]
+
+private theorem generatedCode_exact : ∀ s, generatedCode s = stateCode s := by decide +kernel
+
+private theorem state_roundtrip : ∀ s, stateCode (stateRep s) = s := by decide +kernel
+
+/-- Five distinct codes are necessary to recover the full guarded response stream for every
+finite outgoing label sequence. -/
+theorem eighth_state_minimum {Code : Type} (encode : Fin 8 → Code)
+    (sound : ∀ a b, encode a = encode b → ∀ word, eighthMachine.trace a word = eighthMachine.trace b word) :
+    ∃ embedding : Fin 5 → Code, ∀ a b, embedding a = embedding b → a = b := by
+  have representatives : ∀ s : Fin 5, stateRep s ∈ (eighthMachine.compare 2).leaders := by decide +kernel
+  refine ⟨fun s => encode (stateRep s),fun a b same => ?_⟩
+  have agree := eighthMachine.leaders_injective 2 encode sound (representatives a) (representatives b) same
+  simpa only [state_roundtrip] using congrArg stateCode agree
+
 private def passesEighth (requests : List Request) (atHole : Fin (p+1)) (checks : Bool × Option Bool × Option Bool) :
     Bool :=
   ((requests.filter fun q => residue p q.anchor == atHole).all fun q => !q.live || checks.1) &&
@@ -825,10 +859,6 @@ private theorem eighth_exact (requests : List Request) (atHole : Fin (p+1)) (s :
       simp [transition,FifthMixedInverse.permits,starts,ends,passesEighth,eighthChecks,one,six,
         checkArrival,future,rightPulse,Bool.or_assoc]
 
-private theorem incoming_projection : ∀ s a,
-    eighthChecks (stateRep (stateCode s)) a = eighthChecks s a ∧
-      future (stateRep (stateCode s)) a = future s a := by decide +kernel
-
 private theorem outgoing_projection : ∀ s a,
     eighthChecks s (arcRep (compactArc a)) = eighthChecks s a ∧
       stateCode (future s (arcRep (compactArc a))) = stateCode (future s a) := by decide +kernel
@@ -837,18 +867,28 @@ private def restore (a : Fin 7) (s : Fin 5) : Fin 8 := carry a (s == 4)
 
 private theorem restore_future : ∀ s a, restore a (stateCode (future s a)) = future s a := by decide +kernel
 
-private def compactNext (requests : List Request) (atHole : Fin (p+1)) (s : Fin 5) (a : Fin 5) :
-    Option (Fin 5) :=
-  let s := stateRep s
+private def compactNext (program : FiniteContextQuotient.Machine 5 7 (Bool × Option Bool × Option Bool))
+    (requests : List Request) (atHole : Fin (p+1)) (s : Fin 5) (a : Fin 5) : Option (Fin 5) :=
   let a := arcRep a
-  if passesEighth requests atHole (eighthChecks s a) then some (stateCode (future s a)) else none
+  if passesEighth requests atHole (program.read s a) then some (program.next s a) else none
 
 private theorem compactNext_exact (requests : List Request) (atHole : Fin (p+1)) (s : Fin 8) (a : Fin 7) :
-    compactNext requests atHole (stateCode s) (compactArc a) = (transition [] requests atHole s a).map stateCode := by
+    compactNext eighthCertificate.pack requests atHole (generatedCode s) (compactArc a) =
+      (transition [] requests atHole s a).map generatedCode := by
+  let rep := arcRep (compactArc a)
+  have packed : eighthCertificate.pack.read (generatedCode s) rep = eighthChecks s rep ∧
+      eighthCertificate.pack.next (generatedCode s) rep = generatedCode (future s rep) :=
+    eighthCertificate.pack_step s rep
+  have projection := outgoing_projection s a
+  change eighthChecks s rep = _ ∧ stateCode (future s rep) = _ at projection
   rw [eighth_exact]
-  simp only [compactNext,(incoming_projection s _).1,(incoming_projection s _).2,
-    (outgoing_projection s a).1,(outgoing_projection s a).2]
-  split <;> rfl
+  change (if passesEighth requests atHole (eighthCertificate.pack.read (generatedCode s) rep)
+    then some (eighthCertificate.pack.next (generatedCode s) rep) else none) = _
+  rw [packed.1,packed.2,projection.1]
+  split
+  · change some (generatedCode (future s rep)) = some (generatedCode (future s a))
+    exact congrArg some ((generatedCode_exact _).trans (projection.2.trans (generatedCode_exact _).symm))
+  · rfl
 
 def compactLayout (p : Nat) : SeamRanges.Layout p 5 :=
   SeamRanges.fromWidths widthDirectory (fun i => compactArc (legacyCode i)) p
@@ -865,8 +905,9 @@ def solveFive (p : Nat) (readings : List ThreeLines.Reading) (requests : List Re
   match requests with
   | [] => FifthMixedInverse.solveHolesByRanges p readings []
   | _::_ =>
+    let program := eighthCertificate.pack
     SeamRanges.solveProjected (compactLayout p) (candidates p readings [] requests)
-      (FifthMixedInverse.augmented (augment readings requests) []) (compactNext requests) stateCode reachesInitial
+      (FifthMixedInverse.augmented (augment readings requests) []) (compactNext program requests) generatedCode reachesInitial
 
 theorem solveFive_exact (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) :
     solveFive p readings requests = solveEdges p readings [] requests := by
@@ -883,7 +924,7 @@ theorem solveFive_exact (p : Nat) (readings : List ThreeLines.Reading) (requests
       split
       · rw [eighth_exact]
         split
-        · simp [reachesInitial,restore_future]
+        · simp [reachesInitial,generatedCode_exact,restore_future]
         · simp
       · simp
 

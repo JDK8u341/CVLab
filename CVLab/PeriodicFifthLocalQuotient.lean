@@ -189,6 +189,22 @@ theorem direct_periodic (row : Row p) (high : Bool) (x : Int) (a b c : Gap p)
 
 def ageEight (bits : Bits) : Bool := bits.2.2.2.2
 
+/-- The width-six, width-two continuation separates the histories with prior
+widths two and four on an actual planar cell under both rules. -/
+theorem eighth_continuation_physical (high : Bool) :
+    evolve (planarRule high) 8
+      (rowSeed 0 (fun z => sample (widthCode 2) (widthCode 6) (widthCode 2) (residue periodParameter z))) (3,-4) = false ∧
+    evolve (planarRule high) 8
+      (rowSeed 0 (fun z => sample (widthCode 4) (widthCode 6) (widthCode 2) (residue periodParameter z))) (3,-4) = true := by
+  let query : FifthCenterInverse.Request := ⟨0,false,false⟩
+  have read (a b c : Width) : ageEight (direct high a b c) =
+      evolve (planarRule high) 8 (rowSeed 0 (fun z => sample a b c (residue periodParameter z))) (3,-4) := by
+    have exactSite : query.site 0 = (3,-4) := rfl
+    rw [← exactSite,← FifthThird.physical query (sample a b c) 0 high]
+    simp only [ageEight,direct,fifthCone_exact,FifthRows.column,FifthCenterInverse.Request.readFor,query,Int.zero_add]
+  rw [← read,← read,direct_exact,direct_exact]
+  decide +kernel
+
 def fullTests (high : Bool) : List WidthPartitions.Atom := LocalWidthQuotient.tests (LocalWidthQuotient.cache (direct high)).read
 
 def eighthTests (high : Bool) : List WidthPartitions.Atom :=
