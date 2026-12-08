@@ -2,6 +2,7 @@ import CVLab.PeriodicFifthPulseInverse
 import CVLab.PeriodicFifthEdgeInverse
 import CVLab.PeriodicFifthEdgeAuto
 import CVLab.PeriodicFifthMixedInterfaces
+import CVLab.PeriodicFifthMixedInverse
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -321,6 +322,14 @@ private def checkAgeSevenBoundary : IO Unit := do
       unless traceRead 23 frames 2 7 == live && (program.advance 7).read high (2,-3) == live do
         throw (IO.userError "The age-seven width counterexample did not replay on the fifth line")
 
+private def checkAgeEightBoundary : IO Unit := do
+  for (finish,live) in [(10,true),(12,false)] do
+    let program : FrontProgram 23 := ⟨SparseRow.ofZeros 23 [0,6,residue 23 finish,18],0,0⟩
+    for high in [false,true] do
+      let frames := trace 23 program.row.alive high 8
+      unless traceRead 23 frames 3 8 == live && (program.advance 8).read high (3,-4) == live do
+        throw (IO.userError "The age-eight far-arc counterexample did not replay on the fifth line")
+
 private def checkMixedSeam (before after : Nat) : IO Nat := do
   let p := before+after
   let anchor : Int := -2*(p+1 : Nat)
@@ -362,6 +371,69 @@ private def checkLargeMixedSeam : IO Unit := do
           throw (IO.userError "A sparse large-period program disagreed with the mixed boundary reader")
   IO.println "Two labels answered both ages at period 2^90, including a live run of width 2^89-1."
 
+private def checkMixedInverse (p : Nat) : IO Nat := do
+  let table := (List.range (2^(p+1))).map fun mask =>
+    let row : Row p := fun i => mask.testBit i.val
+    (row,FrontInverse.zeroCount row,trace p row false 7)
+  let x : Int := -3*(p+1 : Nat)
+  let mut successes := 0
+  for flags in [:16] do
+    let y := x+(if flags.testBit 3 then (p+1 : Int) else 3)
+    let requests : List FifthMixedInverse.Request :=
+      [⟨x,.firstAtSix,flags.testBit 0,false,false⟩,⟨y,.secondAtSeven,flags.testBit 1,flags.testBit 2,true⟩]
+    let readings : List ThreeLines.Reading := [.outer ⟨x-2,⟨0,false,flags.testBit 2,false⟩⟩]
+    let minimum := (table.filterMap fun (row,count,frames) =>
+      if row (residue p (x-2)) == flags.testBit 2 &&
+          requests.all (fun q => !(row (residue p q.anchor)) && traceRead p frames q.column q.age == q.live)
+      then some count else none).min?
+    let original := FifthMixedInverse.solveHoles p readings requests
+    let indexed := FifthMixedInverse.solveHolesByRanges p readings requests
+    unless indexed == original && indexed.map List.length == minimum do
+      throw (IO.userError s!"Mixed inverse disagreed at period {p+1}, flags {flags}")
+    if let some holes := indexed then
+      successes := successes+1
+      let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,13,0⟩
+      for high in [false,true] do
+        unless requests.all (fun q => !program.row.alive (residue p q.anchor) &&
+            (program.advance q.age).read high (q.site 13) == q.live) &&
+            readings.all (fun q => (program.advance q.age).read high (q.site 13) == q.live) do
+          throw (IO.userError "The mixed witness failed against planar replay")
+  return successes
+
+private def checkMixedConflict : IO Unit := do
+  let dark : FifthMixedInverse.Request := ⟨0,.firstAtSix,false,false,false⟩
+  let bright : FifthMixedInverse.Request := ⟨8,.secondAtSeven,true,false,true⟩
+  unless (FifthMixedInverse.compileByRanges 7 0 [] [dark]).isSome &&
+      (FifthMixedInverse.compileByRanges 7 0 [] [bright]).isSome &&
+      (FifthMixedInverse.compileByRanges 7 0 [] [dark,bright]).isNone do
+    throw (IO.userError "Separately satisfiable ages cannot both constrain the shared seam this way")
+
+private def checkLargeMixedInverse : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let x : Int := -(period : Int)*10^100
+  let requests : List FifthMixedInverse.Request :=
+    [⟨x,.firstAtSix,true,false,false⟩,⟨x+period,.secondAtSeven,true,false,true⟩,
+      ⟨x+6,.firstAtSix,false,true,false⟩,⟨x+6,.secondAtSeven,false,false,true⟩]
+  let readings : List ThreeLines.Reading :=
+    [.outer ⟨x-4,⟨0,false,false,true⟩⟩,.fourth x (10^100+1) false false]
+  let start ← IO.monoNanosNow
+  let some direct := FifthMixedInverse.solveHoles p readings requests
+    | throw (IO.userError "The edge scan rejected the large mixed inverse")
+  let middle ← IO.monoNanosNow
+  let some indexed := FifthMixedInverse.solveHolesByRanges p readings requests
+    | throw (IO.userError "The interval solver rejected the large mixed inverse")
+  let done ← IO.monoNanosNow
+  unless direct == [residue p x,residue p (x+6),residue p (x-4)] && indexed == direct do
+    throw (IO.userError "The sparse mixed inverse did not recover the forced holes")
+  let some program := FifthMixedInverse.compileByRanges p 11 readings requests
+    | throw (IO.userError "Expected one program satisfying the two anchors and all ages")
+  for high in [false,true] do
+    unless requests.all (fun q => (program.advance q.age).read high (q.site 11) == q.live) &&
+        readings.all (fun q => (program.advance q.age).read high (q.site 11) == q.live) do
+      throw (IO.userError "The sparse mixed witness failed physical replay")
+  IO.println s!"Mixed inverse, period 2^90: {(FifthMixedInverse.candidates p readings requests).length} candidates, edge scan {(middle-start)/1000} μs, ranges {(done-middle)/1000} μs."
+
 def main : IO Unit := do
   let mut count := 0
   for a in List.range 8 do
@@ -401,3 +473,10 @@ def main : IO Unit := do
       mixed := mixed+(← checkMixedSeam before after)
   IO.println s!"{mixed} paired-age seam reads passed direct stepping and physical replay."
   checkLargeMixedSeam
+  let mut mixedWitnesses := 0
+  for p in [:12] do
+    mixedWitnesses := mixedWitnesses+(← checkMixedInverse p)
+  checkMixedConflict
+  checkLargeMixedInverse
+  checkAgeEightBoundary
+  IO.println s!"192 mixed inverse requests matched exhaustive minima and preserved the exact witness; {mixedWitnesses} witnesses passed both planar rules."

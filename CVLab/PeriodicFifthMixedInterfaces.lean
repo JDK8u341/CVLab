@@ -177,4 +177,32 @@ theorem read_realized (a b : Fin 6) :
   have exactRead := read_exact q (witnessSeam a b) (witnessRow a b) high 0 left placed incoming outgoing
   rwa [codeA,codeB] at exactRead
 
+private def eighthSeam : Seam 23 := ⟨⟨18,0⟩,⟨0,6⟩,rfl⟩
+
+private def eighthSeed (live : Bool) : Row 23 := fun i =>
+  i != 0 && i != 6 && i != 18 && i != (if live then 10 else 12)
+
+private theorem eighthSeed_clear (live : Bool) :
+    eighthSeam.incoming.Clear (eighthSeed live) ∧ eighthSeam.outgoing.Clear (eighthSeed live) := by
+  cases live <;> unfold TrailColumns.Gap.Clear <;> decide +kernel
+
+set_option maxRecDepth 4096 in
+private theorem eighthSeed_read (high live : Bool) :
+    (fifthReplay (planarRule high) (fun x => eighthSeed live (residue 23 x)) 8).2 3 = live := by
+  change (FifthRows.column (fifthReplay (planarRule high) (fun x => eighthSeed live (residue 23 x)) 8) 3).fifth = live
+  rw [← congrArg FifthColumn.fifth (fifthCone_exact (planarRule high) (fun x => eighthSeed live (residue 23 x)) 8 3)]
+  cases high <;> cases live <;> decide +kernel
+
+/-- Even the full two certified arcs at the anchor cannot determine the
+age-eight read three columns away. Varying the next arc changes the bit. -/
+theorem eighth_third_needs_more_than_seam (high : Bool) :
+    ¬ ∃ decode : Seam 23 → Bool, ∀ (seam : Seam 23) (row : Row 23),
+      seam.outgoing.start = 0 → seam.incoming.Clear row → seam.outgoing.Clear row →
+      decode seam = (fifthReplay (planarRule high) (fun x => row (residue 23 x)) 8).2 3 := by
+  rintro ⟨decode,correct⟩
+  have answer (live : Bool) : decode eighthSeam = live := by
+    obtain ⟨before,after⟩ := eighthSeed_clear live
+    exact (correct eighthSeam (eighthSeed live) rfl before after).trans (eighthSeed_read high live)
+  exact Bool.noConfusion ((answer false).symm.trans (answer true))
+
 end CVLab.PeriodicColumns.FifthMixedInterfaces

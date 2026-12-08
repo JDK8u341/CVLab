@@ -152,6 +152,7 @@ import CVLab.PeriodicTrailColumns
 import CVLab.PeriodicTrailCycle
 import CVLab.PeriodicTrailWidth
 import CVLab.PeriodicThreeLines
+import CVLab.PeriodicSeamRanges
 import CVLab.PeriodicFrontBand
 import CVLab.PeriodicTrailProgram
 import CVLab.PeriodicFifthFacts
@@ -160,6 +161,7 @@ import CVLab.PeriodicFifthPulseInverse
 import CVLab.PeriodicFifthEdgeInverse
 import CVLab.PeriodicFifthEdgeAuto
 import CVLab.PeriodicFifthMixedInterfaces
+import CVLab.PeriodicFifthMixedInverse
 import CVLab.PeriodicFifthExpiry
 import CVLab.PeriodicFifthIndexed
 import CVLab.PeriodicSixthPiece

@@ -1,4 +1,5 @@
 import CVLab.PeriodicFifthEdgeInverse
+import CVLab.PeriodicSeamRanges
 
 namespace CVLab.PeriodicColumns.FifthEdgeAuto
 
@@ -382,11 +383,8 @@ private theorem compress_fits (readings : List ThreeLines.Reading) (requests : L
   let small := (SparseRow.ofZeros p (TrailColumns.compressAtCuts p directory holes)).alive
   refine ⟨?_,?_⟩
   · intro q used
-    have includes : TrailColumns.columnCuts p q.column q.test.thresholds ⊆ directory := by
-      intro c hit
-      exact List.mem_append.mpr (.inl (List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨q,used,hit⟩)))
-    have stable := TrailColumns.compressAtCuts_test directory q.test q.column holes includes
-    simp only [TrailColumns.BranchTest.sparse,q.test_exact life (.inl rfl) _ _ (TrailInverse.Branch.ofSparse _ _).property] at stable
+    have stable := ThreeLines.compress_read_of_cuts (augmented readings requests requireFive) directory holes q used
+      (fun _ present => List.mem_append.mpr (.inl present)) life (.inl rfl)
     exact stable.trans (fit.1 q used)
   · intro q used
     let x := toward q.hole q.left 1
@@ -549,7 +547,7 @@ theorem compile_physical {p : Nat} {origin : Int} {readings : List ThreeLines.Re
       simpa [Request.site,upper,FrontProgram.initial,
         show origin+6-4 = origin+2 by omega] using value
 
-open OrderedRangeFold (Interval taggedAt restrictTagged)
+open OrderedRangeFold (Interval taggedAt)
 
 private def labelBands (start : Fin (p+1)) : List (Interval × Fin 4) :=
   [(⟨start.val+1,start.val+4⟩,0),(⟨start.val+4,start.val+6⟩,1),
@@ -592,78 +590,25 @@ private theorem permits_local (requests : List Request) (start : Fin (p+1)) (inc
   · rintro accepts q ⟨used,present⟩
     simpa [present] using accepts q used
 
-private structure RangeRow (start : Fin (p+1)) (readings : List ThreeLines.Reading) where
-  gap : ThreeLines.GapIndex start readings
-  permission : Vector (Vector Bool 4) 4
-  bands : Vector (List (Interval × Fin 4)) 4
-  exactBands : ∀ state : Fin 4, bands[state.val] =
-    restrictTagged gap.forward (fun tag => permission[state.val][tag.val]) (labelBands start)
+private def rangeLayout (p : Nat) : SeamRanges.Layout p 4 :=
+  ⟨label,labelBands,labelBands_ordered,labelBands_exact⟩
 
-private def prepareRangeRow (start : Fin (p+1)) (readings : List ThreeLines.Reading) (requests : List Request) :
-    RangeRow start readings :=
-  let gap := ThreeLines.GapIndex.prepare start readings
+private def preparePermits (requests : List Request) (start : Fin (p+1)) : Fin 4 → Fin 4 → Bool :=
   let nearby := requests.filter fun q => residue p q.hole == start
-  let permission := Vector.ofFn fun incoming : Fin 4 =>
-    Vector.ofFn fun outgoing : Fin 4 => nearby.all fun q => tagBit incoming outgoing q.left == q.live
-  let bands (state : Fin 4) := restrictTagged gap.forward (fun tag => permission[state.val][tag.val]) (labelBands start)
-  ⟨gap,permission,Vector.ofFn bands,fun _ => Vector.getElem_ofFn ..⟩
-
-private def RangeRow.step {start : Fin (p+1)} (row : RangeRow start readings) (stop : Fin (p+1))
-    (incoming : Fin 4) : Option (Fin 4) :=
-  let outgoing := label (Gap.mk start stop).width
-  if row.gap.allows stop && row.permission[incoming.val][outgoing.val] then some outgoing else none
-
-private theorem prepareRangeRow_step (start stop : Fin (p+1)) (readings : List ThreeLines.Reading)
-    (requests : List Request) (requireFive : Bool) (incoming : Fin 4) :
-    (prepareRangeRow start (augmented readings requests requireFive) requests).step stop incoming =
-      step readings requests start stop incoming requireFive := by
-  simp only [prepareRangeRow,RangeRow.step,step,ThreeLines.GapIndex.allows_exact,Vector.getElem_ofFn,permits_local]
-
-private theorem RangeRow.ordered {start : Fin (p+1)} (row : RangeRow start readings) (incoming : Fin 4) :
-    (row.bands[incoming.val]).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
-  rw [row.exactBands]
-  exact OrderedRangeFold.restrictTagged_ordered _ _ _ row.gap.forward_ordered (labelBands_ordered start)
-
-private theorem RangeRow.bandCount {start : Fin (p+1)} (row : RangeRow start readings) (incoming : Fin 4) :
-    row.bands[incoming.val].length ≤ 4*(row.gap.widths.size+1) := by
-  rw [row.exactBands]
-  exact Nat.le_trans (OrderedRangeFold.restrictTagged_length _ _ _) (Nat.mul_le_mul_left 4 row.gap.forward_length)
-
-private theorem RangeRow.forward {start : Fin (p+1)} (row : RangeRow start readings) (stop : Fin (p+1))
-    (incoming : Fin 4) (forward : start.val < stop.val) :
-    taggedAt row.bands[incoming.val] stop.val = row.step stop incoming := by
-  rw [row.exactBands,OrderedRangeFold.restrictTagged_exact _ _ _ _ row.gap.forward_ordered (labelBands_ordered start),
-    labelBands_exact _ _ forward,ThreeLines.GapIndex.forward_exact _ _ forward]
-  rfl
+  fun incoming outgoing => nearby.all fun q => tagBit incoming outgoing q.left == q.live
 
 private def solveFromRanges (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading)
     (requests : List Request) (requireFive : Bool) : Option (List (Fin (p+1))) :=
-  let ordinary := augmented readings requests requireFive
-  let prepared := pool.map fun start =>
-    (⟨start,prepareRangeRow start ordinary requests⟩ : Σ start : Fin (p+1), RangeRow start ordinary)
-  (OrderedCycles.WithState.solveByRanges (fun a => a.1.val) (fun a b => a.2.step b.1)
-    (fun a state => a.2.bands[state.val]) prepared).map (List.map Sigma.fst)
+  SeamRanges.solve (rangeLayout p) pool (augmented readings requests requireFive) (preparePermits requests)
 
 private theorem solveFromRanges_exact (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading)
     (requests : List Request) (requireFive : Bool) (ordered : pool.Pairwise (fun a b => a.val < b.val)) :
     solveFromRanges pool readings requests requireFive =
       OrderedCycles.WithState.solve (fun a b s => step readings requests a b s requireFive) pool := by
-  let ordinary := augmented readings requests requireFive
-  let prep (start : Fin (p+1)) : Σ a : Fin (p+1), RangeRow a ordinary :=
-    ⟨start,prepareRangeRow start ordinary requests⟩
-  change (OrderedCycles.WithState.solveByRanges (fun a => a.1.val) (fun a b => a.2.step b.1)
-    (fun a state => a.2.bands[state.val]) (pool.map prep)).map (List.map Sigma.fst) = _
-  have sorted : (pool.map prep).Pairwise (fun a b => a.1.val < b.1.val) := List.pairwise_map.mpr ordered
-  rw [OrderedCycles.WithState.solveByRanges_exact _ _ _ _ sorted (fun a s => a.2.ordered s)
-    (fun a b s before => a.2.forward b.1 s before)]
-  let edge := fun (a b : Σ a : Fin (p+1), RangeRow a ordinary) => a.2.step b.1
-  rw [OrderedCycles.WithState.solve_map prep edge pool,Option.map_map]
-  have erase (holes : List (Fin (p+1))) : (holes.map prep).map Sigma.fst = holes := by
-    simp [List.map_map,Function.comp_def,prep]
-  have project : List.map Sigma.fst ∘ List.map prep = id := funext erase
-  rw [project,Option.map_id_fun]
-  exact OrderedCycles.WithState.solve_congr _ _ _ fun a b state =>
-    prepareRangeRow_step a b readings requests requireFive state
+  rw [solveFromRanges,SeamRanges.solve_exact _ _ _ _ ordered]
+  apply OrderedCycles.WithState.solve_congr
+  intro a b state
+  simp only [OrderedCycles.WithState.labelledStep,rangeLayout,step,preparePermits,permits_local]
 
 /-- Prepare tagged intervals once per candidate and reuse them across all choices of closing state. -/
 def solveHolesByRanges (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request)

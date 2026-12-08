@@ -295,6 +295,123 @@ def closingEdges (finish start : α) : List α → List (α × α)
   | [] => [(start,finish)]
   | next::rest => (start,next)::closingEdges finish next rest
 
+private def walkTriples (finish previous start : α) : List α → List (α × α × α)
+  | [] => [(previous,start,finish)]
+  | next::rest => (previous,start,next)::walkTriples finish start next rest
+
+/-- Each vertex carries its predecessor and successor, including across closure. -/
+def seamTriples (head : α) (rest : List α) : List (α × α × α) :=
+  walkTriples head (rest.getLastD head) head rest
+
+private theorem walkTriples_outgoing (finish previous start : α) (rest : List α) :
+    (walkTriples finish previous start rest).map Prod.snd = closingEdges finish start rest := by
+  induction rest generalizing previous start with
+  | nil => rfl
+  | cons next rest ih => simp only [walkTriples,closingEdges,List.map_cons,ih]
+
+theorem seamTriples_outgoing (head : α) (rest : List α) :
+    (seamTriples head rest).map Prod.snd = closingEdges head head rest :=
+  walkTriples_outgoing _ _ _ _
+
+private theorem closingEdges_last (finish start : α) (rest : List α) :
+    (rest.getLastD start,finish) ∈ closingEdges finish start rest := by
+  induction rest generalizing start with
+  | nil => exact List.mem_cons_self
+  | cons next rest ih =>
+    rw [List.getLastD_cons]
+    exact List.mem_cons_of_mem _ (ih next)
+
+private theorem walkTriples_preceding (finish previous start : α) (rest : List α)
+    (a b c : α) (used : (a,b,c) ∈ walkTriples finish previous start rest) :
+    (a,b) ∈ (previous,start)::closingEdges finish start rest := by
+  induction rest generalizing previous start with
+  | nil =>
+    have same := List.mem_singleton.mp used
+    cases Prod.mk.inj same with
+    | intro first last =>
+      have center := (Prod.mk.inj last).1
+      subst previous
+      subst start
+      exact List.mem_cons_self
+  | cons next rest ih =>
+    rcases List.mem_cons.mp used with same | later
+    · have equal := Prod.mk.inj same
+      rw [equal.1,(Prod.mk.inj equal.2).1]
+      exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih start next later)
+
+theorem seamTriples_preceding (head : α) (rest : List α) (a b c : α)
+    (used : (a,b,c) ∈ seamTriples head rest) : (a,b) ∈ closingEdges head head rest := by
+  rcases List.mem_cons.mp (walkTriples_preceding _ _ _ _ _ _ _ used) with first | later
+  · rw [first]
+    exact closingEdges_last head head rest
+  · exact later
+
+/-- An accepted edge passes its own label to the next seam. -/
+def labelledStep (label : α → α → Fin n) (allowed : α → α → Fin n → Fin n → Bool)
+    (start stop : α) (incoming : Fin n) : Option (Fin n) :=
+  let outgoing := label start stop
+  if allowed start stop incoming outgoing then some outgoing else none
+
+private theorem labelledWalk_finish (label : α → α → Fin n) (allowed : α → α → Fin n → Fin n → Bool)
+    (finish start : α) (rest : List α) (target incoming : Fin n)
+    (walk : Walk (labelledStep label allowed) finish target start incoming rest) :
+    target = label (rest.getLastD start) finish := by
+  induction rest generalizing start incoming with
+  | nil =>
+    simp only [Walk,labelledStep] at walk
+    split at walk
+    · exact (Option.some.inj walk).symm
+    · contradiction
+  | cons next rest ih =>
+    obtain ⟨outgoing,_,later⟩ := walk
+    rw [List.getLastD_cons]
+    exact ih next outgoing later
+
+private theorem labelledWalk_iff (label : α → α → Fin n) (allowed : α → α → Fin n → Fin n → Bool)
+    (finish previous start : α) (rest : List α) :
+    Walk (labelledStep label allowed) finish (label (rest.getLastD start) finish) start (label previous start) rest ↔
+      ∀ a b c, (a,b,c) ∈ walkTriples finish previous start rest → allowed b c (label a b) (label b c) = true := by
+  induction rest generalizing previous start with
+  | nil =>
+    simp [Walk,labelledStep,walkTriples,Prod.mk.injEq]
+    constructor
+    · intro good a b c before center after
+      subst a
+      subst b
+      subst c
+      exact good
+    · intro all
+      exact all previous start finish rfl rfl rfl
+  | cons next rest ih =>
+    rw [List.getLastD_cons]
+    simp only [Walk,labelledStep,walkTriples,List.mem_cons,Prod.mk.injEq]
+    constructor
+    · rintro ⟨state,step,later⟩
+      have accepted : allowed start next (label previous start) (label start next) = true := by
+        split at step
+        · assumption
+        · contradiction
+      rw [if_pos accepted] at step
+      cases Option.some.inj step
+      rintro a b c (⟨rfl,rfl,rfl⟩ | found)
+      · exact accepted
+      · exact (ih start next).mp later a b c found
+    · intro all
+      have accepted := all previous start next (.inl ⟨rfl,rfl,rfl⟩)
+      exact ⟨label start next,if_pos accepted,(ih start next).mpr fun a b c used => all a b c (.inr used)⟩
+
+theorem labelledCycle_iff (label : α → α → Fin n) (allowed : α → α → Fin n → Fin n → Bool)
+    (head : α) (rest : List α) :
+    Cycle (labelledStep label allowed) (head::rest) ↔
+      ∀ a b c, (a,b,c) ∈ seamTriples head rest → allowed b c (label a b) (label b c) = true := by
+  constructor
+  · rintro ⟨state,walk⟩
+    have closed := labelledWalk_finish label allowed head head rest state state walk
+    exact (labelledWalk_iff label allowed head (rest.getLastD head) head rest).mp (closed ▸ walk)
+  · intro fits
+    exact ⟨label (rest.getLastD head) head,(labelledWalk_iff label allowed head _ head rest).mpr fits⟩
+
 theorem walk_finish_state (step : α → α → Fin n → Option (Fin n)) (stateAt : α → Fin n)
     (finish start : α) (initial incoming : Fin n) (rest : List α)
     (dest : ∀ a b, (a,b) ∈ closingEdges finish start rest → ∀ state result,

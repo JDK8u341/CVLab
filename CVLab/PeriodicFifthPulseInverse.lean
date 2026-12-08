@@ -22,7 +22,7 @@ def Request.site (q : Request) (origin : Int) : Point :=
 private def augmented (readings : List ThreeLines.Reading) (requests : List Request) :=
   readings ++ requests.map Request.seedReading
 
-private theorem seedReading_exact (q : Request) (row : Row p) :
+theorem seedReading_exact (q : Request) (row : Row p) :
     q.seedReading.readFor life row = row (residue p q.column) := by
   change leadingRow row 0 q.column = _
   apply Bool.eq_iff_iff.mpr

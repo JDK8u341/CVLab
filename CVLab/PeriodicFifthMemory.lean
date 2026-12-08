@@ -264,6 +264,29 @@ theorem FifthRunProgram.readSeven_prefix (run : FifthRunProgram) (high : Bool) (
       simpa only [Vector.getElem?_eq_getElem pos] using bit
 
 set_option maxRecDepth 4096 in
+private theorem eighthCenterFive (high left right : Bool) :
+    (((FifthRunProgram.mk 0 5 left right).afterExchange high 2).get ⟨2,by change (2 : Nat) < 5; decide⟩).fifth =
+      (left || right) := by
+  cases high <;> cases left <;> cases right <;> decide +kernel
+
+/-- At width five, either boundary pulse lights the center at age eight. -/
+theorem FifthRunProgram.readEight_width_five_center (run : FifthRunProgram) (high : Bool)
+    (width : run.width = 5) (i : Fin run.width) (center : i.val = 2) :
+    run.read high 8 i = (run.leftPulse || run.rightPulse) := by
+  have openWindow : ¬ fifthRunExpiry run.width ≤ 8 := by rw [width]; decide
+  have output : run.read high 8 i = ((run.afterExchange high 2).get i).fifth := by
+    simp only [FifthRunProgram.read,if_neg openWindow,show ¬ (8 : Nat) < 6 by decide,if_false]
+    rfl
+  rw [output,afterExchange_no_translation]
+  cases run with
+  | mk start w left right =>
+    change w = 5 at width
+    subst w
+    have atCenter : i = (⟨2,by decide⟩ : Fin 5) := Fin.ext center
+    rw [atCenter]
+    exact eighthCenterFive high left right
+
+set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1600000 in
 private theorem bounded_forget (high left right : Bool) : ∀ w : Fin 10,
     (FifthRunProgram.mk 0 w.val left right).afterExchange high (fifthPortsSettled w.val-6) =

@@ -234,14 +234,21 @@ theorem directCandidates_sublist (p : Nat) (readings : List Reading) :
         exact ⟨probe,List.mem_flatMap.mpr ⟨q,present,source⟩,column,threshold⟩)
     exact covered cut
 
+theorem compress_read_of_cuts (readings : List Reading) (cuts : List Nat) (holes : List (Fin (p+1)))
+    (q : Reading) (used : q ∈ readings) (includes : directCuts p readings ⊆ cuts)
+    (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    q.readFor rule (SparseRow.ofZeros p (TrailColumns.compressAtCuts p cuts holes)).alive =
+      q.readFor rule (SparseRow.ofZeros p holes).alive := by
+  have covers : TrailColumns.columnCuts p q.column q.test.thresholds ⊆ cuts :=
+    fun _ present => includes (List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨q,used,present⟩))
+  have hit := TrailColumns.compressAtCuts_test cuts q.test q.column holes covers
+  simpa only [BranchTest.sparse,q.test_exact rule supported _ _ (Branch.ofSparse _ _).property] using hit
+
 theorem compressDirect_read (readings : List Reading) (holes : List (Fin (p+1))) (q : Reading) (used : q ∈ readings)
     (rule : Rule) (supported : rule = life ∨ rule = highLife) :
     q.readFor rule (SparseRow.ofZeros p (TrailColumns.compressAtCuts p (directCuts p readings) holes)).alive =
-      q.readFor rule (SparseRow.ofZeros p holes).alive := by
-  have covers : TrailColumns.columnCuts p q.column q.test.thresholds ⊆ directCuts p readings :=
-    fun _ present => List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨q,used,present⟩)
-  have hit := TrailColumns.compressAtCuts_test (directCuts p readings) q.test q.column holes covers
-  simpa only [BranchTest.sparse,q.test_exact rule supported _ _ (Branch.ofSparse _ _).property] using hit
+      q.readFor rule (SparseRow.ofZeros p holes).alive :=
+  compress_read_of_cuts readings _ holes q used (fun _ present => present) rule supported
 
 /-- One sparse row and one nearest-hole branch serve all moving-line readers at a column. -/
 def replayAt (program : FrontProgram p) (column : Int) (readings : List Reading) : List Bool :=
