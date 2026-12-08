@@ -69,7 +69,7 @@ private def lowest (late : 28 ≤ t) : Long t := ⟨0,by omega⟩
 
 private def highest (late : 28 ≤ t) : Long t := ⟨2*t-7,by omega⟩
 
-private def center (t leading : Nat) : Nat := 2*t-8-leading
+def center (t leading : Nat) : Nat := 2*t-8-leading
 
 private def mark (late : 28 ≤ t) (leading distance : Nat) : Long t :=
   ⟨center t leading-distance,by unfold center; omega⟩
@@ -90,7 +90,7 @@ private theorem mark_mem (late : 28 ≤ t) (leading : Nat) (tail : List FrontStr
   List.mem_cons_of_mem _ (List.mem_cons_of_mem _
     (List.mem_map.mpr ⟨delta,CVLab.mem_finRange delta,rfl⟩))
 
-private theorem live_long (program : BlockProgram high t) (late : 28 ≤ t)
+theorem live_long (program : BlockProgram high t) (late : 28 ≤ t)
     (i : Long t) (length : Nat) :
     (SegmentForm.live length).run program late (.inl i) = .inl (longIndex i length) := by
   change program.appendBlock late (.inl i) true length = _
@@ -123,7 +123,7 @@ private theorem mixed_long (program : BlockProgram high t) (late : 28 ≤ t)
     omega
   rw [offset]
 
-private theorem mixed_low (program : BlockProgram high t) (late : 28 ≤ t)
+theorem mixed_low (program : BlockProgram high t) (late : 28 ≤ t)
     (i : Long t) (leading : Nat) (tail : List FrontStream.Block)
     (low : 15 ≤ center t leading-i.val) :
     (SegmentForm.mixed leading tail).run program late (.inl i) =
@@ -131,7 +131,7 @@ private theorem mixed_low (program : BlockProgram high t) (late : 28 ≤ t)
   rw [mixed_long]
   simp only [firstDeadCode,dif_neg (Nat.not_lt.mpr low)]
 
-private theorem mixed_high (program : BlockProgram high t) (late : 28 ≤ t)
+theorem mixed_high (program : BlockProgram high t) (late : 28 ≤ t)
     (i : Long t) (leading : Nat) (tail : List FrontStream.Block)
     (highEnough : center t leading ≤ i.val) :
     (SegmentForm.mixed leading tail).run program late (.inl i) =
