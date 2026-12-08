@@ -166,6 +166,7 @@ import CVLab.PeriodicFifthCenterInverse
 import CVLab.PeriodicFifthThird
 import CVLab.FiniteSeamReader
 import CVLab.FiniteContextQuotient
+import CVLab.FrontContinuation
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths
 import CVLab.PeriodicFifthThirdBatch
