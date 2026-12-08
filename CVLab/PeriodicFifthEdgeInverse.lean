@@ -157,6 +157,120 @@ theorem firstCell_side_exact (row : Row p) (high : Bool) (z : Int) (left wide : 
       if wide then !fifthPulse (fun y => row (residue p y)) z else fifthPulse (fun y => row (residue p y)) z := by
   simpa [five,seven] using firstCell_byProbes row high z left hole
 
+private theorem firstCell_seven_right (row : Row p) (high : Bool) (z : Int)
+    (hole : row (residue p z) = false) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 7).2 (z+1) = false := by
+  let seed := fun y => row (residue p y)
+  obtain ⟨branch,matched⟩ := Branch.exists_matches row (z+1)
+  cases branch with
+  | uniform =>
+    have live : row (residue p z) = true := matched _
+    rw [hole] at live
+    contradiction
+  | hole => simpa using fifth_hole_trace high seed (z+1) matched 7
+  | run l r lp rp =>
+    obtain ⟨_,last,inside⟩ := matched
+    have live (y : Int) (lo : z+1 ≤ y) (hi : y < z+1+r.val) : seed y = true :=
+      inside y (by omega) hi
+    have left : seed (z+1-1) = false := by simpa using hole
+    let run := FifthRunProgram.ofSeed seed (z+1) r.val
+    have value := FifthRunProgram.read_exact seed high (z+1) r.val 7 ⟨0,rp⟩ live left last
+    change run.read high 7 ⟨0,rp⟩ = _ at value
+    rw [run.readSeven_prefix high ⟨0,rp⟩ (by change (0 : Nat) < 2; decide)] at value
+    simpa only [Int.ofNat_zero,Int.add_zero] using value.symm
+
+/-- At age seven the immediate neighbor of an initial hole is dark on both sides. -/
+theorem firstCell_seven (row : Row p) (high : Bool) (z : Int) (left : Bool)
+    (hole : row (residue p z) = false) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 7).2 (toward z left 1) = false := by
+  cases left
+  · exact firstCell_seven_right row high z hole
+  · let seed := fun y => row (residue p y)
+    have dead : reflectedRow row (residue p (-z)) = false := by simpa [reflectedRow_at] using hole
+    have value := firstCell_seven_right (reflectedRow row) high (-z) dead
+    simp only [reflectedRow_at] at value
+    rw [show -z+1 = -(z-1) by omega] at value
+    change (fifthReplay (planarRule high) seed 7).2 (z-1) = _
+    exact (replay_reflect high seed 7 (z-1)).trans value
+
+private theorem secondCell_seven_right (row : Row p) (high : Bool) (z : Int) (width : Nat)
+    (hole : row (residue p z) = false) (last : row (residue p (z+1+width)) = false)
+    (between : ∀ d : Nat, 0 < d → d ≤ width → row (residue p (z+d)) = true) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 7).2 (z+2) =
+      secondSevenBit width (fifthPulse (fun y => row (residue p y)) z) := by
+  let seed := fun y => row (residue p y)
+  by_cases enough : 1 < width
+  · have live (y : Int) (lo : z+1 ≤ y) (hi : y < z+1+width) : seed y = true := by
+      have bit := between (y-z).toNat (by omega) (by omega)
+      rwa [show z+((y-z).toNat : Int) = y by omega] at bit
+    have left : seed (z+1-1) = false := by simpa using hole
+    let run := FifthRunProgram.ofSeed seed (z+1) width
+    have value := FifthRunProgram.read_exact seed high (z+1) width 7 ⟨1,enough⟩ live left last
+    change run.read high 7 ⟨1,enough⟩ = _ at value
+    rw [run.readSeven_prefix high ⟨1,enough⟩ (by change (1 : Nat) < 2; decide)] at value
+    change secondSevenBit width (fifthPulse seed (z+1-1)) =
+      (fifthReplay (planarRule high) seed 7).2 (z+1+1) at value
+    rw [show z+1-1 = z by omega,show z+1+1 = z+2 by omega] at value
+    exact value.symm
+  · cases width with
+    | zero =>
+      have next : row (residue p (z+1)) = false := by simpa using last
+      have value := firstCell_seven_right row high (z+1) next
+      simpa [secondSevenBit,show z+1+1 = z+2 by omega] using value
+    | succ k =>
+      have zero : k = 0 := by omega
+      subst k
+      have next : seed (z+2) = false := by simpa [seed,show z+1+1 = z+2 by omega] using last
+      simpa [secondSevenBit] using fifth_hole_trace high seed (z+2) next 7
+
+private theorem secondCell_seven_ofSegment (row : Row p) (high : Bool) (z : Int) (left : Bool) (width : Nat)
+    (hole : row (residue p z) = false) (last : row (residue p (toward z left (width+1))) = false)
+    (between : ∀ d : Nat, 0 < d → d ≤ width → row (residue p (toward z left d)) = true) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 7).2 (toward z left 2) =
+      secondSevenBit width (fifthPulse (fun y => row (residue p y)) z) := by
+  cases left
+  · exact secondCell_seven_right row high z width hole
+      (by simpa [toward,show z+1+(width : Int) = z+(width+1 : Int) by omega] using last) between
+  · let seed := fun y => row (residue p y)
+    have dead : reflectedRow row (residue p (-z)) = false := by simpa [reflectedRow_at] using hole
+    have finish : reflectedRow row (residue p (-z+1+width)) = false := by
+      rw [reflectedRow_at,show -(-z+1+(width : Int)) = toward z true (width+1) by simp [toward]; omega]
+      exact last
+    have live (d : Nat) (positive : 0 < d) (fits : d ≤ width) :
+        reflectedRow row (residue p (-z+d)) = true := by
+      rw [reflectedRow_at,show -(-z+(d : Int)) = toward z true d by simp [toward]; omega]
+      exact between d positive fits
+    have value := secondCell_seven_right (reflectedRow row) high (-z) width dead finish live
+    simp only [reflectedRow_at] at value
+    rw [show -z+2 = -(z-2) by omega] at value
+    change (fifthReplay (planarRule high) seed 7).2 (z-2) = _
+    rw [replay_reflect high seed 7 (z-2),value,← pulse_reflect seed z hole]
+
+/-- An adjacent certified gap determines the age-seven read two columns
+from its anchor, even when either of those two seed cells is dead. -/
+theorem secondCell_seven_gap (gap : TrailColumns.Gap p) (row : Row p) (high : Bool) (z : Int) (left : Bool)
+    (placed : residue p z = if left then gap.stop else gap.start) (clear : gap.Clear row) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 7).2 (toward z left 2) =
+      secondSevenBit (gap.width-1) (fifthPulse (fun y => row (residue p y)) z) := by
+  have positive := gap.width_bounds.1
+  have width : ((gap.width-1 : Nat) : Int)+1 = (gap.width : Int) := by omega
+  cases left
+  · change residue p z = gap.start at placed
+    refine secondCell_seven_ofSegment row high z false (gap.width-1) (placed ▸ clear.1) ?_ ?_
+    · simp only [toward,Bool.false_eq_true,if_false]
+      rw [width,gap.endpoint z placed]
+      exact clear.2.1
+    · intro d lo hi
+      exact gap.open_live row clear z (z+d) placed (by omega) (by omega)
+  · change residue p z = gap.stop at placed
+    have start := gap.startpoint z placed
+    refine secondCell_seven_ofSegment row high z true (gap.width-1) (placed ▸ clear.2.1) ?_ ?_
+    · simp only [toward,if_true]
+      rw [width,start]
+      exact clear.1
+    · intro d lo hi
+      exact gap.open_live row clear (z-gap.width) (z-d) start (by omega) (by omega)
+
 private def withGuards (readings : List ThreeLines.Reading) (requests : List Request) :=
   readings ++ requests.flatMap Request.guards
 

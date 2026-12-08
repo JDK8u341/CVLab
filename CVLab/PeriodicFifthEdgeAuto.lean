@@ -190,6 +190,16 @@ private theorem bit_exact (q : Request) (row : Row p) (high : Bool)
   cases FifthInterfaces.sideClass seed q.hole q.left <;>
     cases leadingRow row 3 (toward q.hole q.left 4) <;> cases fifthPulse seed q.hole <;> decide
 
+theorem tagBit_exact (seam : FifthInterfaces.Seam p) (row : Row p) (high : Bool) (x : Int)
+    (left : Bool) (placed : residue p x = seam.outgoing.start)
+    (incoming : seam.incoming.Clear row) (outgoing : seam.outgoing.Clear row) :
+    tagBit (label seam.incoming.width) (label seam.outgoing.width) left =
+      (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (toward x left 1) := by
+  have atEnd : residue p x = seam.incoming.stop := placed.trans seam.joined.symm
+  have dead : row (residue p x) = false := placed ▸ outgoing.1
+  rw [← side_label _ row incoming true x atEnd,← side_label _ row outgoing false x placed]
+  exact bit_exact ⟨x,false,false,left⟩ row high dead
+
 private def labelWidth (tag : Fin 4) : Nat :=
   if tag = 0 then 1 else if tag = 1 then 4 else if tag = 2 then 6 else 8
 

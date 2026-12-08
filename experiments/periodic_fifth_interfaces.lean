@@ -1,6 +1,7 @@
 import CVLab.PeriodicFifthPulseInverse
 import CVLab.PeriodicFifthEdgeInverse
 import CVLab.PeriodicFifthEdgeAuto
+import CVLab.PeriodicFifthMixedInterfaces
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -320,6 +321,47 @@ private def checkAgeSevenBoundary : IO Unit := do
       unless traceRead 23 frames 2 7 == live && (program.advance 7).read high (2,-3) == live do
         throw (IO.userError "The age-seven width counterexample did not replay on the fifth line")
 
+private def checkMixedSeam (before after : Nat) : IO Nat := do
+  let p := before+after
+  let anchor : Int := -2*(p+1 : Nat)
+  let holes := [residue p anchor,residue p (anchor+after),residue p (anchor-before)]
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,11,0⟩
+  let incoming := FifthMixedInterfaces.label before
+  let outgoing := FifthMixedInterfaces.label after
+  let mut reads := 0
+  for high in [false,true] do
+    let frames := trace p program.row.alive high 7
+    for left in [false,true] do
+      let neighbor := FifthEdgeInverse.toward anchor left 1
+      unless !(traceRead p frames neighbor 7) do
+        throw (IO.userError "The immediate neighbor of the seed hole survived on the fifth line at age seven")
+      for q in [FifthMixedInterfaces.Observation.firstAtSix,.secondAtSeven] do
+        let value := FifthMixedInterfaces.read q incoming outgoing left
+        let column := FifthEdgeInverse.toward anchor left q.offset
+        for upper in [false,true] do
+          unless value == traceRead p frames column q.age &&
+              value == (program.advance q.age).read high (q.site 11 anchor left upper) do
+            throw (IO.userError s!"Mixed fifth-line reads disagreed at arc widths {before} and {after}")
+          reads := reads+1
+  return reads
+
+private def checkLargeMixedSeam : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let anchor : Int := -(period : Int)*10^100
+  let incoming := FifthMixedInterfaces.label 4
+  for (after,atSix,atSeven) in [(6,true,true),(7,true,false),(period/2,false,false)] do
+    let program : FrontProgram p := ⟨SparseRow.ofZeros p
+      [residue p anchor,residue p (anchor-4),residue p (anchor+after)],11,0⟩
+    let outgoing := FifthMixedInterfaces.label after
+    for (q,value) in [(FifthMixedInterfaces.Observation.firstAtSix,atSix),(.secondAtSeven,atSeven)] do
+      unless FifthMixedInterfaces.read q incoming outgoing false == value do
+        throw (IO.userError "The shared arc labels did not distinguish the sixth and seventh ages")
+      for high in [false,true] do
+        unless (program.advance q.age).read high (q.site 11 anchor false true) == value do
+          throw (IO.userError "A sparse large-period program disagreed with the mixed boundary reader")
+  IO.println "Two labels answered both ages at period 2^90, including a live run of width 2^89-1."
+
 def main : IO Unit := do
   let mut count := 0
   for a in List.range 8 do
@@ -353,3 +395,9 @@ def main : IO Unit := do
   checkLargeAuto
   checkAgeSevenBoundary
   IO.println s!"192 unannotated age-six inverses per scope matched exhaustive minima and the full edge-scan result, including {tied} instances with ties. {guarded} guarded and {adjacent} adjacent witnesses passed planar replay."
+  let mut mixed := 0
+  for before in List.range' 1 10 do
+    for after in List.range' 1 10 do
+      mixed := mixed+(← checkMixedSeam before after)
+  IO.println s!"{mixed} paired-age seam reads passed direct stepping and physical replay."
+  checkLargeMixedSeam

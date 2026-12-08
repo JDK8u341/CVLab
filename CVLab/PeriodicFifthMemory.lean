@@ -208,6 +208,61 @@ theorem FifthRunProgram.readSix_first (run : FifthRunProgram) (high : Bool) (pos
     rw [values]
     exact firstSix_small ⟨run.width,by omega⟩ high run.leftPulse run.rightPulse positive
 
+/-- The second cell at age seven distinguishes exactly widths five and seven. -/
+def secondSevenBit (width : Nat) (pulse : Bool) : Bool :=
+  if width = 5 then pulse else if width = 7 then !pulse else false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1600000 in
+private theorem seventhPrefix_bounded (high left right : Bool) :
+    ∀ (w : Fin 10) (i : Fin 2),
+      ((((FifthRunProgram.mk 0 w.val left right).afterExchange high 1)[i.val]?).getD
+        (FifthColumn.seed false)).fifth = (i.val == 1 && secondSevenBit w.val left) := by
+  cases high <;> cases left <;> cases right <;> decide +kernel
+
+private theorem seventhPrefix_wide (run : FifthRunProgram) (high : Bool) (wide : 9 ≤ run.width)
+    (i : Fin run.width) (near : i.val < 2) :
+    (seventhColumn run high (run.start+i.val)).fifth = false := by
+  let sample : FifthRunProgram := ⟨0,9,run.leftPulse,false⟩
+  let j : Fin sample.width := ⟨i.val,by change i.val < 9; omega⟩
+  have atSample := seventhPrefix_bounded high run.leftPulse false ⟨9,by decide⟩ ⟨i.val,near⟩
+  change ((((sample.afterExchange high 1)[i.val]?).getD (FifthColumn.seed false))).fifth =
+    (i.val == 1 && secondSevenBit 9 run.leftPulse) at atSample
+  rw [Vector.getElem?_eq_getElem j.isLt] at atSample
+  change ((sample.afterExchange high 1).get j).fifth = _ at atSample
+  rw [seventhColumn_get] at atSample
+  have sampleBit : (seventhColumn sample high i.val).fifth = false := by
+    simpa [sample,j,secondSevenBit] using atSample
+  have same : seventhColumn run high (run.start+i.val) = seventhColumn sample high i.val := by
+    apply seventhColumn_congr
+    · intro d lo hi
+      dsimp [sample]
+      omega
+    · intro d lo hi
+      have fits : 9 ≤ sample.width := by change 9 ≤ 9; decide
+      have same := atFive_prefix run sample (planarRule high) wide fits rfl ((i.val : Int)+d) (by omega) (by omega)
+      simpa only [sample,Int.add_assoc,Int.zero_add] using same
+  rw [same,sampleBit]
+
+/-- At age seven the first cell is dark. The second uses only the closer pulse,
+with opposite signs in runs of widths five and seven. -/
+theorem FifthRunProgram.readSeven_prefix (run : FifthRunProgram) (high : Bool) (i : Fin run.width)
+    (near : i.val < 2) : run.read high 7 i = (i.val == 1 && secondSevenBit run.width run.leftPulse) := by
+  have pos := i.isLt
+  by_cases active : fifthRunExpiry run.width ≤ 7
+  · have tiny : run.width < 5 := by simp only [fifthRunExpiry,Nat.max_def] at active; split at active <;> omega
+    simp [FifthRunProgram.read,active,secondSevenBit,show run.width ≠ 5 by omega,show run.width ≠ 7 by omega]
+  · simp only [FifthRunProgram.read,if_neg active,show ¬ (7 : Nat) < 6 by decide,if_false]
+    change ((run.afterExchange high 1).get i).fifth = _
+    by_cases wide : 9 ≤ run.width
+    · rw [seventhColumn_get,seventhPrefix_wide run high wide i near]
+      simp [secondSevenBit,show run.width ≠ 5 by omega,show run.width ≠ 7 by omega]
+    · rw [afterExchange_no_translation]
+      have bit := seventhPrefix_bounded high run.leftPulse run.rightPulse ⟨run.width,by omega⟩ ⟨i.val,near⟩
+      change ((((FifthRunProgram.mk 0 run.width run.leftPulse run.rightPulse).afterExchange high 1)[i.val]?).getD
+        (FifthColumn.seed false)).fifth = _ at bit
+      simpa only [Vector.getElem?_eq_getElem pos] using bit
+
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1600000 in
 private theorem bounded_forget (high left right : Bool) : ∀ w : Fin 10,
