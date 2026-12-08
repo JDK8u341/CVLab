@@ -227,18 +227,15 @@ private theorem inner_wide_read (rule : Rule) (supported : rule = life ∨ rule 
       inner_phase_one rule supported _ _ wide,inner_phase_two rule supported _ _ wide,
       inner_phase_three rule supported _ _ wide]
 
+/-- Use the same four-phase checkpoint as the first two lines. -/
+def TrailCheckpoint.inner (step : TrailCheckpoint) (x : Int) : Bool :=
+  if step.lo+8 ≤ step.hi then innerPhaseRead step.lo step.hi step.remain x
+  else wordAt (terminalAt (step.hi-step.lo+1).toNat step.remain).2.2 (x-step.lo+1)
+
 /-- Exact third-line read of one isolated live run. Only endpoint
 arithmetic and a fixed-size terminal trace are needed. -/
 def readInnerRun (lo hi : Int) (t : Nat) (x : Int) : Bool :=
-  if t = 0 then false else
-    let a := lo+1
-    let b := hi-1
-    let cycles := min ((t-1)/4) ((b-a).toNat/8)
-    let remain := t-(1+4*cycles)
-    let l := a+4*(cycles : Int)
-    let r := b-4*(cycles : Int)
-    if l+8 ≤ r then innerPhaseRead l r remain x
-    else wordAt (terminalAt (r-l+1).toNat remain).2.2 (x-l+1)
+  if t = 0 then false else (trailCheckpoint lo hi t).inner x
 
 theorem readInnerRun_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (lo hi : Int) (t : Nat) (x : Int) :
@@ -391,6 +388,46 @@ private theorem innerTerminal_outside (a b : Int) (t : Nat) (short : b < a+8) (o
     rw [atEnd] at moved
     have off := (inner_support_replay life (.inl rfl) _ _ _ (inner_interval_supported a b) t).2 0 outside
     simpa only [wordBand,Int.zero_sub,show -a+1 = 1-a by omega,off,width] using moved
+
+/-- A live third-line read requires the same central live interval as a
+second-line read. A terminal trace can extend one column from the
+checkpoint, but its lifetime is one tick shorter. -/
+theorem readInnerRun_margin (lo hi : Int) (t : Nat) (x : Int) (lit : readInnerRun lo hi t x = true) :
+    lo+(t : Int)-7 ≤ x ∧ x ≤ hi-(t : Int)+7 := by
+  let step := trailCheckpoint lo hi t
+  by_cases zero : t = 0
+  · simp [readInnerRun,zero] at lit
+  have alive : step.inner x = true := by simpa only [readInnerRun,if_neg zero] using lit
+  have inside : step.lo-1 ≤ x ∧ x ≤ step.hi+1 := by
+    apply Classical.byContradiction
+    intro beyond
+    have outside : 0 < (step.lo-x)-1 ∨ (step.hi-x)+1 < 0 := by omega
+    have blank : step.inner x = false := by
+      unfold TrailCheckpoint.inner
+      split
+      · rename_i wide
+        rw [show step.lo = x+(step.lo-x) by omega,
+          show step.hi = x+(step.hi-x) by omega,innerPhaseRead_shift]
+        exact innerPhaseRead_outside _ _ _ (by omega) outside
+      · rename_i narrow
+        have sameWidth : step.hi-step.lo+1 = (step.hi-x)-(step.lo-x)+1 := by omega
+        rw [sameWidth,show x-step.lo+1 = 1-(step.lo-x) by omega]
+        exact innerTerminal_outside _ _ _ (by omega) outside
+    rw [blank] at alive
+    contradiction
+  have early : step.remain < 7 := by
+    by_cases wide : step.lo+8 ≤ step.hi
+    · exact Nat.lt_trans (trailCheckpoint_wide lo hi t wide) (by decide)
+    · apply Nat.lt_of_not_ge
+      intro late
+      simp only [TrailCheckpoint.inner,if_neg wide,terminalAt,if_neg (Nat.not_lt.mpr late),
+        wordAt,Nat.zero_testBit,Bool.and_false] at alive
+      contradiction
+  let cycles := min ((t-1)/4) ((hi-1-(lo+1)).toNat/8)
+  have time : cycles ≤ (t-1)/4 := Nat.min_le_left ..
+  change lo+1+4*(cycles : Int)-1 ≤ x ∧ x ≤ hi-1-4*(cycles : Int)+1 at inside
+  change t-(1+4*cycles) < 7 at early
+  omega
 
 private theorem innerAtCycle_outside (left right n c : Nat) (outside : left < 4*c+1 ∨ right < 4*c+1) :
     innerAtCycle left right n c = false := by

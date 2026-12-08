@@ -32,13 +32,6 @@ private theorem firstHole_spec (live : Nat → Bool) (bound : Nat) :
 private def clipped (row : Int → Bool) (t : Nat) (x z : Int) : Bool :=
   if x-(t : Int) ≤ z ∧ z ≤ x+t then row z else false
 
-private theorem clipped_exact (rule : Rule) (row : Int → Bool) (t : Nat) (x y : Int) :
-    evolve rule t (rowSeed 0 (clipped row t x)) (x,y) = evolve rule t (rowSeed 0 row) (x,y) := by
-  apply evolve_local
-  intro z near
-  have inside : x-(t : Int) ≤ z.1 ∧ z.1 ≤ x+t := ⟨near.1,near.2.1⟩
-  simp only [rowSeed,clipped,if_pos inside]
-
 private inductive Located (row : Int → Bool) (x : Int)
   | dead (empty : row x = false)
   | live (run : FrontPair.Run row) (inside : run.lo ≤ x ∧ x ≤ run.hi)
@@ -105,10 +98,6 @@ private def locate (row : Int → Bool) (t : Nat) (x : Int) (skip : Nat) (bounde
 def Obs (rule : Rule) (t : Nat) (x : Int) (row : Int → Bool) : Bool × Bool :=
   (evolve rule t (rowSeed 0 row) (x,-(t : Int)),evolve rule t (rowSeed 0 row) (x,-(t : Int)+1))
 
-private theorem obs_clipped (rule : Rule) (row : Int → Bool) (t : Nat) (x : Int) :
-    Obs rule t x (clipped row t x) = Obs rule t x row :=
-  Prod.ext (clipped_exact rule row t x _) (clipped_exact rule row t x _)
-
 private theorem obs_run (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (t : Nat) (x : Int) (run : FrontPair.Run row) (inside : run.lo ≤ x ∧ x ≤ run.hi) :
     Obs rule t x row = (liveInterval (run.lo+t) (run.hi-t) x,readRun run.lo run.hi t x) := by
@@ -117,54 +106,58 @@ private theorem obs_run (rule : Rule) (supported : rule = life ∨ rule = highLi
     Option.some.injEq,Int.zero_sub] at result
   exact result.symm
 
-/-- The second line's live region requires a run across the cone except for seven columns on either end. -/
-theorem dark_if_hole (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    (row : Int → Bool) (t : Nat) (x z : Int) (lo : x-(t : Int)+7 ≤ z)
-    (hi : z ≤ x+t-7) (hole : row z = false) : Obs rule t x row = (false,false) := by
-  rw [← obs_clipped rule row t x]
-  cases locate row t x 0 (by omega) (fun _ lo hi => False.elim (by omega)) with
-  | dead empty =>
-    have state := moving_dead (clipped row t x) x empty t
-    simp only [Obs,← Int.zero_sub (t : Int)]
-    rw [← moving_front_seed rule supported,← moving_trail_seed rule supported]
-    exact Prod.ext state.1 state.2
+/-- The executable part of a readout compatible with the seven-cell fringes. -/
+structure Readout (α : Type u) where
+  blank : α
+  fromRun : Int → Int → Nat → Int → α
+
+/-- The observations tested by the stream can share a single run lookup. -/
+structure Readout.Exact (reader : Readout α) (obs : Nat → Int → (Int → Bool) → α) : Prop where
+  agrees : ∀ (t : Nat) (x : Int) (a b : Int → Bool),
+    (∀ z, x-(t : Int) ≤ z → z ≤ x+t → a z = b z) → obs t x a = obs t x b
+  translate : ∀ t row edge, obs t (-(t : Int)) (fun z => row (edge+z)) = obs t (edge-t) row
+  atDead : ∀ t x row, row x = false → obs t x row = reader.blank
+  inRun : ∀ t x {row : Int → Bool} (run : FrontPair.Run row), run.lo ≤ x ∧ x ≤ run.hi →
+    obs t x row = reader.fromRun run.lo run.hi t x
+  runMargin : ∀ (t : Nat) (x lo hi z : Int),
+    x-(t : Int)+7 ≤ z → z ≤ x+t-7 → (z < lo ∨ hi < z) → reader.fromRun lo hi t x = reader.blank
+
+variable {α : Type u} {reader : Readout α} {obs : Nat → Int → (Int → Bool) → α}
+
+theorem Readout.Exact.coreHole (correct : reader.Exact obs)
+    (t : Nat) (x : Int) (row : Int → Bool) (z : Int) (lo : x-(t : Int)+7 ≤ z)
+    (hi : z ≤ x+t-7) (hole : row z = false) : obs t x row = reader.blank := by
+  have clip := correct.agrees t x (clipped row t x) row
+    (fun z lo hi => by simp only [clipped,if_pos (And.intro lo hi)])
+  rw [← clip]
+  cases locate row t x 0 (by omega) (fun _ a b => False.elim (by omega)) with
+  | dead empty => exact correct.atDead t x _ empty
   | live run inside =>
-    rw [obs_run rule supported t x run inside]
-    have clippedHole : clipped row t x z = false := by simp [clipped,show x-(t : Int) ≤ z ∧ z ≤ x+t by omega,hole]
-    apply Prod.ext
-    · apply Bool.eq_false_iff.mpr
-      intro lit
-      have ⟨a,b⟩ := of_decide_eq_true lit
-      have alive := run.live z (by omega) (by omega)
-      rw [clippedHole] at alive
-      contradiction
-    · apply Bool.eq_false_iff.mpr
-      intro lit
-      have ⟨a,b⟩ := readRun_margin run.lo run.hi t x lit
-      have alive := run.live z (by omega) (by omega)
-      rw [clippedHole] at alive
-      contradiction
+    rw [correct.inRun t x run inside]
+    apply correct.runMargin t x run.lo run.hi z lo hi
+    by_cases bounds : run.lo ≤ z ∧ z ≤ run.hi
+    · have h := run.live z bounds.1 bounds.2
+      have inCone : x-(t : Int) ≤ z ∧ z ≤ x+t := by omega
+      simp [clipped,inCone,hole] at h
+    · omega
 
-private def readCore (row : Int → Bool) (t : Nat) (x : Int) (skip : Nat) (bounded : skip ≤ t)
-    (core : ∀ z, x-(skip : Int) < z → z < x+skip → row z = true) : Bool × Bool :=
+private def readCore (reader : Readout α) (row : Int → Bool) (t : Nat) (x : Int)
+    (skip : Nat) (bounded : skip ≤ t) (core : ∀ z, x-(skip : Int) < z → z < x+skip → row z = true) : α :=
   match locate row t x skip bounded core with
-  | .dead _ => (false,false)
-  | .live run _ => (liveInterval (run.lo+t) (run.hi-t) x,readRun run.lo run.hi t x)
+  | .dead _ => reader.blank
+  | .live run _ => reader.fromRun run.lo run.hi t x
 
-private theorem readCore_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+private theorem readCore_exact (exactRead : reader.Exact obs)
     (row : Int → Bool) (t : Nat) (x : Int) (skip : Nat) (bounded : skip ≤ t)
     (core : ∀ z, x-(skip : Int) < z → z < x+skip → row z = true) :
-    readCore row t x skip bounded core = Obs rule t x row := by
-  rw [← obs_clipped rule row t x]
+    readCore reader row t x skip bounded core = obs t x row := by
+  have clip := exactRead.agrees t x (clipped row t x) row
+    (fun z lo hi => by simp only [clipped,if_pos (And.intro lo hi)])
+  rw [← clip]
   unfold readCore
   cases locate row t x skip bounded core with
-  | dead empty =>
-    have result := moving_dead (clipped row t x) x empty t
-    simp only [Obs,← Int.zero_sub (t : Int)]
-    rw [← moving_front_seed rule supported,← moving_trail_seed rule supported]
-    exact (Prod.ext result.1 result.2).symm
-  | live run inside =>
-    exact (obs_run rule supported t x run inside).symm
+  | dead empty => exact (exactRead.atDead t x _ empty).symm
+  | live run inside => exact (exactRead.inRun t x run inside).symm
 
 abbrev Fringe := Vector Bool 7
 
@@ -295,52 +288,67 @@ private theorem State.localCore (state : State t) (large : 7 ≤ t) (ready : 2*t
   have live : (-z).toNat-7 < state.past.run.val := by omega
   simp only [State.localRow,State.window,if_neg old,if_neg (Nat.not_lt_of_ge large),History.peek,if_pos live]
 
+def State.observeWith (state : State t) (reader : Readout α) : α :=
+  if small : t < 7 then
+    readCore reader state.localRow t (-(t : Int)) 0 (by omega) (fun _ lo hi => False.elim (by omega))
+  else if ready : 2*t-13 ≤ state.past.run.val then
+    readCore reader state.localRow t (-(t : Int)) (t-7) (by omega) (state.localCore (by omega) ready)
+  else reader.blank
+
+def pairReadout : Readout (Bool × Bool) :=
+  ⟨(false,false),fun lo hi t x => (liveInterval (lo+t) (hi-t) x,readRun lo hi t x)⟩
+
 /-- Query at the relative column `-t` immediately after the rightmost input
 arrives. The actual column is independent of the stored state. -/
-def State.observe (state : State t) : Bool × Bool :=
-  if small : t < 7 then
-    readCore state.localRow t (-(t : Int)) 0 (by omega) (fun _ lo hi => False.elim (by omega))
-  else if ready : 2*t-13 ≤ state.past.run.val then
-    readCore state.localRow t (-(t : Int)) (t-7) (by omega) (state.localCore (by omega) ready)
-  else (false,false)
+def State.observe (state : State t) : Bool × Bool := state.observeWith pairReadout
 
-private theorem obs_translate (rule : Rule) (t : Nat) (row : Int → Bool) (edge : Int) :
-    Obs rule t (-(t : Int)) (fun z => row (edge+z)) = Obs rule t (edge-t) row := by
+/-- Translate a cell query horizontally while leaving its strip level fixed. -/
+theorem planar_translate (rule : Rule) (t : Nat) (row : Int → Bool) (edge y : Int) :
+    evolve rule t (rowSeed 0 (fun z => row (edge+z))) (-(t : Int),y) =
+      evolve rule t (rowSeed 0 row) (edge-t,y) := by
   have shiftRow : shift (edge,0) (rowSeed 0 (fun z => row (edge+z))) = rowSeed 0 row := by
     funext ⟨x,y⟩
     simp [shift,sub,rowSeed,show edge+(x-edge) = x by omega]
-  have read (y : Int) := congrFun (evolve_shift rule t (rowSeed 0 (fun z => row (edge+z))) (edge,0)) (edge-t,y)
+  have read := congrFun (evolve_shift rule t (rowSeed 0 (fun z => row (edge+z))) (edge,0)) (edge-t,y)
   simp only [shiftRow,shift,sub,Prod.fst,Prod.snd,Int.sub_zero,
     show edge-(t : Int)-edge = -(t : Int) by omega] at read
-  exact Prod.ext (read _).symm (read _).symm
+  exact read.symm
+
+private theorem obs_translate (rule : Rule) (t : Nat) (row : Int → Bool) (edge : Int) :
+    Obs rule t (-(t : Int)) (fun z => row (edge+z)) = Obs rule t (edge-t) row :=
+  Prod.ext (planar_translate rule t row edge _) (planar_translate rule t row edge _)
+
+theorem planar_agree (rule : Rule) (t : Nat) (x y : Int) {a b : Int → Bool}
+    (same : ∀ z, x-(t : Int) ≤ z → z ≤ x+t → a z = b z) :
+    evolve rule t (rowSeed 0 a) (x,y) = evolve rule t (rowSeed 0 b) (x,y) := by
+  apply evolve_local
+  intro q close
+  simp only [rowSeed,same q.1 close.1 close.2.1]
 
 private theorem obs_agree (rule : Rule) (t : Nat) (x : Int) {a b : Int → Bool}
-    (same : ∀ z, x-(t : Int) ≤ z → z ≤ x+t → a z = b z) : Obs rule t x a = Obs rule t x b := by
-  have agrees (y : Int) : agreeWithin t (x,y) (rowSeed 0 a) (rowSeed 0 b) := by
-    intro q close
-    simp only [rowSeed,same q.1 close.1 close.2.1]
-  exact Prod.ext (evolve_local rule t (agrees _)) (evolve_local rule t (agrees _))
+    (same : ∀ z, x-(t : Int) ≤ z → z ≤ x+t → a z = b z) : Obs rule t x a = Obs rule t x b :=
+  Prod.ext (planar_agree rule t x _ same) (planar_agree rule t x _ same)
 
-theorem State.observe_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+theorem State.observeWith_exact (exactRead : reader.Exact obs)
     {state : State t} {row : Int → Bool} {edge : Int} (fits : state.Fits row (edge+1)) :
-    state.observe = Obs rule t (edge-t) row := by
+    state.observeWith reader = obs t (edge-t) row := by
   have outcome (ready : t < 7 ∨ 2*t-13 ≤ state.past.run.val) :
-      Obs rule t (-(t : Int)) state.localRow = Obs rule t (edge-t) row := by
-    rw [← obs_translate rule t row edge]
-    apply obs_agree
+      obs t (-(t : Int)) state.localRow = obs t (edge-t) row := by
+    rw [← exactRead.translate t row edge]
+    apply exactRead.agrees
     intro z lo hi
     have valid : (-z).toNat ≤ 2*t := by omega
     rw [State.localRow,state.window_exact fits ready _ valid]
     congr 1
     omega
-  unfold State.observe
+  unfold State.observeWith
   split
   · rename_i small
-    exact (readCore_exact rule supported ..).trans (outcome (.inl small))
+    exact (readCore_exact exactRead ..).trans (outcome (.inl small))
   · rename_i large
     split
     · rename_i ready
-      exact (readCore_exact rule supported ..).trans (outcome (.inr ready))
+      exact (readCore_exact exactRead ..).trans (outcome (.inr ready))
     · rename_i short
       have missing : ¬ ∀ z, edge+1-7-((2*t-13 : Nat) : Int) ≤ z → z < edge+1-7 → row z = true :=
         fun live => short ((fits.1.1 (2*t-13) (by omega)).mpr live)
@@ -353,7 +361,38 @@ theorem State.observe_exact (rule : Rule) (supported : rule = life ∨ rule = hi
         · exact False.elim (noHole ⟨z,by omega,by omega,off⟩)
         · rfl
       obtain ⟨z,lo,hi,off⟩ := dead
-      exact (dark_if_hole rule supported row t (edge-t) z (by omega) (by omega) off).symm
+      exact (exactRead.coreHole t (edge-t) row z (by omega) (by omega) off).symm
+
+theorem pairRun_margin (lo hi : Int) (t : Nat) (x z : Int) (first : x-(t : Int)+7 ≤ z)
+    (last : z ≤ x+t-7) (outside : z < lo ∨ hi < z) :
+    (liveInterval (lo+t) (hi-t) x,readRun lo hi t x) = (false,false) := by
+  apply Prod.ext
+  · exact decide_eq_false (by omega)
+  · apply Bool.eq_false_iff.mpr
+    intro lit
+    have bound := readRun_margin lo hi t x lit
+    omega
+
+theorem pairReadout_exact (rule : Rule) (supported : rule = life ∨ rule = highLife) :
+    pairReadout.Exact (Obs rule) where
+  agrees t x a b := @obs_agree rule t x a b
+  translate := obs_translate rule
+  atDead t x row hole := by
+    have result := moving_dead row x hole t
+    simp only [Obs,← Int.zero_sub (t : Int)]
+    rw [← moving_front_seed rule supported,← moving_trail_seed rule supported]
+    exact Prod.ext result.1 result.2
+  inRun t x _ run inside := obs_run rule supported t x run inside
+  runMargin t x lo hi z := pairRun_margin lo hi t x z
+
+theorem dark_if_hole (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    (row : Int → Bool) (t : Nat) (x z : Int) (lo : x-(t : Int)+7 ≤ z)
+    (hi : z ≤ x+t-7) (hole : row z = false) : Obs rule t x row = (false,false) :=
+  (pairReadout_exact rule supported).coreHole t x row z lo hi hole
+
+theorem State.observe_exact (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    {state : State t} {row : Int → Bool} {edge : Int} (fits : state.Fits row (edge+1)) :
+    state.observe = Obs rule t (edge-t) row := State.observeWith_exact (pairReadout_exact rule supported) fits
 
 private def Fringe.load (row : Int → Bool) (edge : Int) : Fringe :=
   Vector.ofFn fun i => row (edge-1-(i.val : Int))
@@ -612,9 +651,24 @@ private theorem State.congrPast {state : State t} {a b : Int → Bool} {edge : I
   · intro i within
     exact (fits.2 i within).trans (equal _ (by omega))
 
-private def advanceStream (future : Int → Bool) (state : State t) : Nat → State t
+/-- Feed a finite continuation to the already encoded past. -/
+def advanceStream (future : Int → Bool) (state : State t) : Nat → State t
   | 0 => state
   | n+1 => (advanceStream future state n).push (future n)
+
+theorem advanceStream_fits (past future : Int → Bool) (t n : Nat) :
+    (advanceStream future (State.ofSignal past t 0) n).Fits (FrontPair.join past future) (n : Int) := by
+  induction n with
+  | zero =>
+    exact State.congrPast (State.ofSignal_fits past t 0) (fun z before => (if_pos before).symm)
+  | succ n ih =>
+    have pushed := State.push_fits ih
+    simpa only [advanceStream,FrontPair.join,if_neg (show ¬ (n : Int) < 0 by omega),Int.natCast_succ] using pushed
+
+theorem Readout.Exact.stream (correct : reader.Exact obs) (t : Nat) (past future : Int → Bool) (offset : Nat) :
+    (advanceStream future (State.ofSignal past t 0) (offset+1)).observeWith reader =
+      obs t ((offset : Int)-t) (FrontPair.join past future) := by
+  exact State.observeWith_exact correct (by simpa only [Int.natCast_succ] using advanceStream_fits past future t (offset+1))
 
 /-- The finite code works for arbitrary supplied continuations in the same
 past/future protocol as the lower bound. -/
@@ -624,17 +678,7 @@ theorem scheme (rule : Rule) (supported : rule = life ∨ rule = highLife) (t : 
   refine ⟨fun past => State.ofSignal past t 0,fun state future offset =>
     (advanceStream future state (offset+1)).observe,?_⟩
   intro past future offset
-  have ready (n : Nat) :
-      (advanceStream future (State.ofSignal past t 0) n).Fits (FrontPair.join past future) (n : Int) := by
-    induction n with
-    | zero =>
-      exact State.congrPast (State.ofSignal_fits past t 0) (fun z before => (if_pos before).symm)
-    | succ n ih =>
-      have pushed := State.push_fits ih
-      simpa only [advanceStream,FrontPair.join,if_neg (show ¬ (n : Int) < 0 by omega),Int.natCast_succ] using pushed
-  have observed := State.observe_exact rule supported (edge := (offset : Int))
-    (by simpa only [Int.natCast_succ] using ready (offset+1))
-  exact observed
+  exact (pairReadout_exact rule supported).stream t past future offset
 
 private def advanceEarly (future : Int → Bool) (initial : FrontContinuation.State cap) :
     Nat → FrontContinuation.State cap

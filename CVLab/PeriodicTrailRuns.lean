@@ -206,13 +206,15 @@ theorem trailCheckpoint_wide (lo hi : Int) (t : Nat)
     omega
   omega
 
+/-- Replay the bounded suffix of a second-line checkpoint. -/
+def TrailCheckpoint.trail (step : TrailCheckpoint) (x : Int) : Bool :=
+  if 8 ≤ step.remain then false else
+    (iterate movingTick step.remain (pairedInterval step.lo step.hi)).2 x
+
 /-- Read one isolated run using a closed four-phase jump followed by a
 short replay. A remainder of at least eight is already extinct. -/
 def readRun (lo hi : Int) (t : Nat) (x : Int) : Bool :=
-  if t = 0 then false else
-    let step := trailCheckpoint lo hi t
-    if 8 ≤ step.remain then false else
-      (iterate movingTick step.remain (pairedInterval step.lo step.hi)).2 x
+  if t = 0 then false else (trailCheckpoint lo hi t).trail x
 
 theorem readRun_exact (lo hi : Int) (t : Nat) (x : Int) :
     readRun lo hi t x = (movingReplay (liveInterval lo hi) t).2 x := by
@@ -257,7 +259,7 @@ theorem readRun_margin (lo hi : Int) (t : Nat) (x : Int) (lit : readRun lo hi t 
   unfold readRun at lit
   split at lit
   · contradiction
-  · dsimp only at lit
+  · unfold TrailCheckpoint.trail at lit
     split at lit
     · contradiction
     · rename_i within
