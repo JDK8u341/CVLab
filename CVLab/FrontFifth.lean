@@ -190,4 +190,151 @@ theorem margin_seven_fails (high : Bool) :
     (Obs high 11 (-11) (FrontPair.join longPast emptyFuture)).2 = true :=
   ⟨rfl,(firstAnswer high).2⟩
 
+/-- Very small ages need no bits beyond their entire backward window. -/
+def fringeWidth (t : Nat) : Nat := min 8 (2*t+1)
+
+abbrev Stream (t : Nat) := FrontStream.CompactState t (fringeWidth t)
+
+private theorem fringe_bounded (t : Nat) : fringeWidth t ≤ 2*t+1 := Nat.min_le_right ..
+
+def Stream.ofSignal (row : Int → Bool) (t : Nat) (edge : Int) : Stream t :=
+  FrontStream.CompactState.ofSignal row t (fringeWidth t) edge (fringe_bounded t)
+
+def Stream.ofSparse (row : SparseRow p) (t : Nat) (edge : Int) : Stream t :=
+  FrontStream.CompactState.ofSparse row t (fringeWidth t) edge (fringe_bounded t)
+
+theorem Stream.ofSignal_fits (row : Int → Bool) (t : Nat) (edge : Int) :
+    (ofSignal row t edge).Fits row edge :=
+  FrontStream.CompactState.ofSignal_fits row t (fringeWidth t) edge _
+
+theorem Stream.ofSparse_fits (row : SparseRow p) (t : Nat) (edge : Int) :
+    (ofSparse row t edge).Fits (fun z => row.alive (residue p z)) edge :=
+  FrontStream.CompactState.ofSparse_fits row t (fringeWidth t) edge _
+
+private theorem streamCore {row : Int → Bool} {t : Nat}
+    (known : FrontStream.LiveCore row t (fringeWidth t) (-(t : Int))) :
+    FrontStream.LiveCore row t 8 (-(t : Int)) := by
+  have bound : fringeWidth t ≤ 8 := Nat.min_le_left ..
+  intro z lo hi
+  exact known z (by omega) (by omega)
+
+def Stream.observe (state : Stream t) (high : Bool) : Response :=
+  state.restore.readWindow blank fun row core => readOnCore high t (-(t : Int)) row (streamCore core)
+
+theorem Stream.observe_exact (high : Bool) {state : Stream t} {row : Int → Bool} {edge : Int}
+    (fits : state.Fits row (edge+1)) : state.observe high = Obs high t (edge-t) row := by
+  unfold Stream.observe
+  apply FrontStream.State.readWindow_exact (obs := Obs high) (FrontStream.CompactState.restore_fits fits)
+  · intro localRow core
+    exact readOnCore_exact high t (-(t : Int)) localRow (streamCore core)
+  · exact Prod.ext ((FrontQuad.reader_exact _ (ruleChoice high)).translate t row edge)
+      (FrontStream.planar_translate (planarRule high) t row edge _)
+  · exact agrees high t (-(t : Int))
+  · intro z lo hi dark
+    by_cases bound : 8 ≤ 2*t+1
+    · have eq : fringeWidth t = 8 := Nat.min_eq_left bound
+      rw [eq] at lo hi
+      exact dark_if_hole high t (edge-t) z row (by omega) (by omega) dark
+    · have eq : fringeWidth t = 2*t+1 := Nat.min_eq_right (by omega)
+      rw [eq] at lo hi
+      omega
+
+theorem Stream.advance_read (high : Bool) {state : Stream t} {row : Int → Bool} {edge : Int}
+    (fits : state.Fits row edge) (blocks : List FrontStream.Block) (covers : FrontStream.Covers row edge blocks) :
+    Stream.observe (state.advance blocks) high = Obs high t (edge+(FrontStream.span blocks : Int)-1-t) row := by
+  have advanced := FrontStream.CompactState.advance_fits fits blocks covers
+  rw [show edge+(FrontStream.span blocks : Int) = (edge+(FrontStream.span blocks : Int)-1)+1 by omega] at advanced
+  exact Stream.observe_exact high advanced
+
+/-- A block rewrite may change how the prefix is partitioned. Subsequent
+reads still agree when both representations cover the same input. -/
+theorem Stream.rewrite_blocks (high : Bool) {state : Stream t} {row : Int → Bool} {edge : Int}
+    (fits : state.Fits row edge) (a b suffix : List FrontStream.Block)
+    (sameLength : FrontStream.span a = FrontStream.span b)
+    (coversA : FrontStream.Covers row edge a) (coversB : FrontStream.Covers row edge b)
+    (coversSuffix : FrontStream.Covers row (edge+FrontStream.span a) suffix) :
+    Stream.observe ((state.advance a).advance suffix) high =
+      Stream.observe ((state.advance b).advance suffix) high := by
+  have fittedA := FrontStream.CompactState.advance_fits fits a coversA
+  have fittedB := FrontStream.CompactState.advance_fits fits b coversB
+  rw [← sameLength] at fittedB
+  exact (Stream.advance_read high fittedA suffix coversSuffix).trans
+    (Stream.advance_read high fittedB suffix coversSuffix).symm
+
+def Correct (high : Bool) (t : Nat) (encode : (Int → Bool) → Code)
+    (decode : Code → (Int → Bool) → Nat → Response) : Prop :=
+  ∀ past future offset, decode (encode past) future offset =
+    Obs high t ((offset : Int)-t) (FrontPair.join past future)
+
+theorem Stream.decode_correct (high : Bool) (t : Nat) :
+    Correct high t (fun past => ofSignal past t 0) (fun state future offset =>
+      Stream.observe (state.advanceStream future (offset+1)) high) := by
+  intro past future offset
+  apply Stream.observe_exact
+  simpa only [Int.natCast_succ] using
+    FrontStream.CompactState.advanceStream_fits past future t (fringeWidth t) (offset+1) (fringe_bounded t)
+
+theorem streaming_lower (high : Bool) (t : Nat)
+    (encode : (Int → Bool) → Code) (decode : Code → (Int → Bool) → Nat → Response)
+    (correct : Correct high t encode decode) :
+    ∃ embed : Fin (2*t+1) → Code, ∀ a b, embed a = embed b → a = b :=
+  FrontQuad.streaming_lower (planarRule high) (ruleChoice high) t encode (fun code future i => (decode code future i).1)
+    (fun past future offset => congrArg Prod.fst (correct past future offset))
+
+/-- The stored stream has a faithful code with one finite counter and sixteen register bits. -/
+theorem Stream.storage_bound (t : Nat) :
+    ∃ pack : Stream t → Fin (2*t+2) × BitVec (8+8), ∀ a b, pack a = pack b → a = b := by
+  have le : fringeWidth t+fringeWidth t ≤ 8+8 := by
+    have w : fringeWidth t ≤ 8 := Nat.min_le_left ..
+    omega
+  refine ⟨fun state => (state.pack.1,BitVec.setWidth' le state.pack.2),?_⟩
+  intro a b same
+  change (a.pack.1,BitVec.setWidth' le a.pack.2) = (b.pack.1,BitVec.setWidth' le b.pack.2) at same
+  apply FrontStream.CompactState.pack_injective
+  have counter : a.pack.1 = b.pack.1 := congrArg
+    (fun code : Fin (2*t+2) × BitVec 16 => code.1) same
+  refine Prod.ext counter ?_
+  have bits : BitVec.setWidth' le a.pack.2 = BitVec.setWidth' le b.pack.2 := congrArg Prod.snd same
+  apply BitVec.eq_of_getLsbD_eq
+  intro i within
+  have atBit := congrArg (fun w : BitVec (8+8) => w.getLsbD i) bits
+  change (BitVec.setWidth' le a.pack.2).getLsbD i = (BitVec.setWidth' le b.pack.2).getLsbD i at atBit
+  simpa only [BitVec.getLsbD_setWidth' le] using atBit
+
+/-- There is an exact continuation scheme whose code exposes the storage bound. -/
+theorem Stream.packed_scheme (high : Bool) (t : Nat) :
+    ∃ (encode : (Int → Bool) → Fin (2*t+2) × BitVec (fringeWidth t+fringeWidth t))
+      (decode : (Fin (2*t+2) × BitVec (fringeWidth t+fringeWidth t)) → (Int → Bool) → Nat → Response),
+      Correct high t encode decode := by
+  refine ⟨fun past => (ofSignal past t 0).pack,
+    fun code future offset => Stream.observe
+      ((FrontStream.CompactState.unpack code (fringe_bounded t)).advanceStream future (offset+1)) high,?_⟩
+  intro past future offset
+  dsimp only
+  rw [FrontStream.CompactState.unpack_pack]
+  exact Stream.decode_correct high t past future offset
+
+private theorem ageTwo_reflect (high : Bool) (x : Int) (row : Int → Bool) :
+    (Obs high 2 x row).2 = (Obs high 2 x row).1.1.1.1 :=
+  rowSeed_evolve_reflect (planarRule high) 0 row 2 (x,2)
+
+/-- The fifth output at age two is the reflection of the first. -/
+def decodeAgeTwo (state : Fin 6) (future : Int → Bool) (offset : Nat) : Response :=
+  let quad := FrontQuad.decodeAgeTwo state future offset
+  (quad,quad.1.1.1)
+
+theorem ageTwo_exact (high : Bool) :
+    Correct high 2 FrontTriple.AgeTwo.encode decodeAgeTwo := by
+  intro past future offset
+  unfold decodeAgeTwo
+  rw [FrontQuad.ageTwo_exact (planarRule high) (ruleChoice high) past future offset]
+  exact Prod.ext rfl (ageTwo_reflect high _ _).symm
+
+theorem ageTwo_minimal (high : Bool)
+    (encode : (Int → Bool) → Code) (decode : Code → (Int → Bool) → Nat → Response)
+    (correct : Correct high 2 encode decode) :
+    ∃ embed : Fin 6 → Code, ∀ a b, embed a = embed b → a = b :=
+  FrontQuad.ageTwo_minimal (planarRule high) (ruleChoice high) encode (fun code future i => (decode code future i).1)
+    (fun past future offset => congrArg Prod.fst (correct past future offset))
+
 end CVLab.FrontFifth
