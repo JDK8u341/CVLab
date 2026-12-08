@@ -244,7 +244,7 @@ private def earlyRun (t : Nat) (count : Fin 7) {past : Int → Bool}
   | .dead _ => none
   | .live run _ => encodeRun t count run.lo run.hi
 
-private def readRun (high : Bool) (t offset : Nat) (run : EarlyRun count) : Response :=
+def readRun (high : Bool) (t offset : Nat) (run : EarlyRun count) : Response :=
   match run with
   | none => blank
   | some (left,right) =>
@@ -255,7 +255,7 @@ private def readRun (high : Bool) (t offset : Nat) (run : EarlyRun count) : Resp
       (FrontQuad.readRun lo hi t x,readFifthIsolated high lo hi t x)
     else blank
 
-private theorem isolated_read (high : Bool) (t : Nat) (lo hi x : Int)
+theorem isolated_read (high : Bool) (t : Nat) (lo hi x : Int)
     (inside : lo ≤ x ∧ x ≤ hi) (late : 12 ≤ t) :
     Obs high t x (liveInterval lo hi) = (FrontQuad.readRun lo hi t x,readFifthIsolated high lo hi t x) := by
   let run : FrontPair.Run (liveInterval lo hi) :=
@@ -453,6 +453,117 @@ theorem scheme_exact (high : Bool) {t : Nat} (late : 12 ≤ t) :
     Correct high t (encode t) (decode high t) := by
   intro past future offset
   exact prepared_exact high late (FrontStream.suffixLength_fits past (2*t) 0) _ future offset
+
+def Code.suffix (c : Code t) (late : 12 ≤ t) : FrontContinuation.State (2*t) :=
+  match c with
+  | .inl long => ⟨long.val+7,by have := long.isLt; omega⟩
+  | .inr ⟨count,_⟩ => ⟨count.val,by have := count.isLt; omega⟩
+
+/-- Each endpoint code has a physical representative consisting of at
+    most two live intervals. -/
+def Code.representative (t : Nat) : Code t → Int → Bool
+  | .inl long => canonical (long.val+7)
+  | .inr ⟨count,none⟩ => canonical count.val
+  | .inr ⟨count,some (left,right)⟩ => fun z =>
+    liveInterval ((left.val : Int)-2*(t : Int)) ((right.val : Int)-8) z || canonical count.val z
+
+theorem Code.representative_fits (c : Code t) (late : 12 ≤ t) :
+    FrontContinuation.Fits (c.representative t) 0 (c.suffix late) := by
+  cases c with
+  | inl long => exact FrontPair.basicPast (Code.suffix (.inl long : Code t) late)
+  | inr data =>
+    obtain ⟨count,run⟩ := data
+    cases run with
+    | none => exact FrontPair.basicPast (Code.suffix (.inr ⟨count,none⟩ : Code t) late)
+    | some pair =>
+      obtain ⟨left,right⟩ := pair
+      let c : Code t := .inr ⟨count,some (left,right)⟩
+      let s := c.suffix late
+      let row := c.representative t
+      have countEq : s.val = count.val := rfl
+      have endBound := right.isLt
+      have countBound := count.isLt
+      have gap : row (0-(s.val : Int)-1) = false := by
+        simp only [row,c,representative,countEq]
+        rw [show liveInterval ((left.val : Int)-2*(t : Int)) ((right.val : Int)-8)
+            (0-(count.val : Int)-1) = false from decide_eq_false (by omega),
+          show canonical count.val (0-(count.val : Int)-1) = false from decide_eq_false (by omega)]
+        rfl
+      have active (z : Int) (lo : 0-(s.val : Int) ≤ z) (hi : z < 0) : row z = true := by
+        simp only [row,c,representative,show canonical count.val z = true from
+          decide_eq_true ⟨by rw [countEq] at lo; omega,by omega⟩,Bool.or_true]
+      have known := FrontContinuation.fits_at_dead (cap := 2*t) row 0 s.val gap active
+      have restored : FrontContinuation.jumpLive (0 : FrontContinuation.State (2*t)) s.val = s := by
+        apply Fin.ext
+        have := s.isLt
+        simp [FrontContinuation.jumpLive,Nat.min_eq_right (by omega : s.val ≤ 2*t)]
+      rwa [restored] at known
+
+theorem Code.representative_exact (c : Code t) (late : 12 ≤ t) (high : Bool) (future : Int → Bool)
+    (offset : Nat) :
+    decode high t c future offset =
+      Obs high t ((offset : Int)-t) (FrontPair.join (c.representative t) future) := by
+  cases c with
+  | inl long => exact readStream_exact high (simpleState_fits t (long.val+7)) future offset
+  | inr data =>
+    obtain ⟨count,run⟩ := data
+    let c : Code t := .inr ⟨count,run⟩
+    let past := c.representative t
+    let s := c.suffix late
+    have countEq : s.val = count.val := rfl
+    have countBound := count.isLt
+    have fits := c.representative_fits late
+    suffices found : ∃ place : FrontStream.Located (olderView t past) (-8),
+        encodePrepared t s (fun _ => place) = c by
+      obtain ⟨place,eq⟩ := found
+      have answer := prepared_exact high late fits (fun _ => place) future offset
+      rw [eq] at answer
+      exact answer
+    cases run with
+    | none =>
+      have dead : olderView t past (-8) = false := by
+        have empty : canonical count.val (-8) = false := decide_eq_false (by omega)
+        simp [past,c,representative,olderView,FrontStream.clipped,FrontPair.join,empty]
+      refine ⟨.dead dead,?_⟩
+      unfold encodePrepared
+      rw [dif_pos (show s.val < 7 by rw [countEq]; exact countBound)]
+      rfl
+    | some pair =>
+      obtain ⟨left,right⟩ := pair
+      have leftBound := left.isLt
+      have rightBound := right.isLt
+      let lo : Int := (left.val : Int)-2*(t : Int)
+      let hi : Int := (right.val : Int)-8
+      have view (z : Int) (before : z < -(count.val : Int)) :
+          olderView t past z = FrontStream.clipped (liveInterval lo hi) (2*t-8) (-8) z := by
+        have empty : canonical count.val z = false := decide_eq_false (by omega)
+        simp [olderView,FrontStream.clipped,FrontPair.join,show z < 0 by omega,past,c,representative,
+          lo,hi,empty]
+      have live (z : Int) (lower : lo ≤ z) (upper : z ≤ hi) : olderView t past z = true := by
+        rw [view z (by dsimp [hi] at upper; omega),FrontStream.clipped,
+          if_pos (by dsimp [lo,hi] at *; omega)]
+        exact decide_eq_true ⟨lower,upper⟩
+      have dead (z : Int) (early : z < -(count.val : Int)) (outside : ¬ (lo ≤ z ∧ z ≤ hi)) :
+          olderView t past z = false := by
+        rw [view z early]
+        simp only [FrontStream.clipped,liveInterval,decide_eq_false outside,ite_self]
+      let before := dead (lo-1) (by dsimp [lo]; omega) (by omega)
+      let after := dead (hi+1) (by dsimp [hi]; omega) (by omega)
+      refine ⟨.live ⟨lo,hi,live,before,after⟩ ⟨by dsimp [lo]; omega,by dsimp [hi]; omega⟩,?_⟩
+      unfold encodePrepared
+      rw [dif_pos (show s.val < 7 by rw [countEq]; exact countBound)]
+      change (Sum.inr ⟨⟨count.val,countBound⟩,encodeRun t ⟨count.val,countBound⟩ lo hi⟩ : Code t) =
+        .inr ⟨count,some (left,right)⟩
+      have bounds : 0 ≤ lo+2*(t : Int) ∧ lo+2*(t : Int) < 15 ∧ -8 ≤ hi ∧ hi ≤ -(count.val : Int)-2 := by
+        dsimp [lo,hi]
+        omega
+      unfold encodeRun
+      rw [dif_pos bounds]
+      have leftMatch : (lo+2*(t : Int)).toNat = left.val := by dsimp [lo]; omega
+      have rightMatch : (hi+8).toNat = right.val := by dsimp [hi]; omega
+      have leftEq : (⟨(lo+2*(t : Int)).toNat,by omega⟩ : Fin 15) = left := Fin.ext leftMatch
+      have rightEq : (⟨(hi+8).toNat,by omega⟩ : Fin (7-count.val)) = right := Fin.ext rightMatch
+      rw [leftEq,rightEq]
 
 private def spike (k offset : Nat) : Int → Bool :=
   let center : Int := (offset : Int)-(4*k+27 : Nat)

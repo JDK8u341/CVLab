@@ -236,7 +236,7 @@ private theorem Certificate.mem_leaders [BEq Response] [LawfulBEq Response] {mac
   exact ((machine.leader_exact certificate.depth s (table.leader s)).mpr
     (machine.leader_same certificate.depth s)).symm
 
-private theorem atIndex [BEq α] [LawfulBEq α] (xs : List α) (a : α) (used : a ∈ xs) :
+theorem getElem_idxOf [BEq α] [LawfulBEq α] (xs : List α) (a : α) (used : a ∈ xs) :
     xs[xs.idxOf a]'(List.idxOf_lt_length used) = a := by
   induction xs with
   | nil => simp at used
@@ -266,7 +266,7 @@ theorem Certificate.representative_exact [BEq Response] [LawfulBEq Response] {ma
     (certificate : Certificate machine) (s : Fin states) :
     certificate.classes.representatives[certificate.classes.codes[s.val].val] = certificate.table.leader s := by
   simp only [Certificate.classes,Vector.getElem_ofFn,Vector.getElem_mk,List.getElem_toArray]
-  exact atIndex _ _ (certificate.mem_leaders s)
+  exact getElem_idxOf _ _ (certificate.mem_leaders s)
 
 theorem Certificate.codes_exact [BEq Response] [LawfulBEq Response] {machine : Machine states labels Response}
     (certificate : Certificate machine) (a b : Fin states) :

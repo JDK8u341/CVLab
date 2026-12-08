@@ -1,7 +1,9 @@
 import CVLab.PeriodicFifthMemory
-import CVLab.PeriodicPackedSixth
+import CVLab.PeriodicPackedInterval
 
 namespace CVLab.PeriodicColumns
+
+open PackedFifthStrip (packedTick unpack unpack_iterate)
 
 private def marginCheck (age : Nat) (columns : Vector FifthColumn width) : Bool :=
   (List.finRange width).all fun i =>
@@ -36,44 +38,6 @@ private theorem checkSlices_support (rule : Rule) (age : Nat) (columns : Vector 
       simpa only [Nat.add_right_comm age 1 delta, Nat.add_assoc] using
         ih (age+1) (stepFifthPiece rule columns) both.2 delta (by omega) lit
 
-private def PackedSixth.shift (f : BitVec w → BitVec w) (s : PackedSixth w) : PackedSixth w :=
-  ⟨f s.front,f s.second,f s.third,f s.fourth,f s.fifth,f s.sixth⟩
-
-private def packedTick (high : Bool) (word : PackedSixth w) : PackedSixth w :=
-  PackedSixth.next high (word.shift (· <<< 1)) word (word.shift (· >>> 1))
-
-private def unpack (word : PackedSixth w) : Vector FifthColumn w :=
-  Vector.ofFn fun i => (word.read i.val).outer
-
-private theorem packedTick_exact (high : Bool) (word : PackedSixth w) :
-    unpack (packedTick high word) = stepFifthPiece (planarRule high) (unpack word) := by
-  have right (i : Nat) (within : i < w) :
-      ((word.shift (· >>> 1)).read i).outer = readFifthColumn (unpack word) ((i : Int)+1) := by
-    by_cases room : i+1 < w
-    · simp [PackedSixth.shift,PackedSixth.read,BitVec.getLsbD_ushiftRight,readFifthColumn,unpack,
-        BitVec.getLsbD_eq_getElem,room,
-        show (0 : Int) ≤ (i : Int)+1 by omega,show (i : Int)+1 < w by omega,Nat.add_comm]
-    · have away (x : BitVec w) : x.getLsbD (i+1) = false :=
-        BitVec.getLsbD_ge _ _ (by omega)
-      simp [PackedSixth.shift,PackedSixth.read,BitVec.getLsbD_ushiftRight,readFifthColumn,
-        show ¬ (0 ≤ (i : Int)+1 ∧ (i : Int)+1 < w) by omega,away,Nat.add_comm]
-      rfl
-  have left (i : Nat) (within : i < w) :
-      ((word.shift (· <<< 1)).read i).outer = readFifthColumn (unpack word) ((i : Int)-1) := by
-    by_cases zero : i = 0
-    · subst i
-      simp [PackedSixth.shift,PackedSixth.read,BitVec.getLsbD_shiftLeft,readFifthColumn]
-      rfl
-    · have loc : ((i : Int)-1).toNat = i-1 := by omega
-      simp [PackedSixth.shift,PackedSixth.read,BitVec.getLsbD_shiftLeft,readFifthColumn,unpack,
-        within,show ¬ i < 1 by omega, show 0 ≤ (i : Int)-1 ∧ (i : Int)-1 < w by omega,loc]
-  apply Vector.ext
-  intro i within
-  simp only [unpack,Vector.getElem_ofFn,packedTick,PackedSixth.next_read _ i within,stepFifthPiece]
-  change FifthColumn.next (planarRule high) _ _ _ = FifthColumn.next (planarRule high) _ _ _
-  rw [left i within,right i within]
-  rfl
-
 private def packedSeed (width : Nat) : PackedSixth width :=
   ⟨~~~(0 : BitVec width),0,0,0,0,0⟩
 
@@ -82,13 +46,6 @@ private theorem unpack_seed (width : Nat) :
   apply Vector.ext
   intro i within
   simp [unpack,packedSeed,PackedSixth.read,FifthColumn.seed,BitVec.getLsbD_not,within]
-
-private theorem unpack_iterate (high : Bool) (time : Nat) (word : PackedSixth w) :
-    unpack (iterate (packedTick high) time word) =
-      iterate (stepFifthPiece (planarRule high)) time (unpack word) := by
-  induction time with
-  | zero => rfl
-  | succ time ih => rw [iterate,iterate,packedTick_exact,ih]
 
 private def marginMask (width age : Nat) : BitVec width :=
   let interiorEnd := width+8-age
