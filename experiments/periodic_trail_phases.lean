@@ -120,8 +120,10 @@ private def distanceCheck (p : Nat) : IO Nat := do
       if qs.all fun q => (if q.trail then frames[q.age]!.2 i else frames[q.age]!.1 i) == q.live then
         some score
       else none).min?
-    let actual := TrailDistance.compile p origin x qs
-    unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == expected do
+    let pairs := TrailDistance.compile p origin x qs
+    let actual := TrailDistance.compileInterval p origin x qs
+    let holes (program : FrontProgram p) := FrontInverse.zeroCount program.row.alive
+    unless actual.map holes == expected && pairs.map holes == expected do
       throw (IO.userError s!"Same-column minimum mismatch at period {p+1}, flag mask {flags}")
     if let some program := actual then
       successes := successes+1
@@ -129,6 +131,12 @@ private def distanceCheck (p : Nat) : IO Nat := do
       unless shared == qs.map TrailDistance.Query.live &&
         shared == TrailDistance.replayInitial program x (qs.take 3) ++ TrailDistance.replayInitial program x (qs.drop 3) do
         throw (IO.userError "Batch and composed same-column replay must agree")
+      for small in [:p+1] do
+        let cap : TrailDistance.DistanceInterval := ⟨0,p+2⟩
+        let first := TrailDistance.restrictDistances small cap (qs.take 3)
+        let second := TrailDistance.restrictDistances small cap (qs.drop 3)
+        unless first.intersect second == TrailDistance.restrictDistances small cap qs do
+          throw (IO.userError "Intersecting cached group summaries must reproduce the exact ordered fold")
       for high in [false,true] do
         unless qs.all (fun q => (program.advance q.age).read high (q.site origin x) == q.live) do
           throw (IO.userError "A same-column witness disagreed with the indexed planar decoder")
@@ -184,6 +192,32 @@ private def hugeDistanceCheck : IO Unit := do
     throw (IO.userError "Shared and separate same-column replay disagree at the large period")
   IO.println s!"256 reads with one endpoint lookup {(endBatch-startBatch)/1000} μs, or separate lookups {(endSeparate-endBatch)/1000} μs."
 
+private def intervalCheck : IO Unit := do
+  let period : Nat := 2^90
+  let origin : Int := 10^71
+  let x : Int := -(10^61)*(period : Int)+37
+  let terminal := 4*(period/32)+1
+  let decoys : List TrailDistance.Query := (List.range 64).map fun k => ⟨4*(k+2)+2,true,false,k%2 == 1⟩
+  let qs := decoys ++ [⟨terminal,false,false,true⟩,⟨terminal,true,true,false⟩]
+  let start ← IO.monoNanosNow
+  let some pairs := TrailDistance.compile (period-1) origin x qs
+    | throw (IO.userError "The pair comparison should find the two-hole terminal run")
+  let between ← IO.monoNanosNow
+  let some faster := TrailDistance.compileInterval (period-1) origin x qs
+    | throw (IO.userError "The interval intersection should find the two-hole terminal run")
+  let done ← IO.monoNanosNow
+  let expected := qs.map TrailDistance.Query.live
+  for program in [pairs,faster] do
+    unless TrailDistance.replayInitial program x qs == expected do
+      throw (IO.userError "Large-period terminal replay disagreed with the requirements")
+    unless !(program.row.alive (residue (period-1) (x-(terminal-1 : Nat)))) &&
+      !(program.row.alive (residue (period-1) (x+(terminal-1 : Nat)))) do
+      throw (IO.userError "Both distinct terminal endpoints must be dead")
+  for high in [false,true] do
+    unless qs.all (fun q => (faster.advance q.age).read high (q.site origin x) == q.live) do
+      throw (IO.userError "The interval result disagreed with the indexed planar decoder")
+  IO.println s!"66 queries, two required holes in period 2^90. Pair search {(between-start)/1000} μs. Interval search {(done-between)/1000} μs."
+
 def main : IO Unit := do
   let mut checks := 0
   let mut successes := 0
@@ -196,5 +230,6 @@ def main : IO Unit := do
   jointChecks
   hugeCheck
   hugeDistanceCheck
+  intervalCheck
   IO.println s!"Checked {checks} seed/age/residue combinations. 192 automatic mixtures matched exhaustive minima, with {successes} successes replayed under both rules."
   IO.println s!"1536 same-column mixtures matched exhaustive minima. {distances} successes replayed under both rules."

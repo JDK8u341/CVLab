@@ -132,7 +132,167 @@ theorem Query.readRun_congr (q : Query) (a b c d : Nat)
     simp only [decide_eq_true_eq]
     omega
 
+theorem Query.readRun_swap (q : Query) (left right : Nat) : q.readRun left right = q.readRun right left := by
+  unfold readRun
+  split
+  · cases q.age with
+    | zero => rfl
+    | succ n =>
+      have phase : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+      rcases phase with h | h | h | h <;> simp only [runRead,h] <;>
+        apply Bool.eq_iff_iff.mpr <;> simp only [decide_eq_true_eq] <;> omega
+  · apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq]
+    omega
+
+inductive DistanceTest where
+  | constant (value : Bool)
+  | below (cut : Nat)
+  | atLeast (cut : Nat)
+
+def DistanceTest.read (test : DistanceTest) (distance : Nat) : Bool :=
+  match test with
+  | .constant value => value
+  | .below cut => decide (distance < cut)
+  | .atLeast cut => decide (cut ≤ distance)
+
+/-- Fix the smaller distance. The reading in the larger distance is a constant or a single cut. -/
+def Query.distanceTest (q : Query) (small : Nat) : DistanceTest :=
+  if q.trail then
+    match q.age with
+    | 0 => .constant false
+    | n+1 =>
+      match n%4 with
+      | 0 => if n+1 < small then .constant true
+        else if 0 < n ∧ small = n then .below (n+1)
+        else .constant false
+      | 1 => if small = n+1 then .atLeast (n+2) else .constant false
+      | 2 => .constant (decide (n < small))
+      | _ => if small = n then .atLeast (n+2)
+        else if small = n+1 then .below (n+2)
+        else .constant false
+  else .constant (decide (q.age < small))
+
+theorem Query.distanceTest_exact (q : Query) (small large : Nat) (ordered : small ≤ large) :
+    (q.distanceTest small).read large = q.readRun small large := by
+  unfold distanceTest readRun
+  split
+  · cases q.age with
+    | zero => rfl
+    | succ n =>
+      have phase : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+      rcases phase with h | h | h | h <;> simp only [runRead,h] <;>
+        repeat' split
+      all_goals
+        apply Bool.eq_iff_iff.mpr
+        simp [DistanceTest.read] <;> omega
+  · apply Bool.eq_iff_iff.mpr
+    simp only [DistanceTest.read,decide_eq_true_eq]
+    omega
+
+/-- An interval of possible larger distances with an exclusive upper endpoint. -/
+structure DistanceInterval where
+  lower : Nat
+  upper : Nat
+  deriving DecidableEq
+
+def DistanceInterval.Contains (interval : DistanceInterval) (distance : Nat) : Prop :=
+  interval.lower ≤ distance ∧ distance < interval.upper
+
+def DistanceInterval.intersect (first second : DistanceInterval) : DistanceInterval :=
+  ⟨max first.lower second.lower,min first.upper second.upper⟩
+
+theorem DistanceInterval.contains_intersect (first second : DistanceInterval) (d : Nat) :
+    (first.intersect second).Contains d ↔ first.Contains d ∧ second.Contains d := by
+  simp only [intersect,Contains,Nat.max_le,Nat.lt_min]
+  omega
+
+theorem DistanceInterval.intersect_assoc (a b c : DistanceInterval) :
+    (a.intersect b).intersect c = a.intersect (b.intersect c) := by
+  simp [intersect,Nat.max_assoc,Nat.min_assoc]
+
+private def DistanceInterval.restrict (current : DistanceInterval) (test : DistanceTest) (live : Bool) :
+    DistanceInterval :=
+  match test with
+  | .constant value => if live == value then current else ⟨current.lower,0⟩
+  | .below cut => if live then ⟨current.lower,min current.upper cut⟩ else ⟨max current.lower cut,current.upper⟩
+  | .atLeast cut => if live then ⟨max current.lower cut,current.upper⟩ else ⟨current.lower,min current.upper cut⟩
+
+private theorem DistanceInterval.contains_restrict (current : DistanceInterval) (test : DistanceTest)
+    (live : Bool) (large : Nat) :
+    (current.restrict test live).Contains large ↔ current.Contains large ∧ test.read large = live := by
+  cases test with
+  | constant value => cases value <;> cases live <;> simp [restrict,Contains,DistanceTest.read]
+  | below cut => cases live <;> simp [restrict,Contains,DistanceTest.read,Nat.max_le,Nat.lt_min] <;> omega
+  | atLeast cut => cases live <;> simp [restrict,Contains,DistanceTest.read,Nat.max_le,Nat.lt_min] <;> omega
+
+private theorem DistanceInterval.restrict_intersect (a b : DistanceInterval) (test : DistanceTest) (live : Bool) :
+    (a.intersect b).restrict test live = a.intersect (b.restrict test live) := by
+  cases test with
+  | constant value => cases value <;> cases live <;> simp [restrict,intersect]
+  | below cut => cases live <;> simp [restrict,intersect,Nat.max_assoc,Nat.min_assoc]
+  | atLeast cut => cases live <;> simp [restrict,intersect,Nat.max_assoc,Nat.min_assoc]
+
+/-- Intersect the current distance interval with a group of requested readings. -/
+def restrictDistances (small : Nat) (current : DistanceInterval) (qs : List Query) : DistanceInterval :=
+  qs.foldl (fun range q => range.restrict (q.distanceTest small) q.live) current
+
+theorem restrictDistances_append (small : Nat) (current : DistanceInterval) (first second : List Query) :
+    restrictDistances small current (first ++ second) =
+      restrictDistances small (restrictDistances small current first) second := by
+  simp [restrictDistances,List.foldl_append]
+
+theorem restrictDistances_intersect (small : Nat) (a b : DistanceInterval) (qs : List Query) :
+    restrictDistances small (a.intersect b) qs = a.intersect (restrictDistances small b qs) := by
+  induction qs generalizing b with
+  | nil => rfl
+  | cons q rest ih =>
+    change restrictDistances small ((a.intersect b).restrict (q.distanceTest small) q.live) rest =
+      a.intersect (restrictDistances small (b.restrict (q.distanceTest small) q.live) rest)
+    rw [DistanceInterval.restrict_intersect,ih]
+
+/-- Groups cached at the same smaller distance and cap compose by intersecting their endpoints. -/
+theorem restrictDistances_merge (small cap : Nat) (first second : List Query) :
+    restrictDistances small ⟨0,cap⟩ (first ++ second) =
+      (restrictDistances small ⟨0,cap⟩ first).intersect (restrictDistances small ⟨0,cap⟩ second) := by
+  let base : DistanceInterval := ⟨0,cap⟩
+  have self : base.intersect base = base := by simp [DistanceInterval.intersect]
+  have same : (restrictDistances small base first).intersect base = restrictDistances small base first := by
+    rw [show ∀ a b : DistanceInterval, a.intersect b = b.intersect a from
+      fun a b => by simp [DistanceInterval.intersect,Nat.max_comm,Nat.min_comm],← restrictDistances_intersect,self]
+  rw [restrictDistances_append]
+  change restrictDistances small (restrictDistances small base first) second = _
+  calc
+    _ = restrictDistances small ((restrictDistances small base first).intersect base) second :=
+      congrArg (fun start => restrictDistances small start second) same.symm
+    _ = _ := restrictDistances_intersect small _ base second
+
+theorem restrictDistances_exact (small large : Nat) (ordered : small ≤ large) (current : DistanceInterval)
+    (qs : List Query) : (restrictDistances small current qs).Contains large ↔
+      current.Contains large ∧ (qs.all fun q => q.readRun small large == q.live) := by
+  induction qs generalizing current with
+  | nil => simp [restrictDistances]
+  | cons q rest ih =>
+    change (restrictDistances small (current.restrict (q.distanceTest small) q.live) rest).Contains large ↔ _
+    rw [ih,DistanceInterval.contains_restrict,q.distanceTest_exact small large ordered]
+    simp only [List.all_cons,Bool.and_eq_true,beq_iff_eq, and_assoc]
+
+private theorem restrictDistances_subset (small large : Nat) (current : DistanceInterval) (qs : List Query)
+    (kept : (restrictDistances small current qs).Contains large) : current.Contains large := by
+  induction qs generalizing current with
+  | nil => exact kept
+  | cons q rest ih =>
+    change (restrictDistances small (current.restrict (q.distanceTest small) q.live) rest).Contains large at kept
+    exact ((current.contains_restrict _ _ _).mp (ih _ kept)).1
+
 def cuts (qs : List Query) : List Nat := qs.flatMap Query.boundaries
+
+theorem cuts_length (qs : List Query) : (cuts qs).length = 3*qs.length := by
+  induction qs with
+  | nil => rfl
+  | cons q qs ih =>
+    simp only [cuts,List.flatMap_cons,Query.boundaries,List.length_append,List.length_cons,List.length_nil] at ih ⊢
+    omega
 
 private theorem project_cuts (source thresholds : List Nat) (d : Nat) (has : ∀ t ∈ thresholds, t ∈ source) :
     SameCuts thresholds d (FrontInverse.maxBelow d source) := by
@@ -226,8 +386,11 @@ private def pairBranches (p : Nat) (qs : List Query) : List (Branch p) :=
   let endpoints := 1 :: cuts qs
   endpoints.flatMap fun l => endpoints.filterMap (makeRun p l)
 
+private def cheapBranches (p : Nat) (qs : List Query) : List (Branch p) :=
+  .uniform :: .hole :: singleBranches p qs
+
 private def branches (p : Nat) (qs : List Query) : List (Branch p) :=
-  Branch.uniform :: Branch.hole :: (singleBranches p qs ++ pairBranches p qs)
+  cheapBranches p qs ++ pairBranches p qs
 
 private theorem singleBranches_complete (qs : List Query) (l r : Fin (p+1))
     (lp : 0 < l.val) (rp : 0 < r.val) (sum : l.val+r.val = p+1)
@@ -291,6 +454,87 @@ private def Valid : Branch p → Prop
   | .uniform | .hole => True
   | .run l r _ _ => l.val+r.val ≤ p+1
 
+private def intervalBranch (p : Nat) (qs : List Query) (small : Nat) : Option (Branch p) :=
+  let feasible := restrictDistances small ⟨small,p+2-small⟩ qs
+  if feasible.lower < feasible.upper then makeRun p small feasible.lower else none
+
+private theorem intervalBranch_sound (p : Nat) (qs : List Query) (small : Nat) {branch : Branch p}
+    (found : intervalBranch p qs small = some branch) : Valid branch ∧ agrees qs branch = true := by
+  let start : DistanceInterval := ⟨small,p+2-small⟩
+  let feasible := restrictDistances small start qs
+  change (if feasible.lower < feasible.upper then makeRun p small feasible.lower else none) = some branch at found
+  split at found
+  · rename_i nonempty
+    have member : feasible.Contains feasible.lower := ⟨Nat.le_refl _,nonempty⟩
+    have ordered := (restrictDistances_subset small feasible.lower start qs member).1
+    have reads := ((restrictDistances_exact small feasible.lower ordered start qs).mp member).2
+    unfold makeRun at found
+    split at found
+    · rename_i fit
+      cases Option.some.inj found
+      exact ⟨fit.2.2,reads⟩
+    · contradiction
+  · contradiction
+
+private theorem intervalBranch_complete (p : Nat) (qs : List Query) (small large : Nat)
+    (pos : 0 < small) (ordered : small ≤ large) (sum : small+large ≤ p+1)
+    (reads : (qs.all fun q => q.readRun small large == q.live) = true) :
+    ∃ branch, intervalBranch p qs small = some branch := by
+  let start : DistanceInterval := ⟨small,p+2-small⟩
+  let feasible := restrictDistances small start qs
+  have allowed : start.Contains large := ⟨ordered,by dsimp [start]; omega⟩
+  have member : feasible.Contains large := (restrictDistances_exact small large ordered start qs).mpr ⟨allowed,reads⟩
+  have nonempty : feasible.lower < feasible.upper := Nat.lt_of_le_of_lt member.1 member.2
+  have ⟨ordered',maximum⟩ := restrictDistances_subset small feasible.lower start qs ⟨Nat.le_refl _,nonempty⟩
+  change small ≤ feasible.lower at ordered'
+  change feasible.lower < p+2-small at maximum
+  have fit : 0 < small ∧ 0 < feasible.lower ∧ small+feasible.lower ≤ p+1 := ⟨pos,by omega,by omega⟩
+  refine ⟨.run ⟨small,by omega⟩ ⟨feasible.lower,by omega⟩ fit.1 fit.2.1,?_⟩
+  change (if feasible.lower < feasible.upper then makeRun p small feasible.lower else none) = _
+  simp [nonempty,makeRun,fit]
+
+private def intervalBranches (p : Nat) (qs : List Query) : List (Branch p) :=
+  (1 :: cuts qs).filterMap (intervalBranch p qs)
+
+private theorem intervalBranches_run (p : Nat) (qs : List Query) (small large : Nat)
+    (pos : 0 < small) (ordered : small ≤ large) (sum : small+large ≤ p+1)
+    (reads : (qs.all fun q => q.readRun small large == q.live) = true) :
+    ∃ b ∈ intervalBranches p qs, agrees qs b = true := by
+  let endpoints := 1 :: cuts qs
+  let picked := FrontInverse.maxBelow small endpoints
+  obtain ⟨below,listed,maximal⟩ := FrontInverse.maxBelow_spec small endpoints
+  have positive : 0 < picked := maximal 1 List.mem_cons_self pos
+  have kept := sameRun qs small large picked large
+    (project_cuts _ _ _ (fun t present => List.mem_cons_of_mem _ present)) (fun _ _ => Iff.rfl)
+  obtain ⟨branch,chosen⟩ := intervalBranch_complete p qs picked large positive (Nat.le_trans below ordered)
+    (by omega) (kept ▸ reads)
+  exact ⟨branch,List.mem_filterMap.mpr ⟨picked,listed.resolve_left (Nat.ne_of_gt positive),chosen⟩,
+    (intervalBranch_sound p qs picked chosen).2⟩
+
+private theorem intervalBranches_complete (p : Nat) (qs : List Query) (row : Row p) (x : Int)
+    (fit : Fits qs row x) : ∃ b ∈ cheapBranches p qs ++ intervalBranches p qs, agrees qs b = true := by
+  obtain ⟨branch,matched⟩ := Branch.exists_matches row x
+  have valid := (agrees_exact qs branch row x matched).mpr fit
+  cases branch with
+  | uniform => exact ⟨.uniform,List.mem_cons_self,valid⟩
+  | hole => exact ⟨.hole,List.mem_cons_of_mem _ List.mem_cons_self,valid⟩
+  | run l r lp rp =>
+    have sum := runSum row x l r lp rp matched
+    have ordered : l.val ≤ r.val ∨ r.val ≤ l.val := Nat.le_total _ _
+    have existsOne : ∃ b ∈ intervalBranches p qs, agrees qs b = true := by
+      rcases ordered with increasing | decreasing
+      · exact intervalBranches_run p qs l.val r.val lp increasing sum valid
+      · have backward : (qs.all fun q => q.readRun r.val l.val == q.live) = true := by
+          have same : (fun q : Query => q.readRun r.val l.val == q.live) =
+              (fun q : Query => q.readRun l.val r.val == q.live) := by
+            funext q
+            rw [q.readRun_swap r.val l.val]
+          rw [same]
+          exact valid
+        exact intervalBranches_run p qs r.val l.val rp decreasing (by omega) backward
+    obtain ⟨b,present,yes⟩ := existsOne
+    exact ⟨b,List.mem_append_right _ present,yes⟩
+
 private theorem endpoints_eq (x : Int) (l r : Fin (p+1)) (lp : 0 < l.val) (rp : 0 < r.val)
     (fit : l.val+r.val ≤ p+1) :
     residue p (x-(l.val : Int)) = residue p (x+(r.val : Int)) ↔ l.val+r.val = p+1 := by
@@ -349,8 +593,8 @@ private theorem makeRun_valid (p l r : Nat) (branch : Branch p) (found : makeRun
 
 private theorem branches_valid (p : Nat) (qs : List Query) (branch : Branch p) (found : branch ∈ branches p qs) :
     Valid branch := by
-  simp only [branches,List.mem_cons,List.mem_append] at found
-  rcases found with rfl | rfl | single | pair
+  simp only [branches,cheapBranches,List.mem_cons,List.mem_append] at found
+  rcases found with (rfl | rfl | single) | pair
   · trivial
   · trivial
   · obtain ⟨l,_,hit⟩ := List.mem_filterMap.mp single
@@ -359,15 +603,22 @@ private theorem branches_valid (p : Nat) (qs : List Query) (branch : Branch p) (
     obtain ⟨r,_,hit⟩ := List.mem_filterMap.mp each
     exact makeRun_valid _ l r branch hit
 
-private def choose (p : Nat) (qs : List Query) : Option (Branch p) :=
+private def chooseCheap (p : Nat) (qs : List Query) : Option (Branch p) :=
   bif agrees qs (.uniform : Branch p) then some .uniform
   else bif agrees qs (.hole : Branch p) then some .hole
-  else
-    match (singleCuts (p+1) qs).findSome? (fun l => (makeRun p l (p+1-l)).filter (agrees qs)) with
-    | some branch => some branch
-    | none =>
-      let endpoints := 1 :: cuts qs
-      endpoints.findSome? fun l => endpoints.findSome? fun r => (makeRun p l r).filter (agrees qs)
+  else (singleCuts (p+1) qs).findSome? fun l => (makeRun p l (p+1-l)).filter (agrees qs)
+
+private def choose (p : Nat) (qs : List Query) : Option (Branch p) :=
+  match chooseCheap p qs with
+  | some branch => some branch
+  | none =>
+    let endpoints := 1 :: cuts qs
+    endpoints.findSome? fun l => endpoints.findSome? fun r => (makeRun p l r).filter (agrees qs)
+
+private def chooseInterval (p : Nat) (qs : List Query) : Option (Branch p) :=
+  match chooseCheap p qs with
+  | some branch => some branch
+  | none => (1 :: cuts qs).findSome? (intervalBranch p qs)
 
 private theorem find_filterMap (xs : List α) (toBranch : α → Option β) (keep : β → Bool) :
     (xs.filterMap toBranch).find? keep = xs.findSome? fun a => (toBranch a).filter keep := by
@@ -379,11 +630,25 @@ private theorem find_filterMap (xs : List α) (toBranch : α → Option β) (kee
     | some b => cases flag : keep b <;>
         simp [List.filterMap_cons,hit,List.findSome?_cons,List.find?_cons,Option.filter_some,flag,ih]
 
+private theorem chooseCheap_exact (p : Nat) (qs : List Query) :
+    chooseCheap p qs = (cheapBranches p qs).find? (agrees qs) := by
+  simp only [chooseCheap,cheapBranches,singleBranches,List.find?_cons,find_filterMap]
+  cases agrees qs (.uniform : Branch p) <;> cases agrees qs (.hole : Branch p) <;> rfl
+
 private theorem choose_exact (p : Nat) (qs : List Query) : choose p qs = (branches p qs).find? (agrees qs) := by
-  simp only [choose,branches,pairBranches,singleBranches,List.find?_cons,List.find?_append,
-    List.find?_flatMap,find_filterMap]
-  cases agrees qs (.uniform : Branch p) <;> cases agrees qs (.hole : Branch p) <;> try rfl
-  cases (singleCuts (p + 1) qs).findSome? _ <;> rfl
+  simp only [choose,chooseCheap_exact,branches,pairBranches,List.find?_append,List.find?_flatMap,find_filterMap]
+  cases (cheapBranches p qs).find? (agrees qs) <;> rfl
+
+private theorem intervalFilter (p : Nat) (qs : List Query) (small : Nat) :
+    (intervalBranch p qs small).filter (agrees qs) = intervalBranch p qs small := by
+  cases hit : intervalBranch p qs small with
+  | none => rfl
+  | some b => simp [Option.filter_some,(intervalBranch_sound p qs small hit).2]
+
+private theorem chooseInterval_exact (p : Nat) (qs : List Query) :
+    chooseInterval p qs = (cheapBranches p qs ++ intervalBranches p qs).find? (agrees qs) := by
+  simp only [chooseInterval,chooseCheap_exact,intervalBranches,List.find?_append,find_filterMap,intervalFilter]
+  cases (cheapBranches p qs).find? (agrees qs) <;> rfl
 
 private theorem holes_le_two (x : Int) (branch : Branch p) : (holes p x branch).length ≤ 2 := by
   cases branch with
@@ -440,36 +705,37 @@ private theorem zeroCount_le_holes (p : Nat) (points : List (Fin (p+1))) :
   intro absent
   simp [(SparseRow.ofZeros_alive _ _ _).mpr absent] at dead
 
-private theorem preferred_le_one (x : Int) (qs : List Query) {picked : Branch p}
-    (found : (branches p qs).find? (agrees qs) = some picked)
+private theorem preferred_le_one (x : Int) (qs : List Query) {picked : Branch p} {fallback : List (Branch p)}
+    (found : (cheapBranches p qs ++ fallback).find? (agrees qs) = some picked)
     (eligible : agrees qs (.hole : Branch p) = true ∨ ∃ b ∈ singleBranches p qs, agrees qs b = true) :
     (holes p x picked).length ≤ 1 := by
-  let cheap := (Branch.uniform : Branch p) :: Branch.hole :: singleBranches p qs
+  let cheap := cheapBranches p qs
   have witness : ∃ b ∈ cheap, agrees qs b = true := by
     rcases eligible with center | ⟨b,present,hit⟩
-    · exact ⟨.hole,by simp [cheap],center⟩
+    · exact ⟨.hole,by simp [cheap,cheapBranches],center⟩
     · exact ⟨b,List.mem_cons_of_mem _ (List.mem_cons_of_mem _ present),hit⟩
   obtain ⟨b,hit⟩ := Option.isSome_iff_exists.mp (List.find?_isSome.mpr witness)
-  change (cheap ++ pairBranches p qs).find? (agrees qs) = some picked at found
+  change (cheap ++ fallback).find? (agrees qs) = some picked at found
   rw [List.find?_append,hit] at found
   have eq : b = picked := Option.some.inj found
   subst picked
   have present := List.mem_of_find?_eq_some hit
-  simp only [cheap,List.mem_cons] at present
+  simp only [cheap,cheapBranches,List.mem_cons] at present
   rcases present with rfl | rfl | present
   · simp [holes]
   · simp [holes]
   · simp [singleBranches_one x qs present]
 
-private theorem preferred_optimal (x : Int) (qs : List Query) {picked : Branch p}
-    (found : (branches p qs).find? (agrees qs) = some picked) (row : Row p) (fit : Fits qs row x) :
+private theorem preferred_optimal (x : Int) (qs : List Query) {picked : Branch p} {fallback : List (Branch p)}
+    (found : (cheapBranches p qs ++ fallback).find? (agrees qs) = some picked) (row : Row p) (fit : Fits qs row x) :
     (holes p x picked).length ≤ FrontInverse.zeroCount row := by
   obtain ⟨branch,matched⟩ := Branch.exists_matches row x
   have lower := holes_lower row x branch matched
   have valid := (agrees_exact qs branch row x matched).mpr fit
   cases branch with
   | uniform =>
-    rw [branches,List.find?_cons_of_pos valid] at found
+    change (Branch.uniform :: Branch.hole :: (singleBranches p qs ++ fallback)).find? (agrees qs) = _ at found
+    rw [List.find?_cons_of_pos valid] at found
     cases Option.some.inj found
     simp [holes]
   | hole =>
@@ -541,5 +807,80 @@ theorem compile_replayInitial {origin x : Int} {qs : List Query} {program : Fron
   intro q present
   rw [(compile_sound found).1]
   exact compile_physical life (.inl rfl) found q present
+
+/-- Try one interval intersection per candidate smaller distance when two holes are needed. -/
+def compileInterval (p : Nat) (origin x : Int) (qs : List Query) : Option (FrontProgram p) :=
+  (chooseInterval p qs).map fun branch => ⟨SparseRow.ofZeros p (holes p x branch),origin,0⟩
+
+theorem compileInterval_sound {origin x : Int} {qs : List Query} {program : FrontProgram p}
+    (found : compileInterval p origin x qs = some program) :
+    program.origin = origin ∧ program.time = 0 ∧ Fits qs program.row.alive x := by
+  rw [compileInterval,chooseInterval_exact] at found
+  obtain ⟨branch,picked,rfl⟩ := Option.map_eq_some'.mp found
+  have occurs := List.mem_of_find?_eq_some picked
+  have valid : Valid branch := by
+    rcases List.mem_append.mp occurs with cheap | fromInterval
+    · exact branches_valid p qs branch (List.mem_append_left _ cheap)
+    · obtain ⟨small,_,hit⟩ := List.mem_filterMap.mp fromInterval
+      exact (intervalBranch_sound p qs small hit).1
+  have fit := holes_matches x branch valid
+  exact ⟨rfl,rfl,(agrees_exact qs branch _ x fit).mp (List.find?_some picked)⟩
+
+theorem compileInterval_complete (p : Nat) (origin x : Int) (qs : List Query) :
+    (compileInterval p origin x qs).isSome = true ↔ ∃ row : Row p, Fits qs row x := by
+  constructor
+  · intro success
+    obtain ⟨program,found⟩ := Option.isSome_iff_exists.mp success
+    exact ⟨_,(compileInterval_sound found).2.2⟩
+  · rintro ⟨row,fit⟩
+    simp only [compileInterval,chooseInterval_exact,Option.isSome_map']
+    exact List.find?_isSome.mpr (intervalBranches_complete p qs row x fit)
+
+theorem compileInterval_optimal {origin x : Int} {qs : List Query} {program : FrontProgram p}
+    (found : compileInterval p origin x qs = some program) (row : Row p) (fit : Fits qs row x) :
+    FrontInverse.zeroCount program.row.alive ≤ FrontInverse.zeroCount row := by
+  rw [compileInterval,chooseInterval_exact] at found
+  obtain ⟨branch,picked,rfl⟩ := Option.map_eq_some'.mp found
+  exact Nat.le_trans (zeroCount_le_holes p _) (preferred_optimal x qs picked row fit)
+
+theorem compileInterval_same_minimum (p : Nat) (origin x : Int) (qs : List Query) :
+    (compileInterval p origin x qs).map (fun program => FrontInverse.zeroCount program.row.alive) =
+      (compile p origin x qs).map (fun program => FrontInverse.zeroCount program.row.alive) := by
+  cases old : compile p origin x qs with
+  | none =>
+    cases new : compileInterval p origin x qs with
+    | none => rfl
+    | some q =>
+      have existsOld := (compile_complete p origin x qs).mpr ⟨_,(compileInterval_sound new).2.2⟩
+      simp [old] at existsOld
+  | some program =>
+    have fit := (compile_sound old).2.2
+    have existsNew := (compileInterval_complete p origin x qs).mpr ⟨_,fit⟩
+    obtain ⟨q,new⟩ := Option.isSome_iff_exists.mp existsNew
+    rw [new]
+    exact congrArg some (Nat.le_antisymm (compileInterval_optimal new _ fit)
+      (compile_optimal old _ (compileInterval_sound new).2.2))
+
+theorem compileInterval_at_most_two {origin x : Int} {qs : List Query} {program : FrontProgram p}
+    (found : compileInterval p origin x qs = some program) : FrontInverse.zeroCount program.row.alive ≤ 2 := by
+  obtain ⟨branch,_,rfl⟩ := Option.map_eq_some'.mp found
+  exact Nat.le_trans (zeroCount_le_holes p _) (holes_le_two x branch)
+
+theorem compileInterval_replayInitial {origin x : Int} {qs : List Query} {program : FrontProgram p}
+    (found : compileInterval p origin x qs = some program) : replayInitial program x qs = qs.map Query.live := by
+  unfold replayInitial
+  apply List.map_congr_left
+  intro q present
+  rw [q.branchRead_exact _ _ _ (Branch.ofSparse program.row x).property]
+  exact (compileInterval_sound found).2.2 q present
+
+theorem compileInterval_physical (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    {origin x : Int} {qs : List Query} {program : FrontProgram p}
+    (found : compileInterval p origin x qs = some program) :
+    ∀ q ∈ qs, evolve rule q.age program.initial (q.site origin x) = q.live := by
+  obtain ⟨start,_,fit⟩ := compileInterval_sound found
+  intro q present
+  rw [FrontProgram.initial,start,← q.read_physical program.row.alive x origin rule supported]
+  exact fit q present
 
 end CVLab.PeriodicColumns.TrailDistance
