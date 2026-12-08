@@ -676,6 +676,13 @@ private theorem pastLength_at_fits (row : Int → Bool) (cap : Nat) (edge : Int)
   · intro live
     exact known.mpr fun z lo hi => live (edge+z) (by omega) (by omega)
 
+def suffixLength (row : Int → Bool) (cap : Nat) (edge : Int) : FrontContinuation.State cap :=
+  pastLength (fun z => row (edge+z)) cap
+
+theorem suffixLength_fits (row : Int → Bool) (cap : Nat) (edge : Int) :
+    FrontContinuation.Fits row edge (suffixLength row cap edge) :=
+  pastLength_at_fits row cap edge
+
 /-- Construct the code from an unindexed past by reading only the capped
 suffix and the three fringes. The sparse initializer avoids the suffix scan. -/
 def State.ofSignal (row : Int → Bool) (t : Nat) (edge : Int) (fringe : Nat := 6) : State t fringe :=
@@ -852,12 +859,22 @@ theorem CompactState.advanceBlock_fits {state : CompactState t fringe} {row : In
     (state.advanceBlock value length).Fits row (edge+length) :=
   State.compact_fits (State.advanceBlock_fits (CompactState.restore_fits fits) value length constant) _
 
+/-- Initialize the two fringes from a previously determined suffix length. -/
+def CompactState.withRun (row : Int → Bool) (t fringe : Nat) (edge : Int)
+    (run : FrontContinuation.State (2*t+1)) (bounded : fringe ≤ 2*t+1) : CompactState t fringe :=
+  let processed := edge-fringe
+  ⟨run,Fringe.load row (processed-(run.val : Int)) fringe,Fringe.load row edge fringe,bounded⟩
+
+theorem CompactState.withRun_fits (row : Int → Bool) (t fringe : Nat) (edge : Int)
+    (run : FrontContinuation.State (2*t+1)) (bounded : fringe ≤ 2*t+1)
+    (known : FrontContinuation.Fits row (edge-fringe) run) :
+    (withRun row t fringe edge run bounded).Fits row edge :=
+  ⟨known,fun _ => Fringe.load_fits _ _ _,Fringe.load_fits _ _ _⟩
+
 /-- Only the two stored fringes are read at initialization. -/
 def CompactState.ofSignal (row : Int → Bool) (t fringe : Nat) (edge : Int) (bounded : fringe ≤ 2*t+1) :
     CompactState t fringe :=
-  let processed := edge-fringe
-  let run := pastLength (fun z => row (processed+z)) (2*t+1)
-  ⟨run,Fringe.load row (processed-(run.val : Int)) fringe,Fringe.load row edge fringe,bounded⟩
+  withRun row t fringe edge (suffixLength row (2*t+1) (edge-fringe)) bounded
 
 theorem CompactState.ofSignal_fits (row : Int → Bool) (t fringe : Nat) (edge : Int) (bounded : fringe ≤ 2*t+1) :
     (ofSignal row t fringe edge bounded).Fits row edge :=
@@ -896,16 +913,21 @@ def CompactState.advanceStream (future : Int → Bool) (state : CompactState t f
   | 0 => state
   | n+1 => (state.advanceStream future n).push (future n)
 
-theorem CompactState.advanceStream_fits (past future : Int → Bool) (t fringe n : Nat)
-    (bounded : fringe ≤ 2*t+1) :
-    ((ofSignal past t fringe 0 bounded).advanceStream future n).Fits (FrontPair.join past future) (n : Int) := by
+theorem CompactState.advanceStream_from_fits (past future : Int → Bool) {state : CompactState t fringe}
+    (fits : state.Fits past 0) (n : Nat) :
+    (state.advanceStream future n).Fits (FrontPair.join past future) (n : Int) := by
   induction n with
   | zero =>
     exact State.compact_fits (State.congrPast (b := FrontPair.join past future)
-      (State.ofSignal_fits past t 0 fringe) (fun z before => (if_pos before).symm)) bounded
+      (restore_fits fits) (fun z before => (if_pos before).symm)) state.bounded
   | succ n ih =>
     have pushed := CompactState.push_fits ih
     simpa only [CompactState.advanceStream,FrontPair.join,if_neg (show ¬ (n : Int) < 0 by omega),Int.natCast_succ] using pushed
+
+theorem CompactState.advanceStream_fits (past future : Int → Bool) (t fringe n : Nat)
+    (bounded : fringe ≤ 2*t+1) :
+    ((ofSignal past t fringe 0 bounded).advanceStream future n).Fits (FrontPair.join past future) (n : Int) :=
+  advanceStream_from_fits past future (ofSignal_fits past t fringe 0 bounded) n
 
 theorem Readout.Exact.stream (correct : reader.Exact obs) (t : Nat) (past future : Int → Bool) (offset : Nat) :
     (advanceStream future (State.ofSignal past t 0) (offset+1)).observeWith reader =

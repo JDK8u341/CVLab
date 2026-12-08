@@ -33,7 +33,7 @@ theorem translate (high : Bool) (t : Nat) (row : Int → Bool) (edge : Int) :
   Prod.ext ((FrontQuad.reader_exact _ (ruleChoice high)).translate t row edge)
     (FrontStream.planar_translate (planarRule high) t row edge _)
 
-private theorem atDead (high : Bool) (t : Nat) (x : Int) (row : Int → Bool)
+theorem atDead (high : Bool) (t : Nat) (x : Int) (row : Int → Bool)
     (hole : row x = false) (quiet : t ≠ 5) : Obs high t x row = blank := by
   apply Prod.ext ((FrontQuad.reader_exact _ (ruleChoice high)).atDead t x row hole)
   change evolve (planarRule high) t (rowSeed 0 row) (x,-(t : Int)+4) = false
@@ -63,6 +63,19 @@ private theorem core_of_run (high : Bool) (t : Nat) (x : Int) {row : Int → Boo
   · have exactAt := FifthRunProgram.read_exact row high run.lo width t i live run.before right
     rw [coord] at exactAt
     exact exactAt.symm
+
+/-- Once the endpoint pulses have settled, an entire live run can be
+    read without information about its neighboring runs. -/
+theorem inRunLate (high : Bool) (t : Nat) (x : Int) {row : Int → Bool}
+    (run : FrontPair.Run row) (inside : run.lo ≤ x ∧ x ≤ run.hi) (late : 12 ≤ t) :
+    Obs high t x row = (FrontQuad.readRun run.lo run.hi t x,readFifthIsolated high run.lo run.hi t x) := by
+  apply Prod.ext ((FrontQuad.reader_exact _ (ruleChoice high)).inRun t x run inside)
+  change evolve (planarRule high) t (rowSeed 0 row) (x,-(t : Int)+4) = _
+  rw [← Int.zero_sub (t : Int),← fifth_exact _ (ruleChoice high),core_of_run high t x run inside]
+  have settled (w : Nat) : fifthPortsSettled w ≤ t := by
+    unfold fifthPortsSettled
+    repeat' first | omega | split
+  exact if_pos (settled _)
 
 private theorem run_support (high : Bool) (t : Nat) (x : Int) {row : Int → Bool}
     (run : FrontPair.Run row) (inside : run.lo ≤ x ∧ x ≤ run.hi)
@@ -123,14 +136,7 @@ theorem readOnCore_exact (high : Bool) (t : Nat) (x : Int) (row : Int → Bool)
     · rename_i empty _
       exact (atDead high t x _ empty (by omega)).symm
     · rename_i run inside _
-      apply Prod.ext (((FrontQuad.reader_exact _ (ruleChoice high)).inRun t x run inside).symm)
-      change readFifthIsolated high run.lo run.hi t x = evolve (planarRule high) t
-        (rowSeed 0 (FrontStream.clipped row t x)) (x,-(t : Int)+4)
-      rw [← Int.zero_sub (t : Int),← fifth_exact _ (ruleChoice high),core_of_run high t x run inside]
-      have settled (w : Nat) : fifthPortsSettled w ≤ t := by
-        unfold fifthPortsSettled
-        repeat' first | omega | split
-      exact (if_pos (settled _)).symm
+      exact (inRunLate high t x run inside late).symm
   · exact readColumn_exact high row t x
 
 /-- A certified query either knows the core is live or carries the

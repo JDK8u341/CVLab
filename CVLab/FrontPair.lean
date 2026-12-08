@@ -266,11 +266,12 @@ def Correct (rule : Rule) (t : Nat) (encode : (Int → Bool) → Code)
       (evolve rule t (rowSeed 0 (join past future)) ((offset : Int)-t,-(t : Int)),
         evolve rule t (rowSeed 0 (join past future)) ((offset : Int)-t,-(t : Int)+1))
 
-private theorem equal_past_states (rule : Rule) (supported : rule = life ∨ rule = highLife)
-    {t : Nat} {encode : (Int → Bool) → Code} {decode : Code → (Int → Bool) → Nat → Bool × Bool}
-    (correct : Correct rule t encode decode) {a b : Int → Bool} {s r : FrontContinuation.State (2*t)}
+theorem equal_suffix_of_live_future (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    {t : Nat} {a b : Int → Bool} {s r : FrontContinuation.State (2*t)}
     (firstFits : FrontContinuation.Fits a 0 s) (secondFits : FrontContinuation.Fits b 0 r)
-    (same : encode a = encode b) : s = r := by
+    (same : ∀ n : Nat,
+      evolve rule t (rowSeed 0 (join a (fun _ => true))) ((n : Int)-t,-(t : Int)) =
+        evolve rule t (rowSeed 0 (join b (fun _ => true))) ((n : Int)-t,-(t : Int))) : s = r := by
   let future : Int → Bool := fun _ => true
   have past (row : Int → Bool) (state : FrontContinuation.State (2*t)) (fits : FrontContinuation.Fits row 0 state) :
       FrontContinuation.Fits (join row future) 0 state := by
@@ -280,13 +281,13 @@ private theorem equal_past_states (rule : Rule) (supported : rule = life ∨ rul
       fun all => (fits width bounded).mpr (fun z lo hi => (samePast z hi).symm.trans (all z lo hi))⟩
   have query (row : Int → Bool) (state : FrontContinuation.State (2*t))
       (fits : FrontContinuation.Fits row 0 state) (offset : Nat) :
-      (decode (encode row) future offset).1 = FrontContinuation.liveRead state offset := by
-    rw [correct row future offset]
+      evolve rule t (rowSeed 0 (join row future)) ((offset : Int)-t,-(t : Int)) =
+        FrontContinuation.liveRead state offset := by
     have physical := FrontContinuation.liveRead_physical rule supported 0 t (past row state fits) offset
       (fun z lo _ => if_neg (by omega))
     simpa only [Int.zero_add,Int.zero_sub] using physical.symm
   have reads (offset : Nat) : FrontContinuation.liveRead s offset = FrontContinuation.liveRead r offset :=
-    (query a s firstFits offset).symm.trans (by rw [same,query b r secondFits offset])
+    (query a s firstFits offset).symm.trans ((same offset).trans (query b r secondFits offset))
   have compare (left right : FrontContinuation.State (2*t))
       (agree : ∀ offset, FrontContinuation.liveRead left offset = FrontContinuation.liveRead right offset) :
       right.val ≤ left.val := by
@@ -299,7 +300,18 @@ private theorem equal_past_states (rule : Rule) (supported : rule = life ∨ rul
     omega
   exact Fin.ext (Nat.le_antisymm (compare r s (fun offset => (reads offset).symm)) (compare s r reads))
 
-private theorem basicPast (s : FrontContinuation.State cap) :
+theorem equal_past_states (rule : Rule) (supported : rule = life ∨ rule = highLife)
+    {t : Nat} {encode : (Int → Bool) → Code} {decode : Code → (Int → Bool) → Nat → Bool × Bool}
+    (correct : Correct rule t encode decode) {a b : Int → Bool} {s r : FrontContinuation.State (2*t)}
+    (firstFits : FrontContinuation.Fits a 0 s) (secondFits : FrontContinuation.Fits b 0 r)
+    (same : encode a = encode b) : s = r := by
+  apply equal_suffix_of_live_future rule supported firstFits secondFits
+  intro n
+  have eq := congrArg (fun c => (decode c (fun _ => true) n).1) same
+  exact (congrArg Prod.fst (correct a (fun _ => true) n)).symm.trans
+    (eq.trans (congrArg Prod.fst (correct b (fun _ => true) n)))
+
+theorem basicPast (s : FrontContinuation.State cap) :
     FrontContinuation.Fits (liveInterval (-(s.val : Int)) (-1)) 0 s := by
   have restore : FrontContinuation.jumpLive (0 : FrontContinuation.State cap) s.val = s := by
     apply Fin.ext
