@@ -1,4 +1,5 @@
 import CVLab.PeriodicTrailDistance
+import CVLab.OrderedCycles
 
 namespace CVLab.PeriodicColumns.TrailColumns
 
@@ -184,7 +185,7 @@ theorem compress_length (probes : List Probe) (holes : List (Fin (p+1))) :
   unfold compress
   simpa only [List.length_map] using distinct_length (holes.map (representative (layoutCuts p probes)))
 
-private theorem dead_ofZeros (holes : List (Fin (p+1))) (i : Fin (p+1)) :
+theorem dead_ofZeros (holes : List (Fin (p+1))) (i : Fin (p+1)) :
     (SparseRow.ofZeros p holes).alive i = false ↔ i ∈ holes := by
   rw [← Bool.not_eq_true,SparseRow.ofZeros_alive]
   exact Classical.not_not
@@ -281,16 +282,24 @@ theorem compress_fits (probes : List Probe) (holes : List (Fin (p+1))) :
   unfold Fits
   exact forall_congr' fun q => forall_congr' fun listed => by rw [compress_read probes q listed holes]
 
-/-- Every row has a candidate-supported representative with the same vector of observations. -/
-theorem candidate_normal_form (p : Nat) (probes : List Probe) (row : Row p) :
-    ∃ holes : List (Fin (p+1)), holes.Nodup ∧ (∀ i ∈ holes, i ∈ candidates p probes) ∧
+/-- Every row has a sorted, candidate-supported representative with the same readings. -/
+theorem candidate_sorted_form (p : Nat) (probes : List Probe) (row : Row p) :
+    ∃ holes : List (Fin (p+1)), holes.Pairwise (fun a b => a.val < b.val) ∧ (∀ i ∈ holes, i ∈ candidates p probes) ∧
       holes.length ≤ FrontInverse.zeroCount row ∧
       ∀ q ∈ probes, q.read (SparseRow.ofZeros p holes).alive = q.read row := by
   let input := (List.finRange (p+1)).filter fun i => !row i
   have same : (SparseRow.ofZeros p input).alive = row := funext (SparseRow.alive_encode p row)
-  refine ⟨compress p probes input,distinct_nodup _,compress_subset probes input,compress_length probes input,?_⟩
+  refine ⟨compress p probes input,distinct_ordered _,compress_subset probes input,compress_length probes input,?_⟩
   intro q listed
   rw [compress_read probes q listed input,same]
+
+/-- The candidate representative has distinct dead residues. -/
+theorem candidate_normal_form (p : Nat) (probes : List Probe) (row : Row p) :
+    ∃ holes : List (Fin (p+1)), holes.Nodup ∧ (∀ i ∈ holes, i ∈ candidates p probes) ∧
+      holes.length ≤ FrontInverse.zeroCount row ∧
+      ∀ q ∈ probes, q.read (SparseRow.ofZeros p holes).alive = q.read row := by
+  obtain ⟨holes,ordered,subset,bound,reads⟩ := candidate_sorted_form p probes row
+  exact ⟨holes,ordered.imp (fun increasing eq => (Nat.ne_of_lt increasing) (congrArg Fin.val eq)),subset,bound,reads⟩
 
 theorem compress_physical (rule : Rule) (supported : rule = life ∨ rule = highLife)
     (probes : List Probe) (holes : List (Fin (p+1))) (origin : Int) :
@@ -634,6 +643,24 @@ theorem ringGaps_exact (holes : List (Fin (p+1))) (ordered : holes.Pairwise (fun
       (fun q _ => ringGaps_covers holes ordered nonempty q.column)
   · intro fit gap found
     exact (gap.accepts_exact probes _ (ringGaps_clear holes ordered gap found)).mpr (fun q used _ => fit q used)
+
+private theorem walk_internal (edge : Fin (p+1) → Fin (p+1) → Bool) (start finish : Fin (p+1))
+    (rest : List (Fin (p+1))) :
+    OrderedCycles.Walk edge finish start rest ↔ edge (rest.getLastD start) finish = true ∧
+      (internalGaps start rest).all (fun gap => edge gap.start gap.stop) = true := by
+  induction rest generalizing start with
+  | nil => simp [OrderedCycles.Walk,List.getLastD_nil,internalGaps]
+  | cons next rest ih =>
+    rw [OrderedCycles.Walk,ih next,List.getLastD_cons,internalGaps,List.all_cons,Bool.and_eq_true]
+    simp only [and_comm,and_assoc,and_left_comm]
+
+theorem ringGaps_cycle (edge : Fin (p+1) → Fin (p+1) → Bool) (holes : List (Fin (p+1))) (nonempty : holes ≠ []) :
+    OrderedCycles.Cycle edge holes ↔ (ringGaps holes).all (fun gap => edge gap.start gap.stop) = true := by
+  cases holes with
+  | nil => contradiction
+  | cons head rest =>
+    simp only [OrderedCycles.Cycle,ringGaps,List.all_cons,Bool.and_eq_true]
+    exact walk_internal edge head head rest
 
 /-- Verify a whole sparse witness by its shared endpoint addresses and local gap reads. -/
 def check (p : Nat) (probes : List Probe) (holes : List (Fin (p+1))) : Bool :=

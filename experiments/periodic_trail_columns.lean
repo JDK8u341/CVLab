@@ -1,4 +1,4 @@
-import CVLab.PeriodicTrailColumns
+import CVLab.PeriodicTrailCycle
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.TrailColumns
 
@@ -63,8 +63,50 @@ private def jointConflict : IO Unit := do
       (if q.query.trail then frames[q.query.age]!.2 (residue 7 q.column)
         else frames[q.query.age]!.1 (residue 7 q.column)) == q.query.live
   let masks := List.range 256
-  unless masks.any (fits [trail]) && masks.any (fits front) && !(masks.any (fits (trail::front))) do
+  unless masks.any (fits [trail]) && masks.any (fits front) && !(masks.any (fits (trail::front))) &&
+    (solveHoles 7 [trail]).isSome && (solveHoles 7 front).isSome && (solveHoles 7 (trail::front)).isNone do
     throw (IO.userError "Separately feasible columns must not conceal a shared endpoint conflict")
+
+private def solverCheck (p : Nat) : IO Nat := do
+  let origin : Int := 31
+  let rows := (List.range (2^(p+1))).map fun mask =>
+    (FrontInverse.zeroCount (fun i : Fin (p+1) => mask.testBit i.val),trace p mask 5)
+  let mut successes := 0
+  for flags in [:128] do
+    let qs : List Probe := [⟨-6,⟨0,false,flags.testBit 0,false⟩⟩,⟨-2,⟨2,true,flags.testBit 1,true⟩⟩,
+      ⟨0,⟨4,true,flags.testBit 2,false⟩⟩,⟨1,⟨1,false,flags.testBit 3,true⟩⟩,
+      ⟨3,⟨0,false,flags.testBit 4,false⟩⟩,⟨4,⟨5,true,flags.testBit 5,false⟩⟩,
+      ⟨4+3*(p+1 : Nat),⟨3,true,flags.testBit 6,true⟩⟩]
+    let optimum := (rows.filterMap fun (count,frames) =>
+      if qs.all fun q =>
+        (if q.query.trail then frames[q.query.age]!.2 (residue p q.column)
+          else frames[q.query.age]!.1 (residue p q.column)) == q.query.live then some count else none).min?
+    let solved := solveHoles p qs
+    unless solved.map List.length == optimum do
+      throw (IO.userError s!"Minimum cycle disagreed at period {p+1}, observation mask {flags}")
+    if let some holes := solved then
+      let some program := TrailColumns.compile p origin qs
+        | throw (IO.userError "A minimum cycle failed to compile")
+      unless check p qs holes && some (FrontInverse.zeroCount program.row.alive) == optimum do
+        throw (IO.userError "The chosen cycle failed validation")
+      for high in [false,true] do
+        unless qs.all (fun q => (program.advance q.query.age).read high (q.site origin) == q.query.live) do
+          throw (IO.userError "A minimum cycle did not match planar replay")
+      successes := successes+1
+  return successes
+
+private def graphCheck : IO Unit := do
+  let pool : Array Nat := #[0,1,2]
+  for edges in [:512] do
+    let edge (a b : Nat) := edges.testBit (3*a+b)
+    let reference := ((List.range 8).filterMap fun mask =>
+      let path := pool.toList.filter fun i => mask.testBit i
+      match path with
+      | [] => none
+      | start::rest =>
+        if (List.zip path (rest ++ [start])).all (fun (a,b) => edge a b) then some path.length else none).min?
+    unless (OrderedCycles.solveCached edge pool).map List.length == reference do
+      throw (IO.userError s!"Ordered graph optimum disagreed for edge mask {edges}")
 
 private def hugeCheck : IO Unit := do
   let period : Nat := 2^90
@@ -93,13 +135,39 @@ private def hugeCheck : IO Unit := do
   let checkEnd ← IO.monoNanosNow
   IO.println s!"Period 2^90, five probes, ages above 10^100. 4096 holes reduced to {short.length} in {(after-before)/1000} μs. Certificate checked in {(checkEnd-checkStart)/1000} μs."
 
+private def hugeSolve : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let x : Int := -(period : Int)*10^55
+  let pinned : List Probe := (List.range 16).map fun i : Nat => ⟨x+12*i,⟨0,false,false,i%2 == 0⟩⟩
+  let qs := pinned ++ [⟨x-2,⟨2,true,true,true⟩⟩,⟨x+3,⟨4,true,true,false⟩⟩,
+    ⟨x+(period : Int)*10^60,⟨0,false,false,false⟩⟩,⟨x+4,⟨10^100+1,true,false,true⟩⟩]
+  let start ← IO.monoNanosNow
+  let some answer := solveHoles p qs
+    | throw (IO.userError "The large probe collection should admit a joint cycle")
+  let done ← IO.monoNanosNow
+  let expected := (List.range 16).map fun i : Nat => residue p (x+12*i)
+  unless answer == expected && check p qs answer do
+    throw (IO.userError "The optimal cycle should use exactly the sixteen shared endpoints")
+  let origin : Int := -(10^75)
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p answer,origin,0⟩
+  for high in [false,true] do
+    unless qs.all (fun q => (program.advance q.query.age).read high (q.site origin) == q.query.live) do
+      throw (IO.userError "The large minimum cycle failed indexed planar replay")
+  IO.println s!"Period 2^90, 20 probes and {(candidates p qs).length} candidates. Minimum of {answer.length} holes found in {(done-start)/1000} μs."
+
 def main : IO Unit := do
   let mut reads := 0
   let mut arcs := 0
+  let mut successes := 0
   for p in [:7] do
     let (m,n) ← checkPeriod p
     reads := reads+m
     arcs := arcs+n
+    successes := successes+(← solverCheck p)
   jointConflict
+  graphCheck
   hugeCheck
+  hugeSolve
   IO.println s!"Verified {reads} multi-column reads under both rules, including {arcs} uniquely owned gap reads."
+  IO.println s!"896 mixed requests matched exhaustive minima, with {successes} feasible witnesses. All 512 three-vertex graphs matched the ordered-cycle reference."
