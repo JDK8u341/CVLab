@@ -102,7 +102,8 @@ private theorem right_at (x : Int) (d : Fin (p+1)) :
   rw [residue_value,Int.emod_sub_emod,show x+(d.val : Int)-x = d.val by omega,
     Int.emod_eq_of_lt (by omega) (by have := d.isLt; omega)]
 
-private theorem runDistances (row : Row p) (x : Int) (left right : Fin (p+1))
+/-- A matched run certifies the nearest dead residue in each direction. -/
+theorem runDistances (row : Row p) (x : Int) (left right : Fin (p+1))
     (lp : 0 < left.val) (rp : 0 < right.val) (matched : (.run left right lp rp : Branch p).Matches row x) :
     DeadDistance row (leftDistance x) left.val ∧ DeadDistance row (rightDistance x) right.val := by
   obtain ⟨atLeft,atRight,interior⟩ := matched
