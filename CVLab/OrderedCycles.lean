@@ -278,6 +278,211 @@ theorem solveCached_le (edge : α → α → Bool) (pool : Array α) (path : Lis
   obtain ⟨best,hit,bound⟩ := solve_le _ _ _ inside ((cycle_map (byIndex pool) edge _).mp cycle)
   exact ⟨best.map (byIndex pool),by simp [solveCached_unfold,hit],by simpa only [List.length_map] using bound⟩
 
+namespace WithState
+
+/-- The state at the end of the closing edge must match the state at the anchor. -/
+def Walk (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n)
+    (start : α) (incoming : Fin n) : List α → Prop
+  | [] => step start finish incoming = some initial
+  | next::rest => ∃ state, step start next incoming = some state ∧ Walk step finish initial next state rest
+
+def Cycle (step : α → α → Fin n → Option (Fin n)) : List α → Prop
+  | [] => False
+  | anchor::rest => ∃ state, Walk step anchor state anchor state rest
+
+/-- The edges in traversal order, including the return to the anchor. -/
+def closingEdges (finish start : α) : List α → List (α × α)
+  | [] => [(start,finish)]
+  | next::rest => (start,next)::closingEdges finish next rest
+
+theorem walk_finish_state (step : α → α → Fin n → Option (Fin n)) (stateAt : α → Fin n)
+    (finish start : α) (initial incoming : Fin n) (rest : List α)
+    (dest : ∀ a b, (a,b) ∈ closingEdges finish start rest → ∀ state result,
+      step a b state = some result → result = stateAt b)
+    (walk : Walk step finish initial start incoming rest) : initial = stateAt finish := by
+  induction rest generalizing start incoming with
+  | nil => exact dest start finish List.mem_cons_self incoming initial walk
+  | cons next rest ih =>
+    obtain ⟨state,_,later⟩ := walk
+    exact ih next state (fun a b used => dest a b (List.mem_cons_of_mem _ used)) later
+
+theorem walk_stateAt (step : α → α → Fin n → Option (Fin n)) (stateAt : α → Fin n)
+    (check : α → α → Bool) (finish start : α) (rest : List α)
+    (stepAt : ∀ a b, (a,b) ∈ closingEdges finish start rest →
+      step a b (stateAt a) = if check a b then some (stateAt b) else none) :
+    Walk step finish (stateAt finish) start (stateAt start) rest ↔ OrderedCycles.Walk check finish start rest := by
+  induction rest generalizing start with
+  | nil =>
+    rw [Walk,OrderedCycles.Walk,stepAt start finish List.mem_cons_self]
+    split <;> simp_all
+  | cons next rest ih =>
+    have later := ih next (fun a b used => stepAt a b (List.mem_cons_of_mem _ used))
+    rw [Walk,OrderedCycles.Walk,stepAt start next List.mem_cons_self]
+    cases on : check start next
+    · simp
+    · constructor
+      · rintro ⟨state,hit,walk⟩
+        have equal : stateAt next = state := Option.some.inj (by simpa using hit)
+        exact ⟨rfl,later.mp (equal.symm ▸ walk)⟩
+      · rintro ⟨_,walk⟩
+        exact ⟨stateAt next,by simp,later.mpr walk⟩
+
+private def Admissible (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n)
+    (start : α) (incoming : Fin n) (available path : List α) : Prop :=
+  path.Sublist available ∧ Walk step finish initial start incoming path
+
+private abbrev Table (α : Type u) (n : Nat) := List (α × Vector (Option (Route α)) n)
+
+private inductive Ready (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n) :
+    List α → Table α n → Prop where
+  | empty : Ready step finish initial [] []
+  | cons {next : α} {rest : List α} {answers : Vector (Option (Route α)) n} {tail : Table α n} :
+    (∀ state : Fin n, Best (Admissible step finish initial next state rest) answers[state.val]) →
+    Ready step finish initial rest tail → Ready step finish initial (next::rest) ((next,answers)::tail)
+
+private def extend (step : α → α → Fin n → Option (Fin n)) (start : α) (incoming : Fin n) :
+    Table α n → Option (Route α)
+  | [] => none
+  | (next,answers)::rest =>
+    let skip := extend step start incoming rest
+    match step start next incoming with
+    | none => skip
+    | some state => prefer (answers[state.val].map (Route.prepend next)) skip
+
+private theorem extend_best (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n)
+    (start : α) (incoming : Fin n) {pool : List α} {table : Table α n} (ready : Ready step finish initial pool table) :
+    Best (fun xs => xs ≠ [] ∧ Admissible step finish initial start incoming pool xs) (extend step start incoming table) := by
+  induction ready with
+  | empty => exact Best.none _ fun xs fit => fit.1 (List.sublist_nil.mp fit.2.1)
+  | @cons next rest answers tail best _ ih =>
+    have splitCases (xs : List α) :
+        (xs ≠ [] ∧ Admissible step finish initial start incoming (next::rest) xs) ↔
+        ((∃ state ys, xs = next::ys ∧ step start next incoming = some state ∧
+          Admissible step finish initial next state rest ys) ∨
+          (xs ≠ [] ∧ Admissible step finish initial start incoming rest xs)) := by
+      constructor
+      · rintro ⟨nonempty,sub,walk⟩
+        rcases List.sublist_cons_iff.mp sub with old | ⟨ys,rfl,kept⟩
+        · exact .inr ⟨nonempty,old,walk⟩
+        · obtain ⟨state,edge,later⟩ := walk
+          exact .inl ⟨state,ys,rfl,edge,kept,later⟩
+      · rintro (⟨state,ys,rfl,on,sub,walk⟩ | ⟨nonempty,sub,walk⟩)
+        · exact ⟨List.cons_ne_nil _ _,sub.cons₂ _,state,on,walk⟩
+        · exact ⟨nonempty,sub.cons _,walk⟩
+    cases edgeTest : step start next incoming with
+    | none =>
+      simp only [extend,edgeTest]
+      exact ih.congr fun xs => by simp [splitCases,edgeTest]
+    | some state =>
+      simp only [extend,edgeTest]
+      apply (((best state).prepend next).union ih).congr
+      intro xs
+      rw [splitCases xs]
+      apply or_congr_left
+      constructor
+      · rintro ⟨ys,shape,fit⟩
+        exact ⟨state,ys,shape,edgeTest,fit⟩
+      · rintro ⟨nextState,ys,shape,edge,fit⟩
+        cases Option.some.inj (edgeTest.symm.trans edge)
+        exact ⟨ys,shape,fit⟩
+
+private def bestFrom (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n)
+    (start : α) (incoming : Fin n) (table : Table α n) : Option (Route α) :=
+  if step start finish incoming = some initial then some Route.empty else extend step start incoming table
+
+private theorem bestFrom_spec (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n)
+    (start : α) (incoming : Fin n) {pool : List α} {table : Table α n} (ready : Ready step finish initial pool table) :
+    Best (Admissible step finish initial start incoming pool) (bestFrom step finish initial start incoming table) := by
+  unfold bestFrom
+  split
+  · rename_i direct
+    refine ⟨?_,fun _ _ => ⟨.empty,rfl,Nat.zero_le _⟩⟩
+    intro r found
+    cases Option.some.inj found
+    exact ⟨List.nil_sublist _,direct⟩
+  · rename_i missed
+    exact (extend_best step finish initial start incoming ready).congr fun xs => by
+      cases xs <;> simp [Admissible,Walk,missed]
+
+private def prepare (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n) :
+    List α → Table α n
+  | [] => []
+  | next::rest =>
+    let tail := prepare step finish initial rest
+    (next,Vector.ofFn fun state => bestFrom step finish initial next state tail)::tail
+
+private theorem prepare_ready (step : α → α → Fin n → Option (Fin n)) (finish : α) (initial : Fin n)
+    (pool : List α) : Ready step finish initial pool (prepare step finish initial pool) := by
+  induction pool with
+  | nil => exact .empty
+  | cons next rest ih =>
+    apply Ready.cons _ ih
+    intro state
+    rw [Vector.getElem_ofFn]
+    exact bestFrom_spec step finish initial next state ih
+
+private def fromAnchor (step : α → α → Fin n → Option (Fin n)) (anchor : α) (rest : List α) :
+    List (Fin n) → Option (Route α)
+  | [] => none
+  | state::states =>
+    let route := bestFrom step anchor state anchor state (prepare step anchor state rest)
+    prefer route (fromAnchor step anchor rest states)
+
+private theorem fromAnchor_best (step : α → α → Fin n → Option (Fin n)) (anchor : α) (rest : List α)
+    (states : List (Fin n)) :
+    Best (fun path => ∃ state ∈ states, Admissible step anchor state anchor state rest path)
+      (fromAnchor step anchor rest states) := by
+  induction states with
+  | nil => exact Best.none _ (by simp)
+  | cons state states ih =>
+    exact ((bestFrom_spec step anchor state anchor state (prepare_ready step anchor state rest)).union ih).congr
+      fun _ => by simp [List.mem_cons,or_and_right,exists_or]
+
+private def solveRoutes (step : α → α → Fin n → Option (Fin n)) : List α → Option (Route α)
+  | [] => none
+  | anchor::rest =>
+    prefer ((fromAnchor step anchor rest (List.finRange n)).map (Route.prepend anchor)) (solveRoutes step rest)
+
+private theorem solveRoutes_best (step : α → α → Fin n → Option (Fin n)) (pool : List α) :
+    Best (fun xs => xs.Sublist pool ∧ Cycle step xs) (solveRoutes step pool) := by
+  induction pool with
+  | nil =>
+    apply Best.none
+    intro xs fit
+    simpa [List.sublist_nil.mp fit.1,Cycle] using fit.2
+  | cons anchor rest ih =>
+    exact (((fromAnchor_best step anchor rest (List.finRange n)).prepend anchor).union ih).congr fun xs => by
+      constructor
+      · rintro (⟨ys,rfl,state,_,sub,walk⟩ | ⟨sub,walk⟩)
+        · exact ⟨sub.cons₂ _,state,walk⟩
+        · exact ⟨sub.cons _,walk⟩
+      · rintro ⟨sub,walk⟩
+        rcases List.sublist_cons_iff.mp sub with old | ⟨ys,rfl,uses⟩
+        · exact .inr ⟨old,walk⟩
+        · obtain ⟨state,closed⟩ := walk
+          have listed : state ∈ List.finRange n := by
+            have bound : state.val < (List.finRange n).length := by simp
+            have hit : (List.finRange n)[state.val] ∈ List.finRange n := List.getElem_mem bound
+            simpa only [List.getElem_finRange] using hit
+          exact .inl ⟨ys,rfl,state,listed,uses,closed⟩
+
+/-- Find the shortest ordered cycle in a finite-state transition system. -/
+def solve (step : α → α → Fin n → Option (Fin n)) (pool : List α) : Option (List α) :=
+  (solveRoutes step pool).map Route.nodes
+
+theorem solve_sound (step : α → α → Fin n → Option (Fin n)) (pool path : List α) (found : solve step pool = some path) :
+    path.Sublist pool ∧ Cycle step path := by
+  obtain ⟨route,hit,rfl⟩ := Option.map_eq_some'.mp found
+  exact (solveRoutes_best step pool).sound route hit
+
+theorem solve_le (step : α → α → Fin n → Option (Fin n)) (pool path : List α)
+    (within : path.Sublist pool) (cycle : Cycle step path) :
+    ∃ answer, solve step pool = some answer ∧ answer.length ≤ path.length := by
+  obtain ⟨route,hit,smaller⟩ := (solveRoutes_best step pool).compares path ⟨within,cycle⟩
+  exact ⟨route.nodes,by simp [solve,hit],route.size ▸ smaller⟩
+
+end WithState
+
 open OrderedRangeFold (Interval Forest)
 
 private theorem prefer_assoc (a b c : Option (Route α)) : prefer (prefer a b) c = prefer a (prefer b c) := by

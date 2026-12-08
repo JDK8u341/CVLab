@@ -1,4 +1,4 @@
-import CVLab.PeriodicFifthInterfaces
+import CVLab.PeriodicFifthPulseInverse
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -75,6 +75,64 @@ private def checkSingle (p : Nat) : IO Nat := do
         throw (IO.userError "Single-hole self-loop produced a pulse")
   return 26
 
+private def checkInverse (p : Nat) : IO Nat := do
+  let table := (List.range (2^(p+1))).map fun mask =>
+    let row : Row p := fun i => mask.testBit i.val
+    (row,FrontInverse.zeroCount row,trace p row false 5)
+  let mut accepted := 0
+  for flags in [:32] do
+    let x : Int := -2*(p+1 : Nat)
+    let y : Int := x+4
+    let requests : List FifthPulseInverse.Request :=
+      [⟨x,flags.testBit 0,true⟩,⟨y,flags.testBit 1,false⟩]
+    let readings : List ThreeLines.Reading :=
+      [.outer ⟨x+2,⟨0,false,flags.testBit 2,false⟩⟩,.inner (y+1) 3 (flags.testBit 3) true,
+        .fourth (x-2) 3 (flags.testBit 4) false]
+    let minimum := (table.filterMap fun (row,size,frames) =>
+      let separate := requests.all fun q => !(row (residue p q.column)) && traceRead p frames q.column 5 == q.live
+      let ordinary := readings.all fun q => q.readFor life row == q.live
+      if separate && ordinary then some size else none).min?
+    let actual := FifthPulseInverse.compile p 13 readings requests
+    unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == minimum do
+      throw (IO.userError s!"Periodic pulse minimum disagreed at period {p+1}, mask {flags}")
+    if let some program := actual then
+      accepted := accepted+1
+      for high in [false,true] do
+        unless requests.all (fun q => !(program.row.alive (residue p q.column)) &&
+            (program.advance 5).read high (q.site 13) == q.live) &&
+            readings.all (fun q => (program.advance q.age).read high (q.site 13) == q.live) do
+          throw (IO.userError "An inverse witness failed the planar reader")
+  return accepted
+
+private def checkLargeInverse : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let x : Int := -(period : Int)*10^100
+  let request : FifthPulseInverse.Request := ⟨x,true,true⟩
+  let opposite : FifthPulseInverse.Request := ⟨x+(period : Int)*10^80,false,false⟩
+  unless FifthPulseInverse.solveHoles 8 [] [request] == none &&
+      (FifthPulseInverse.solveHoles 9 [] [request]).map List.length == some 2 do
+    throw (IO.userError "A true pulse must span two distinct gap classes of total width at least ten")
+  let readings : List ThreeLines.Reading :=
+    [.outer ⟨x-4,⟨0,false,false,true⟩⟩,.outer ⟨x+6,⟨0,false,false,false⟩⟩,
+      .outer ⟨x-2,⟨1,false,true,false⟩⟩,.outer ⟨x+3,⟨2,false,true,true⟩⟩,
+      .fourth x (10^100+1) false false]
+  let start ← IO.monoNanosNow
+  let some holes := FifthPulseInverse.solveHoles p readings [request]
+    | throw (IO.userError "Expected a sparse joint pulse witness")
+  let finished ← IO.monoNanosNow
+  unless holes == [residue p x,residue p (x+6),residue p (x-4)] do
+    throw (IO.userError "Large inverse did not recover the forced shared endpoints")
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,11,0⟩
+  for high in [false,true] do
+    unless (program.advance 5).read high (request.site 11) &&
+        readings.all (fun q => (program.advance q.age).read high (q.site 11) == q.live) do
+      throw (IO.userError "Large joint pulse witness failed physical replay")
+  unless (FifthPulseInverse.solveHoles p [] [opposite]).isSome &&
+      (FifthPulseInverse.solveHoles p readings [request,opposite]).isNone do
+    throw (IO.userError "Coincident requests with opposing pulses must conflict")
+  IO.println s!"Period 2^90: {(FifthPulseInverse.candidates p readings [request]).length} candidates, three dead residues, {(finished-start)/1000} μs, shared-residue conflict rejected."
+
 def main : IO Unit := do
   let mut count := 0
   for a in List.range 8 do
@@ -85,3 +143,8 @@ def main : IO Unit := do
     count := count+(← checkSingle p)
   let large := ← checkTriple 4 6 (2^90-10) (by decide) true
   IO.println s!"{count} periodic reads matched direct stepping in Life and HighLife; {large} sparse plane reads matched at period 2^90 up to age 10^100+5."
+  let mut accepted := 0
+  for p in [:11] do
+    accepted := accepted+(← checkInverse p)
+  checkLargeInverse
+  IO.println s!"352 joint inverses matched exhaustive minima; {accepted} witnesses passed planar replay in both rules."

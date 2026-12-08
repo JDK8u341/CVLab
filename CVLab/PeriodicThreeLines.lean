@@ -322,7 +322,7 @@ private theorem allows_exact (readings : List Reading) (gap : Gap p) (row : Row 
     · have outside : ¬ TrailColumns.clockwise a (residue p q.column) < (Gap.mk a b).width := covered
       simp only [Gap.readWith,if_neg outside,covered,false_implies]
 
-private theorem cycle_fits (readings : List Reading) (holes : List (Fin (p+1)))
+theorem cycle_fits (readings : List Reading) (holes : List (Fin (p+1)))
     (sorted : holes.Pairwise (fun a b => a.val < b.val)) (nonempty : holes ≠ []) :
     OrderedCycles.Cycle (allows readings) holes ↔ Fits readings (SparseRow.ofZeros p holes).alive := by
   rw [TrailColumns.ringGaps_cycle _ _ nonempty,List.all_eq_true]

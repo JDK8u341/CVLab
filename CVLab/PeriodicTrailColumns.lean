@@ -243,6 +243,12 @@ private theorem compressed_center (cuts : List Nat) (center : Fin (p+1))
   · intro used
     exact ⟨_,used,(representative_center cuts center center atCenter afterCenter).mpr rfl⟩
 
+theorem compressAtCuts_alive (cuts : List Nat) (center : Fin (p+1)) (holes : List (Fin (p+1)))
+    (atCenter : center.val ∈ cuts) (afterCenter : center.val+1 ∈ cuts) :
+    (SparseRow.ofZeros p (compressAtCuts p cuts holes)).alive center = (SparseRow.ofZeros p holes).alive center := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [SparseRow.ofZeros_alive,compressed_center cuts center atCenter afterCenter holes]
+
 private theorem nearest_lt (holes : List (Fin (p+1))) (measure : Fin (p+1) → Int) (d c : Int)
     (nearest : DeadDistance (SparseRow.ofZeros p holes).alive measure d) :
     d < c ↔ ∃ i ∈ holes, measure i < c := by
@@ -691,6 +697,27 @@ private def internalGaps (head : Fin (p+1)) : List (Fin (p+1)) → List (Gap p)
 def ringGaps : List (Fin (p+1)) → List (Gap p)
   | [] => []
   | head::rest => ⟨rest.getLastD head,head⟩ :: internalGaps head rest
+
+theorem closingEdges_mem_ringGaps (head a b : Fin (p+1)) (rest : List (Fin (p+1)))
+    (used : (a,b) ∈ OrderedCycles.WithState.closingEdges head head rest) :
+    (Gap.mk a b) ∈ ringGaps (head::rest) := by
+  have member (start : Fin (p+1)) (tail : List (Fin (p+1)))
+      (found : (a,b) ∈ OrderedCycles.WithState.closingEdges head start tail) :
+      (Gap.mk a b) ∈ ⟨tail.getLastD start,head⟩ :: internalGaps start tail := by
+    induction tail generalizing start with
+    | nil =>
+      simp only [OrderedCycles.WithState.closingEdges,List.mem_singleton,Prod.mk.injEq] at found
+      obtain ⟨rfl,rfl⟩ := found
+      exact List.mem_cons_self
+    | cons next tail ih =>
+      rcases List.mem_cons.mp found with here | later
+      · obtain ⟨rfl,rfl⟩ := Prod.mk.inj here
+        exact List.mem_cons_of_mem _ List.mem_cons_self
+      · rcases List.mem_cons.mp (ih next later) with closing | forward
+        · rw [List.getLastD_cons]
+          exact List.mem_cons.mpr (.inl closing)
+        · exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ forward)
+  exact member head rest used
 
 private theorem internalGaps_adjacent (head : Fin (p+1)) (rest : List (Fin (p+1))) (gap : Gap p)
     (found : gap ∈ internalGaps head rest) :

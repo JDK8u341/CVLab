@@ -96,40 +96,68 @@ private theorem sideTests (row : Int → Bool) (x : Int) (left : Bool) (w : Nat)
         and_assoc,and_left_comm,and_comm]
   exact ⟨nearForm.trans near,farForm.trans far⟩
 
+def sideClass (row : Int → Bool) (x : Int) (left : Bool) : GapClass :=
+  let dir : Int := if left then -1 else 1
+  if !holeSide row x dir false then .short else if holeSide row x dir true then .long else .middle
+
+private theorem sideClass_ofSamples (row : Int → Bool) (x : Int) (left : Bool) (w : Nat) (positive : 0 < w)
+    (dead : sideSample row x left w = false)
+    (live : ∀ j, 0 < j → j < w → sideSample row x left j = true) :
+    sideClass row x left = classify w := by
+  let dir : Int := if left then -1 else 1
+  obtain ⟨near,far⟩ := sideTests row x left w positive dead live
+  change holeSide row x dir false = decide (4 ≤ w) at near
+  change (holeSide row x dir false && holeSide row x dir true) = decide (6 ≤ w) at far
+  by_cases close : 4 ≤ w
+  · have on := near.trans (decide_eq_true close)
+    rw [on,Bool.true_and] at far
+    change (if !holeSide row x dir false then GapClass.short else
+      if holeSide row x dir true then .long else .middle) = _
+    rw [on,far]
+    by_cases long : 6 ≤ w
+    · simp [classify,long,Nat.not_lt.mpr close,Nat.not_lt.mpr long]
+    · simp [classify,long,Nat.not_lt.mpr close,show w < 6 by omega]
+  · have off := near.trans (decide_eq_false close)
+    change (if !holeSide row x dir false then GapClass.short else
+      if holeSide row x dir true then .long else .middle) = _
+    rw [off]
+    simp [classify,show w < 4 by omega]
+
+theorem sideClass_before (gap : Gap p) (row : Row p) (x : Int) (placed : residue p x = gap.stop)
+    (clear : gap.Clear row) : sideClass (fun z => row (residue p z)) x true = classify gap.width := by
+  have first := gap.startpoint x placed
+  apply sideClass_ofSamples _ _ _ _ gap.width_bounds.1
+  · change row (residue p (x-gap.width)) = false
+    rw [first]
+    exact clear.1
+  · intro j positive inside
+    exact gap.open_live row clear (x-gap.width) (x-j) first (by omega) (by omega)
+
+theorem sideClass_after (gap : Gap p) (row : Row p) (x : Int) (placed : residue p x = gap.start)
+    (clear : gap.Clear row) : sideClass (fun z => row (residue p z)) x false = classify gap.width := by
+  have last := gap.endpoint x placed
+  apply sideClass_ofSamples _ _ _ _ gap.width_bounds.1
+  · change row (residue p (x+gap.width)) = false
+    rw [last]
+    exact clear.2.1
+  · intro j positive inside
+    exact gap.open_live row clear x (x+j) placed (by omega) (by omega)
+
+theorem sideClass_pulse (row : Int → Bool) (x : Int) :
+    pulse (sideClass row x true) (sideClass row x false) = fifthPulse row x := by
+  simp only [sideClass,if_true,if_false,Bool.false_eq_true,fifthPulse]
+  generalize holeSide row x (-1) false = a
+  generalize holeSide row x 1 false = b
+  generalize holeSide row x (-1) true = c
+  generalize holeSide row x 1 true = d
+  cases a <;> cases b <;> cases c <;> cases d <;> rfl
+
 theorem Seam.bit_exact (seam : Seam p) (row : Row p) (x : Int)
     (placed : residue p x = seam.outgoing.start)
     (incoming : seam.incoming.Clear row) (outgoing : seam.outgoing.Clear row) :
     seam.bit = fifthPulse (fun z => row (residue p z)) x := by
-  let seed := fun z => row (residue p z)
-  let l := seam.incoming.width
-  let r := seam.outgoing.width
   have atEnd : residue p x = seam.incoming.stop := placed.trans seam.joined.symm
-  have first := seam.incoming.startpoint x atEnd
-  have last := seam.outgoing.endpoint x placed
-  have leftDead : sideSample seed x true l = false := by
-    change row (residue p (x-l)) = false
-    rw [first]
-    exact incoming.1
-  have rightDead : sideSample seed x false r = false := by
-    change row (residue p (x+r)) = false
-    rw [last]
-    exact outgoing.2.1
-  have leftLive (j : Nat) (positive : 0 < j) (inside : j < l) : sideSample seed x true j = true := by
-    exact seam.incoming.open_live row incoming (x-l) (x-j) first (by omega) (by change x-j < x-l+l; omega)
-  have rightLive (j : Nat) (positive : 0 < j) (inside : j < r) : sideSample seed x false j = true :=
-    seam.outgoing.open_live row outgoing x (x+j) placed (by omega) (by change x+j < x+r; omega)
-  obtain ⟨leftNear,leftFar⟩ := sideTests seed x true l seam.incoming.width_bounds.1 leftDead leftLive
-  obtain ⟨rightNear,rightFar⟩ := sideTests seed x false r seam.outgoing.width_bounds.1 rightDead rightLive
-  change holeSide seed x (-1) false = decide (4 ≤ l) at leftNear
-  change holeSide seed x 1 false = decide (4 ≤ r) at rightNear
-  change (holeSide seed x (-1) false && holeSide seed x (-1) true) = decide (6 ≤ l) at leftFar
-  change (holeSide seed x 1 false && holeSide seed x 1 true) = decide (6 ≤ r) at rightFar
-  rw [Seam.bit,pulse_widths,← leftNear,← rightNear,← leftFar,← rightFar,fifthPulse]
-  generalize holeSide seed x (-1) false = a
-  generalize holeSide seed x 1 false = b
-  generalize holeSide seed x (-1) true = c
-  generalize holeSide seed x 1 true = d
-  cases a <;> cases b <;> cases c <;> cases d <;> rfl
+  rw [Seam.bit,← sideClass_before _ row x atEnd incoming,← sideClass_after _ row x placed outgoing,sideClass_pulse]
 
 def Seam.read (seam : Seam p) (age : Nat) : Bool := if age = 5 then seam.bit else false
 
