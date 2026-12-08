@@ -128,7 +128,7 @@ theorem BlockProgram.advance_eq_iff (program : BlockProgram high t) (late : 28 �
     rw [← program.encode_witness late code,program.advance_encode late]
   exact program.catalog.encode_eq_iff late _ _
 
-private theorem advancePast_covers (row past : Int → Bool) (edge : Int) (blocks : List FrontStream.Block)
+theorem advancePast_covers (row past : Int → Bool) (edge : Int) (blocks : List FrontStream.Block)
     (initial : ∀ x, x < 0 → past x = row (edge+x)) (covers : FrontStream.Covers row edge blocks) :
     ∀ x, x < 0 → advancePast past blocks x = row (edge+(FrontStream.span blocks : Int)+x) := by
   induction blocks generalizing past edge with

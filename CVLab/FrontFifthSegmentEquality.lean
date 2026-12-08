@@ -4,6 +4,30 @@ namespace CVLab.FrontFifth.History
 
 open Segment
 
+/-- Numbered histories have a long branch indexed by the live suffix length. -/
+abbrev OrdinalCode (shortCount t : Nat) := Sum (Fin (2*t-6)) (Fin shortCount)
+
+/-- How a numbered history interprets the common raw long codes. -/
+structure OrdinalAdvance (shortCount t : Nat) where
+  late : 28 ≤ t
+  machine : GuardedAdvance (OrdinalCode shortCount t)
+  compress : Code t → OrdinalCode shortCount t
+  compress_long : ∀ i, compress (.inl i) = .inl i
+  append_long : ∀ i bit length, 0 < length →
+    machine.appendBlock (.inl i) bit length = compress (Code.appendBlock (.inl i) (by omega) bit length)
+
+def fiveOrdinal (program : BlockProgram high t) (late : 28 ≤ t) :
+    OrdinalAdvance (6+correction high (phaseOf t)) t where
+  late := late
+  machine := fiveAdvance program late
+  compress := program.catalog.compress
+  compress_long := fun _ => rfl
+  append_long := by
+    intro i bit length positive
+    change program.appendBlock late (.inl i) bit length = _
+    rw [BlockProgram.appendBlock,if_neg (by omega)]
+    rfl
+
 /-- The first dead bit separates the initial live block from the remaining
     input. Zero-length blocks have no effect. -/
 inductive SegmentForm
@@ -22,12 +46,15 @@ private def fromBlocks : Nat → List FrontStream.Block → SegmentForm
 
 def ofSummary (p : Summary) : SegmentForm := fromBlocks 0 p.blocks
 
-def run (program : BlockProgram high t) (late : 28 ≤ t)
-    (code : CompactCode high t) : SegmentForm → CompactCode high t
-  | .live length => program.appendBlock late code true length
+def runWith (machine : GuardedAdvance α) (code : α) : SegmentForm → α
+  | .live length => machine.appendBlock code true length
   | .mixed leading tail =>
-    let shifted := program.appendBlock late code true leading
-    program.advance late (program.appendBlock late shifted false 1) tail
+    let shifted := machine.appendBlock code true leading
+    machine.advance (machine.appendBlock shifted false 1) tail
+
+def run (program : BlockProgram high t) (late : 28 ≤ t)
+    (code : CompactCode high t) (form : SegmentForm) : CompactCode high t :=
+  form.runWith (fiveAdvance program late) code
 
 def blocks : SegmentForm → List FrontStream.Block
   | .live length => [⟨true,length⟩]
@@ -38,30 +65,32 @@ theorem run_blocks (program : BlockProgram high t) (late : 28 ≤ t)
     form.run program late code = program.advance late code form.blocks := by
   cases form <;> rfl
 
-private theorem fromBlocks_exact (program : BlockProgram high t) (late : 28 ≤ t)
-    (code : CompactCode high t) (leading : Nat) (input : List FrontStream.Block) :
-    (fromBlocks leading input).run program late code =
-      program.advance late (program.appendBlock late code true leading) input := by
+private theorem fromBlocks_exact (machine : GuardedAdvance α)
+    (code : α) (leading : Nat) (input : List FrontStream.Block) :
+    (fromBlocks leading input).runWith machine code =
+      machine.advance (machine.appendBlock code true leading) input := by
   induction input generalizing leading with
   | nil => rfl
   | cons block tail ih =>
-    cases block with
-    | mk value length =>
-      cases value
-      · cases length with
-        | zero => exact ih leading
-        | succ n =>
-          simp only [fromBlocks,Bool.false_eq_true,if_false,run,BlockProgram.advance,List.foldl_cons]
-          rw [program.appendBlock_merge late]
-          rw [Nat.add_comm 1 n]
-      · simp only [fromBlocks,if_true,ih,BlockProgram.advance,List.foldl_cons,
-          program.appendBlock_merge late]
+    obtain ⟨value,length⟩ := block
+    cases value
+    · cases length with
+      | zero => simpa only [fromBlocks,Bool.false_eq_true,if_false,GuardedAdvance.advance,
+          List.foldl_cons,machine.zero] using ih leading
+      | succ n =>
+        simp only [fromBlocks,Bool.false_eq_true,if_false,runWith,GuardedAdvance.advance,List.foldl_cons]
+        rw [machine.merge,Nat.add_comm 1 n]
+    · simp only [fromBlocks,if_true,ih,GuardedAdvance.advance,List.foldl_cons,machine.merge]
+
+theorem ofSummary_runWith (machine : GuardedAdvance α) (code : α) (p : Summary) :
+    (ofSummary p).runWith machine code = machine.applySummary p code := by
+  rw [ofSummary,fromBlocks_exact,machine.zero]
+  rfl
 
 theorem ofSummary_exact (program : BlockProgram high t) (late : 28 ≤ t)
     (code : CompactCode high t) (p : Summary) :
-    (ofSummary p).run program late code = p.applyTo program late code := by
-  rw [ofSummary,fromBlocks_exact]
-  rfl
+    (ofSummary p).run program late code = p.applyTo program late code :=
+  ofSummary_runWith (fiveAdvance program late) code p
 
 private abbrev Long (t : Nat) := Fin (2*t-6)
 
@@ -90,53 +119,70 @@ private theorem mark_mem (late : 28 ≤ t) (leading : Nat) (tail : List FrontStr
   List.mem_cons_of_mem _ (List.mem_cons_of_mem _
     (List.mem_map.mpr ⟨delta,CVLab.mem_finRange delta,rfl⟩))
 
-theorem live_long (program : BlockProgram high t) (late : 28 ≤ t)
+theorem live_longWith (ordinal : OrdinalAdvance shortCount t)
     (i : Long t) (length : Nat) :
-    (SegmentForm.live length).run program late (.inl i) = .inl (longIndex i length) := by
-  change program.appendBlock late (.inl i) true length = _
+    (SegmentForm.live length).runWith ordinal.machine (.inl i) = .inl (longIndex i length) := by
+  change ordinal.machine.appendBlock (.inl i) true length = _
   by_cases zero : length = 0
   · subst length
-    change (Sum.inl i : CompactCode high t) = .inl (longIndex i 0)
+    rw [ordinal.machine.zero]
     apply congrArg Sum.inl
     apply Fin.ext
     have bound := i.isLt
     simp only [longIndex]
     omega
-  · unfold BlockProgram.appendBlock
-    rw [if_neg zero]
-    change program.catalog.compress (Code.appendBlock (.inl i) (by omega) true length) = _
-    rw [Code.appendLive_long]
-    rfl
+  · rw [ordinal.append_long i true length (by omega),Code.appendLive_long,ordinal.compress_long]
 
-private theorem mixed_long (program : BlockProgram high t) (late : 28 ≤ t)
+theorem live_long (program : BlockProgram high t) (late : 28 ≤ t)
+    (i : Long t) (length : Nat) :
+    (SegmentForm.live length).run program late (.inl i) = .inl (longIndex i length) :=
+  live_longWith (fiveOrdinal program late) i length
+
+theorem mixed_longWith (ordinal : OrdinalAdvance shortCount t)
     (i : Long t) (leading : Nat) (tail : List FrontStream.Block) :
-    (SegmentForm.mixed leading tail).run program late (.inl i) =
-      program.advance late (program.catalog.compress (firstDeadCode t (center t leading-i.val))) tail := by
-  simp only [run]
-  rw [show program.appendBlock late (.inl i) true leading = .inl (longIndex i leading)
-    from live_long program late i leading]
-  unfold BlockProgram.appendBlock
-  simp only [if_neg (by decide : ¬ (1 : Nat) = 0),BlockProgram.witness,Code.appendDead_long]
+    (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl i) =
+      ordinal.machine.advance (ordinal.compress (firstDeadCode t (center t leading-i.val))) tail := by
+  change ordinal.machine.advance
+    (ordinal.machine.appendBlock ((SegmentForm.live leading).runWith ordinal.machine (.inl i)) false 1) tail = _
+  rw [live_longWith ordinal,ordinal.append_long _ false 1 (by decide),Code.appendDead_long]
   have offset : 2*t-8-(longIndex i leading).val = center t leading-i.val := by
     simp only [longIndex,center]
     have index := i.isLt
     omega
   rw [offset]
 
+private theorem mixed_long (program : BlockProgram high t) (late : 28 ≤ t)
+    (i : Long t) (leading : Nat) (tail : List FrontStream.Block) :
+    (SegmentForm.mixed leading tail).run program late (.inl i) =
+      program.advance late (program.catalog.compress (firstDeadCode t (center t leading-i.val))) tail :=
+  mixed_longWith (fiveOrdinal program late) i leading tail
+
+theorem mixed_lowWith (ordinal : OrdinalAdvance shortCount t)
+    (i : Long t) (leading : Nat) (tail : List FrontStream.Block) (low : 15 ≤ center t leading-i.val) :
+    (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl i) =
+      ordinal.machine.advance (ordinal.compress (.inr ⟨0,none⟩)) tail := by
+  rw [mixed_longWith]
+  simp only [firstDeadCode,dif_neg (Nat.not_lt.mpr low)]
+
+theorem mixed_highWith (ordinal : OrdinalAdvance shortCount t)
+    (i : Long t) (leading : Nat) (tail : List FrontStream.Block) (enough : center t leading ≤ i.val) :
+    (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl i) =
+      ordinal.machine.advance (ordinal.compress (firstDeadCode t 0)) tail := by
+  rw [mixed_longWith,Nat.sub_eq_zero_of_le enough]
+
 theorem mixed_low (program : BlockProgram high t) (late : 28 ≤ t)
     (i : Long t) (leading : Nat) (tail : List FrontStream.Block)
     (low : 15 ≤ center t leading-i.val) :
     (SegmentForm.mixed leading tail).run program late (.inl i) =
-      program.advance late (program.catalog.compress (.inr ⟨0,none⟩)) tail := by
-  rw [mixed_long]
-  simp only [firstDeadCode,dif_neg (Nat.not_lt.mpr low)]
+      program.advance late (program.catalog.compress (.inr ⟨0,none⟩)) tail :=
+  mixed_lowWith (fiveOrdinal program late) i leading tail low
 
 theorem mixed_high (program : BlockProgram high t) (late : 28 ≤ t)
     (i : Long t) (leading : Nat) (tail : List FrontStream.Block)
     (highEnough : center t leading ≤ i.val) :
     (SegmentForm.mixed leading tail).run program late (.inl i) =
-      program.advance late (program.catalog.compress (firstDeadCode t 0)) tail := by
-  rw [mixed_long,Nat.sub_eq_zero_of_le highEnough]
+      program.advance late (program.catalog.compress (firstDeadCode t 0)) tail :=
+  mixed_highWith (fiveOrdinal program late) i leading tail highEnough
 
 private structure StableRange (late : 28 ≤ t) (form : SegmentForm)
     (apply : Long t → α) (i : Long t) where
@@ -345,7 +391,8 @@ private theorem mixed_short_low (program : BlockProgram high t) (late : 28 ≤ t
     simp only [Compiled.expand,Code.suffix]
     exact Fin.isLt _
   change i.val+7 = min (2*t) (value+leading) at length
-  simp only [run,shifted,BlockProgram.advance,List.foldl_nil]
+  change program.appendBlock late (program.appendBlock late (.inr s) true leading) false 1 = _
+  rw [shifted]
   unfold BlockProgram.appendBlock
   simp only [if_neg (by decide : ¬ (1 : Nat) = 0),BlockProgram.witness,Code.appendDead_long,firstDeadCode,
     dif_neg (by omega : ¬ 2*t-8-i.val < 15)]

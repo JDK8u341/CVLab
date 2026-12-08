@@ -68,14 +68,13 @@ private theorem pulse_base (high : Bool) (i : Fin 7) :
 private def pulseCode (high : Bool) (t : Nat) : Code t := .inr ⟨0,pulseRun high⟩
 private def blankCode (t : Nat) : Code t := .inr ⟨0,none⟩
 
-private theorem early_short_representative (high : Bool) {t : Nat} (late : 60 ≤ t)
+theorem early_short_representative (high : Bool) {t : Nat} (late : 60 ≤ t)
     (count : Fin 7) (run : EarlyRun count) (i : Fin (7-count.val)) :
     early high t (FrontFifth.History.Code.representative t (.inr ⟨count,run⟩)) i.val =
       (signature high t run)[i.val] := by
   unfold early
   rw [← representative_exact high late (.inr ⟨count,run⟩) blankFuture i.val]
   simp only [decode,FrontFifth.History.decode,if_pos i.isLt,signature,Vector.getElem_ofFn]
-  cases run <;> rfl
 
 /-- Each rule has arbitrarily late physical histories whose five-line
     continuation agrees and whose sixth line distinguishes them. -/

@@ -182,6 +182,8 @@ import CVLab.FrontFifthActionProgram
 import CVLab.FrontSixthGuard
 import CVLab.FrontSixthHistoryExamples
 import CVLab.FrontSixthBlockProgram
+import CVLab.FrontSixthActionExamples
+import CVLab.FrontSixthActionProgram
 import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths

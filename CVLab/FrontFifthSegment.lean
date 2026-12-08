@@ -2,6 +2,40 @@ import CVLab.FrontFifthBlockProgram
 
 namespace CVLab.FrontFifth.History
 
+theorem fits_dead_then_live (past : Int → Bool) (cap d n : Nat) (dead : 0 < d) :
+    FrontContinuation.Fits (afterSegment (afterSegment past (fun _ => false) d) (fun _ => true) n)
+      0 (FrontContinuation.jumpLive (0 : FrontContinuation.State cap) n) := by
+  apply FrontContinuation.fits_at_dead
+  · change (if (n : Int)+(0-(n : Int)-1) < 0 then
+      afterSegment past (fun _ => false) d ((n : Int)+(0-(n : Int)-1)) else true) = false
+    rw [show (n : Int)+(0-(n : Int)-1) = -1 by omega]
+    simp [afterSegment,show ¬ (d : Int)+(-1) < 0 by omega]
+  · intro z lo hi
+    exact if_neg (by omega : ¬ (n : Int)+z < 0)
+
+/-- A nonempty dead block followed by at least seven live cells resets the
+    history to the known long suffix. -/
+theorem BlockProgram.append_dead_live (program : BlockProgram high t) (late : 28 ≤ t)
+    (code : CompactCode high t) (d n : Nat) (dead : 0 < d) (wide : 7 ≤ n) :
+    program.appendBlock late (program.appendBlock late code false d) true n =
+      .inl ⟨min (2*t) n-7,by omega⟩ := by
+  let i : Fin (2*t-6) := ⟨min (2*t) n-7,by omega⟩
+  change _ = (Sum.inl i : CompactCode high t)
+  rw [← program.encode_witness late code,program.appendBlock_encode,program.appendBlock_encode]
+  conv =>
+    rhs
+    rw [← program.encode_witness late (.inl i)]
+  apply (program.catalog.encode_eq_iff late _ _).mpr
+  apply (equivalent_iff high (by omega) (fits_dead_then_live _ _ _ _ dead)
+    (Code.representative_fits (.inl i) (by omega))).mpr
+  refine ⟨Fin.ext ?_,?_⟩
+  · simp only [FrontContinuation.jumpLive,Fin.val_zero,Nat.zero_add,Code.suffix]
+    dsimp [i]
+    omega
+  · intro j within
+    simp only [FrontContinuation.jumpLive,Fin.val_zero,Nat.zero_add] at within
+    omega
+
 /-- A right-aligned segment. A dead bit separates each pair of live runs.
     Exhausting the budget discards everything to its left. -/
 inductive Segment : Nat → Type
@@ -361,27 +395,6 @@ private theorem bitBlocks_cons (x : Bool) (xs : List Bool) :
     bitBlocks (x::xs) = bitBlocks xs ++ [⟨x,1⟩] := by
   simp only [bitBlocks,List.reverse_cons,List.map_append,List.map_cons,List.map_nil]
 
-private theorem advance_replicate (program : BlockProgram high t) (late : 28 ≤ t)
-    (code : CompactCode high t) (bit : Bool) (length : Nat) :
-    program.advance late code (bitBlocks (List.replicate length bit)) =
-      program.appendBlock late code bit length := by
-  induction length with
-  | zero => rfl
-  | succ length ih =>
-    rw [List.replicate_succ,bitBlocks_cons,program.advance_append,ih]
-    exact program.appendBlock_merge late code bit length 1
-
-private theorem advance_bits (program : BlockProgram high t) (late : 28 ≤ t)
-    (code : CompactCode high t) (input : List FrontStream.Block) :
-    program.advance late code (bitBlocks (blockBits input)) = program.advance late code input := by
-  induction input generalizing code with
-  | nil => rfl
-  | cons b rest ih =>
-    change _ = program.advance late code ([b]++rest)
-    change program.advance late code (bitBlocks (blockBits ([b]++rest))) = _
-    simp only [blockBits_append,bitBlocks_append,program.advance_append,blockBits_one,advance_replicate,ih]
-    rfl
-
 private theorem advancePast_bit (past : Int → Bool) (xs : List Bool) (i : Nat) (within : i < xs.length) :
     advancePast past (bitBlocks xs) (-((i : Int)+1)) = xs[i] := by
   induction xs generalizing i with
@@ -399,17 +412,68 @@ private theorem advancePast_bit (past : Int → Bool) (xs : List Bool) (i : Nat)
         show (1 : Int)+ -(((i+1 : Nat) : Int)+1) = -((i : Int)+1) by omega]
       exact ih i (by simp only [List.length_cons] at within; omega)
 
-private theorem independent_at_guard (program : BlockProgram high t) (late : 28 ≤ t)
-    (a b : CompactCode high t) (xs : List Bool) (long : 8 ≤ xs.length)
+/-- A block interpreter whose history forgets everything before a shared dead
+    cell at distance at least eight from the cut. -/
+structure GuardedAdvance (α : Type) where
+  appendBlock : α → Bool → Nat → α
+  zero : ∀ code bit, appendBlock code bit 0 = code
+  merge : ∀ code bit m n, appendBlock (appendBlock code bit m) bit n = appendBlock code bit (m+n)
+  encode : (Int → Bool) → α
+  witness : α → Int → Bool
+  roundtrip : ∀ code, encode (witness code) = code
+  append_encode : ∀ past bit n,
+    appendBlock (encode past) bit n = encode (afterSegment past (fun _ => bit) n)
+  guard : ∀ (a b : Int → Bool) (z : Int), z ≤ -8 → a z = false →
+    (∀ x, z ≤ x → x < 0 → a x = b x) → encode a = encode b
+
+namespace GuardedAdvance
+
+def advance (machine : GuardedAdvance α) (code : α) (input : List FrontStream.Block) : α :=
+  input.foldl (fun state block => machine.appendBlock state block.value block.length) code
+
+theorem advance_append (machine : GuardedAdvance α) (code : α) (left right : List FrontStream.Block) :
+    machine.advance code (left++right) = machine.advance (machine.advance code left) right :=
+  List.foldl_append
+
+theorem advance_encode (machine : GuardedAdvance α) (past : Int → Bool) (input : List FrontStream.Block) :
+    machine.advance (machine.encode past) input = machine.encode (advancePast past input) := by
+  induction input generalizing past with
+  | nil => rfl
+  | cons head tail ih =>
+    simp only [advance,advancePast,List.foldl_cons]
+    rw [machine.append_encode]
+    exact ih _
+
+private theorem advance_replicate (machine : GuardedAdvance α)
+    (code : α) (bit : Bool) (length : Nat) :
+    machine.advance code (bitBlocks (List.replicate length bit)) =
+      machine.appendBlock code bit length := by
+  induction length with
+  | zero => exact (machine.zero _ _).symm
+  | succ length ih =>
+    rw [List.replicate_succ,bitBlocks_cons,machine.advance_append,ih]
+    exact machine.merge code bit length 1
+
+private theorem advance_bits (machine : GuardedAdvance α)
+    (code : α) (input : List FrontStream.Block) :
+    machine.advance code (bitBlocks (blockBits input)) = machine.advance code input := by
+  induction input generalizing code with
+  | nil => rfl
+  | cons b rest ih =>
+    change _ = machine.advance code ([b]++rest)
+    change machine.advance code (bitBlocks (blockBits ([b]++rest))) = _
+    simp only [blockBits_append,bitBlocks_append,machine.advance_append,blockBits_one,advance_replicate,ih]
+    rfl
+
+private theorem independent_at_guard (machine : GuardedAdvance α)
+    (a b : α) (xs : List Bool) (long : 8 ≤ xs.length)
     (dead : xs[xs.length-1]'(by omega) = false) :
-    program.advance late a (bitBlocks xs) = program.advance late b (bitBlocks xs) := by
-  let pa := (program.witness a).representative t
-  let pb := (program.witness b).representative t
-  have aCode : program.catalog.encode pa = a := program.encode_witness late a
-  have bCode : program.catalog.encode pb = b := program.encode_witness late b
-  rw [← aCode,← bCode,program.advance_encode late,program.advance_encode late]
-  apply (program.catalog.encode_eq_iff late _ _).mpr
-  apply equivalent_at_guard high (by omega) (guard := -(xs.length : Int)) (by omega)
+    machine.advance a (bitBlocks xs) = machine.advance b (bitBlocks xs) := by
+  let pa := machine.witness a
+  let pb := machine.witness b
+  rw [← machine.roundtrip a,← machine.roundtrip b,machine.advance_encode,machine.advance_encode]
+  apply machine.guard (advancePast pa (bitBlocks xs)) (advancePast pb (bitBlocks xs))
+    (-(xs.length : Int)) (by omega)
   · have h := advancePast_bit pa xs (xs.length-1) (by omega)
     rw [dead,show -(((xs.length-1 : Nat) : Int)+1) = -(xs.length : Int) by omega] at h
     exact h
@@ -419,17 +483,65 @@ private theorem independent_at_guard (program : BlockProgram high t) (late : 28 
     have atIndex : -((i : Int)+1) = z := by dsimp [i]; omega
     exact (atIndex ▸ advancePast_bit pa xs i within).trans (atIndex ▸ advancePast_bit pb xs i within).symm
 
-private theorem advance_clip (program : BlockProgram high t) (late : 28 ≤ t)
-    (code : CompactCode high t) (xs : List Bool) :
-    program.advance late code (bitBlocks (clip xs 8)) = program.advance late code (bitBlocks xs) := by
+private theorem advance_clip (machine : GuardedAdvance α)
+    (code : α) (xs : List Bool) :
+    machine.advance code (bitBlocks (clip xs 8)) = machine.advance code (bitBlocks xs) := by
   rcases clip_guard xs 7 with same | ⟨kept,dropped,suffix,prefixAll,long⟩
   · rw [same]
-  · rw [suffix,prefixAll,bitBlocks_append (kept++[false]) dropped,program.advance_append]
+  · rw [suffix,prefixAll,bitBlocks_append (kept++[false]) dropped,machine.advance_append]
     have enough : 8 ≤ (kept++[false]).length := by simpa using long
-    refine independent_at_guard _ late _ _ (kept++[false]) enough ?_
+    refine independent_at_guard machine _ _ (kept++[false]) enough ?_
     have index : (kept++[false]).length-1 = kept.length := by simp
     rw [List.getElem_append_right (by omega : kept.length ≤ (kept++[false]).length-1)]
     simp only [index,Nat.sub_self,List.getElem_cons_zero]
+
+/-- Apply a compiled segment with at most seventeen bounded block updates. -/
+def applySummary (machine : GuardedAdvance α) (summary : Summary)
+    (code : α) : α :=
+  machine.advance code summary.blocks
+
+/-- A saturated summary performs the same update for every initial code. -/
+theorem applySummary_saturated (machine : GuardedAdvance α)
+    (summary : Summary) (full : summary.saturated = true) (a b : α) :
+    machine.applySummary summary a = machine.applySummary summary b := by
+  unfold applySummary
+  rw [← advance_bits machine a summary.blocks,← advance_bits machine b summary.blocks,blocks_bits]
+  have enough := summary.deadCount_le_length
+  rw [(saturated_iff summary).mp full] at enough
+  refine independent_at_guard machine a b summary.bits enough ?_
+  obtain ⟨xs,endDead⟩ := full_ends_dead 7 summary full
+  simp only [endDead,List.length_append,List.length_cons,List.length_nil,Nat.zero_add,Nat.add_sub_cancel]
+  simp only [List.getElem_append_right (Nat.le_refl _),Nat.sub_self,List.getElem_cons_zero]
+
+theorem applySummary_compile (machine : GuardedAdvance α)
+    (code : α) (input : List FrontStream.Block) :
+    machine.applySummary (compile input) code = machine.advance code input := by
+  unfold applySummary
+  rw [← advance_bits machine code (compile input).blocks,blocks_bits,compile_bits,advance_clip,advance_bits]
+
+theorem applySummary_append (machine : GuardedAdvance α)
+    (code : α) (left right : Summary) :
+    machine.applySummary (append 8 left right) code =
+      machine.applySummary right (machine.applySummary left code) := by
+  unfold applySummary
+  rw [← advance_bits machine code (append 8 left right).blocks,blocks_bits,bits_append,
+    advance_clip,bitBlocks_append,machine.advance_append,← blocks_bits left,advance_bits,
+    ← blocks_bits right,advance_bits]
+
+end GuardedAdvance
+
+/-- The five-line minimum implements the common guarded block interface. -/
+def fiveAdvance (program : BlockProgram high t) (late : 28 ≤ t) :
+    GuardedAdvance (CompactCode high t) where
+  appendBlock := program.appendBlock late
+  zero := by intros; rfl
+  merge := program.appendBlock_merge late
+  encode := program.catalog.encode
+  witness := fun code => (program.witness code).representative t
+  roundtrip := program.encode_witness late
+  append_encode := program.appendBlock_encode late
+  guard := fun _ _ _ behind dead same => (program.catalog.encode_eq_iff late _ _).mpr
+    (equivalent_at_guard high (by omega) behind dead same)
 
 /-- Apply a compiled segment with at most seventeen bounded block updates. -/
 def applyTo (summary : Summary) (program : BlockProgram high t) (late : 28 ≤ t)
@@ -439,15 +551,8 @@ def applyTo (summary : Summary) (program : BlockProgram high t) (late : 28 ≤ t
 /-- A saturated summary performs the same update for every initial code. -/
 theorem applyTo_saturated (program : BlockProgram high t) (late : 28 ≤ t)
     (summary : Summary) (full : summary.saturated = true) (a b : CompactCode high t) :
-    summary.applyTo program late a = summary.applyTo program late b := by
-  unfold applyTo
-  rw [← advance_bits program late a summary.blocks,← advance_bits program late b summary.blocks,blocks_bits]
-  have enough := summary.deadCount_le_length
-  rw [(saturated_iff summary).mp full] at enough
-  refine independent_at_guard program late a b summary.bits enough ?_
-  obtain ⟨xs,endDead⟩ := full_ends_dead 7 summary full
-  simp only [endDead,List.length_append,List.length_cons,List.length_nil,Nat.zero_add,Nat.add_sub_cancel]
-  simp only [List.getElem_append_right (Nat.le_refl _),Nat.sub_self,List.getElem_cons_zero]
+    summary.applyTo program late a = summary.applyTo program late b :=
+  (fiveAdvance program late).applySummary_saturated summary full a b
 
 /-- A reusable action. A saturated summary can cache the resulting ordinal. -/
 inductive Action (high : Bool) (t : Nat)
@@ -476,9 +581,8 @@ theorem prepareAction_exact (summary : Summary) (program : BlockProgram high t) 
 
 theorem applyTo_compile (program : BlockProgram high t) (late : 28 ≤ t)
     (code : CompactCode high t) (input : List FrontStream.Block) :
-    (compile input).applyTo program late code = program.advance late code input := by
-  unfold applyTo
-  rw [← advance_bits program late code (compile input).blocks,blocks_bits,compile_bits,advance_clip,advance_bits]
+    (compile input).applyTo program late code = program.advance late code input :=
+  (fiveAdvance program late).applySummary_compile code input
 
 /-- The output cut uses the span of the original input, including any discarded prefix. -/
 theorem applyTo_read (program : BlockProgram high t) (late : 28 ≤ t)
@@ -496,11 +600,8 @@ theorem applyTo_read (program : BlockProgram high t) (late : 28 ≤ t)
 theorem applyTo_append (program : BlockProgram high t) (late : 28 ≤ t)
     (code : CompactCode high t) (left right : Summary) :
     (append 8 left right).applyTo program late code =
-      right.applyTo program late (left.applyTo program late code) := by
-  unfold applyTo
-  rw [← advance_bits program late code (append 8 left right).blocks,blocks_bits,bits_append,
-    advance_clip,bitBlocks_append,program.advance_append,← blocks_bits left,advance_bits,
-    ← blocks_bits right,advance_bits]
+      right.applyTo program late (left.applyTo program late code) :=
+  (fiveAdvance program late).applySummary_append code left right
 
 /-- Form the summary of (2^e) consecutive copies. Once a right factor is
     saturated, further doublings cannot change the summary. -/
@@ -508,7 +609,7 @@ def repeatPowTwo : Nat → Summary → Summary
   | 0,p => p
   | e+1,p => if p.saturated then p else repeatPowTwo e (append 8 p p)
 
-private theorem repeat_full (e : Nat) (summary : Summary) (full : summary.saturated = true) :
+theorem repeatPowTwo_saturated (e : Nat) (summary : Summary) (full : summary.saturated = true) :
     repeatPowTwo e summary = summary := by
   cases e
   · rfl
@@ -522,7 +623,7 @@ private theorem repeat_add (n m : Nat) (p : Summary) :
     rw [Nat.succ_add,repeatPowTwo,repeatPowTwo]
     split
     · rename_i full
-      exact (repeat_full _ _ full).symm
+      exact (repeatPowTwo_saturated _ _ full).symm
     · exact ih _
 
 private theorem repeat_three_full (p : Summary) (someDead : 1 ≤ p.deadCount) :
@@ -545,7 +646,7 @@ theorem repeatPowTwo_at_most_three (p : Summary) (someDead : 1 ≤ p.deadCount) 
   by_cases small : e ≤ 3
   · rw [Nat.min_eq_left small]
   · rw [Nat.min_eq_right (by omega),show e = 3+(e-3) by omega,repeat_add]
-    exact repeat_full _ _ (repeat_three_full p someDead)
+    exact repeatPowTwo_saturated _ _ (repeat_three_full p someDead)
 
 /-- Reference expansion for the denotation of doubling. -/
 def repeated : Nat → List FrontStream.Block → List FrontStream.Block
@@ -567,7 +668,7 @@ theorem repeatPowTwo_compile (e : Nat) (input : List FrontStream.Block) :
     rw [repeatPowTwo,repeated,← ih (input++input),compile_append]
     split
     · rename_i full
-      rw [append_saturated _ _ full,repeat_full e _ full]
+      rw [append_saturated _ _ full,repeatPowTwo_saturated e _ full]
     · rfl
 
 theorem applyTo_repeatPowTwo (program : BlockProgram high t) (late : 28 ≤ t)

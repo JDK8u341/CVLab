@@ -202,7 +202,7 @@ theorem mem_window (upperIndex length : Nat) (fit : upperIndex < n) (i : Fin n)
 
 end ChangePoints
 
-namespace ActionNormal
+namespace OrdinalAction
 
 open ChangePoints
 
@@ -210,13 +210,13 @@ abbrev Long (t : Nat) := Fin (2*t-6)
 
 private def zeroLong (late : 28 ≤ t) : Long t := ⟨0,by omega⟩
 
-private def readRamp (high : Bool) (shift : Nat) (i : Long t) : CompactCode high t :=
+private def readRamp (shortCount : Nat) (shift : Nat) (i : Long t) : OrdinalCode shortCount t :=
   .inl (longIndex i shift)
 
 private def rampEnd (t shift : Nat) : Nat := 2*t-7-shift
 
-private theorem ramp_changed (high : Bool) (late : 28 ≤ t) (shift : Nat) (i : Long t) :
-    changed (readRamp high shift) i = true ↔ 0 < i.val ∧ i.val ≤ rampEnd t shift := by
+private theorem ramp_changed (shortCount : Nat) (late : 28 ≤ t) (shift : Nat) (i : Long t) :
+    changed (readRamp shortCount shift) i = true ↔ 0 < i.val ∧ i.val ≤ rampEnd t shift := by
   have pos := i.isLt
   by_cases zero : i.val = 0
   · simp [changed,zero]
@@ -227,97 +227,97 @@ private theorem ramp_changed (high : Bool) (late : 28 ≤ t) (shift : Nat) (i : 
       0 < i.val ∧ i.val ≤ 2*t-7-shift
     omega
 
-private def rampSearch (high : Bool) (late : 28 ≤ t) (shift : Nat) : Search (readRamp high (t := t) shift) := by
+private def rampSearch (shortCount : Nat) (late : 28 ≤ t) (shift : Nat) : Search (readRamp shortCount (t := t) shift) := by
   let upperIndex := rampEnd t shift
   have fit : upperIndex < 2*t-6 := by dsimp [upperIndex,rampEnd]; omega
   refine ⟨window upperIndex upperIndex fit,window_sorted upperIndex upperIndex fit (Nat.le_refl _),?_⟩
   intro i hit
-  obtain ⟨lo,hi⟩ := (ramp_changed high late shift i).mp hit
+  obtain ⟨lo,hi⟩ := (ramp_changed shortCount late shift i).mp hit
   exact mem_window upperIndex upperIndex fit i hi (by omega)
 
-private def evaluate (program : BlockProgram high t) (late : 28 ≤ t) (form : SegmentForm)
-    (i : Long t) : CompactCode high t :=
-  form.run program late (.inl i)
+private def evaluate (ordinal : OrdinalAdvance shortCount t) (form : SegmentForm)
+    (i : Long t) : OrdinalCode shortCount t :=
+  form.runWith ordinal.machine (.inl i)
 
-private def mixedSearch (program : BlockProgram high t) (late : 28 ≤ t) (leading : Nat)
-    (tail : List FrontStream.Block) : Search (evaluate program late (.mixed leading tail)) := by
+private def mixedSearch (ordinal : OrdinalAdvance shortCount t) (leading : Nat)
+    (tail : List FrontStream.Block) : Search (evaluate ordinal (.mixed leading tail)) := by
   let upperIndex := SegmentForm.center t leading
-  have fit : upperIndex < 2*t-6 := by dsimp [upperIndex,SegmentForm.center]; omega
+  have fit : upperIndex < 2*t-6 := by have := ordinal.late; dsimp [upperIndex,SegmentForm.center]; omega
   refine ⟨window upperIndex (min 15 upperIndex) fit,window_sorted upperIndex _ fit (Nat.min_le_right ..),?_⟩
   intro i hit
   have nonzero : i.val ≠ 0 := by
     intro zero
     simp [changed,zero] at hit
-  have distinct : evaluate program late (.mixed leading tail) i ≠
-      evaluate program late (.mixed leading tail) (prev i) := by
+  have distinct : evaluate ordinal (.mixed leading tail) i ≠
+      evaluate ordinal (.mixed leading tail) (prev i) := by
     simpa only [changed,if_neg nonzero,decide_eq_true_eq] using hit
   have upper : i.val ≤ upperIndex := by
     apply Classical.byContradiction
     intro above
     apply distinct
-    change (SegmentForm.mixed leading tail).run program late (.inl i) =
-      (SegmentForm.mixed leading tail).run program late (.inl (prev i))
-    rw [SegmentForm.mixed_high _ _ _ _ _ (by omega),SegmentForm.mixed_high _ _ _ _ _ (by
+    change (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl i) =
+      (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl (prev i))
+    rw [SegmentForm.mixed_highWith ordinal _ _ _ (by omega),SegmentForm.mixed_highWith ordinal _ _ _ (by
       change upperIndex ≤ i.val-1
       omega)]
   have lower : upperIndex-i.val < 15 := by
     apply Classical.byContradiction
     intro below
     apply distinct
-    change (SegmentForm.mixed leading tail).run program late (.inl i) =
-      (SegmentForm.mixed leading tail).run program late (.inl (prev i))
-    rw [SegmentForm.mixed_low _ _ _ _ _ (by omega),SegmentForm.mixed_low _ _ _ _ _ (by
+    change (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl i) =
+      (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl (prev i))
+    rw [SegmentForm.mixed_lowWith ordinal _ _ _ (by omega),SegmentForm.mixed_lowWith ordinal _ _ _ (by
       change 15 ≤ upperIndex-(i.val-1)
       omega)]
   exact mem_window upperIndex (min 15 upperIndex) fit i upper (by omega)
 
 /-- The long component either has at most fifteen true changes or has a
     capped additive ramp with more than fifteen changes. -/
-inductive LongAction (high : Bool) (t : Nat)
+inductive LongAction (shortCount : Nat) (t : Nat)
   | ramp (shift : Nat)
-  | changes (initial : CompactCode high t) (entries : List (Long t × CompactCode high t))
+  | changes (initial : OrdinalCode shortCount t) (entries : List (Long t × OrdinalCode shortCount t))
   deriving DecidableEq
 
-def LongAction.run (i : Long t) : LongAction high t → CompactCode high t
-  | .ramp shift => readRamp high shift i
+def LongAction.run (i : Long t) : LongAction shortCount t → OrdinalCode shortCount t
+  | .ramp shift => readRamp shortCount shift i
   | .changes initial entries => lookup initial entries i
 
-private def fromSearch (late : 28 ≤ t) (f : Long t → CompactCode high t) (search : Search f) :
-    LongAction high t :=
+private def fromSearch (late : 28 ≤ t) (f : Long t → OrdinalCode shortCount t) (search : Search f) :
+    LongAction shortCount t :=
   .changes (f (zeroLong late)) search.entries
 
-private def buildRamp (high : Bool) (late : 28 ≤ t) (shift : Nat) : LongAction high t :=
+private def buildRamp (shortCount : Nat) (late : 28 ≤ t) (shift : Nat) : LongAction shortCount t :=
   if 15 < rampEnd t shift then .ramp shift
-  else fromSearch late (readRamp high shift) (rampSearch high late shift)
+  else fromSearch late (readRamp shortCount shift) (rampSearch shortCount late shift)
 
-private theorem fromSearch_exact (late : 28 ≤ t) (f : Long t → CompactCode high t) (search : Search f)
+private theorem fromSearch_exact (late : 28 ≤ t) (f : Long t → OrdinalCode shortCount t) (search : Search f)
     (i : Long t) : (fromSearch late f search).run i = f i :=
   search.lookup_exact (zeroLong late) rfl i
 
-private def compileLong (program : BlockProgram high t) (late : 28 ≤ t) : SegmentForm → LongAction high t
-  | .live shift => buildRamp high late shift
-  | .mixed leading tail => fromSearch late (evaluate program late (.mixed leading tail))
-      (mixedSearch program late leading tail)
+private def compileLong (ordinal : OrdinalAdvance shortCount t) : SegmentForm → LongAction shortCount t
+  | .live shift => buildRamp shortCount ordinal.late shift
+  | .mixed leading tail => fromSearch ordinal.late (evaluate ordinal (.mixed leading tail))
+      (mixedSearch ordinal leading tail)
 
-private theorem compileLong_exact (program : BlockProgram high t) (late : 28 ≤ t) (form : SegmentForm) (i : Long t) :
-    (compileLong program late form).run i = evaluate program late form i := by
+private theorem compileLong_exact (ordinal : OrdinalAdvance shortCount t) (form : SegmentForm) (i : Long t) :
+    (compileLong ordinal form).run i = evaluate ordinal form i := by
   cases form with
   | live shift =>
     simp only [compileLong,buildRamp]
-    have exactRamp : readRamp high shift i = evaluate program late (.live shift) i :=
-      (SegmentForm.live_long program late i shift).symm
+    have exactRamp : readRamp shortCount shift i = evaluate ordinal (.live shift) i :=
+      (SegmentForm.live_longWith ordinal i shift).symm
     split
     · exact exactRamp
     · exact (fromSearch_exact ..).trans exactRamp
   | mixed leading tail => exact fromSearch_exact ..
 
-private theorem rampSearch_length (high : Bool) (late : 28 ≤ t) (shift : Nat) :
-    (rampSearch high late shift).points.length = rampEnd t shift := by
+private theorem rampSearch_length (shortCount : Nat) (late : 28 ≤ t) (shift : Nat) :
+    (rampSearch shortCount late shift).points.length = rampEnd t shift := by
   simp only [rampSearch,window,List.length_ofFn]
 
-private theorem ramp_entries_length (high : Bool) (late : 28 ≤ t) (shift : Nat) :
-    (rampSearch high late shift).entries.length = rampEnd t shift := by
-  let search := rampSearch high late shift
+private theorem ramp_entries_length (shortCount : Nat) (late : 28 ≤ t) (shift : Nat) :
+    (rampSearch shortCount late shift).entries.length = rampEnd t shift := by
+  let search := rampSearch shortCount late shift
   suffices all : search.support = search.points by
     simp only [search,Search.entries_eq_map,List.length_map,all,rampSearch_length]
   apply List.filter_eq_self.mpr
@@ -327,9 +327,9 @@ private theorem ramp_entries_length (high : Bool) (late : 28 ≤ t) (shift : Nat
   have eq := congrArg (fun q : Long t => q.val) equal
   have := j.isLt
   change rampEnd t shift-j.val = i.val at eq
-  exact (ramp_changed high late shift i).mpr (by omega)
+  exact (ramp_changed shortCount late shift i).mpr (by omega)
 
-private theorem fromSearch_eq (late : 28 ≤ t) (f g : Long t → CompactCode high t)
+private theorem fromSearch_eq (late : 28 ≤ t) (f g : Long t → OrdinalCode shortCount t)
     (a : Search f) (b : Search g) (same : ∀ i, f i = g i) :
     fromSearch late f a = fromSearch late g b := by
   unfold fromSearch
@@ -337,13 +337,13 @@ private theorem fromSearch_eq (late : 28 ≤ t) (f g : Long t → CompactCode hi
 
 /-- A normal long component carries a wide ramp or exactly the true change points
     of a function that has a short certified search list. -/
-inductive LongAction.Normal (late : 28 ≤ t) : LongAction high t → Prop
+inductive LongAction.Normal (late : 28 ≤ t) : LongAction shortCount t → Prop
   | ramp (shift : Nat) (wide : 15 < rampEnd t shift) : Normal late (.ramp shift)
-  | sparse {f : Long t → CompactCode high t} (search : Search f) (bound : search.points.length ≤ 15) :
+  | sparse {f : Long t → OrdinalCode shortCount t} (search : Search f) (bound : search.points.length ≤ 15) :
     Normal late (fromSearch late f search)
 
-private theorem buildRamp_normal (high : Bool) (late : 28 ≤ t) (shift : Nat) :
-    (buildRamp high late shift).Normal late := by
+private theorem buildRamp_normal (shortCount : Nat) (late : 28 ≤ t) (shift : Nat) :
+    (buildRamp shortCount late shift).Normal late := by
   unfold buildRamp
   split
   · exact .ramp _ (by assumption)
@@ -351,78 +351,76 @@ private theorem buildRamp_normal (high : Bool) (late : 28 ≤ t) (shift : Nat) :
     rw [rampSearch_length]
     omega
 
-private theorem buildRamp_exact (high : Bool) (late : 28 ≤ t) (shift : Nat) (i : Long t) :
-    (buildRamp high late shift).run i = readRamp high shift i := by
+private theorem buildRamp_exact (shortCount : Nat) (late : 28 ≤ t) (shift : Nat) (i : Long t) :
+    (buildRamp shortCount late shift).run i = readRamp shortCount shift i := by
   unfold buildRamp
   split
   · rfl
   · exact fromSearch_exact ..
 
-private theorem compileLong_normal (program : BlockProgram high t) (late : 28 ≤ t) (form : SegmentForm) :
-    (compileLong program late form).Normal late := by
+private theorem compileLong_normal (ordinal : OrdinalAdvance shortCount t) (form : SegmentForm) :
+    (compileLong ordinal form).Normal ordinal.late := by
   cases form with
   | live shift => exact buildRamp_normal ..
   | mixed leading tail =>
     apply LongAction.Normal.sparse
     simp only [mixedSearch,window,List.length_ofFn,Nat.min_le_left]
 
-private theorem wide_ne_sparse (high : Bool) (late : 28 ≤ t) (shift : Nat)
-    (wide : 15 < rampEnd t shift) (f : Long t → CompactCode high t) (search : Search f)
-    (bound : search.points.length ≤ 15) (same : ∀ i, readRamp high shift i = f i) : False := by
-  have eq := congrArg List.length ((rampSearch high late shift).entries_eq search same)
+private theorem wide_ne_sparse (shortCount : Nat) (late : 28 ≤ t) (shift : Nat)
+    (wide : 15 < rampEnd t shift) (f : Long t → OrdinalCode shortCount t) (search : Search f)
+    (bound : search.points.length ≤ 15) (same : ∀ i, readRamp shortCount shift i = f i) : False := by
+  have eq := congrArg List.length ((rampSearch shortCount late shift).entries_eq search same)
   rw [ramp_entries_length] at eq
   change rampEnd t shift = search.entries.length at eq
   have kept := search.support_length_le
   simp only [Search.entries_eq_map,List.length_map] at eq
   omega
 
-theorem LongAction.normal_ext (late : 28 ≤ t) {a b : LongAction high t}
+theorem LongAction.normal_ext (late : 28 ≤ t) {a b : LongAction shortCount t}
     (na : a.Normal late) (nb : b.Normal late)
     (same : ∀ i, a.run i = b.run i) : a = b := by
   cases na with
   | ramp x wideX =>
     cases nb with
     | ramp y wideY =>
-      have bottom : readRamp high x (zeroLong late) = readRamp high y (zeroLong late) := same _
+      have bottom : readRamp shortCount x (zeroLong late) = readRamp shortCount y (zeroLong late) := same _
       have values := congrArg Fin.val (Sum.inl.inj bottom)
       change min (2*t-7) (0+x) = min (2*t-7) (0+y) at values
       unfold rampEnd at wideX wideY
       exact congrArg LongAction.ramp (by omega)
     | sparse search bound =>
-      exact False.elim (wide_ne_sparse high late x wideX _ search bound
+      exact False.elim (wide_ne_sparse shortCount late x wideX _ search bound
         (fun i => (same i).trans (fromSearch_exact ..)))
   | sparse search bound =>
     cases nb with
     | ramp y wideY =>
-      exact False.elim (wide_ne_sparse high late y wideY _ search bound
+      exact False.elim (wide_ne_sparse shortCount late y wideY _ search bound
         (fun i => (same i).symm.trans (fromSearch_exact ..)))
     | sparse other otherBound =>
       exact fromSearch_eq late _ _ search other (fun i =>
         (fromSearch_exact ..).symm.trans ((same i).trans (fromSearch_exact ..)))
 
-abbrev Short (high : Bool) (t : Nat) := Fin (6+correction high (phaseOf t))
-
 /-- A shareable key built independently for each input. Every short history
     uses the same fixed order, and the long component is canonical. -/
-structure Key (high : Bool) (t : Nat) where
-  short : Vector (CompactCode high t) (6+correction high (phaseOf t))
-  long : LongAction high t
+structure Key (shortCount : Nat) (t : Nat) where
+  short : Vector (OrdinalCode shortCount t) (shortCount)
+  long : LongAction shortCount t
   deriving DecidableEq
 
-def Key.run (key : Key high t) : CompactCode high t → CompactCode high t
+def Key.run (key : Key shortCount t) : OrdinalCode shortCount t → OrdinalCode shortCount t
   | .inl i => key.long.run i
   | .inr i => key.short[i.val]
 
-def compile (program : BlockProgram high t) (late : 28 ≤ t) (form : SegmentForm) : Key high t :=
-  ⟨Vector.ofFn (fun i => form.run program late (.inr i)),compileLong program late form⟩
+def compile (ordinal : OrdinalAdvance shortCount t) (form : SegmentForm) : Key shortCount t :=
+  ⟨Vector.ofFn (fun i => form.runWith ordinal.machine (.inr i)),compileLong ordinal form⟩
 
-theorem compile_exact (program : BlockProgram high t) (late : 28 ≤ t) (form : SegmentForm)
-    (code : CompactCode high t) : (compile program late form).run code = form.run program late code := by
+theorem compile_exact (ordinal : OrdinalAdvance shortCount t) (form : SegmentForm)
+    (code : OrdinalCode shortCount t) : (compile ordinal form).run code = form.runWith ordinal.machine code := by
   cases code with
-  | inl i => exact compileLong_exact program late form i
+  | inl i => exact compileLong_exact ordinal form i
   | inr i => simp only [compile,Key.run,Vector.getElem_ofFn]
 
-theorem Key.normal_ext (late : 28 ≤ t) {a b : Key high t}
+theorem Key.normal_ext (late : 28 ≤ t) {a b : Key shortCount t}
     (na : a.long.Normal late) (nb : b.long.Normal late) (same : ∀ i, a.run i = b.run i) : a = b := by
   have shortEq : a.short = b.short := by
     apply Vector.ext
@@ -433,29 +431,29 @@ theorem Key.normal_ext (late : 28 ≤ t) {a b : Key high t}
   cases b
   congr
 
-theorem compile_eq_iff (program : BlockProgram high t) (late : 28 ≤ t) (a b : SegmentForm) :
-    compile program late a = compile program late b ↔ ∀ i, a.run program late i = b.run program late i := by
+theorem compile_eq_iff (ordinal : OrdinalAdvance shortCount t) (a b : SegmentForm) :
+    compile ordinal a = compile ordinal b ↔ ∀ i, a.runWith ordinal.machine i = b.runWith ordinal.machine i := by
   constructor
   · intro same i
-    rw [← compile_exact program late a i,← compile_exact program late b i,same]
+    rw [← compile_exact ordinal a i,← compile_exact ordinal b i,same]
   · intro same
-    apply Key.normal_ext late (compileLong_normal program late a) (compileLong_normal program late b)
+    apply Key.normal_ext ordinal.late (compileLong_normal ordinal a) (compileLong_normal ordinal b)
     intro i
     simp only [compile_exact,same]
 
-def compileSummary (program : BlockProgram high t) (late : 28 ≤ t) (input : Summary) : Key high t :=
-  compile program late (SegmentForm.ofSummary input)
+def compileSummary (ordinal : OrdinalAdvance shortCount t) (input : Summary) : Key shortCount t :=
+  compile ordinal (SegmentForm.ofSummary input)
 
-theorem compileSummary_exact (program : BlockProgram high t) (late : 28 ≤ t) (input : Summary)
-    (code : CompactCode high t) : (compileSummary program late input).run code = input.applyTo program late code :=
-  (compile_exact ..).trans (SegmentForm.ofSummary_exact ..)
+theorem compileSummary_exact (ordinal : OrdinalAdvance shortCount t) (input : Summary)
+    (code : OrdinalCode shortCount t) : (compileSummary ordinal input).run code = ordinal.machine.applySummary input code :=
+  (compile_exact ..).trans (SegmentForm.ofSummary_runWith ..)
 
-theorem compileSummary_eq_iff (program : BlockProgram high t) (late : 28 ≤ t) (a b : Summary) :
-    compileSummary program late a = compileSummary program late b ↔
-      ∀ i, a.applyTo program late i = b.applyTo program late i := by
-  simp only [compileSummary,compile_eq_iff,SegmentForm.ofSummary_exact]
+theorem compileSummary_eq_iff (ordinal : OrdinalAdvance shortCount t) (a b : Summary) :
+    compileSummary ordinal a = compileSummary ordinal b ↔
+      ∀ i, ordinal.machine.applySummary a i = ordinal.machine.applySummary b i := by
+  simp only [compileSummary,compile_eq_iff,SegmentForm.ofSummary_runWith]
 
-private theorem sparse_bounds (late : 28 ≤ t) {initial : CompactCode high t} {entries}
+private theorem sparse_bounds (late : 28 ≤ t) {initial : OrdinalCode shortCount t} {entries}
     (form : (LongAction.changes initial entries).Normal late) :
     Descending (entries.map Prod.fst) ∧ entries.length ≤ 15 := by
   cases form with
@@ -465,12 +463,12 @@ private theorem sparse_bounds (late : 28 ≤ t) {initial : CompactCode high t} {
     · simp only [Search.entries_eq_map,List.length_map]
       exact Nat.le_trans search.support_length_le bound
 
-theorem LongAction.entries_le (late : 28 ≤ t) {initial : CompactCode high t} {entries}
+theorem LongAction.entries_le (late : 28 ≤ t) {initial : OrdinalCode shortCount t} {entries}
     (form : (LongAction.changes initial entries).Normal late) : entries.length ≤ 15 :=
   (sparse_bounds late form).2
 
-private def afterSparse (key : Key high t) (initial : CompactCode high t)
-    (entries : List (Long t × CompactCode high t)) (sorted : Descending (entries.map Prod.fst)) :
+private def afterSparse (key : Key shortCount t) (initial : OrdinalCode shortCount t)
+    (entries : List (Long t × OrdinalCode shortCount t)) (sorted : Descending (entries.map Prod.fst)) :
     Search (fun i => key.run (lookup initial entries i)) := by
   refine ⟨entries.map Prod.fst,sorted,fun i hit => ?_⟩
   by_cases listed : i ∈ entries.map Prod.fst
@@ -501,8 +499,8 @@ private theorem translatePoint_sorted (shift : Nat) (points : List (Long t)) (so
   obtain ⟨blo,bv⟩ := value b v second
   omega
 
-private def afterRamp (shift : Nat) (initial : CompactCode high t)
-    (entries : List (Long t × CompactCode high t)) (sorted : Descending (entries.map Prod.fst)) :
+private def afterRamp (shift : Nat) (initial : OrdinalCode shortCount t)
+    (entries : List (Long t × OrdinalCode shortCount t)) (sorted : Descending (entries.map Prod.fst)) :
     Search (fun i => lookup initial entries (longIndex i shift)) := by
   let points := entries.map Prod.fst
   let shifted := points.filterMap (translatePoint shift)
@@ -531,17 +529,17 @@ private def afterRamp (shift : Nat) (initial : CompactCode high t)
     simp [changed,unchanged] at hit
 
 /-- A comparison key with the erased invariants needed for composition. -/
-structure Certified (high : Bool) (t : Nat) (late : 28 ≤ t) where
-  key : Key high t
+structure Certified (shortCount : Nat) (t : Nat) (late : 28 ≤ t) where
+  key : Key shortCount t
   normal : key.long.Normal late
 
-def Certified.ofSummary (program : BlockProgram high t) (late : 28 ≤ t) (input : Summary) :
-    Certified high t late :=
-  ⟨compileSummary program late input,compileLong_normal program late _⟩
+def Certified.ofSummary (ordinal : OrdinalAdvance shortCount t) (input : Summary) :
+    Certified shortCount t ordinal.late :=
+  ⟨compileSummary ordinal input,compileLong_normal ordinal _⟩
 
-private def composeLong (late : 28 ≤ t) (a b : LongAction high t)
-    (short : Vector (CompactCode high t) (6+correction high (phaseOf t)))
-    (na : a.Normal late) (nb : b.Normal late) : {result : LongAction high t // result.Normal late} := by
+private def composeLong (late : 28 ≤ t) (a b : LongAction shortCount t)
+    (short : Vector (OrdinalCode shortCount t) (shortCount))
+    (na : a.Normal late) (nb : b.Normal late) : {result : LongAction shortCount t // result.Normal late} := by
   cases a with
   | changes initial entries =>
     let bounds := sparse_bounds late na
@@ -549,7 +547,7 @@ private def composeLong (late : 28 ≤ t) (a b : LongAction high t)
     exact ⟨fromSearch late _ search,.sparse search (by simpa [search,afterSparse] using bounds.2)⟩
   | ramp shift =>
     cases b with
-    | ramp next => exact ⟨buildRamp high late (shift+next),buildRamp_normal ..⟩
+    | ramp next => exact ⟨buildRamp shortCount late (shift+next),buildRamp_normal ..⟩
     | changes initial entries =>
       let bounds := sparse_bounds late nb
       let search := afterRamp shift initial entries bounds.1
@@ -559,7 +557,7 @@ private def composeLong (late : 28 ≤ t) (a b : LongAction high t)
         exact Nat.le_trans kept bounds.2
       exact ⟨fromSearch late _ search,.sparse search limit⟩
 
-private theorem composeLong_exact (late : 28 ≤ t) (a : LongAction high t) (b : Key high t)
+private theorem composeLong_exact (late : 28 ≤ t) (a : LongAction shortCount t) (b : Key shortCount t)
     (na : a.Normal late) (nb : b.long.Normal late) (i : Long t) :
     (composeLong late a b.long b.short na nb).val.run i = b.run (a.run i) := by
   cases a with
@@ -572,7 +570,7 @@ private theorem composeLong_exact (late : 28 ≤ t) (a : LongAction high t) (b :
       | changes initial entries =>
         exact fromSearch_exact late _ (afterRamp shift initial entries (sparse_bounds late nb).1) i
       | ramp next =>
-        change (buildRamp high late (shift+next)).run i = .inl (longIndex (longIndex i shift) next)
+        change (buildRamp shortCount late (shift+next)).run i = .inl (longIndex (longIndex i shift) next)
         rw [buildRamp_exact,readRamp]
         apply congrArg Sum.inl
         apply Fin.ext
@@ -582,17 +580,17 @@ private theorem composeLong_exact (late : 28 ≤ t) (a : LongAction high t) (b :
 
 /-- Compose two prepared actions directly. The right action receives the
     result of the left action. -/
-def Certified.thenDo (a b : Certified high t late) : Certified high t late :=
+def Certified.thenDo (a b : Certified shortCount t late) : Certified shortCount t late :=
   let long := composeLong late a.key.long b.key.long b.key.short a.normal b.normal
   ⟨⟨Vector.ofFn (fun i => b.key.run (a.key.run (.inr i))),long.val⟩,long.property⟩
 
-theorem Certified.thenDo_exact (a b : Certified high t late) (code : CompactCode high t) :
+theorem Certified.thenDo_exact (a b : Certified shortCount t late) (code : OrdinalCode shortCount t) :
     (a.thenDo b).key.run code = b.key.run (a.key.run code) := by
   cases code with
   | inl i => exact composeLong_exact late a.key.long b.key a.normal b.normal i
   | inr i => simp only [Certified.thenDo,Key.run,Vector.getElem_ofFn]
 
-theorem Certified.extensional {a b : Certified high t late} (same : ∀ i, a.key.run i = b.key.run i) :
+theorem Certified.extensional {a b : Certified shortCount t late} (same : ∀ i, a.key.run i = b.key.run i) :
     a = b := by
   have eq := Key.normal_ext late a.normal b.normal same
   cases a
@@ -600,16 +598,80 @@ theorem Certified.extensional {a b : Certified high t late} (same : ∀ i, a.key
   cases eq
   rfl
 
-theorem Certified.thenDo_assoc (a b c : Certified high t late) :
+theorem Certified.thenDo_assoc (a b c : Certified shortCount t late) :
     (a.thenDo b).thenDo c = a.thenDo (b.thenDo c) := by
   apply Certified.extensional
   simp only [Certified.thenDo_exact,implies_true]
 
+theorem Certified.ofSummary_append (ordinal : OrdinalAdvance shortCount t) (a b : Summary) :
+    ofSummary ordinal (Segment.append 8 a b) =
+      (ofSummary ordinal a).thenDo (ofSummary ordinal b) := by
+  apply Certified.extensional
+  simp only [thenDo_exact,ofSummary,compileSummary_exact,Segment.GuardedAdvance.applySummary_append,implies_true]
+
+end OrdinalAction
+
+namespace ActionNormal
+
+abbrev Long := OrdinalAction.Long
+abbrev Short (high : Bool) (t : Nat) := Fin (6+correction high (phaseOf t))
+
+abbrev LongAction (high : Bool) (t : Nat) := OrdinalAction.LongAction (6+correction high (phaseOf t)) t
+abbrev Key (high : Bool) (t : Nat) := OrdinalAction.Key (6+correction high (phaseOf t)) t
+abbrev Certified (high : Bool) (t : Nat) (late : 28 ≤ t) :=
+  OrdinalAction.Certified (6+correction high (phaseOf t)) t late
+
+namespace LongAction
+export OrdinalAction.LongAction (ramp changes normal_ext entries_le)
+
+abbrev run (i : Long t) (action : LongAction high t) := OrdinalAction.LongAction.run i action
+
+abbrev Normal (late : 28 ≤ t) (action : LongAction high t) := OrdinalAction.LongAction.Normal late action
+end LongAction
+
+namespace Key
+export OrdinalAction.Key (normal_ext)
+
+abbrev run (key : Key high t) := OrdinalAction.Key.run key
+end Key
+
+namespace Certified
+export OrdinalAction.Certified (thenDo_exact extensional thenDo_assoc)
+
+abbrev thenDo (a b : Certified high t late) := OrdinalAction.Certified.thenDo a b
+end Certified
+
+def compile (program : BlockProgram high t) (late : 28 ≤ t) (form : SegmentForm) : Key high t :=
+  OrdinalAction.compile (fiveOrdinal program late) form
+
+theorem compile_exact (program : BlockProgram high t) (late : 28 ≤ t) (form : SegmentForm)
+    (code : CompactCode high t) : (compile program late form).run code = form.run program late code :=
+  OrdinalAction.compile_exact (fiveOrdinal program late) form code
+
+theorem compile_eq_iff (program : BlockProgram high t) (late : 28 ≤ t) (a b : SegmentForm) :
+    compile program late a = compile program late b ↔ ∀ i, a.run program late i = b.run program late i :=
+  OrdinalAction.compile_eq_iff (fiveOrdinal program late) a b
+
+def compileSummary (program : BlockProgram high t) (late : 28 ≤ t) (input : Summary) : Key high t :=
+  OrdinalAction.compileSummary (fiveOrdinal program late) input
+
+theorem compileSummary_exact (program : BlockProgram high t) (late : 28 ≤ t) (input : Summary)
+    (code : CompactCode high t) : (compileSummary program late input).run code = input.applyTo program late code :=
+  OrdinalAction.compileSummary_exact (fiveOrdinal program late) input code
+
+theorem compileSummary_eq_iff (program : BlockProgram high t) (late : 28 ≤ t) (a b : Summary) :
+    compileSummary program late a = compileSummary program late b ↔
+      ∀ i, a.applyTo program late i = b.applyTo program late i :=
+  OrdinalAction.compileSummary_eq_iff (fiveOrdinal program late) a b
+
+def Certified.ofSummary (program : BlockProgram high t) (late : 28 ≤ t) (input : Summary) :
+    Certified high t late :=
+  ⟨compileSummary program late input,(OrdinalAction.Certified.ofSummary (fiveOrdinal program late) input).normal⟩
+
 theorem Certified.ofSummary_append (program : BlockProgram high t) (late : 28 ≤ t) (a b : Summary) :
     ofSummary program late (Segment.append 8 a b) =
-      (ofSummary program late a).thenDo (ofSummary program late b) := by
-  apply Certified.extensional
-  simp only [thenDo_exact,ofSummary,compileSummary_exact,Segment.applyTo_append,implies_true]
+      (ofSummary program late a).thenDo (ofSummary program late b) :=
+  OrdinalAction.Certified.ofSummary_append (fiveOrdinal program late) a b
 
 end ActionNormal
 
