@@ -4,6 +4,7 @@ import CVLab.PeriodicFifthEdgeAuto
 import CVLab.PeriodicFifthMixedInterfaces
 import CVLab.PeriodicFifthMixedInverse
 import CVLab.PeriodicFifthCenterInverse
+import CVLab.PeriodicFifthThird
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -543,6 +544,61 @@ private def checkLargeCenterInverse : IO Unit := do
         readings.all (fun q => (program.advance q.age).read high (q.site 9) == q.live) do
       throw (IO.userError "The sparse center inverse failed physical replay")
 
+private def checkUnrouted (p : Nat) : IO Nat := do
+  let table := (List.range (2^(p+1))).map fun mask =>
+    let row : Row p := fun i => mask.testBit i.val
+    (row,FrontInverse.zeroCount row,trace p row false 8)
+  let x : Int := -2*(p+1 : Nat)
+  let mut count := 0
+  for flags in [:16] do
+    let q : FifthCenterInverse.Request := ⟨x,flags.testBit 0,flags.testBit 1⟩
+    let offset : Int := if flags.testBit 1 then 1 else 2
+    let reads : List ThreeLines.Reading := [.outer ⟨x+offset,⟨0,false,flags.testBit 2,true⟩⟩]
+    let mixed : List FifthMixedInverse.Request := [⟨x+(p+1 : Nat),.firstAtSix,flags.testBit 3,false,false⟩]
+    let optimum := (table.filterMap fun (row,n,frames) =>
+      if !(row (residue p x)) && traceRead p frames (x+3) 8 == q.live &&
+          row (residue p (x+offset)) == flags.testBit 2 &&
+          traceRead p frames (x+1) 6 == flags.testBit 3
+      then some n else none).min?
+    let result := FifthThird.compile p 11 reads mixed [] q
+    unless result.map (fun program => FrontInverse.zeroCount program.row.alive) == optimum do
+      throw (IO.userError s!"Unrouted age-eight minimum disagreed at period {p+1}, flags {flags}")
+    if let some program := result then
+      count := count+1
+      for high in [false,true] do
+        unless !(program.row.alive (residue p x)) &&
+            (program.advance 8).read high (q.site 11) == q.live &&
+            mixed.all (fun r => (program.advance r.age).read high (r.site 11) == r.live) &&
+            reads.all (fun r => (program.advance r.age).read high (r.site 11) == r.live) do
+          throw (IO.userError "The unrouted witness failed physical replay")
+  return count
+
+private def checkRoutedLarge : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let x : Int := -(period : Int)*10^100
+  let crossing : FifthThird.Routed := ⟨⟨x,true,true⟩,.acrossFirst⟩
+  let repeated : FifthCenterInverse.Request := ⟨x+period,true,false⟩
+  let dark : FifthThird.Routed := ⟨⟨x+1,false,false⟩,.withinRun⟩
+  let readings : List ThreeLines.Reading := [.fourth x (10^100+1) false false]
+  let start ← IO.monoNanosNow
+  let some holes := FifthThird.solveOne p readings [] [crossing,dark] repeated
+    | throw (IO.userError "The unrouted query did not share the crossing witness")
+  let done ← IO.monoNanosNow
+  unless holes == [residue p x,residue p (x+1),residue p (x+9)] do
+    throw (IO.userError "The crossing width did not force the correct endpoints")
+  let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,11,0⟩
+  for high in [false,true] do
+    unless (program.advance 8).read high (crossing.request.site 11) &&
+        (program.advance 8).read high (repeated.site 11) &&
+        !(program.advance 8).read high (dark.request.site 11) &&
+        readings.all (fun r => (program.advance r.age).read high (r.site 11) == r.live) do
+      throw (IO.userError "The sparse crossing witness failed physical replay")
+  let contrary : FifthMixedInverse.Request := ⟨x+period+1,.secondAtSeven,false,false,true⟩
+  unless (FifthThird.solveRouted p [] [contrary] [crossing]).isNone do
+    throw (IO.userError "Crossing lowering accepted contradictory requests at the shared residue")
+  IO.println s!"Unrouted crossing query at period 2^90 recovered the three shared holes in {(done-start)/1000} μs."
+
 private def checkInferredWidth : IO Unit := do
   let dark : FifthCenterInverse.Request := ⟨0,false,false⟩
   let bright := {dark with live := true}
@@ -627,3 +683,8 @@ def main : IO Unit := do
   checkLargeCenterInverse
   checkInferredWidth
   IO.println s!"192 age-eight inverses per mode preserved the exhaustive minima and the exact witness. {centers} fixed-width and {inferredCenters} inferred-width witnesses passed both rules. The fixed-width cases included {centerTies} ties."
+  let mut unrouted := 0
+  for p in [:12] do
+    unrouted := unrouted+(← checkUnrouted p)
+  checkRoutedLarge
+  IO.println s!"192 unrouted age-eight inverses matched exhaustive minima. {unrouted} witnesses passed both rules."
