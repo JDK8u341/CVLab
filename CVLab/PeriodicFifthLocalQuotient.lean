@@ -260,6 +260,39 @@ theorem eighth_class_map (high : Bool) :
   rw [direct_table]
   decide +kernel
 
+private def solverRepresentative (code : Fin 5) : Nat :=
+  ([2,4,6,8,1] : List Nat)[code.val]'code.isLt
+
+private theorem solverRepresentative_inj : ∀ a b, solverRepresentative a = solverRepresentative b ↔ a = b := by
+  decide +kernel
+
+private theorem solver_finite_classes (high : Bool) (w : Width) :
+    solverRepresentative (FifthThirdBatch.compactArc (FifthThirdBatch.arcLabel (width w))) =
+      width (eighthRepresentative high w) := by
+  have table : (List.finRange widthCount).map
+      (fun w => solverRepresentative (FifthThirdBatch.compactArc (FifthThirdBatch.arcLabel (width w)))) =
+      [1,2,2,4,4,6,2,8,2,2,2,2] := by decide +kernel
+  have member : w ∈ List.finRange widthCount :=
+    List.mem_iff_getElem.mpr ⟨w.val,by simp,by simp⟩
+  exact List.map_inj_left.mp (table.trans (eighth_class_map high).symm) w member
+
+private theorem arc_limit (w : Nat) :
+    FifthThirdBatch.arcLabel (limit w) = FifthThirdBatch.arcLabel w := by
+  simp only [FifthThirdBatch.arcLabel,limit_eq w 1 (by decide),label_limit]
+
+/-- The executable interval index uses precisely the age-eight classes recovered from the cones,
+even for unbounded positive widths. -/
+theorem solver_classes (p : Nat) (high : Bool) (a b : Nat) (posA : 0 < a) (posB : 0 < b) :
+    (FifthThirdBatch.compactLayout p).label a = (FifthThirdBatch.compactLayout p).label b ↔
+      eighthRepresentative high (widthCode a) = eighthRepresentative high (widthCode b) := by
+  have identify (w : Nat) (positive : 0 < w) :
+      solverRepresentative ((FifthThirdBatch.compactLayout p).label w) =
+        width (eighthRepresentative high (widthCode w)) := by
+    rw [FifthThirdBatch.compactLayout_label p w positive,← arc_limit w,← width_code w positive]
+    exact solver_finite_classes high _
+  rw [← solverRepresentative_inj,identify a posA,identify b posB]
+  exact ⟨fun eq => Fin.ext (Nat.add_right_cancel eq),congrArg width⟩
+
 theorem pack_full_size (high : Bool) : (packFull high).size = 7 := by
   rw [packFull,LocalWidthQuotient.pack_size]
   simpa [fullRepresentatives,LocalWidthQuotient.cache_exact] using congrArg List.length (full_representatives high)

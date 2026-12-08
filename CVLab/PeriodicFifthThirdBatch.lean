@@ -741,7 +741,7 @@ theorem rangeLayout_label (p width : Nat) (positive : 0 < width) :
     (rangeLayout p).label width = arcLabel width := generated_width_label width positive
 
 /-- The generated eight-state table is shared by all candidate sites in the batch. -/
-def solve (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
+def solveEight (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
     (requests : List Request) : Option (List (Fin (p+1))) :=
   match requests with
   | [] => FifthMixedInverse.solveHolesByRanges p readings mixed
@@ -750,8 +750,8 @@ def solve (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixe
     SeamRanges.solveTransitions (rangeLayout p) (candidates p readings mixed requests)
       (FifthMixedInverse.augmented (augment readings requests) mixed) (generatedTransition table mixed requests)
 
-theorem solve_exact (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
-    (requests : List Request) : solve p readings mixed requests = solveEdges p readings mixed requests := by
+theorem solveEight_exact (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
+    (requests : List Request) : solveEight p readings mixed requests = solveEdges p readings mixed requests := by
   cases requests with
   | nil => rfl
   | cons q rest =>
@@ -765,6 +765,139 @@ theorem solve_exact (p : Nat) (readings : List ThreeLines.Reading) (mixed : List
     apply OrderedCycles.WithState.solve_congr
     intro a b state
     simp only [step,generatedTransition_exact,rangeLayout_label p _ (Gap.width_bounds _).1]
+
+private def stateCode (s : Fin 8) : Fin 5 :=
+  match s.val with
+  | 1 => 1
+  | 2 => 2
+  | 6 => 3
+  | 7 => 4
+  | _ => 0
+
+private def stateRep (s : Fin 5) : Fin 8 :=
+  match s.val with
+  | 1 => 1
+  | 2 => 2
+  | 3 => 6
+  | 4 => 7
+  | _ => 0
+
+/-- Widths in different intervals can have the same effect on an age-eight query. -/
+def compactArc (a : Fin 7) : Fin 5 :=
+  match a.val with
+  | 1 => 1
+  | 2 => 2
+  | 4 => 3
+  | 6 => 4
+  | _ => 0
+
+private def arcRep (a : Fin 5) : Fin 7 :=
+  match a.val with
+  | 1 => 1
+  | 2 => 2
+  | 3 => 4
+  | 4 => 6
+  | _ => 0
+
+private def rightPulse (s : Fin 8) (a : Fin 7) : Bool := seamPulse (coarse (incomingLabel s)) (coarse a)
+
+private def eighthChecks (s : Fin 8) (a : Fin 7) : Bool × Option Bool × Option Bool :=
+  (a == 6 || a == 2,
+    if incomingLabel s = 6 then some (a == 4) else none,
+    if incomingLabel s = 2 then some (incomingPulse s || rightPulse s a) else none)
+
+private def future (s : Fin 8) (a : Fin 7) : Fin 8 := carry a (rightPulse s a)
+
+private def passesEighth (requests : List Request) (atHole : Fin (p+1)) (checks : Bool × Option Bool × Option Bool) :
+    Bool :=
+  ((requests.filter fun q => residue p q.anchor == atHole).all fun q => !q.live || checks.1) &&
+    (checkArrival requests atHole 1 checks.2.1 && checkArrival requests atHole 6 checks.2.2)
+
+private theorem eighth_exact (requests : List Request) (atHole : Fin (p+1)) (s : Fin 8) (a : Fin 7) :
+    transition [] requests atHole s a =
+      if passesEighth requests atHole (eighthChecks s a) then some (future s a) else none := by
+  have disjoint : incomingLabel s = 6 → incomingLabel s ≠ 2 :=
+    fun h => h ▸ (by decide : (6 : Fin 7) ≠ 2)
+  by_cases one : incomingLabel s = 6
+  · simp [transition,FifthMixedInverse.permits,starts,ends,passesEighth,eighthChecks,one,disjoint one,
+      checkArrival,future,rightPulse,Bool.or_assoc]
+  · by_cases six : incomingLabel s = 2 <;>
+      simp [transition,FifthMixedInverse.permits,starts,ends,passesEighth,eighthChecks,one,six,
+        checkArrival,future,rightPulse,Bool.or_assoc]
+
+private theorem incoming_projection : ∀ s a,
+    eighthChecks (stateRep (stateCode s)) a = eighthChecks s a ∧
+      future (stateRep (stateCode s)) a = future s a := by decide +kernel
+
+private theorem outgoing_projection : ∀ s a,
+    eighthChecks s (arcRep (compactArc a)) = eighthChecks s a ∧
+      stateCode (future s (arcRep (compactArc a))) = stateCode (future s a) := by decide +kernel
+
+private def restore (a : Fin 7) (s : Fin 5) : Fin 8 := carry a (s == 4)
+
+private theorem restore_future : ∀ s a, restore a (stateCode (future s a)) = future s a := by decide +kernel
+
+private def compactNext (requests : List Request) (atHole : Fin (p+1)) (s : Fin 5) (a : Fin 5) :
+    Option (Fin 5) :=
+  let s := stateRep s
+  let a := arcRep a
+  if passesEighth requests atHole (eighthChecks s a) then some (stateCode (future s a)) else none
+
+private theorem compactNext_exact (requests : List Request) (atHole : Fin (p+1)) (s : Fin 8) (a : Fin 7) :
+    compactNext requests atHole (stateCode s) (compactArc a) = (transition [] requests atHole s a).map stateCode := by
+  rw [eighth_exact]
+  simp only [compactNext,(incoming_projection s _).1,(incoming_projection s _).2,
+    (outgoing_projection s a).1,(outgoing_projection s a).2]
+  split <;> rfl
+
+def compactLayout (p : Nat) : SeamRanges.Layout p 5 :=
+  SeamRanges.fromWidths widthDirectory (fun i => compactArc (legacyCode i)) p
+
+theorem compactLayout_label (p width : Nat) (positive : 0 < width) :
+    (compactLayout p).label width = compactArc (arcLabel width) :=
+  congrArg compactArc (generated_width_label width positive)
+
+private def reachesInitial (a b : Fin (p+1)) (initial : Fin 8) (destination : Fin 5) : Bool :=
+  decide (restore (arcLabel (Gap.mk a b).width) destination = initial)
+
+/-- Use five forward states for age-eight requests, retaining the order of all closure targets. -/
+def solveFive (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : Option (List (Fin (p+1))) :=
+  match requests with
+  | [] => FifthMixedInverse.solveHolesByRanges p readings []
+  | _::_ =>
+    SeamRanges.solveProjected (compactLayout p) (candidates p readings [] requests)
+      (FifthMixedInverse.augmented (augment readings requests) []) (compactNext requests) stateCode reachesInitial
+
+theorem solveFive_exact (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) :
+    solveFive p readings requests = solveEdges p readings [] requests := by
+  cases requests with
+  | nil => rfl
+  | cons q rest =>
+    apply SeamRanges.solveProjected_exact _ _ _ _ _ _ _ (TrailColumns.candidatesAtCuts_ordered p _)
+    · intro a b s
+      rw [compactLayout_label p _ (Gap.width_bounds _).1,compactNext_exact]
+      unfold step
+      split <;> rfl
+    · intro a b s i
+      unfold step
+      split
+      · rw [eighth_exact]
+        split
+        · simp [reachesInitial,restore_future]
+        · simp
+      · simp
+
+def solve (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
+    (requests : List Request) : Option (List (Fin (p+1))) :=
+  match mixed with
+  | [] => solveFive p readings requests
+  | _::_ => solveEight p readings mixed requests
+
+theorem solve_exact (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
+    (requests : List Request) : solve p readings mixed requests = solveEdges p readings mixed requests := by
+  cases mixed
+  · exact solveFive_exact p readings requests
+  · exact solveEight_exact p readings _ requests
 
 theorem solve_sound {p : Nat} {readings : List ThreeLines.Reading} {mixed : List FifthMixedInverse.Request}
     {requests : List Request} {holes : List (Fin (p+1))} (hit : solve p readings mixed requests = some holes)

@@ -770,12 +770,23 @@ private def checkUnroutedBatch (p : Nat) : IO Nat := do
     let y : Int := x+(p+1 : Nat)+(if flags.testBit 3 then 3 else 1)
     let queries : List FifthCenterInverse.Request := [⟨x,flags.testBit 0,true⟩,⟨y,flags.testBit 1,false⟩]
     let mixed : FifthMixedInverse.Request := ⟨x+(p+1 : Nat),.firstAtSix,flags.testBit 2,false,true⟩
-    let optimum := (table.filterMap fun (row,n,frames) =>
-      if queries.all (fun q => !(row (residue p q.anchor)) && traceRead p frames (q.anchor+3) 8 == q.live) &&
-        traceRead p frames (x+1) 6 == mixed.live then some n else none).min?
+    let ageEight := table.filter fun (row,_,frames) =>
+      queries.all (fun q => !(row (residue p q.anchor)) && traceRead p frames (q.anchor+3) 8 == q.live)
+    let optimum := (ageEight.filterMap fun (_,n,frames) =>
+      if traceRead p frames (x+1) 6 == mixed.live then some n else none).min?
     let holes := FifthThirdBatch.solve p [] [mixed] queries
     unless holes == FifthThirdBatch.solveEdges p [] [mixed] queries && holes.map List.length == optimum do
       throw (IO.userError s!"Unrouted batch changed the witness or minimum at period {p+1}, flags {flags}")
+    let compact := FifthThirdBatch.solve p [] [] queries
+    let compactOptimum := (ageEight.map fun (_,n,_) => n).min?
+    unless compact == FifthThirdBatch.solveEight p [] [] queries &&
+        compact == FifthThirdBatch.solveEdges p [] [] queries && compact.map List.length == compactOptimum do
+      throw (IO.userError s!"Five-state batch changed the witness or minimum at period {p+1}, flags {flags}")
+    if let some found := compact then
+      let program : FrontProgram p := ⟨SparseRow.ofZeros p found,11,0⟩
+      unless [false,true].all (fun high => queries.all (fun q => !(program.row.alive (residue p q.anchor)) &&
+          (program.advance 8).read high (q.site 11) == q.live)) do
+        throw (IO.userError "The five-state witness failed physical replay")
     if let some found := holes then
       let program : FrontProgram p := ⟨SparseRow.ofZeros p found,11,0⟩
       count := count+1
@@ -803,6 +814,11 @@ private def checkBatchLarge : IO Unit := do
   let some holes := FifthThirdBatch.solve p readings [] requests
     | throw (IO.userError "The unannotated batch could not share the crossing and centered witnesses")
   let done ← IO.monoNanosNow
+  let some full := FifthThirdBatch.solveEight p readings [] requests
+    | throw (IO.userError "The eight-state reference rejected the age-eight batch")
+  let fullDone ← IO.monoNanosNow
+  unless holes == full do
+    throw (IO.userError "The five-state solve changed the full age-eight witness")
   unless holes == [residue p x,residue p (x+1),residue p (x+9),residue p (x+15),residue p (x+19)] do
     throw (IO.userError "The two delayed checks did not recover the forced endpoints")
   let program : FrontProgram p := ⟨SparseRow.ofZeros p holes,11,0⟩
@@ -822,7 +838,7 @@ private def checkBatchLarge : IO Unit := do
     unless FrontInverse.zeroCount program.row.alive == 1 &&
         [false,true].all (fun high => !(program.advance 8).read high (dark.site 11)) do
       throw (IO.userError "A self-loop changed its age-eight reading")
-  IO.println s!"Period 2^90 handled {requests.length} unrouted requests with {holes.length} shared holes in {(done-start)/1000} μs."
+  IO.println s!"Period 2^90 handled {requests.length} unrouted requests with {holes.length} shared holes. Five states: {(done-start)/1000} μs, eight-state reference: {(fullDone-done)/1000} μs."
 
 private def checkBatchWrap : IO Unit := do
   let p := 23
@@ -941,3 +957,4 @@ def main : IO Unit := do
   checkBatchLarge
   checkBatchWrap
   IO.println s!"192 unrouted batches preserved the complete edge-scan result and matched exhaustive minima. {batches} witnesses passed both rules."
+  IO.println "192 age-eight-only batches also matched both full-state solvers and exhaustive minima. Every compact witness replayed under both rules."

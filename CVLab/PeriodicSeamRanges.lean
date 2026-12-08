@@ -130,6 +130,56 @@ theorem solveTransitions_exact (layout : Layout p n) (pool : List (Fin (p+1))) (
   intro a b state
   simp only [edge,prep,prepare,Row.step,Vector.getElem_ofFn,ThreeLines.GapIndex.allows_exact]
 
+private def indexedRows (layout : Layout p n) (readings : List ThreeLines.Reading)
+    (next : Fin (p+1) → Fin states → Fin n → Option (Fin states)) :=
+  Σ a : Fin (p+1), {r : Row layout states a readings // r = prepare layout a readings (next a)}
+
+private def indexRow (layout : Layout p n) (readings : List ThreeLines.Reading)
+    (next : Fin (p+1) → Fin states → Fin n → Option (Fin states)) (a : Fin (p+1)) :
+    indexedRows layout readings next :=
+  ⟨a,⟨prepare layout a readings (next a),rfl⟩⟩
+
+/-- Cache projected transitions in the same interval index. At closure, use the actual gap to
+check the original target against the cached projected destination. -/
+def solveProjected (layout : Layout p n) (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading)
+    (next : Fin (p+1) → Fin states → Fin n → Option (Fin states))
+    (state : Fin m → Fin states) (reaches : Fin (p+1) → Fin (p+1) → Fin m → Fin states → Bool) :
+    Option (List (Fin (p+1))) :=
+  let prepared := pool.map (indexRow layout readings next)
+  (OrderedCycles.WithState.solveByRangesProjected (fun a => a.1.val)
+    (fun a s => a.2.val.bands[s.val]) state
+    (fun a b i s => ((a.2.val.step b.1 s).map (reaches a.1 b.1 i)).getD false) prepared).map (List.map Sigma.fst)
+
+theorem solveProjected_exact (layout : Layout p n) (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading)
+    (next : Fin (p+1) → Fin states → Fin n → Option (Fin states))
+    (state : Fin m → Fin states) (reaches : Fin (p+1) → Fin (p+1) → Fin m → Fin states → Bool)
+    (full : Fin (p+1) → Fin (p+1) → Fin m → Option (Fin m)) (ordered : pool.Pairwise (fun a b => a.val < b.val))
+    (agree : ∀ a b s, (if ThreeLines.allows readings a b then next a (state s) (layout.label (Gap.mk a b).width)
+      else none) = (full a b s).map state)
+    (check : ∀ a b s i, (((full a b s).map state).map (reaches a b i)).getD false =
+      decide (full a b s = some i)) :
+    solveProjected layout pool readings next state reaches = OrderedCycles.WithState.solve full pool := by
+  let prep := indexRow layout readings next
+  let edge (a b : indexedRows layout readings next) := a.2.val.step b.1
+  have projects (a b : indexedRows layout readings next) (s : Fin m) :
+      edge a b (state s) = (full a.1 b.1 s).map state := by
+    unfold edge
+    rw [a.2.property]
+    simpa only [prepare,Row.step,Vector.getElem_ofFn,ThreeLines.GapIndex.allows_exact] using agree a.1 b.1 s
+  have sorted : (pool.map prep).Pairwise (fun a b => a.1.val < b.1.val) := List.pairwise_map.mpr ordered
+  change (OrderedCycles.WithState.solveByRangesProjected (fun a => a.1.val)
+    (fun a s => a.2.val.bands[s.val]) state
+    (fun a b i s => ((edge a b s).map (reaches a.1 b.1 i)).getD false) (pool.map prep)).map (List.map Sigma.fst) = _
+  rw [OrderedCycles.WithState.solveByRangesProjected_exact _ (fun a b => full a.1 b.1) edge _ _ _ _ sorted
+    (fun a s => a.2.val.ordered s) (fun a b s forward => a.2.val.forward b.1 s forward)
+    projects (fun a b i s => by rw [projects,check]),
+    OrderedCycles.WithState.solve_map prep,Option.map_map]
+  have project : List.map Sigma.fst ∘ List.map prep = id := by
+    funext holes
+    simp [List.map_map,Function.comp_def,prep,indexRow]
+  rw [project,Option.map_id_fun]
+  rfl
+
 def solve (layout : Layout p n) (pool : List (Fin (p+1))) (readings : List ThreeLines.Reading)
     (allow : Fin (p+1) → Fin n → Fin n → Bool) : Option (List (Fin (p+1))) :=
   solveTransitions layout pool readings (fun a state out => if allow a state out then some out else none)
