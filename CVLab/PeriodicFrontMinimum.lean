@@ -841,6 +841,50 @@ private theorem CutArc.missed_exact (anchor : Fin (p+1)) (q : Reading) :
   | true =>
     exact decide_eq_false (Nat.not_le_of_lt (hit.mp bit))
 
+private def rightDistance (right : Nat) (i : Fin (p+1)) : Nat :=
+  if i.val < right then right-i.val else right+(p+1)-i.val
+
+private theorem arcDistance_arithmetic (n start width i : Nat) (startBound : start < n)
+    (iBound : i < n) (widthBound : width ≤ n) (positive : 0 < width) :
+    let r := if start+width < n then start+width else start+width-n
+    let fromStart := if start ≤ i then i-start else i+n-start
+    let fromRight := if i < r then r-i else r+n-i
+    (fromRight ≤ width ↔ fromStart < width) ∧
+      (fromStart < width → fromRight + fromStart = width) := by
+  dsimp only
+  by_cases wraps : start+width < n <;> by_cases forward : start ≤ i <;>
+    simp only [wraps,forward,if_true,if_false] <;> split <;> omega
+
+private theorem arcDistance_exact (q : Reading) (i : Fin (p+1)) :
+    let arc := CutArc.prepare p q
+    (rightDistance arc.right i ≤ arc.width ↔ q.Uses p i) ∧
+      (q.Uses p i → rightDistance arc.right i + offset arc.start i = arc.width) := by
+  rw [uses_offset]
+  have positive : 0 < min (p+1) (2*q.age+1) := by simp [Nat.lt_min]
+  exact arcDistance_arithmetic _ _ _ _ (residue p (q.column-q.age)).isLt i.isLt (Nat.min_le_left ..) positive
+
+private theorem arcOffset_order (anchor : Fin (p+1)) (q : Reading) (missed : ¬q.Uses p anchor)
+    (x y : Fin (p+1)) (atX : q.Uses p x) (atY : q.Uses p y)
+    (near : rightDistance (rightResidue p q) x ≤ rightDistance (rightResidue p q) y) :
+    offset anchor y ≤ offset anchor x := by
+  let arc := CutArc.prepare p q
+  have xDistance := (arcDistance_exact q x).2 atX
+  have yDistance := (arcDistance_exact q y).2 atY
+  have order (i : Fin (p+1)) (inside : q.Uses p i) :
+      offset arc.start i = offset anchor i - offset anchor arc.start := by
+    have lo := ((cutSpan_exact anchor q missed i).mpr inside).1
+    exact (offset_rotation anchor arc.start i).trans (if_pos lo)
+  have xLo := ((cutSpan_exact anchor q missed x).mpr atX).1
+  have yLo := ((cutSpan_exact anchor q missed y).mpr atY).1
+  change offset anchor arc.start ≤ offset anchor x at xLo
+  change offset anchor arc.start ≤ offset anchor y at yLo
+  change rightDistance arc.right x ≤ rightDistance arc.right y at near
+  change rightDistance arc.right x + offset arc.start x = arc.width at xDistance
+  change rightDistance arc.right y + offset arc.start y = arc.width at yDistance
+  rw [order x atX] at xDistance
+  rw [order y atY] at yDistance
+  omega
+
 private def CutArc.span (anchor : Fin (p+1)) (arc : CutArc p) : Span :=
   let lo := offset anchor arc.start
   ⟨lo,lo+arc.width⟩
@@ -854,6 +898,123 @@ private theorem CutArc.rotate_exact (anchor : Fin (p+1)) (qs : List Reading) :
   simp only [CutArc.rotate,rotateSpans,rotateOrder,List.filter_map,Function.comp_def,CutArc.missed_exact,
     missedRequests,List.map_append,List.map_map]
   rfl
+
+private def Nearest (pool : List (Fin (p+1))) (right : Nat) : Option (Fin (p+1)) → Prop
+  | none => pool = []
+  | some i => i ∈ pool ∧ ∀ j ∈ pool, rightDistance right i ≤ rightDistance right j
+
+private theorem last_greatest (xs : List (Fin (p+1))) (sorted : xs.Pairwise (fun a b => a.val ≤ b.val))
+    (x : Fin (p+1)) (last : xs.getLast? = some x) : x ∈ xs ∧ ∀ y ∈ xs, y.val ≤ x.val := by
+  obtain ⟨rest,eq⟩ := List.head?_eq_some_iff.mp (List.head?_reverse.trans last)
+  have descending := List.pairwise_reverse.mpr sorted
+  rw [eq] at descending
+  refine ⟨List.mem_reverse.mp (eq ▸ List.mem_cons_self),?_⟩
+  intro y mem
+  have inList := List.mem_reverse.mpr mem
+  rw [eq] at inList
+  rcases List.mem_cons.mp inList with rfl | later
+  · exact Nat.le_refl _
+  · exact List.rel_of_pairwise_cons descending later
+
+private theorem nearest_split (taken pending : List (Fin (p+1))) (right : Nat)
+    (sorted : (taken++pending).Pairwise (fun a b => a.val ≤ b.val))
+    (before : ∀ x ∈ taken, x.val < right) (after : ∀ x ∈ pending, right ≤ x.val) :
+    Nearest (taken++pending) right (taken.getLast?.or (taken++pending).getLast?) := by
+  cases head : taken.getLast? with
+  | none =>
+    have empty : taken = [] := List.getLast?_eq_none_iff.mp head
+    subst taken
+    simp only [List.nil_append,List.getLast?_nil,Option.or]
+    cases last : pending.getLast? with
+    | none => exact List.getLast?_eq_none_iff.mp last
+    | some x =>
+      obtain ⟨member,maximal⟩ := last_greatest pending sorted x last
+      refine ⟨member,fun y listed => ?_⟩
+      have higher := maximal y listed
+      simp [rightDistance,Nat.not_lt_of_ge (after x member),Nat.not_lt_of_ge (after y listed)]
+      omega
+  | some x =>
+    obtain ⟨member,maximal⟩ := last_greatest taken (List.pairwise_append.mp sorted).1 x head
+    refine ⟨List.mem_append_left _ member,fun y listed => ?_⟩
+    have xBefore := before x member
+    rcases List.mem_append.mp listed with earlier | later
+    · have higher := maximal y earlier
+      simp [rightDistance,xBefore,before y earlier]
+      omega
+    · have yAfter := after y later
+      have fits := y.isLt
+      simp [rightDistance,xBefore,Nat.not_lt_of_ge yAfter]
+      omega
+
+private def attachNearest (fallback seen : Option (Fin (p+1))) (pending : List (Fin (p+1))) :
+    List (CutArc p) → List (CutArc p × Option (Fin (p+1)))
+  | [] => []
+  | arc::rest =>
+    let (last,tail) := advancePool Fin.val arc.right seen pending
+    (arc,last.or fallback) :: attachNearest fallback last tail rest
+
+/-- Count one arc visit and the cursor checks it triggers. -/
+private def attachNearestSteps (seen : Option (Fin (p+1))) (pending : List (Fin (p+1))) :
+    List (CutArc p) → Nat
+  | [] => 0
+  | arc::rest =>
+    let (last,tail) := advancePool Fin.val arc.right seen pending
+    2 + (pending.length-tail.length) + attachNearestSteps last tail rest
+
+private theorem attachNearestSteps_bound (seen : Option (Fin (p+1))) (pending : List (Fin (p+1)))
+    (ordered : pending.Pairwise (fun a b => a.val ≤ b.val)) (arcs : List (CutArc p)) :
+    attachNearestSteps seen pending arcs ≤ pending.length + 2*arcs.length := by
+  induction arcs generalizing seen pending with
+  | nil => simp [attachNearestSteps]
+  | cons arc rest ih =>
+    cases shifted : advancePool Fin.val arc.right seen pending with
+    | mk last tail =>
+      have advance := advancePool_spec Fin.val arc.right seen pending ordered
+      rw [shifted] at advance
+      obtain ⟨moved,split,_,_,_⟩ := advance
+      have size : tail.length ≤ pending.length := by
+        simpa only [split,List.length_append] using Nat.le_add_left tail.length moved.length
+      have orderedTail : tail.Pairwise (fun a b => a.val ≤ b.val) :=
+        (List.pairwise_append.mp (split ▸ ordered)).2.1
+      have next := ih last tail orderedTail
+      simp only [attachNearestSteps,shifted,List.length_cons]
+      omega
+
+private theorem attachNearest_arcs (fallback seen : Option (Fin (p+1))) (pending : List (Fin (p+1)))
+    (arcs : List (CutArc p)) : (attachNearest fallback seen pending arcs).map Prod.fst = arcs := by
+  induction arcs generalizing seen pending with
+  | nil => rfl
+  | cons arc rest ih =>
+    cases step : advancePool Fin.val arc.right seen pending
+    simp [attachNearest,step,ih]
+
+private theorem attachNearest_exact (pool : List (Fin (p+1))) (arcs : List (CutArc p))
+    (sorted : arcs.Pairwise (fun a b => a.right ≤ b.right))
+    (taken pending : List (Fin (p+1))) (part : pool = taken++pending)
+    (ordered : pool.Pairwise (fun a b => a.val ≤ b.val))
+    (earlier : ∀ x ∈ taken, ∀ arc ∈ arcs, x.val < arc.right) :
+    ∀ entry ∈ attachNearest pool.getLast? taken.getLast? pending arcs, Nearest pool entry.1.right entry.2 := by
+  induction arcs generalizing taken pending with
+  | nil => simp [attachNearest]
+  | cons arc rest ih =>
+    have pendingOrder := (List.pairwise_append.mp (part ▸ ordered)).2.1
+    cases shifted : advancePool Fin.val arc.right taken.getLast? pending with
+    | mk last tail =>
+      have advance := advancePool_spec Fin.val arc.right taken.getLast? pending pendingOrder
+      rw [shifted] at advance
+      obtain ⟨moved,split,atLast,below,above⟩ := advance
+      have partition : pool = (taken++moved)++tail := by rw [part,split,List.append_assoc]
+      have latest : (taken++moved).getLast? = last := by simpa only [List.getLast?_append] using atLast.symm
+      have allBelow (i : Fin (p+1)) (mem : i ∈ taken++moved) : i.val < arc.right :=
+        (List.mem_append.mp mem).elim (fun old => earlier i old arc List.mem_cons_self) (below i)
+      intro entry listed
+      simp only [attachNearest,shifted,List.mem_cons] at listed
+      rcases listed with rfl | later
+      · rw [← latest,partition]
+        exact nearest_split _ _ _ (partition ▸ ordered) allBelow above
+      · rw [← latest] at later
+        exact ih (List.pairwise_cons.mp sorted).2 _ _ partition (fun i mem t there => Nat.lt_of_lt_of_le (allBelow i mem)
+            (List.rel_of_pairwise_cons sorted there)) entry later
 
 private structure CutLayout (p : Nat) where
   points : List (Fin (p+1))
@@ -872,6 +1033,151 @@ private theorem CutLayout.solve_exact (pool : List (Fin (p+1))) (dead : List Rea
       orderedBy CutArc.right (dead.map (CutArc.prepare p)) := List.map_mergeSort (fun _ _ _ _ => rfl)
   simp only [CutLayout.solve,CutLayout.prepare,← sorted,CutArc.rotate_exact,rotateCandidates_exact,
     rotateSpans_exact,anchorSolve,anchorSolveWith,solveLine]
+
+private theorem offset_injective (anchor x y : Fin (p+1)) (equal : offset anchor x = offset anchor y) : x = y := by
+  apply Fin.ext
+  have ax := anchor.isLt
+  have xx := x.isLt
+  have yy := y.isLt
+  unfold offset at equal
+  split at equal <;> split at equal <;> omega
+
+private def nearestPick (arc : CutArc p) (near : Option (Fin (p+1))) : Option (Fin (p+1)) :=
+  near.filter fun i => decide (rightDistance arc.right i ≤ arc.width)
+
+private theorem nearestPick_exact (q : Reading) (anchor : Fin (p+1)) (missed : ¬q.Uses p anchor)
+    (pool : List (Fin (p+1))) (sorted : pool.Pairwise (fun a b => offset anchor b ≤ offset anchor a))
+    (near : Option (Fin (p+1))) (nearest : Nearest pool (rightResidue p q) near) :
+    nearestPick (CutArc.prepare p q) near = latest (offset anchor) pool (cutSpan anchor q) := by
+  cases near with
+  | none =>
+    have empty : pool = [] := nearest
+    subst pool
+    rfl
+  | some x =>
+    obtain ⟨member,closest⟩ := nearest
+    let arc := CutArc.prepare p q
+    by_cases fits : rightDistance arc.right x ≤ arc.width
+    · have hit := (arcDistance_exact q x).1.mp fits
+      have inside := (cutSpan_exact anchor q missed x).mpr hit
+      have doable : (latest (offset anchor) pool (cutSpan anchor q)).isSome = true :=
+        List.find?_isSome.mpr ⟨x,member,decide_eq_true inside⟩
+      obtain ⟨y,selected⟩ := Option.isSome_iff_exists.mp doable
+      have atY := (latest_sound (offset anchor) pool (cutSpan anchor q) y selected)
+      have lower := latest_max (offset anchor) pool (cutSpan anchor q) y sorted selected x member inside
+      have upper := arcOffset_order anchor q missed x y hit
+        ((cutSpan_exact anchor q missed y).mp atY.2) (closest y atY.1)
+      have same := offset_injective anchor x y (Nat.le_antisymm lower upper)
+      rw [selected,← same]
+      change (if decide (rightDistance arc.right x ≤ arc.width) then some x else none) = some x
+      simp only [decide_eq_true fits,if_true]
+    · have noPick : latest (offset anchor) pool (cutSpan anchor q) = none := List.find?_eq_none.mpr (by
+        intro y listed covered
+        have nearY := (arcDistance_exact q y).1.mpr
+          ((cutSpan_exact anchor q missed y).mp (of_decide_eq_true covered))
+        exact fits (Nat.le_trans (closest y listed) nearY))
+      rw [noPick]
+      change (if decide (rightDistance arc.right x ≤ arc.width) then some x else none) = none
+      simp only [decide_eq_false fits,Bool.false_eq_true,if_false]
+
+private def scanNearest (anchor : Fin (p+1)) (chosen : Option (Fin (p+1))) :
+    List (CutArc p × Option (Fin (p+1))) → Option (List (Fin (p+1)))
+  | [] => some []
+  | (arc,near)::rest =>
+    if covered (offset anchor) chosen (arc.span anchor) then scanNearest anchor chosen rest
+    else do
+      let x ← nearestPick arc near
+      let more ← scanNearest anchor (some x) rest
+      pure (x::more)
+
+private theorem scanNearest_exact (anchor : Fin (p+1)) (chosen : Option (Fin (p+1)))
+    (arcs : List (CutArc p × Option (Fin (p+1)))) (choose : Span → Option (Fin (p+1)))
+    (exactAt : ∀ e ∈ arcs, nearestPick e.1 e.2 = choose (e.1.span anchor)) :
+    scanNearest anchor chosen arcs = scan (offset anchor) choose chosen (arcs.map (CutArc.span anchor ∘ Prod.fst)) := by
+  induction arcs generalizing chosen with
+  | nil => rfl
+  | cons entry rest ih =>
+    obtain ⟨arc,near⟩ := entry
+    have exactRest (e : CutArc p × Option (Fin (p+1))) (inRest : e ∈ rest) :=
+      exactAt e (List.mem_cons_of_mem _ inRest)
+    simp only [scanNearest,scan,List.map_cons,Function.comp_def]
+    split
+    · exact ih chosen exactRest
+    · rw [exactAt (arc,near) List.mem_cons_self]
+      cases solved : choose (arc.span anchor) with
+      | none => rfl
+      | some x => simp only [bind,Option.bind,solved,ih (some x) exactRest,Function.comp_def]
+
+private def rotateNearest (anchor : Fin (p+1))
+    (arcs : List (CutArc p × Option (Fin (p+1)))) : List (CutArc p × Option (Fin (p+1))) :=
+  rotateOrder (fun entry => decide (anchor.val < entry.1.right)) (arcs.filter fun entry => entry.1.missed anchor)
+
+private theorem rotateNearest_exact (anchor : Fin (p+1)) (arcs : List (CutArc p × Option (Fin (p+1)))) :
+    (rotateNearest anchor arcs).map (CutArc.span anchor ∘ Prod.fst) = CutArc.rotate anchor (arcs.map Prod.fst) := by
+  simp only [rotateNearest,CutArc.rotate,rotateOrder,List.filter_map,Function.comp_def,List.map_append,List.map_map]
+
+private theorem mem_rotateNearest (anchor : Fin (p+1)) (arcs : List (CutArc p × Option (Fin (p+1))))
+    (entry : CutArc p × Option (Fin (p+1))) (listed : entry ∈ rotateNearest anchor arcs) :
+    entry ∈ arcs ∧ entry.1.missed anchor = true := by
+  rcases List.mem_append.mp listed with high | low
+  · exact List.mem_filter.mp (List.mem_filter.mp high).1
+  · exact List.mem_filter.mp (List.mem_filter.mp low).1
+
+private def CutLayout.nearest (layout : CutLayout p) : List (CutArc p × Option (Fin (p+1))) :=
+  attachNearest layout.points.getLast? none layout.points layout.arcs
+
+private def solveNearest (arcs : List (CutArc p × Option (Fin (p+1)))) (anchor : Fin (p+1)) :
+    Option (List (Fin (p+1))) :=
+  (scanNearest anchor none (rotateNearest anchor arcs)).map (anchor :: ·)
+
+private theorem CutLayout.nearest_exact (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1)) :
+    solveNearest (CutLayout.prepare pool dead).nearest anchor = anchorSolve pool dead anchor := by
+  let layout := CutLayout.prepare pool dead
+  let arcs := layout.nearest
+  let coord := offset anchor
+  let points := orderedBy coord pool
+  let spans := orderedBy Span.hi ((missedRequests anchor dead).map (cutSpan anchor))
+  have pointsOrdered := orderedBy_sorted coord pool
+  have descending := List.pairwise_reverse.mpr pointsOrdered
+  have spansOrdered := orderedBy_sorted Span.hi ((missedRequests anchor dead).map (cutSpan anchor))
+  have sorted : (orderedBy (rightResidue p) dead).map (CutArc.prepare p) = layout.arcs :=
+    List.map_mergeSort (fun _ _ _ _ => rfl)
+  have valid : ∀ e ∈ arcs, Nearest layout.points e.1.right e.2 :=
+    attachNearest_exact _ _ (orderedBy_sorted ..) [] _ rfl (orderedBy_sorted ..) (by simp)
+  have arcList : arcs.map Prod.fst = layout.arcs := attachNearest_arcs ..
+  have sameSpans : (rotateNearest anchor arcs).map (CutArc.span anchor ∘ Prod.fst) = spans := by
+    rw [rotateNearest_exact,arcList,← sorted,CutArc.rotate_exact,rotateSpans_exact]
+  have sameChoice (e : CutArc p × Option (Fin (p+1))) (mem : e ∈ rotateNearest anchor arcs) :
+      nearestPick e.1 e.2 = latest coord points.reverse (e.1.span anchor) := by
+    obtain ⟨listed,missed⟩ := mem_rotateNearest anchor arcs e mem
+    have physical : e.1 ∈ (orderedBy (rightResidue p) dead).map (CutArc.prepare p) := by
+      rw [sorted,← arcList]
+      exact List.mem_map_of_mem listed
+    obtain ⟨q,_,made⟩ := List.mem_map.mp physical
+    have outside : ¬q.Uses p anchor := by
+      rw [← made,CutArc.missed_exact] at missed
+      exact fun used => by simp [(uses_exact ..).mpr used] at missed
+    have before := valid e listed
+    rw [← made] at before ⊢
+    have circular : Nearest points.reverse (rightResidue p q) e.2 := by
+      cases answer : e.2 with
+      | none =>
+        rw [answer] at before
+        have emptyPool : layout.points = [] := before
+        have count : layout.points.length = pool.length := List.length_mergeSort _
+        have empty : pool = [] := List.length_eq_zero_iff.mp (count.symm.trans (congrArg List.length emptyPool))
+        simp [Nearest,points,orderedBy,empty]
+      | some x =>
+        rw [answer] at before
+        obtain ⟨member,closest⟩ := before
+        refine ⟨List.mem_reverse.mpr ((mem_orderedBy ..).mpr ((mem_orderedBy ..).mp member)),?_⟩
+        intro y inside
+        exact closest y ((mem_orderedBy ..).mpr ((mem_orderedBy ..).mp (List.mem_reverse.mp inside)))
+    exact nearestPick_exact q anchor outside points.reverse descending e.2 circular
+  have scanEq := scanNearest_exact anchor none _ (latest coord points.reverse) sameChoice
+  rw [sameSpans] at scanEq
+  have swept := sweep_eq_scan coord points pointsOrdered spans spansOrdered [] points rfl none (by simp)
+  exact congrArg (Option.map (anchor :: ·)) (scanEq.trans swept.symm)
 
 private theorem anchorSolve_sound (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1))
     (included : anchor ∈ pool) (points : List (Fin (p+1))) (found : anchorSolve pool dead anchor = some points) :
@@ -993,8 +1299,8 @@ private def solveMinWith (p : Nat)
 def solveMinSorted (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
   solveMinWith p anchorSolve requests
 
-/-- Minimize the number of dead residues with one shared sort of each circular order. -/
-def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+/-- The circular sweep using shared ordering and a new point cursor for each cut. -/
+def solveMinCircular (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
   match deadRequests requests with
   | [] => some []
   | q::rest =>
@@ -1002,12 +1308,32 @@ def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
     let layout := CutLayout.prepare pool (q::rest)
     shortest layout.solve (pool.filter (uses q))
 
+/-- Minimize dead residues by sharing both the circular orders and their predecessors. -/
+def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+  match deadRequests requests with
+  | [] => some []
+  | q::rest =>
+    let pool := candidates p requests
+    let entries := (CutLayout.prepare pool (q::rest)).nearest
+    shortest (solveNearest entries) (pool.filter (uses q))
+
+theorem solveMin_eq_circular (p : Nat) (requests : List Reading) :
+    solveMin p requests = solveMinCircular p requests := by
+  cases dead : deadRequests requests with
+  | nil => simp [solveMin,solveMinCircular,dead]
+  | cons q rest =>
+    simp only [solveMin,solveMinCircular,dead]
+    congr 1
+    funext anchor
+    exact (CutLayout.nearest_exact _ _ anchor).trans (CutLayout.solve_exact _ _ anchor).symm
+
 theorem solveMin_eq_sorted (p : Nat) (requests : List Reading) :
     solveMin p requests = solveMinSorted p requests := by
+  rw [solveMin_eq_circular]
   cases dead : deadRequests requests with
-  | nil => simp [solveMin,solveMinSorted,solveMinWith,dead]
+  | nil => simp [solveMinCircular,solveMinSorted,solveMinWith,dead]
   | cons q rest =>
-    simp only [solveMin,solveMinSorted,solveMinWith,dead]
+    simp only [solveMinCircular,solveMinSorted,solveMinWith,dead]
     congr 1
     funext anchor
     exact CutLayout.solve_exact _ _ anchor

@@ -26,7 +26,8 @@ private def smallCheck (p : Nat) : IO Nat := do
     unless feasible.isSome == best.isSome && optimal.isSome == best.isSome do
       throw (IO.userError s!"Feasibility mismatch for period {p+1} and mask {mask}")
     let swept := solveMin p requests
-    unless swept == solveMinSorted p requests && swept == solveMinReference p requests do
+    unless swept == solveMinCircular p requests && swept == solveMinSorted p requests &&
+        swept == solveMinReference p requests do
       throw (IO.userError s!"The sweep changed the returned witness for period {p+1} and mask {mask}")
     unless swept.map List.length == best do
       throw (IO.userError s!"Minimum mismatch for period {p+1} and mask {mask}")
@@ -103,7 +104,7 @@ private def sweepBenchmark (count : Nat) : IO Unit := do
   let singletons : List Reading := (List.range count).map fun i => ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
   let requests : List Reading := ⟨0,p,false,true⟩ :: singletons
   let start ← IO.monoNanosNow
-  let shared := solveMin p requests
+  let shared := solveMinCircular p requests
   let sharedEnd ← IO.monoNanosNow
   let sorted := solveMinSorted p requests
   let sortedEnd ← IO.monoNanosNow
@@ -124,7 +125,33 @@ private def cutEndpointCheck : IO Unit := do
       solved.map (List.map Fin.val) == some [4,0,3] do
     throw (IO.userError "An exclusive right endpoint at the cut changed the witness")
 
+private def predecessorCheck : IO Unit := do
+  let arc : Reading := ⟨6,0,false,false⟩
+  let requests : List Reading := [⟨3,0,false,true⟩,arc]
+  unless (solveMin 6 requests).map (List.map Fin.val) == some [3,6] do
+    throw (IO.userError "The predecessor of right residue zero should wrap to residue six")
+  let blocked := requests ++ [{arc with live := true}]
+  unless (solveMin 6 blocked).isNone && (solveMinCircular 6 blocked).isNone do
+    throw (IO.userError "A wrapped predecessor outside the arc must not count as a hit")
+
+private def nearestBenchmark (count : Nat) : IO Unit := do
+  let p := 2^90-1
+  let singletons : List Reading := (List.range count).map fun i => ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
+  let requests : List Reading := ⟨0,p,false,true⟩ :: singletons
+  let start ← IO.monoNanosNow
+  let cached := solveMin p requests
+  let cachedEnd ← IO.monoNanosNow
+  let perCut := solveMinCircular p requests
+  let perCutEnd ← IO.monoNanosNow
+  unless cached == perCut && cached.map List.length == some count do
+    throw (IO.userError "Sharing circular predecessors changed a forced witness")
+  IO.println s!"{count} forced singleton residues. Shared predecessors {(cachedEnd-start)/1000} μs. Per-cut cursors {(perCutEnd-cachedEnd)/1000} μs."
+
 def main (args : List String) : IO Unit := do
+  if args == ["nearest"] then
+    for count in [192,384] do
+      nearestBenchmark count
+    return
   if args == ["sweep"] then
     for count in [48,96,192] do
       sweepBenchmark count
@@ -134,6 +161,7 @@ def main (args : List String) : IO Unit := do
     admitted := admitted + (← smallCheck p)
   IO.println s!"384 finite request sets agreed with exhaustive minima. For {admitted} feasible sets, both solvers' witnesses replayed under both rules."
   cutEndpointCheck
+  predecessorCheck
   sharedHoleCheck
   nestedHoleCheck
   hugeCheck
