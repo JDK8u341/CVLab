@@ -358,4 +358,35 @@ theorem readFourthDistances_exact (rule : Rule) (supported : rule = life ∨ rul
     exact (fourth_isolate rule supported signal a b t x clear (l ▸ leftDead) (r ▸ rightDead)
       (by dsimp only [a]; omega) (by dsimp only [b]; omega)).symm
 
+/-- The fourth line needs comparisons below the third line's cutoff at arbitrarily large ages. -/
+theorem fourth_terminal_below_inner_thresholds (k : Nat) :
+    (∀ c ∈ innerThresholds (4*k+9), c ≤ 4*k+3 ↔ c ≤ 4*k+4) ∧
+      readFourthDistances (4*(k : Int)+3) (4*(k : Int)+3) (4*k+9) 0 = false ∧
+      readFourthDistances (4*(k : Int)+4) (4*(k : Int)+4) (4*k+9) 0 = true := by
+  have timeCycles : (4*k+8)/4 = k+2 := by omega
+  constructor
+  · intro c used
+    have age : 4*k+9 = (4*k+8)+1 := by omega
+    rw [age,innerThresholds,timeCycles,List.mem_range'_1] at used
+    omega
+  have normalized (offset : Int) (fits : offset = 3 ∨ offset = 4) :
+      readFourthDistances (4*(k : Int)+offset) (4*(k : Int)+offset) (4*k+9) 0 =
+        wordAt (terminalAt (decide (0 < k)) (2*offset-3).toNat 8).2.2.2 (offset+2) := by
+    let d : Int := 4*(k : Int)+offset
+    have nonzero : d ≠ 0 := by omega
+    have ageNonzero : 4*k+9 ≠ 0 := by omega
+    have cycles : min ((4*k+9-1)/4) (((0+d-1-1)-(0-d+1+1)).toNat/8) = k := by
+      have ninth : 4*k+9-1 = 4*k+8 := by omega
+      have widthCycles : ((0+d-1-1)-(0-d+1+1)).toNat/8 = k := by dsimp [d]; omega
+      rw [ninth,timeCycles,widthCycles,Nat.min_eq_right (by omega)]
+    have phase : 4*k+9-(1+4*k) = 8 := by omega
+    have left : (0-d+1+1)+4*(k : Int) = 2-offset := by dsimp [d]; omega
+    have right : (0+d-1-1)-4*(k : Int) = offset-2 := by dsimp [d]; omega
+    change readFourthDistances d d (4*k+9) 0 = _
+    simp only [readFourthDistances,nonzero,or_false,if_false,readFourthRun,if_neg ageNonzero]
+    rw [cycles,phase,left,right,if_neg (by omega : ¬ 2-offset+8 ≤ offset-2)]
+    rw [show offset-2-(2-offset)+1 = 2*offset-3 by omega,show 0-(2-offset)+4 = offset+2 by omega]
+  rw [normalized 3 (.inl rfl),normalized 4 (.inr rfl)]
+  cases stay : decide (0 < k) <;> decide
+
 end CVLab.PeriodicColumns
