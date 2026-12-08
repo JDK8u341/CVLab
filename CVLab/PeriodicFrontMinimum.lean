@@ -1179,6 +1179,389 @@ private theorem CutLayout.nearest_exact (pool : List (Fin (p+1))) (dead : List R
   have swept := sweep_eq_scan coord points pointsOrdered spans spansOrdered [] points rfl none (by simp)
   exact congrArg (Option.map (anchor :: ·)) (scanEq.trans swept.symm)
 
+private abbrev SelectedArc (p : Nat) := CutArc p × Option (Fin (p+1))
+
+private structure LiftedArc (p : Nat) where
+  hi : Nat
+  entry : SelectedArc p
+
+private def LiftedArc.lo (row : LiftedArc p) : Nat := row.hi-row.entry.1.width
+
+private def liftArc (add : Nat) (entry : SelectedArc p) : LiftedArc p := ⟨entry.1.right+add,entry⟩
+
+private def twice (arcs : List (SelectedArc p)) : List (LiftedArc p) :=
+  arcs.map (liftArc 0) ++ arcs.map (liftArc (p+1))
+
+private def inCut (anchor : Fin (p+1)) (arcs : List (LiftedArc p)) : List (LiftedArc p) :=
+  arcs.filter fun arc => decide (anchor.val < arc.lo ∧ arc.hi ≤ anchor.val+(p+1))
+
+private def liftAt (anchor : Fin (p+1)) (entry : SelectedArc p) : LiftedArc p :=
+  liftArc (if anchor.val < entry.1.right then 0 else p+1) entry
+
+private theorem liftAt_hi (anchor : Fin (p+1)) (entry : SelectedArc p) :
+    (liftAt anchor entry).hi = anchor.val + rightDistance entry.1.right anchor := by
+  unfold liftAt liftArc rightDistance
+  dsimp only
+  have bound := anchor.isLt
+  split <;> omega
+
+private theorem liftAt_misses (anchor : Fin (p+1)) (entry : SelectedArc p)
+    (physical : ∃ q : Reading, CutArc.prepare p q = entry.1) :
+    anchor.val < (liftAt anchor entry).lo ↔ entry.1.missed anchor = true := by
+  obtain ⟨q,found⟩ := physical
+  have hit := (arcDistance_exact q anchor).1
+  change rightDistance (CutArc.prepare p q).right anchor ≤ (CutArc.prepare p q).width ↔ q.Uses p anchor at hit
+  rw [found] at hit
+  have hi := liftAt_hi anchor entry
+  have missed := CutArc.missed_exact anchor q
+  rw [found] at missed
+  have arithmetic : anchor.val < (liftAt anchor entry).lo ↔
+      ¬rightDistance entry.1.right anchor ≤ entry.1.width := by
+    unfold LiftedArc.lo
+    change anchor.val < (liftAt anchor entry).hi-entry.1.width ↔ _
+    rw [hi]
+    omega
+  rw [arithmetic,hit,← uses_exact,missed]
+  cases uses q anchor <;> decide
+
+private theorem liftAt_bounds (anchor : Fin (p+1)) (entry : SelectedArc p) (right : entry.1.right < p+1) :
+    anchor.val < (liftAt anchor entry).hi ∧ (liftAt anchor entry).hi ≤ anchor.val+(p+1) := by
+  unfold liftAt liftArc
+  dsimp only
+  have anchorBound := anchor.isLt
+  split <;> omega
+
+private theorem inCut_twice (anchor : Fin (p+1)) (arcs : List (SelectedArc p))
+    (physical : ∀ e ∈ arcs, ∃ q : Reading, CutArc.prepare p q = e.1) :
+    inCut anchor (twice arcs) = (rotateNearest anchor arcs).map (liftAt anchor) := by
+  let upper := fun e : SelectedArc p => decide (anchor.val < e.1.right)
+  let missed := fun e : SelectedArc p => e.1.missed anchor
+  have range (e : SelectedArc p) (mem : e ∈ arcs) : e.1.right < p+1 := by
+    obtain ⟨q,same⟩ := physical e mem
+    rw [← same]
+    exact rightResidue_lt p q
+  have highEq : (arcs.filter missed |>.filter upper).map (liftAt anchor) =
+      (arcs.filter missed |>.filter upper).map (liftArc 0) := by
+    apply List.map_congr_left
+    intro e mem
+    have before := of_decide_eq_true (List.mem_filter.mp mem).2
+    simp [liftAt,before]
+  have lowEq : (arcs.filter missed |>.filter (fun e => !upper e)).map (liftAt anchor) =
+      (arcs.filter missed |>.filter (fun e => !upper e)).map (liftArc (p+1)) := by
+    apply List.map_congr_left
+    intro e mem
+    have after : ¬anchor.val < e.1.right := fun h => by
+      have eq := (List.mem_filter.mp mem).2
+      simp [upper,h] at eq
+    simp [liftAt,after]
+  change inCut anchor (twice arcs) =
+    ((arcs.filter missed |>.filter upper) ++ (arcs.filter missed |>.filter (fun e => !upper e))).map (liftAt anchor)
+  rw [List.map_append,highEq,lowEq]
+  simp only [inCut,twice,List.filter_append,List.filter_map,List.filter_filter]
+  congr 2
+  · apply List.filter_congr
+    intro e mem
+    by_cases before : anchor.val < e.1.right
+    · have same : liftAt anchor e = liftArc 0 e := by simp [liftAt,before]
+      have endFits := (liftAt_bounds anchor e (range e mem)).2
+      rw [same] at endFits
+      have misses := liftAt_misses anchor e (physical e mem)
+      rw [same] at misses
+      simp [Function.comp_def,upper,missed,before,endFits,misses]
+    · have absent : ¬anchor.val < (liftArc 0 e).lo := by
+        have le : (liftArc 0 e).lo ≤ e.1.right := by simp [LiftedArc.lo,liftArc]
+        omega
+      simp [Function.comp_def,upper,before,absent]
+  · apply List.filter_congr
+    intro e mem
+    by_cases before : anchor.val < e.1.right
+    · have out : ¬(liftArc (p+1) e).hi ≤ anchor.val+(p+1) := by
+        change ¬e.1.right+(p+1) ≤ anchor.val+(p+1)
+        omega
+      simp [Function.comp_def,upper,before,out]
+    · have same : liftAt anchor e = liftArc (p+1) e := by simp [liftAt,before]
+      have endFits := (liftAt_bounds anchor e (range e mem)).2
+      rw [same] at endFits
+      have misses := liftAt_misses anchor e (physical e mem)
+      rw [same] at misses
+      simp [Function.comp_def,upper,missed,before,endFits,misses]
+
+private theorem twice_ordered (arcs : List (SelectedArc p))
+    (ordered : arcs.Pairwise (fun a b => a.1.right ≤ b.1.right))
+    (ranged : ∀ e ∈ arcs, e.1.right < p+1) :
+    (twice arcs).Pairwise (fun a b => a.hi ≤ b.hi) := by
+  apply List.pairwise_append.mpr
+  refine ⟨List.pairwise_map.mpr (ordered.imp (fun le => by simpa [liftArc] using le)),
+    List.pairwise_map.mpr (ordered.imp (fun le => Nat.add_le_add_right le (p+1))),?_⟩
+  intro x left y right
+  obtain ⟨a,atA,rfl⟩ := List.mem_map.mp left
+  obtain ⟨b,_,rfl⟩ := List.mem_map.mp right
+  have bound := ranged a atA
+  change a.1.right+0 ≤ b.1.right+(p+1)
+  omega
+
+private theorem find_cut (anchor : Fin (p+1)) (position : Nat) (after : anchor.val ≤ position)
+    (arcs : List (LiftedArc p)) (ordered : arcs.Pairwise (fun a b => a.hi ≤ b.hi)) :
+    (arcs.find? (fun row => decide (position < row.lo))).filter (fun row => decide (row.hi ≤ anchor.val+(p+1))) =
+      (inCut anchor arcs).find? (fun row => decide (position < row.lo)) := by
+  induction arcs with
+  | nil => rfl
+  | cons head rest ih =>
+    have tail := ih (List.pairwise_cons.mp ordered).2
+    by_cases hit : position < head.lo
+    · have later : anchor.val < head.lo := Nat.lt_of_le_of_lt after hit
+      by_cases within : head.hi ≤ anchor.val+(p+1)
+      · simp [inCut,List.find?,Option.filter,hit,later,within]
+      · have none : inCut anchor rest = [] := List.filter_eq_nil_iff.mpr (by
+          intro e mem keep
+          exact within (Nat.le_trans (List.rel_of_pairwise_cons ordered mem) (of_decide_eq_true keep).2))
+        have empty : inCut anchor (head::rest) = [] := by
+          unfold inCut at none ⊢
+          simpa [within] using none
+        simp [empty,List.find?,Option.filter,hit,within]
+    · by_cases kept : anchor.val < head.lo ∧ head.hi ≤ anchor.val+(p+1) <;>
+        simpa [inCut,List.find?,hit,kept] using tail
+
+private def prepareNext (arcs : List (SelectedArc p)) : PersistentRangeMaximum.OrderedThreshold (LiftedArc p) :=
+  PersistentRangeMaximum.OrderedThreshold.prepare LiftedArc.lo (twice arcs)
+
+private def nextLift (index : PersistentRangeMaximum.OrderedThreshold (LiftedArc p))
+    (anchor : Fin (p+1)) (position : Nat) : Option (LiftedArc p) :=
+  (index.find position).filter fun row => decide (row.hi ≤ anchor.val+(p+1))
+
+private theorem nextLift_exact (arcs : List (SelectedArc p))
+    (ordered : arcs.Pairwise (fun a b => a.1.right ≤ b.1.right))
+    (physical : ∀ e ∈ arcs, ∃ q : Reading, CutArc.prepare p q = e.1)
+    (anchor : Fin (p+1)) (position : Nat) (after : anchor.val ≤ position) :
+    nextLift (prepareNext arcs) anchor position =
+      ((rotateNearest anchor arcs).map (liftAt anchor)).find? (fun row => decide (position < row.lo)) := by
+  unfold nextLift prepareNext
+  rw [PersistentRangeMaximum.OrderedThreshold.find_prepare,
+    find_cut anchor position after _ (twice_ordered arcs ordered (by
+      intro e mem
+      obtain ⟨q,same⟩ := physical e mem
+      rw [← same]
+      exact rightResidue_lt p q)),inCut_twice anchor arcs physical]
+
+private def absolutePoint (anchor i : Fin (p+1)) : Nat := anchor.val + offset anchor i
+
+private def LiftedArc.pick (row : LiftedArc p) : Option (Fin (p+1)) := nearestPick row.entry.1 row.entry.2
+
+private theorem liftAt_span (anchor : Fin (p+1)) (entry : SelectedArc p)
+    (missed : entry.1.missed anchor = true) (physical : ∃ q : Reading, CutArc.prepare p q = entry.1) :
+    let row := liftAt anchor entry
+    row.lo = anchor.val+(entry.1.span anchor).lo ∧ row.hi = anchor.val+(entry.1.span anchor).hi := by
+  obtain ⟨q,made⟩ := physical
+  have notUsed : ¬q.Uses p anchor := by
+    rw [← made,CutArc.missed_exact] at missed
+    intro h
+    simp [(uses_exact ..).mpr h] at missed
+  have endpoint := cutSpan_right anchor q notUsed
+  have exactRight : (entry.1.span anchor).hi = rightDistance entry.1.right anchor := by
+    rw [← made]
+    exact endpoint
+  have exactLeft : (entry.1.span anchor).hi = (entry.1.span anchor).lo + entry.1.width := rfl
+  have hi := liftAt_hi anchor entry
+  rw [← exactRight] at hi
+  refine ⟨?_,hi⟩
+  change (liftAt anchor entry).hi-entry.1.width = anchor.val+(entry.1.span anchor).lo
+  omega
+
+private theorem pickedWithin (anchor : Fin (p+1)) (entry : SelectedArc p)
+    (missed : entry.1.missed anchor = true) (physical : ∃ q : Reading, CutArc.prepare p q = entry.1)
+    (i : Fin (p+1)) (picked : (liftAt anchor entry).pick = some i) :
+    (liftAt anchor entry).lo ≤ absolutePoint anchor i ∧ absolutePoint anchor i < (liftAt anchor entry).hi := by
+  obtain ⟨q,made⟩ := physical
+  have notUsed : ¬q.Uses p anchor := by
+    rw [← made,CutArc.missed_exact] at missed
+    intro h
+    simp [(uses_exact ..).mpr h] at missed
+  have fits : rightDistance entry.1.right i ≤ entry.1.width := by
+    change nearestPick entry.1 entry.2 = some i at picked
+    cases option : entry.2 with
+    | none => simp [nearestPick,option] at picked
+    | some x =>
+      have selected : x = i ∧ rightDistance entry.1.right i ≤ entry.1.width := by
+        simpa [nearestPick,option] using picked
+      exact selected.2
+  rw [← made] at fits
+  have inside := (cutSpan_exact anchor q notUsed i).mpr ((arcDistance_exact q i).1.mp fits)
+  have sameSpan : entry.1.span anchor = cutSpan anchor q := by rw [← made]; rfl
+  rw [← sameSpan] at inside
+  obtain ⟨lo,hi⟩ := liftAt_span anchor entry missed ⟨q,made⟩
+  unfold absolutePoint
+  rw [lo,hi]
+  exact ⟨Nat.add_le_add_left inside.1 _,Nat.add_lt_add_left inside.2 _⟩
+
+private def scanLifted (anchor : Fin (p+1)) (position : Nat) : List (LiftedArc p) → Option (List (Fin (p+1)))
+  | [] => some []
+  | row::rest =>
+    if position < row.lo then do
+      let i ← row.pick
+      let tail ← scanLifted anchor (absolutePoint anchor i) rest
+      pure (i::tail)
+    else scanLifted anchor position rest
+
+private def followLifted (anchor : Fin (p+1)) (next : Nat → Option (LiftedArc p)) :
+    Nat → Nat → Option (List (Fin (p+1)))
+  | 0, _ => some []
+  | fuel+1, position =>
+    match next position with
+    | none => some []
+    | some row => do
+      let i ← row.pick
+      let tail ← followLifted anchor next fuel (absolutePoint anchor i)
+      pure (i::tail)
+
+private theorem followLifted_exact (anchor : Fin (p+1)) (next : Nat → Option (LiftedArc p))
+    (rows : List (LiftedArc p)) (position fuel : Nat) (fits : rows.length ≤ fuel)
+    (find : ∀ x, position ≤ x → next x = rows.find? (fun row => decide (x < row.lo)))
+    (pick : ∀ row ∈ rows, ∀ i, row.pick = some i → row.lo ≤ absolutePoint anchor i) :
+    followLifted anchor next fuel position = scanLifted anchor position rows := by
+  induction rows generalizing position fuel with
+  | nil => cases fuel <;> simp [followLifted,scanLifted,find _ (Nat.le_refl _)]
+  | cons row rest ih =>
+    have tailPick (t : LiftedArc p) (mem : t ∈ rest) := pick t (List.mem_cons_of_mem _ mem)
+    by_cases hit : position < row.lo
+    · cases fuel with
+      | zero => simp at fits
+      | succ steps =>
+        have current : next position = some row := by simpa [List.find?,hit] using find position (Nat.le_refl _)
+        simp only [followLifted,current,scanLifted,if_pos hit]
+        cases answer : row.pick with
+        | none => rfl
+        | some i =>
+          have bound := pick row List.mem_cons_self i answer
+          have lookup (x : Nat) (after : absolutePoint anchor i ≤ x) :
+              next x = rest.find? (fun t => decide (x < t.lo)) := by
+            have skip : ¬x < row.lo := by omega
+            simpa [List.find?,skip] using find x (by omega)
+          simp only [bind,Option.bind,ih _ steps (Nat.le_of_succ_le_succ fits) lookup tailPick]
+    · have lookup (x : Nat) (after : position ≤ x) : next x = rest.find? (fun t => decide (x < t.lo)) := by
+        have skip : ¬x < row.lo := by omega
+        simpa [List.find?,skip] using find x after
+      have enough : rest.length ≤ fuel := by simp only [List.length_cons] at fits; omega
+      simpa only [scanLifted,if_neg hit] using ih position fuel enough lookup tailPick
+
+private def currentPosition (anchor : Fin (p+1)) (chosen : Option (Fin (p+1))) : Nat :=
+  (chosen.map (absolutePoint anchor)).getD anchor.val
+
+private theorem scanLifted_exact (anchor : Fin (p+1)) (arcs : List (SelectedArc p)) (chosen : Option (Fin (p+1)))
+    (physical : ∀ e ∈ arcs, ∃ q : Reading, CutArc.prepare p q = e.1)
+    (missed : ∀ e ∈ arcs, e.1.missed anchor = true)
+    (ordered : (arcs.map (liftAt anchor)).Pairwise (fun a b => a.hi ≤ b.hi))
+    (early : ∀ e ∈ arcs, currentPosition anchor chosen < (liftAt anchor e).hi) :
+    scanLifted anchor (currentPosition anchor chosen) (arcs.map (liftAt anchor)) = scanNearest anchor chosen arcs := by
+  induction arcs generalizing chosen with
+  | nil => rfl
+  | cons entry rest ih =>
+    obtain ⟨arc,near⟩ := entry
+    let entry : SelectedArc p := (arc,near)
+    have present : entry ∈ entry::rest := List.mem_cons_self
+    have fromReading := physical entry present
+    have missedHere := missed entry present
+    have ⟨lo,_⟩ := liftAt_span anchor entry missedHere fromReading
+    have beforeRight := early entry present
+    have step : currentPosition anchor chosen < (liftAt anchor entry).lo ↔
+        ¬covered (offset anchor) chosen (arc.span anchor) = true := by
+      cases chosen with
+      | none =>
+        have first := (liftAt_misses anchor entry fromReading).mpr missedHere
+        exact ⟨fun _ impossible => Bool.noConfusion impossible,fun _ => first⟩
+      | some old =>
+        have ends := (liftAt_span anchor entry missedHere fromReading).2
+        change absolutePoint anchor old < (liftAt anchor entry).hi at beforeRight
+        rw [ends] at beforeRight
+        change anchor.val+offset anchor old < anchor.val+(arc.span anchor).hi at beforeRight
+        change anchor.val+offset anchor old < (liftAt anchor entry).lo ↔ _
+        rw [lo]
+        simp only [covered,Option.any,decide_eq_true_eq,Span.has]
+        change anchor.val+offset anchor old < anchor.val+(arc.span anchor).lo ↔
+          ¬((arc.span anchor).lo ≤ offset anchor old ∧ offset anchor old < (arc.span anchor).hi)
+        omega
+    have orderedTail := (List.pairwise_cons.mp ordered).2
+    have restPhysical (e : SelectedArc p) (mem : e ∈ rest) := physical e (List.mem_cons_of_mem _ mem)
+    have restMissed (e : SelectedArc p) (mem : e ∈ rest) := missed e (List.mem_cons_of_mem _ mem)
+    by_cases skip : covered (offset anchor) chosen (arc.span anchor) = true
+    · have noStep : ¬currentPosition anchor chosen < (liftAt anchor entry).lo := fun h => step.mp h skip
+      change ¬currentPosition anchor chosen < (liftAt anchor (arc,near)).lo at noStep
+      simp only [List.map_cons,scanLifted,scanNearest,if_neg noStep,if_pos skip]
+      exact ih chosen restPhysical restMissed orderedTail (fun e mem => early e (List.mem_cons_of_mem _ mem))
+    · have starts := step.mpr skip
+      change currentPosition anchor chosen < (liftAt anchor (arc,near)).lo at starts
+      simp only [List.map_cons,scanLifted,scanNearest,if_pos starts,if_neg skip]
+      change (do
+        let i ← nearestPick arc near
+        let tail ← scanLifted anchor (absolutePoint anchor i) (rest.map (liftAt anchor))
+        pure (i::tail)) = _
+      cases chosenPoint : nearestPick arc near with
+      | none => rfl
+      | some i =>
+        have within := (pickedWithin anchor entry missedHere fromReading i chosenPoint).2
+        have earlyRest (e : SelectedArc p) (mem : e ∈ rest) :
+            currentPosition anchor (some i) < (liftAt anchor e).hi :=
+          Nat.lt_of_lt_of_le within (List.rel_of_pairwise_cons ordered (List.mem_map_of_mem mem))
+        have continued := ih (some i) restPhysical restMissed orderedTail earlyRest
+        change scanLifted anchor (absolutePoint anchor i) (rest.map (liftAt anchor)) =
+          scanNearest anchor (some i) rest at continued
+        simp only [bind,Option.bind,continued]
+
+private structure JumpLayout (p : Nat) where
+  index : PersistentRangeMaximum.OrderedThreshold (LiftedArc p)
+  fuel : Nat
+
+private def JumpLayout.prepare (arcs : List (SelectedArc p)) : JumpLayout p :=
+  ⟨prepareNext arcs,2*arcs.length⟩
+
+private def JumpLayout.solve (layout : JumpLayout p) (anchor : Fin (p+1)) : Option (List (Fin (p+1))) :=
+  (followLifted anchor (nextLift layout.index anchor) layout.fuel anchor.val).map (anchor :: ·)
+
+private theorem JumpLayout.solve_exact (arcs : List (SelectedArc p))
+    (ordered : arcs.Pairwise (fun a b => a.1.right ≤ b.1.right))
+    (physical : ∀ e ∈ arcs, ∃ q : Reading, CutArc.prepare p q = e.1) (anchor : Fin (p+1)) :
+    (prepare arcs).solve anchor = solveNearest arcs anchor := by
+  let rotated := rotateNearest anchor arcs
+  let rows := rotated.map (liftAt anchor)
+  have fits : rows.length ≤ 2*arcs.length := by
+    rw [show rows = inCut anchor (twice arcs) from (inCut_twice anchor arcs physical).symm]
+    exact Nat.le_trans (List.length_filter_le ..) (by simp [twice]; omega)
+  have original (e : SelectedArc p) (mem : e ∈ rotated) := physical e (mem_rotateNearest anchor arcs e mem).1
+  have misses (e : SelectedArc p) (mem : e ∈ rotated) := (mem_rotateNearest anchor arcs e mem).2
+  have listedOrder : rows.Pairwise (fun a b => a.hi ≤ b.hi) := by
+    rw [show rows = inCut anchor (twice arcs) from (inCut_twice anchor arcs physical).symm]
+    exact (twice_ordered arcs ordered (fun e mem => by
+      obtain ⟨q,same⟩ := physical e mem
+      rw [← same]
+      exact rightResidue_lt p q)).filter _
+  have valid (row : LiftedArc p) (listed : row ∈ rows) (i : Fin (p+1))
+      (selected : row.pick = some i) : row.lo ≤ absolutePoint anchor i := by
+    obtain ⟨e,mem,rfl⟩ := List.mem_map.mp listed
+    exact (pickedWithin anchor e (misses e mem) (original e mem) i selected).1
+  have indexed := followLifted_exact anchor (nextLift (prepareNext arcs) anchor) rows anchor.val
+    (2*arcs.length) fits (nextLift_exact arcs ordered physical anchor) valid
+  have starts (e : SelectedArc p) (mem : e ∈ rotated) : currentPosition anchor none < (liftAt anchor e).hi := by
+    obtain ⟨q,same⟩ := original e mem
+    exact (liftAt_bounds anchor e (by rw [← same]; exact rightResidue_lt p q)).1
+  have scanEq := scanLifted_exact anchor rotated none original misses listedOrder starts
+  exact congrArg (Option.map (anchor :: ·)) (indexed.trans scanEq)
+
+private theorem CutLayout.jump_exact (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1)) :
+    (JumpLayout.prepare (CutLayout.prepare pool dead).nearest).solve anchor = anchorSolve pool dead anchor := by
+  let layout := CutLayout.prepare pool dead
+  let arcs := layout.nearest
+  have arcList : arcs.map Prod.fst = layout.arcs := attachNearest_arcs ..
+  have ordered : arcs.Pairwise (fun a b => a.1.right ≤ b.1.right) := by
+    have sorted : (arcs.map Prod.fst).Pairwise (fun a b => a.right ≤ b.right) := by
+      rw [arcList]
+      exact orderedBy_sorted ..
+    exact (List.pairwise_map (f := Prod.fst) (R := fun a b : CutArc p => a.right ≤ b.right)).mp sorted
+  have physical (e : SelectedArc p) (mem : e ∈ arcs) : ∃ q : Reading, CutArc.prepare p q = e.1 := by
+    have listed : e.1 ∈ layout.arcs := arcList ▸ List.mem_map_of_mem mem
+    have mapped := (mem_orderedBy ..).mp listed
+    obtain ⟨q,_,same⟩ := List.mem_map.mp mapped
+    exact ⟨q,same⟩
+  exact (JumpLayout.solve_exact arcs ordered physical anchor).trans (CutLayout.nearest_exact pool dead anchor)
+
 private theorem anchorSolve_sound (pool : List (Fin (p+1))) (dead : List Reading) (anchor : Fin (p+1))
     (included : anchor ∈ pool) (points : List (Fin (p+1))) (found : anchorSolve pool dead anchor = some points) :
     (∀ i ∈ points, i ∈ pool) ∧ Covers dead points := by
@@ -1316,6 +1699,25 @@ def solveMin (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
     let pool := candidates p requests
     let entries := (CutLayout.prepare pool (q::rest)).nearest
     shortest (solveNearest entries) (pool.filter (uses q))
+
+/-- Jump to the next required arc using a shared threshold index for both turns. -/
+def solveMinJump (p : Nat) (requests : List Reading) : Option (List (Fin (p+1))) :=
+  match deadRequests requests with
+  | [] => some []
+  | q::rest =>
+    let pool := candidates p requests
+    let layout := JumpLayout.prepare (CutLayout.prepare pool (q::rest)).nearest
+    shortest layout.solve (pool.filter (uses q))
+
+theorem solveMinJump_exact (p : Nat) (requests : List Reading) :
+    solveMinJump p requests = solveMin p requests := by
+  cases dead : deadRequests requests with
+  | nil => simp [solveMinJump,solveMin,dead]
+  | cons q rest =>
+    simp only [solveMinJump,solveMin,dead]
+    congr 1
+    funext anchor
+    exact (CutLayout.jump_exact _ _ anchor).trans (CutLayout.nearest_exact _ _ anchor).symm
 
 theorem solveMin_eq_circular (p : Nat) (requests : List Reading) :
     solveMin p requests = solveMinCircular p requests := by
@@ -1472,6 +1874,13 @@ theorem solveMin_size {requests : List Reading} {points : List (Fin (p+1))}
 
 def compileMin (p : Nat) (origin : Int) (requests : List Reading) : Option (FrontProgram p) :=
   (solveMin p requests).map fun points => ⟨SparseRow.ofZeros p points,origin,0⟩
+
+def compileMinJump (p : Nat) (origin : Int) (requests : List Reading) : Option (FrontProgram p) :=
+  (solveMinJump p requests).map fun points => ⟨SparseRow.ofZeros p points,origin,0⟩
+
+theorem compileMinJump_exact (p : Nat) (origin : Int) (requests : List Reading) :
+    compileMinJump p origin requests = compileMin p origin requests := by
+  rw [compileMinJump,compileMin,solveMinJump_exact]
 
 theorem compileMin_optimal (rule : Rule) (supported : rule = life ∨ rule = highLife) {origin : Int}
     {requests : List Reading} {program : FrontProgram p} (found : compileMin p origin requests = some program) :

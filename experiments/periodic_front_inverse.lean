@@ -26,7 +26,7 @@ private def smallCheck (p : Nat) : IO Nat := do
     unless feasible.isSome == best.isSome && optimal.isSome == best.isSome do
       throw (IO.userError s!"Feasibility mismatch for period {p+1} and mask {mask}")
     let swept := solveMin p requests
-    unless swept == solveMinCircular p requests && swept == solveMinSorted p requests &&
+    unless swept == solveMinJump p requests && swept == solveMinCircular p requests && swept == solveMinSorted p requests &&
         swept == solveMinReference p requests do
       throw (IO.userError s!"The sweep changed the returned witness for period {p+1} and mask {mask}")
     unless swept.map List.length == best do
@@ -35,7 +35,7 @@ private def smallCheck (p : Nat) : IO Nat := do
       let requested := requests.map Reading.live
       let future : List Reading := [⟨-12,4,false,true⟩,⟨9,1,false,false⟩,⟨1,0,false,true⟩]
       let reads := requests ++ future
-      for program in [feasible,optimal].filterMap id do
+      for program in [feasible,optimal,compileMinJump p origin requests].filterMap id do
         unless replay program requests == requested do
           throw (IO.userError "The admitted seed missed one of its requested bits")
         for high in [false,true] do
@@ -83,6 +83,8 @@ private def hugeCheck : IO Unit := do
     | throw (IO.userError "The huge interval system should admit the single dead residue")
   unless holes.map Fin.val == [1] do
     throw (IO.userError "The endpoints did not identify the only allowed dead residue")
+  let some jumps := compileMinJump p origin requests
+    | throw (IO.userError "Compiling the huge witness through the jump index failed")
   let start ← IO.monoNanosNow
   let some program := compileMin p origin requests
     | throw (IO.userError "Compiling the huge witness failed")
@@ -91,7 +93,8 @@ private def hugeCheck : IO Unit := do
   let expected := requests.map Reading.live ++ [true,false]
   let readback := replay program probes
   let timed ← IO.monoNanosNow
-  unless readback == expected && (compileMin p origin (⟨0,farAge,true,false⟩ :: requests)).isNone do
+  unless readback == expected && replay jumps probes == expected &&
+      (compileMinJump p origin (⟨0,farAge,true,false⟩ :: requests)).isNone do
     throw (IO.userError "The far-future readout or saturated conflict disagreed")
   for high in [false,true] do
     let actual := probes.map fun q => (program.advance q.age).read high (q.site origin)
@@ -121,17 +124,18 @@ private def cutEndpointCheck : IO Unit := do
     [⟨4,0,false,true⟩,⟨2,1,false,true⟩,⟨9,1,false,false⟩,⟨3,0,false,false⟩,
      ⟨0,1,false,true⟩,⟨1,0,true,true⟩]
   let solved := solveMin 6 requests
-  unless solved == solveMinSorted 6 requests && solved.map List.length == referenceMinimum 6 requests &&
+  unless solved == solveMinJump 6 requests && solved == solveMinSorted 6 requests &&
+      solved.map List.length == referenceMinimum 6 requests &&
       solved.map (List.map Fin.val) == some [4,0,3] do
     throw (IO.userError "An exclusive right endpoint at the cut changed the witness")
 
 private def predecessorCheck : IO Unit := do
   let arc : Reading := ⟨6,0,false,false⟩
   let requests : List Reading := [⟨3,0,false,true⟩,arc]
-  unless (solveMin 6 requests).map (List.map Fin.val) == some [3,6] do
+  unless (solveMinJump 6 requests).map (List.map Fin.val) == some [3,6] do
     throw (IO.userError "The predecessor of right residue zero should wrap to residue six")
   let blocked := requests ++ [{arc with live := true}]
-  unless (solveMin 6 blocked).isNone && (solveMinCircular 6 blocked).isNone do
+  unless (solveMinJump 6 blocked).isNone && (solveMinCircular 6 blocked).isNone do
     throw (IO.userError "A wrapped predecessor outside the arc must not count as a hit")
 
 private def nearestBenchmark (count : Nat) : IO Unit := do
@@ -147,7 +151,27 @@ private def nearestBenchmark (count : Nat) : IO Unit := do
     throw (IO.userError "Sharing circular predecessors changed a forced witness")
   IO.println s!"{count} forced singleton residues. Shared predecessors {(cachedEnd-start)/1000} μs. Per-cut cursors {(perCutEnd-cachedEnd)/1000} μs."
 
+private def indexedBenchmark (count : Nat) (dense : Bool) : IO Unit := do
+  let p := 2^90-1
+  let probes : List Reading := (List.range count).map fun i =>
+    if dense then ⟨Int.ofNat (3*i),0,false,i % 2 == 0⟩
+    else ⟨Int.ofNat count,count-1-i,false,i % 2 == 0⟩
+  let requests := ⟨0,p,false,true⟩ :: probes
+  let expected := if dense then count else 1
+  let start ← IO.monoNanosNow
+  let indexed := solveMinJump p requests
+  let indexedEnd ← IO.monoNanosNow
+  let scanned := solveMin p requests
+  let scannedEnd ← IO.monoNanosNow
+  unless indexed == scanned && indexed.map List.length == some expected do
+    throw (IO.userError "The jump index changed the optimum or the chosen witness")
+  IO.println s!"{count+1} arcs, optimum {expected}. Indexed {(indexedEnd-start)/1000} μs. Scanned {(scannedEnd-indexedEnd)/1000} μs."
+
 def main (args : List String) : IO Unit := do
+  if args == ["jump"] then
+    for dense in [false,true] do
+      indexedBenchmark 192 dense
+    return
   if args == ["nearest"] then
     for count in [192,384] do
       nearestBenchmark count
@@ -159,7 +183,7 @@ def main (args : List String) : IO Unit := do
   let mut admitted := 0
   for p in [:6] do
     admitted := admitted + (← smallCheck p)
-  IO.println s!"384 finite request sets agreed with exhaustive minima. For {admitted} feasible sets, both solvers' witnesses replayed under both rules."
+  IO.println s!"384 finite request sets agreed with exhaustive minima. For {admitted} feasible sets, the compiled witnesses replayed under both rules."
   cutEndpointCheck
   predecessorCheck
   sharedHoleCheck

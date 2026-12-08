@@ -333,4 +333,151 @@ theorem Root.endAtMost_le (root : Root d) (cap bound : Nat) :
       obtain ⟨fits,limit,positive⟩ := result.sound i eq
       exact limits i fits limit positive
 
+private structure AboveWitness (tree : Tree d top) (threshold : Nat) where
+  index : Nat
+  within : index < 2^d
+  above : threshold < tree.get index
+  first : ∀ j, j < 2^d → threshold < tree.get j → index ≤ j
+
+/-- Descend one root-to-leaf path to the first value exceeding a threshold. -/
+private def Tree.above : {d top : Nat} → (tree : Tree d top) → (threshold : Nat) →
+    threshold < top → AboveWitness tree threshold
+  | _, _, .empty _, _, possible => False.elim (Nat.not_lt_zero _ possible)
+  | _, _, .leaf _, _, possible => ⟨0,by decide,possible,fun _ _ _ => Nat.zero_le _⟩
+  | d+1, _, @Tree.join _ a b left right, threshold, possible =>
+    if high : threshold < a then
+      let result := left.above threshold high
+      ⟨result.index,by rw [length_succ]; have := result.within; omega,
+        by simpa only [Tree.get,if_pos result.within] using result.above,
+        fun j fits tooHigh => by
+          by_cases early : j < 2^d
+          · exact result.first j early (by simpa only [Tree.get,if_pos early] using tooHigh)
+          · have := result.within
+            omega⟩
+    else
+      let enough : threshold < b := by omega
+      let result := right.above threshold enough
+      ⟨2^d+result.index,by rw [length_succ]; have := result.within; omega,
+        by
+          have beyond : ¬2^d+result.index < 2^d := by omega
+          have index : 2^d+result.index-2^d = result.index := by omega
+          simpa only [Tree.get,if_neg beyond,index] using result.above,
+        fun j fits tooHigh => by
+          by_cases early : j < 2^d
+          · have impossible := (left.peak_le threshold).mp (Nat.le_of_not_gt high) j early
+            simp only [Tree.get,if_pos early] at tooHigh
+            omega
+          · have within : j-2^d < 2^d := by rw [length_succ] at fits; omega
+            have earlier := result.first (j-2^d) within (by simpa only [Tree.get,if_neg early] using tooHigh)
+            omega⟩
+
+structure FirstAbove (root : Root d) (threshold : Nat) where
+  index : Option Nat
+  sound : ∀ i, index = some i → i < 2^d ∧ threshold < root.get i
+  first : ∀ j, j < 2^d → threshold < root.get j → ∃ i, index = some i ∧ i ≤ j
+
+def Root.firstAbove (root : Root d) (threshold : Nat) : FirstAbove root threshold :=
+  if possible : threshold < root.1 then
+    let result := root.2.above threshold possible
+    ⟨some result.index,fun _ eq => Option.some.inj eq ▸ ⟨result.within,result.above⟩,
+      fun j fits above => ⟨result.index,rfl,result.first j fits above⟩⟩
+  else
+    ⟨none,fun _ eq => by contradiction,fun j fits above =>
+      (Nat.not_lt_of_ge ((root.2.peak_le threshold).mp (Nat.le_of_not_gt possible) j fits) above).elim⟩
+
+/-- Build the index on the first `2^d` array positions, with zero padding. -/
+def Root.fromArrayAt (values : Array Nat) (base : Nat) : (d : Nat) → Root d
+  | 0 => ⟨values[base]?.getD 0,.leaf _⟩
+  | d+1 => (fromArrayAt values base d).join (fromArrayAt values (base+2^d) d)
+
+theorem Root.get_fromArrayAt (values : Array Nat) (base d i : Nat) (fits : i < 2^d) :
+    (fromArrayAt values base d).get i = values[base+i]?.getD 0 := by
+  induction d generalizing base i with
+  | zero =>
+    have zero : i = 0 := by simpa using fits
+    simp only [zero,fromArrayAt,Root.get_leaf,Nat.add_zero]
+  | succ d ih =>
+    simp only [fromArrayAt,Root.get_join]
+    rw [length_succ] at fits
+    by_cases early : i < 2^d
+    · rw [if_pos early,ih base i early]
+    · have rest : i-2^d < 2^d := by omega
+      have address : base+2^d+(i-2^d) = base+i := by omega
+      rw [if_neg early,ih _ _ rest,address]
+
+/-- Search by a strictly exceeded key while retaining the original row order. -/
+structure OrderedThreshold (α : Type u) where
+  private mk ::
+  private rows : Array α
+  private tree : Root (rows.size.log2+1)
+
+def OrderedThreshold.prepare (key : α → Nat) (xs : List α) : OrderedThreshold α :=
+  ⟨xs.toArray,Root.fromArrayAt (xs.toArray.map key) 0 (xs.toArray.size.log2+1)⟩
+
+def OrderedThreshold.find (index : OrderedThreshold α) (threshold : Nat) : Option α :=
+  (index.tree.firstAbove threshold).index.bind fun i => index.rows[i]?
+
+private theorem find_viaIndex (xs : List α) (p : α → Bool) :
+    (xs.findIdx? p).bind (fun i => xs[i]?) = xs.find? p := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih =>
+    cases hit : p x with
+    | true => simp [List.findIdx?_cons,List.find?,hit]
+    | false =>
+      simp only [List.findIdx?_cons,List.find?,hit,Bool.false_eq_true,if_false,← ih]
+      cases rest.findIdx? p <;> rfl
+
+theorem OrderedThreshold.find_prepare (key : α → Nat) (xs : List α) (threshold : Nat) :
+    (OrderedThreshold.prepare key xs).find threshold = xs.find? (fun x => decide (threshold < key x)) := by
+  let idx := OrderedThreshold.prepare key xs
+  let result := idx.tree.firstAbove threshold
+  let pred := fun x => decide (threshold < key x)
+  have value (j : Nat) (fit : j < 2^(xs.length.log2+1)) :
+      idx.tree.get j = (xs[j]?.map key).getD 0 := by
+    simpa only [idx,OrderedThreshold.prepare,List.size_toArray,Nat.zero_add,Array.getElem?_map,
+      List.getElem?_toArray] using Root.get_fromArrayAt (xs.toArray.map key) 0 (xs.length.log2+1) j fit
+  have capacity : xs.length < 2^(xs.length.log2+1) := Nat.lt_log2_self
+  have found : result.index = xs.findIdx? pred := by
+    cases h : result.index with
+    | none =>
+      symm
+      apply List.findIdx?_eq_none_iff.mpr
+      intro x member
+      apply Bool.eq_false_iff.mpr
+      intro hit
+      obtain ⟨j,fit,rfl⟩ := List.mem_iff_getElem.mp member
+      have fits := Nat.lt_trans fit capacity
+      have above : threshold < idx.tree.get j := by
+        rw [value j fits,List.getElem?_eq_getElem fit]
+        exact of_decide_eq_true hit
+      obtain ⟨i,hi,_⟩ := result.first j fits above
+      rw [h] at hi
+      contradiction
+    | some i =>
+      obtain ⟨fits,above⟩ := result.sound i h
+      have present : i < xs.length := by
+        apply Nat.lt_of_not_ge
+        intro absent
+        rw [value i fits,List.getElem?_eq_none absent] at above
+        exact Nat.not_lt_zero _ above
+      have atI : pred xs[i] := by
+        rw [value i fits,List.getElem?_eq_getElem present] at above
+        exact decide_eq_true above
+      symm
+      apply List.findIdx?_eq_some_iff_getElem.mpr
+      refine ⟨present,atI,fun j early hit => ?_⟩
+      have jFit := Nat.lt_trans early present
+      have fullFit := Nat.lt_trans jFit capacity
+      have atJ : threshold < idx.tree.get j := by
+        rw [value j fullFit,List.getElem?_eq_getElem jFit]
+        exact of_decide_eq_true hit
+      obtain ⟨k,hk,before⟩ := result.first j fullFit atJ
+      rw [h] at hk
+      have same := Option.some.inj hk
+      omega
+  change result.index.bind (fun i => xs.toArray[i]?) = xs.find? pred
+  rw [found,← find_viaIndex]
+  simp only [List.getElem?_toArray]
+
 end CVLab.PersistentRangeMaximum
