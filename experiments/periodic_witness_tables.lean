@@ -606,6 +606,54 @@ private def adaptivePrefixBenchmark (rule : LocalPolynomialRule r) : IO Unit := 
   IO.println s!"One guard revisited and {warmWork.cacheHits}/{warmWork.guardChecks} checks reused."
   IO.println s!"Preparation {(endPrepare-startPrepare)/1000} μs. Edit {(endEdit-startEdit)/1000} μs. Warm {(endWarm-endEdit)/1000} μs. Cold {(endCold-endWarm)/1000} μs. Reference with compilation {(endRef-endCold)/1000} μs."
 
+private def livePrefixBenchmark : IO Unit := do
+  let count := 8192
+  let rounds := 40
+  let point (i : Nat) : Point := (i,0)
+  let writes := (List.range count).map point
+  have distinct : writes.Nodup := by
+    apply List.pairwise_map.mpr
+    apply List.nodup_range.imp
+    intro i j different equal
+    have x := congrArg Prod.fst equal
+    exact different (Int.ofNat.inj x)
+  let enabled : Point → Bool := fun _ => true
+  let center := count/2
+  let disabled (cell : Point) := cell != point center
+  let start ← IO.monoNanosNow
+  let ranks := SeparatorTree.WriteRanks.prepare writes
+  let active := SeparatorTree.ActiveWrites.prepare ranks enabled distinct
+  let layout := SeparatorTree.RankedGuards.prepare (fun _ : Fin 1 => 0)
+  unless active.size == count && active.pick center == some (center+1,point center) do
+    throw (IO.userError "the write index selected the wrong original slot")
+  let prepared ← IO.monoNanosNow
+  let edited := active.set disabled (point center) distinct (by
+    intro other away
+    simp [disabled,enabled,away])
+  let endEdit ← IO.monoNanosNow
+  let restored := edited.set enabled (point center) distinct (by
+    intro other away
+    simp [disabled,enabled,away])
+  unless edited.size == count-1 && edited.pick center == some (center+2,point (center+1)) &&
+      restored.size == count && restored.pick center == active.pick center &&
+      edited.pick (count-1) == none do
+    throw (IO.userError "editing a write slot lost the stable rank or the original snapshot")
+  let probe (_ : Fin 1) (row : Config) (i : Nat) := (!row (-1,Int.ofNat i),false,i)
+  let seed (i : Nat) : Config := fun address => address == (-1,Int.ofNat i)
+  let startLive ← IO.monoNanosNow
+  for i in [:rounds] do
+    let (answer,_,work) := layout.queryLive edited probe (seed i) i
+    unless answer.isNone && work.guardChecks == 1 && work.rejectedPrefixes == 1 && work.leafChecks == 0 do
+      throw (IO.userError "root rejection unexpectedly continued along the live schedule")
+  let endLive ← IO.monoNanosNow
+  for i in [:rounds] do
+    let (answer,_,work) := layout.query writes disabled probe (seed i) i
+    unless answer.isNone && work.guardChecks == 1 && work.rejectedPrefixes == 1 && work.leafChecks == 0 do
+      throw (IO.userError "materialized reference disagreed on the rejected prefix")
+  let endScan ← IO.monoNanosNow
+  IO.println s!"{count} potential writes. {rounds} root rejections with one guard each."
+  IO.println s!"Index preparation {(prepared-start)/1000} μs. One removal {(endEdit-prepared)/1000} μs. Indexed queries {(endLive-startLive)/1000} μs. Scanning queries {(endScan-endLive)/1000} μs."
+
 private def prefixPhysical (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   let on := (⟨0,7,1,true⟩ : Reading 15)
   let pins : List (Reading 15) :=
@@ -1346,6 +1394,9 @@ private def longChain (rule : LocalPolynomialRule r) (n : Nat) : IO Unit := do
   IO.println s!"Extended {n}-reading chain: {warmAttach.attempts} attempts with the old subtree, {coldAttach.attempts} from scratch."
 
 def main (args : List String) : IO Unit := do
+  if args == ["prefix-live"] then
+    livePrefixBenchmark
+    return
   if args == ["prefix-pin-mask"] then
     editablePrefixRegression lifeLocalPolynomial
     editablePrefixRegression highLifeLocalPolynomial

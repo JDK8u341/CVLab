@@ -1538,6 +1538,50 @@ theorem WriteRanks.ready_exact (geometry : WriteRanks schedule) (q : LocalClause
   rw [ready,geometry.exactRanks]
   rfl
 
+private theorem lastWrites_position (schedule : List Point) (start : Nat) (distinct : schedule.Nodup)
+    (point : Point) (rank : Nat) :
+    (lastWrites schedule start)[point]? = some rank ↔
+      ∃ index, schedule[index]? = some point ∧ rank = start+index+1 := by
+  induction schedule generalizing start rank with
+  | nil => simp [lastWrites]
+  | cons head rest ih =>
+    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp distinct
+    simp only [lastWrites,TreeMap.getElem?_insert,compare_eq_iff_eq]
+    by_cases atHead : head = point
+    · subst head
+      have absent : (lastWrites rest (start+1))[point]? = none := by
+        cases hit : (lastWrites rest (start+1))[point]? with
+        | none => rfl
+        | some depth =>
+          obtain ⟨i,found,_⟩ := (ih (start+1) tail depth).mp hit
+          exact (fresh (List.mem_of_getElem? found)).elim
+      rw [if_pos rfl,absent]
+      simp only [Option.getD_none,Nat.max_zero,Option.some.injEq]
+      constructor
+      · intro same
+        exact ⟨0,rfl,by omega⟩
+      · rintro ⟨i,found,exactRank⟩
+        cases i with
+        | zero => omega
+        | succ i => exact (fresh (List.mem_of_getElem? found)).elim
+    · rw [if_neg atHead,ih (start+1) tail rank]
+      constructor
+      · rintro ⟨i,found,exactRank⟩
+        exact ⟨i+1,found,by omega⟩
+      · rintro ⟨i,found,exactRank⟩
+        cases i with
+        | zero => exact (atHead (Option.some.inj found)).elim
+        | succ i => exact ⟨i,found,by omega⟩
+
+private def WriteRanks.address (geometry : WriteRanks schedule) (point : Point) : Option Nat :=
+  geometry.positions[point]?
+
+private theorem WriteRanks.address_exact (geometry : WriteRanks schedule) (distinct : schedule.Nodup)
+    (point : Point) (rank : Nat) :
+    geometry.address point = some rank ↔ ∃ i, schedule[i]? = some point ∧ rank = i+1 := by
+  rw [address,geometry.exactRanks,lastWrites_position _ 0 distinct]
+  simp
+
 private abbrev RankedBuckets (n : Nat) := TreeMap Nat (TreeSet (Fin n))
 
 private def rankedAt (buckets : RankedBuckets n) (depth : Nat) : TreeSet (Fin n) :=
@@ -1638,8 +1682,9 @@ def RankedGuards.prepare (rank : Fin n → Nat) : RankedGuards rank :=
 def RankedGuards.bucket {rank : Fin n → Nat} (layout : RankedGuards rank) (depth : Nat) : List (Fin n) :=
   (rankedAt layout.buckets depth).toList
 
-private theorem sortedFin_ext (a b : List (Fin n)) (left : a.Pairwise (· < ·))
-    (right : b.Pairwise (· < ·)) (members : ∀ i, i ∈ a ↔ i ∈ b) : a = b := by
+private theorem sorted_ext [DecidableEq α] {strict : α → α → Prop}
+    (asymm : ∀ {a b}, strict a b → ¬strict b a) (a b : List α) (left : a.Pairwise strict)
+    (right : b.Pairwise strict) (members : ∀ i, i ∈ a ↔ i ∈ b) : a = b := by
   induction a generalizing b with
   | nil =>
     symm
@@ -1657,14 +1702,14 @@ private theorem sortedFin_ext (a b : List (Fin n)) (left : a.Pairwise (· < ·))
         intro unequal
         have inFirst := (List.mem_cons.mp ((members j).mpr List.mem_cons_self)).resolve_left (Ne.symm unequal)
         have inRest := (List.mem_cons.mp ((members i).mp List.mem_cons_self)).resolve_left unequal
-        exact Fin.lt_asymm (near _ inFirst) (far _ inRest)
+        exact asymm (near _ inFirst) (far _ inRest)
       subst j
       apply congrArg (i :: ·)
       apply ih rest sortedFirst sortedRest
       intro k
       by_cases same : k = i
       · subst k
-        exact ⟨fun h => (Fin.lt_irrefl _ (near _ h)).elim,fun h => (Fin.lt_irrefl _ (far _ h)).elim⟩
+        exact ⟨fun h => (asymm (near _ h) (near _ h)).elim,fun h => (asymm (far _ h) (far _ h)).elim⟩
       · simpa [same] using members k
 
 theorem RankedGuards.bucket_exact {rank : Fin n → Nat} (layout : RankedGuards rank) (depth : Nat) :
@@ -1683,7 +1728,7 @@ theorem RankedGuards.bucket_exact {rank : Fin n → Nat} (layout : RankedGuards 
     exact Nat.compare_eq_lt.mp earlier
   have members (i : Fin n) : i ∈ layout.bucket depth ↔ i ∈ target := by
     simp [bucket,target,layout.exactAt,all_finRange]
-  exact sortedFin_ext _ _ ordered (sorted.filter _) members
+  exact sorted_ext Fin.lt_asymm _ _ ordered (sorted.filter _) members
 
 private def activeCuts (enabled : Point → Bool) : List Point → Nat → List Nat
   | [], _ => []
@@ -1718,6 +1763,269 @@ private theorem activeCuts_origin (enabled : Point → Bool) (schedule : List Po
     · rw [activeCuts,if_neg selected] at hit
       obtain ⟨i,whereAt,before,after⟩ := ih (start := start+1) hit
       exact ⟨i+1,by omega,by simp [selected,before],by simp [selected,after]⟩
+
+private def activeRows (enabled : Point → Bool) : List Point → Nat → List (Nat × Point)
+  | [], _ => []
+  | point::rest, depth =>
+    let later := activeRows enabled rest (depth+1)
+    if enabled point then (depth+1,point)::later else later
+
+private theorem activeRows_points (enabled : Point → Bool) (schedule : List Point) (start : Nat) :
+    (activeRows enabled schedule start).map Prod.snd = schedule.filter enabled := by
+  induction schedule generalizing start with
+  | nil => rfl
+  | cons head rest ih =>
+    by_cases selected : enabled head = true <;> simp [activeRows,List.filter_cons,selected,ih]
+
+private theorem activeRows_cuts (enabled : Point → Bool) (schedule : List Point) (start : Nat) :
+    (activeRows enabled schedule start).map Prod.fst = activeCuts enabled schedule start := by
+  induction schedule generalizing start with
+  | nil => rfl
+  | cons head rest ih =>
+    by_cases selected : enabled head = true <;> simp [activeRows,activeCuts,selected,ih]
+
+private theorem mem_activeRows (enabled : Point → Bool) (schedule : List Point) (start rank : Nat) (point : Point) :
+    (rank,point) ∈ activeRows enabled schedule start ↔
+      (∃ i, schedule[i]? = some point ∧ rank = start+i+1) ∧ enabled point = true := by
+  induction schedule generalizing start with
+  | nil => simp [activeRows]
+  | cons head rest ih =>
+    rw [activeRows]
+    constructor
+    · intro found
+      by_cases selected : enabled head = true
+      · rw [if_pos selected] at found
+        rcases List.mem_cons.mp found with same | tail
+        · cases same
+          exact ⟨⟨0,rfl,by omega⟩,selected⟩
+        · obtain ⟨⟨i,hit,whereAt⟩,kept⟩ := (ih _).mp tail
+          exact ⟨⟨i+1,hit,by omega⟩,kept⟩
+      · rw [if_neg selected] at found
+        obtain ⟨⟨i,hit,whereAt⟩,kept⟩ := (ih _).mp found
+        exact ⟨⟨i+1,hit,by omega⟩,kept⟩
+    · rintro ⟨⟨i,hit,whereAt⟩,kept⟩
+      cases i with
+      | zero =>
+        cases Option.some.inj hit
+        have here : rank = start+1 := by omega
+        simp [kept,here]
+      | succ i =>
+        have later := (ih (start+1)).mpr ⟨⟨i,hit,by omega⟩,kept⟩
+        by_cases selected : enabled head = true
+        · exact if_pos selected ▸ List.mem_cons_of_mem _ later
+        · exact if_neg selected ▸ later
+
+private theorem activeRows_sorted (enabled : Point → Bool) (schedule : List Point) (start : Nat) :
+    (activeRows enabled schedule start).Pairwise (fun a b => a.1 < b.1) := by
+  induction schedule generalizing start with
+  | nil => simp [activeRows]
+  | cons point rest ih =>
+    unfold activeRows
+    split
+    · apply List.pairwise_cons.mpr
+      refine ⟨?_,ih _⟩
+      rintro ⟨rank,cell⟩ found
+      obtain ⟨⟨i,_,whereAt⟩,_⟩ := (mem_activeRows enabled rest (start+1) rank cell).mp found
+      simp only [Prod.fst]
+      omega
+    · exact ih _
+
+/-- Live writes indexed by their stable ranks, with immutable snapshots
+sharing the untouched branches of the ordered tree. -/
+structure ActiveWrites (geometry : WriteRanks schedule) (enabled : Point → Bool) where
+  private mk ::
+  private table : TreeMap Nat Point
+  private exactAt : ∀ rank point, table[rank]? = some point ↔
+    geometry.address point = some rank ∧ enabled point = true
+
+@[inline] def ActiveWrites.prepare (geometry : WriteRanks schedule) (enabled : Point → Bool)
+    (distinct : schedule.Nodup) : ActiveWrites geometry enabled :=
+  let rows := activeRows enabled schedule 0
+  ⟨TreeMap.ofList rows compare,by
+    intro rank point
+    have agrees : (rank,point) ∈ rows ↔ geometry.address point = some rank ∧ enabled point = true := by
+      simp only [rows,mem_activeRows,geometry.address_exact distinct,Nat.zero_add]
+    constructor
+    · intro found
+      exact agrees.mp (mapLookup_origin found)
+    · intro found
+      apply TreeMap.getElem?_ofList_of_mem (by exact compare_self)
+      · exact (activeRows_sorted enabled schedule 0).imp (fun lt eq =>
+          Nat.ne_of_lt lt (compare_eq_iff_eq.mp eq))
+      · exact agrees.mpr found⟩
+
+private def ActiveWrites.rows {geometry : WriteRanks schedule} {enabled : Point → Bool}
+    (index : ActiveWrites geometry enabled) : List (Nat × Point) := index.table.toList
+
+private theorem ActiveWrites.rows_eq {geometry : WriteRanks schedule} {enabled : Point → Bool}
+    (index : ActiveWrites geometry enabled) (distinct : schedule.Nodup) :
+    index.rows = activeRows enabled schedule 0 := by
+  have ordered : index.rows.Pairwise (fun a b => a.1 < b.1) := by
+    apply (TreeMap.ordered_keys_toList (t := index.table)).imp
+    intro a b lt
+    exact Nat.compare_eq_lt.mp lt
+  apply sorted_ext (fun lt => Nat.lt_asymm lt) _ _ ordered (activeRows_sorted enabled schedule 0)
+  rintro ⟨rank,point⟩
+  simp only [rows,TreeMap.mem_toList_iff_getElem?_eq_some,index.exactAt,mem_activeRows,
+    geometry.address_exact distinct,Nat.zero_add]
+
+private theorem WriteRanks.address_unique {schedule : List Point} (geometry : WriteRanks schedule)
+    (distinct : schedule.Nodup) (point other : Point) (rank : Nat)
+    (a : geometry.address point = some rank) (b : geometry.address other = some rank) : point = other := by
+  obtain ⟨i,atI,rfl⟩ := (geometry.address_exact distinct point rank).mp a
+  obtain ⟨j,atJ,same⟩ := (geometry.address_exact distinct other (i+1)).mp b
+  have equal : j = i := by omega
+  exact Option.some.inj (atI.symm.trans (equal ▸ atJ))
+
+private def ActiveWrites.put {geometry : WriteRanks schedule} {enabled : Point → Bool}
+    (index : ActiveWrites geometry enabled) (rank : Nat) (point : Point) (next : Bool) : TreeMap Nat Point :=
+  if next then index.table.insert rank point else index.table.erase rank
+
+@[inline] def ActiveWrites.set {geometry : WriteRanks schedule} {before : Point → Bool}
+    (index : ActiveWrites geometry before) (after : Point → Bool) (point : Point)
+    (distinct : schedule.Nodup) (same : ∀ other ≠ point, after other = before other) : ActiveWrites geometry after :=
+  if unchanged : after point = before point then
+    ⟨index.table,by
+      intro rank q
+      rw [index.exactAt]
+      by_cases here : q = point
+      · rw [here,unchanged]
+      · rw [same q here]⟩
+  else
+    match address : geometry.address point with
+    | none =>
+      ⟨index.table,by
+        intro rank q
+        rw [index.exactAt]
+        by_cases here : q = point
+        · simp [here,address]
+        · rw [same q here]⟩
+    | some rank =>
+      ⟨index.put rank point (after point),by
+        intro position q
+        have past (away : position ≠ rank) :
+            (geometry.address q = some position ∧ before q = true) ↔
+              (geometry.address q = some position ∧ after q = true) := by
+          by_cases here : q = point
+          · subst q
+            simp [address,Ne.symm away]
+          · rw [same q here]
+        unfold put
+        by_cases atRank : position = rank
+        · subst position
+          have unique : geometry.address q = some rank ↔ q = point :=
+            ⟨fun hit => geometry.address_unique distinct q point rank hit address,fun eq => eq.symm ▸ address⟩
+          by_cases yes : after point = true
+          · rw [if_pos yes,TreeMap.getElem?_insert_self,unique]
+            constructor
+            · intro found
+              cases Option.some.inj found
+              exact ⟨rfl,yes⟩
+            · rintro ⟨rfl,_⟩
+              rfl
+          · rw [if_neg yes,TreeMap.getElem?_erase_self,unique]
+            constructor
+            · intro found
+              cases found
+            · rintro ⟨rfl,hit⟩
+              exact (yes hit).elim
+        · have cmp : compare rank position ≠ .eq := fun hit => atRank (compare_eq_iff_eq.mp hit).symm
+          by_cases yes : after point = true
+          · rw [if_pos yes,TreeMap.getElem?_insert,if_neg cmp,index.exactAt]
+            exact past atRank
+          · rw [if_neg yes,TreeMap.getElem?_erase,if_neg cmp,index.exactAt]
+            exact past atRank⟩
+
+def ActiveWrites.size {geometry : WriteRanks schedule} {enabled : Point → Bool}
+    (index : ActiveWrites geometry enabled) : Nat :=
+  index.table.size
+
+open Std.DTreeMap.Internal in
+private def selectWrite (i : Nat) : Impl Nat (fun _ => Point) → Option (Nat × Point)
+  | .leaf => none
+  | .inner _ rank point left right =>
+    if i < left.size then selectWrite i left
+    else if i = left.size then some (rank,point)
+    else selectWrite (i-left.size-1) right
+
+open Std.DTreeMap.Internal in
+private theorem selectWrite_exact (tree : Impl Nat (fun _ => Point)) (balanced : tree.Balanced) (i : Nat) :
+    selectWrite i tree = (Impl.Const.toList tree)[i]? := by
+  induction tree generalizing i with
+  | leaf => rfl
+  | inner size rank point left right ihLeft ihRight =>
+    simp only [selectWrite,Impl.Const.toList_eq_toListModel_map,Impl.toListModel_inner,List.map_append,List.map_cons]
+    have leftLength : (left.toListModel.map (fun e => (e.1,e.2))).length = left.size := by
+      rw [List.length_map,Impl.size_eq_length _ balanced.left]
+    by_cases before : i < left.size
+    · rw [if_pos before,List.getElem?_append_left (by simpa only [leftLength] using before),ihLeft balanced.left]
+      exact Impl.Const.toList_eq_toListModel_map ▸ rfl
+    · rw [if_neg before,List.getElem?_append_right (by rw [leftLength]; omega),leftLength]
+      by_cases atRoot : i = left.size
+      · simp [atRoot]
+      · rw [if_neg atRoot,ihRight balanced.right,Impl.Const.toList_eq_toListModel_map]
+        have succ : i-left.size = (i-left.size-1)+1 := by omega
+        rw [succ]
+        rfl
+
+/-- Look up the zero-based ordinal of a live write by descending into
+one subtree at each comparison. -/
+def ActiveWrites.pick {geometry : WriteRanks schedule} {enabled : Point → Bool}
+    (index : ActiveWrites geometry enabled) (i : Nat) : Option (Nat × Point) :=
+  selectWrite i index.table.inner.inner
+
+private theorem ActiveWrites.pick_exact {geometry : WriteRanks schedule} {enabled : Point → Bool}
+    (index : ActiveWrites geometry enabled) (i : Nat) : index.pick i = index.rows[i]? :=
+  selectWrite_exact _ index.table.inner.wf.balanced i
+
+private theorem ActiveWrites.size_eq {geometry : WriteRanks schedule} {enabled : Point → Bool}
+    (index : ActiveWrites geometry enabled) : index.size = index.rows.length :=
+  TreeMap.length_toList.symm
+
+-- The original check rank is carried by the recursion. The next write is
+-- selected only if the current bucket passes.
+private def runSelected (probe : CheckAt σ) (pick : Nat → Option (Nat × Point)) :
+    Nat → Nat → Nat → Config → σ → Option Config × PrefixWork × σ
+  | 0, _, rank, row, state =>
+    let (passed,work,next) := probe rank row state
+    (if passed then some row else none,{work with leafChecks := 1},next)
+  | fuel+1, depth, rank, row, state =>
+    let (passed,work,next) := probe rank row state
+    if passed then
+      match pick depth with
+      | none => (none,{work with rejectedPrefixes := 1},next)
+      | some (later,point) =>
+        let (low,lowWork,afterLow) := runSelected probe pick fuel (depth+1) later (write row point false) next
+        match low with
+        | some grid => (some grid,lowWork.plus work,afterLow)
+        | none =>
+          let (high,highWork,afterHigh) := runSelected probe pick fuel (depth+1) later (write row point true) afterLow
+          (high,(lowWork.plus work).plus highWork,afterHigh)
+    else (none,{work with rejectedPrefixes := 1},next)
+
+private theorem runSelected_eq (probe : CheckAt σ) (pick : Nat → Option (Nat × Point))
+    (rows : List (Nat × Point)) (exactPick : ∀ i, pick i = rows[i]?) (outside : Nat)
+    (remaining : List (Nat × Point)) (depth rank : Nat) (row : Config) (state : σ)
+    (tail : remaining = rows.drop depth) (atRank : rank = ((0 :: rows.map Prod.fst)[depth]?).getD outside) :
+    runSelected probe pick remaining.length depth rank row state =
+      runWith (fun i => probe (((0 :: rows.map Prod.fst)[i]?).getD outside)) (fun _ => true)
+        (remaining.map Prod.snd) depth row state := by
+  induction remaining generalizing depth rank row state with
+  | nil => simp only [List.length_nil,List.map_nil,runSelected,runWith,← atRank]
+  | cons first rest ih =>
+    rcases first with ⟨newRank,point⟩
+    have hit : rows[depth]? = some (newRank,point) := by
+      have first : ((newRank,point)::rest)[0]? = some (newRank,point) := rfl
+      rwa [tail,List.getElem?_drop,Nat.add_zero] at first
+    have later : rest = rows.drop (depth+1) := by
+      rw [← List.drop_drop,← tail]
+      rfl
+    have nextRank : newRank = ((0 :: rows.map Prod.fst)[depth+1]?).getD outside := by
+      rw [List.getElem?_cons_succ,List.getElem?_map,hit]
+      rfl
+    have deeper (row' : Config) (state' : σ) :=
+      ih (depth+1) newRank row' state' later nextRank
+    simp only [List.length_cons,List.map_cons,runSelected,runWith,← atRank,exactPick,hit,if_true,deeper]
 
 private theorem drop_active (enabled : Point → Bool) (schedule : List Point) (depth : Nat) :
     (schedule.filter enabled).drop (((schedule.take depth).filter enabled).length) =
@@ -1814,6 +2122,28 @@ theorem RankedGuards.query_entries {n : Nat} {rank : Fin n → Nat} (layout : Ra
     size found.2.1 + found.2.2.cacheHits = size state + found.2.2.guardChecks :=
   runWith_charge _ (fun _ => true) size (fun _ config prior => checkNamed_charge probe size charge config _ prior)
     (schedule.filter enabled) 0 row state
+
+/-- Search through a persistent active-write index. A rejected prefix
+never constructs or inspects the remaining write sequence. -/
+@[inline] def RankedGuards.queryLive {n : Nat} {rank : Fin n → Nat} {schedule : List Point}
+    {geometry : WriteRanks schedule} {enabled : Point → Bool} (layout : RankedGuards rank)
+    (active : ActiveWrites geometry enabled) (probe : GuardProbe (Fin n) σ) (row : Config) (state : σ) :
+    Option Config × σ × PrefixWork :=
+  let (answer,work,next) := runSelected (fun depth config => checkNamed probe config (layout.bucket depth))
+    active.pick active.size 0 0 row state
+  (answer,next,work)
+
+theorem RankedGuards.queryLive_eq {n : Nat} {rank : Fin n → Nat} {schedule : List Point}
+    {geometry : WriteRanks schedule} {enabled : Point → Bool} (layout : RankedGuards rank)
+    (active : ActiveWrites geometry enabled) (distinct : schedule.Nodup)
+    (probe : GuardProbe (Fin n) σ) (row : Config) (state : σ) :
+    layout.queryLive active probe row state = layout.query schedule enabled probe row state := by
+  unfold queryLive query
+  dsimp only
+  rw [active.size_eq]
+  rw [runSelected_eq _ active.pick active.rows active.pick_exact (schedule.length+1) active.rows
+    0 0 row state List.drop_zero.symm rfl]
+  simp only [active.rows_eq distinct,activeRows_points,activeRows_cuts,rankProjection,List.getElem?_toArray]
 
 theorem GuardLayout.query_entries {schedule : List Point} {keys : List κ} {support : κ → List Point}
     (layout : GuardLayout schedule keys support) (probe : GuardProbe κ σ) (size : σ → Nat)

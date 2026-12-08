@@ -1482,6 +1482,25 @@ theorem PinPrefix.query_exists {rule : LocalPolynomialRule r}
 private def fullCatalog (requests : Vector (Reading p) (n+1)) : SeparatorTree Point :=
   catalogTree (fun i => ⟨coneSites (requests.get i),fun _ => true,fun _ _ _ => rfl⟩)
 
+private theorem fullCatalog_nodup (requests : Vector (Reading p) (n+1)) : (fullCatalog requests).scope.Nodup := by
+  let guard (i : Fin (n+1)) : LocalClause Point := ⟨coneSites (requests.get i),fun _ => true,fun _ _ _ => rfl⟩
+  have fold (base : SeparatorTree Point) (guards : List (LocalClause Point)) (prior : base.scope.Nodup)
+      (distinct : ∀ q ∈ guards, q.sites.Nodup) :
+      (guards.foldl (fun tree q => tree.join (.leaf q)) base).scope.Nodup := by
+    induction guards generalizing base with
+    | nil => exact prior
+    | cons q rest ih =>
+      apply ih
+      · exact @regionUnion_distinct Point instBEqOfDecidableEq _ _ _ prior (distinct q List.mem_cons_self)
+      · exact fun g found => distinct g (List.mem_cons_of_mem q found)
+  change (((List.finRange n).map (guard ∘ Fin.succ)).foldl (fun (t : SeparatorTree Point) q => t.join (.leaf q))
+    (SeparatorTree.leaf (guard 0))).scope.Nodup
+  apply fold
+  · exact coneSites_nodup _
+  · intro q listed
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp listed
+    exact coneSites_nodup _
+
 private def PinKeySnapshot.fullGuard {requests : Vector (Reading p) n} (snapshot : PinKeySnapshot requests)
     (rule : LocalPolynomialRule r) (i : Fin n) : LocalClause Point :=
   ⟨coneSites (requests.get i),snapshot.check rule i,by
@@ -1547,6 +1566,11 @@ private theorem PinMaskFrame.schedule_eq (plan : PinMaskFrame requests rule expo
   rw [plan.candidates_eq]
   exact SeparatorTree.freeWrites_filter _ _ _ _ plan.enabled (plan.snapshot.scope_filter rule)
     plan.mem_currentBoundary
+
+private theorem PinMaskFrame.candidates_distinct (plan : PinMaskFrame requests rule expose) :
+    plan.candidates.Nodup := by
+  rw [plan.candidates_eq,SeparatorTree.freeWrites]
+  exact (fullCatalog_nodup requests).filter _
 
 private def PinMaskFrame.seed (plan : PinMaskFrame requests rule expose) (pin : Config) : Config :=
   pasteRegion plan.outer (fun point => if plan.enabled point then pin point else false) (fun _ => false)
@@ -1665,15 +1689,17 @@ structure AdaptivePinPrefix (requests : Vector (Reading p) (n+1)) (rule : LocalP
   private base : PinMaskFrame requests rule expose
   private positions : SeparatorTree.WriteRanks base.candidates
   private guards : SeparatorTree.RankedGuards (fun i => positions.ready (base.snapshot.support i))
+  private active : SeparatorTree.ActiveWrites positions base.enabled
 
 def AdaptivePinPrefix.prepare (requests : Vector (Reading p) (n+1)) (rule : LocalPolynomialRule r)
     (pins : List (Point × Bool)) (expose : List Point) : AdaptivePinPrefix requests rule expose :=
   let base := PinMaskFrame.prepare requests rule pins expose
   let positions := SeparatorTree.WriteRanks.prepare base.candidates
-  ⟨base,positions,SeparatorTree.RankedGuards.prepare (fun i => positions.ready (base.snapshot.support i))⟩
+  ⟨base,positions,SeparatorTree.RankedGuards.prepare (fun i => positions.ready (base.snapshot.support i)),
+    SeparatorTree.ActiveWrites.prepare positions base.enabled base.candidates_distinct⟩
 
 def AdaptivePinPrefix.choices (plan : AdaptivePinPrefix requests rule expose) : Nat :=
-  plan.base.choices
+  plan.active.size
 
 /-- The affected occurrences are found directly by address. Changing an
 already fixed bit changes local signatures but cannot change their ranks. -/
@@ -1694,7 +1720,11 @@ def AdaptivePinPrefix.setPin (plan : AdaptivePinPrefix requests rule expose) (po
     split at absent
     · rename_i same
       exact plan.base.snapshot.support_sameMask point value same i
-    · exact plan.base.snapshot.support_unaffected rule point value i absent)⟩
+    · exact plan.base.snapshot.support_unaffected rule point value i absent),
+    plan.active.set next.enabled point plan.base.candidates_distinct (by
+      intro other away
+      change ((plan.base.snapshot.setPin point value).readPin other).isNone = (plan.base.snapshot.readPin other).isNone
+      rw [plan.base.snapshot.setPin_read,if_neg (Ne.symm away)])⟩
 
 def AdaptivePinPrefix.reference (plan : AdaptivePinPrefix requests rule expose) (pin : Config) :
     Option Config × SeparatorTree.PrefixWork :=
@@ -1703,7 +1733,7 @@ def AdaptivePinPrefix.reference (plan : AdaptivePinPrefix requests rule expose) 
 @[nospecialize] def AdaptivePinPrefix.query {rule : LocalPolynomialRule r}
     (plan : AdaptivePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
     Option Config × PinCheckCache p rule × SeparatorTree.PrefixWork :=
-  let (answer,next,work) := plan.guards.query plan.base.candidates plan.base.enabled
+  let (answer,next,work) := plan.guards.queryLive plan.active
     (fun i row memo => memo.query plan.base.snapshot i row) (plan.base.seed pin) memo
   (answer.map plan.base.snapshot.decode,next,work)
 
@@ -1727,14 +1757,16 @@ theorem AdaptivePinPrefix.query_reference {rule : LocalPolynomialRule r} {reques
     ranks included (fun i row memo => memo.query_exact snapshot i row) (plan.base.seed pin) memo
   rw [plan.base.schedule_eq] at answer work
   simpa only [query,reference,PinMaskFrame.reference,
+    plan.guards.queryLive_eq plan.active plan.base.candidates_distinct,
     SeparatorTree.PrefixPlan.withBoundary,← plan.base.seed_eq] using
       And.intro (congrArg (Option.map snapshot.decode) answer) work
 
 theorem AdaptivePinPrefix.query_entries {rule : LocalPolynomialRule r}
     (plan : AdaptivePinPrefix (p := p) requests rule expose) (memo : PinCheckCache p rule) (pin : Config) :
     let result := plan.query memo pin
-    result.2.1.entries + result.2.2.cacheHits = memo.entries + result.2.2.guardChecks :=
-  plan.guards.query_entries _ _ _ PinCheckCache.entries (fun i row memo =>
+    result.2.1.entries + result.2.2.cacheHits = memo.entries + result.2.2.guardChecks := by
+  simp only [query,plan.guards.queryLive_eq plan.active plan.base.candidates_distinct]
+  exact plan.guards.query_entries _ _ _ PinCheckCache.entries (fun i row memo =>
     memo.query_entries plan.base.snapshot i row) _ _
 
 def AdaptivePinPrefix.Satisfies {rule : LocalPolynomialRule r}
