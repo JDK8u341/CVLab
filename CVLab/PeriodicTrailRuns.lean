@@ -120,7 +120,8 @@ theorem moving_supported (band : MovingRows) (a b : Int) (h : SupportedOn band a
     simp only [trailStep,f0,b0,f1,b1]
     cases band.1 (x-1) <;> cases band.2 (x-1) <;> decide
 
-private theorem replay_supported (band : MovingRows) (a b : Int) (within : SupportedOn band a b) (t : Nat) :
+/-- Replay cannot introduce live sites outside an initial interval on the moving rows. -/
+theorem replay_supported (band : MovingRows) (a b : Int) (within : SupportedOn band a b) (t : Nat) :
     SupportedOn (iterate movingTick t band) a b := by
   induction t with
   | zero => exact within
@@ -179,17 +180,39 @@ theorem narrow_dies (a b : Int) (n : Nat) (short : b < a+8) (late : 8 ≤ n) :
     rw [yes (x+4) (by omega) (by omega)] at contradicts
     contradiction
 
+structure TrailCheckpoint where
+  lo : Int
+  hi : Int
+  remain : Nat
+
+/-- The interval left after the first tick and the maximal safe four-tick jump. -/
+def trailCheckpoint (lo hi : Int) (t : Nat) : TrailCheckpoint :=
+  let a := lo+1
+  let b := hi-1
+  let cycles := min ((t-1)/4) ((b-a).toNat/8)
+  ⟨a+4*(cycles : Int),b-4*(cycles : Int),t-(1+4*cycles)⟩
+
+theorem trailCheckpoint_wide (lo hi : Int) (t : Nat)
+    (wide : (trailCheckpoint lo hi t).lo+8 ≤ (trailCheckpoint lo hi t).hi) :
+    (trailCheckpoint lo hi t).remain < 4 := by
+  let a := lo+1
+  let b := hi-1
+  let cycles := min ((t-1)/4) ((b-a).toNat/8)
+  change a+4*(cycles : Int)+8 ≤ b-4*(cycles : Int) at wide
+  change t-(1+4*cycles) < 4
+  have extra : cycles < (b-a).toNat/8 := by omega
+  have timeBound : cycles = (t-1)/4 := by
+    dsimp only [cycles] at extra ⊢
+    omega
+  omega
+
 /-- Read one isolated run using a closed four-phase jump followed by a
 short replay. A remainder of at least eight is already extinct. -/
 def readRun (lo hi : Int) (t : Nat) (x : Int) : Bool :=
   if t = 0 then false else
-    let a := lo+1
-    let b := hi-1
-    let cycles := min ((t-1)/4) ((b-a).toNat/8)
-    let remain := t-(1+4*cycles)
-    if 8 ≤ remain then false else
-      (iterate movingTick remain
-        (pairedInterval (a+4*(cycles : Int)) (b-4*(cycles : Int)))).2 x
+    let step := trailCheckpoint lo hi t
+    if 8 ≤ step.remain then false else
+      (iterate movingTick step.remain (pairedInterval step.lo step.hi)).2 x
 
 theorem readRun_exact (lo hi : Int) (t : Nat) (x : Int) :
     readRun lo hi t x = (movingReplay (liveInterval lo hi) t).2 x := by
