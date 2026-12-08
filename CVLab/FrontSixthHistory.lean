@@ -142,7 +142,7 @@ def earlyBit (high : Bool) (t offset : Nat) (run : EarlyRun count) : Bool :=
     let x := (offset : Int)-t
     if lo ≤ x ∧ x ≤ hi then readSixthIsolated high lo hi t x else false
 
-private theorem translated (high : Bool) (t : Nat) (row : Int → Bool) (x shift : Int) :
+theorem translated (high : Bool) (t : Nat) (row : Int → Bool) (x shift : Int) :
     FrontSixth.read high t (fun z => row (shift+z)) x = FrontSixth.read high t row (shift+x) := by
   change ((sixthReplay (planarRule high) (fun z => row (shift+z)) t).column x).sixth =
     ((sixthReplay (planarRule high) row t).column (shift+x)).sixth

@@ -11,7 +11,7 @@ def afterSegment (past : Int → Bool) (segment : Nat → Bool) (length : Nat) (
 def prependSegment (segment : Nat → Bool) (length : Nat) (future : Int → Bool) (x : Int) : Bool :=
   if x < (length : Int) then segment x.toNat else future (x-length)
 
-private theorem join_afterSegment (past future : Int → Bool) (segment : Nat → Bool) (length : Nat) :
+theorem join_afterSegment (past future : Int → Bool) (segment : Nat → Bool) (length : Nat) :
     FrontPair.join (afterSegment past segment length) future =
       fun x => FrontPair.join past (prependSegment segment length future) ((length : Int)+x) := by
   funext x

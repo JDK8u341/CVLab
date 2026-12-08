@@ -199,21 +199,33 @@ def Code.appendBlock (c : Code t) (late : 12 ≤ t) (bit : Bool) (length : Nat) 
       Code.appendParts_clip c late bit length ▸
         ((Code.appendParts c late bit length).clipLeft (-2*(t : Int))).locate (-8))
 
+/-- A nonempty block update constructs the same certified endpoints for
+    every reader which accepts the common endpoint code. -/
+theorem Code.appendBlock_prepared (c : Code t) (late : 12 ≤ t) (bit : Bool) (length : Nat)
+    (positive : 0 < length) :
+    let row := afterSegment (Code.representative t c) (fun _ => bit) length
+    ∃ (state : FrontContinuation.State (2*t))
+      (place : Unit → FrontStream.Located (olderView t row) (-8)),
+      FrontContinuation.Fits row 0 state ∧ Code.appendBlock c late bit length = encodePrepared t state place := by
+  unfold Code.appendBlock
+  rw [if_neg (by omega)]
+  exact ⟨_,_,Code.appendFits c late bit length positive,rfl⟩
+
 theorem Code.appendBlock_exact (c : Code t) (late : 12 ≤ t) (high bit : Bool) (length : Nat)
     (future : Int → Bool) (offset : Nat) :
     History.decode high t (Code.appendBlock c late bit length) future offset =
       Obs high t ((offset : Int)-t)
         (FrontPair.join (afterSegment (Code.representative t c) (fun _ => bit) length) future) := by
-  unfold Code.appendBlock
-  split
-  · rename_i zero
+  by_cases zero : length = 0
+  · rw [show Code.appendBlock c late bit length = c by simp [Code.appendBlock,zero]]
     subst length
     rw [Code.representative_exact c late high future offset]
     congr 1
     funext x
     by_cases past : x < 0 <;> simp [FrontPair.join,afterSegment,past]
-  · rename_i nonzero
-    exact prepared_exact high late (Code.appendFits c late bit length (by omega)) _ future offset
+  · obtain ⟨_,place,fits,code⟩ := Code.appendBlock_prepared c late bit length (by omega)
+    rw [code]
+    exact prepared_exact high late fits place future offset
 
 private theorem Code.appendLive_of_ge (c : Code t) (late : 12 ≤ t) {length : Nat} (positive : 0 < length)
     (kept : 7 ≤ min (2*t) ((Code.suffix c late).val+length)) :
