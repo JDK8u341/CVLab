@@ -622,6 +622,64 @@ theorem restrictTagged_exact (source : List Interval) (enabled : σ → Bool) (b
     cases source.any (·.contains key) <;> cases enabled actual <;>
       simp_all [and_comm]
 
+private def transitionBands (next : σ → Option τ) (bands : List (Interval × σ)) : List (Interval × τ) :=
+  bands.filterMap fun (span,tag) => (next tag).map (span,·)
+
+private theorem transitionBands_ordered (next : σ → Option τ) (bands : List (Interval × σ))
+    (ordered : bands.Pairwise (fun a b => a.1.hi ≤ b.1.lo)) :
+    (transitionBands next bands).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  apply List.Pairwise.filterMap _ _ ordered
+  intro a b before x hx y hy
+  obtain ⟨_,_,rfl⟩ := Option.map_eq_some'.mp hx
+  obtain ⟨_,_,rfl⟩ := Option.map_eq_some'.mp hy
+  exact before
+
+private theorem transitionBands_exact (next : σ → Option τ) (bands : List (Interval × σ)) (key : Nat)
+    (ordered : bands.Pairwise (fun a b => a.1.hi ≤ b.1.lo)) :
+    taggedAt (transitionBands next bands) key = (taggedAt bands key).bind next := by
+  apply Option.ext
+  intro result
+  change taggedAt (transitionBands next bands) key = some result ↔ (taggedAt bands key).bind next = some result
+  rw [taggedAt_eq_some (transitionBands_ordered next bands ordered)]
+  constructor
+  · rintro ⟨span,used,inside⟩
+    obtain ⟨⟨base,tag⟩,listed,hit⟩ := List.mem_filterMap.mp used
+    obtain ⟨value,accepted,same⟩ := Option.map_eq_some'.mp hit
+    cases same
+    rw [(taggedAt_eq_some ordered).mpr ⟨span,listed,inside⟩]
+    exact accepted
+  · intro hit
+    cases found : taggedAt bands key with
+    | none => simp [found] at hit
+    | some tag =>
+      have accepted : next tag = some result := by simpa [found] using hit
+      obtain ⟨span,listed,inside⟩ := taggedAt_some found
+      exact ⟨span,List.mem_filterMap.mpr ⟨(span,tag),listed,by simp [accepted]⟩,inside⟩
+
+/-- Each surviving interval carries the result of its transition, in original address order. -/
+def restrictTransitions (source : List Interval) (next : σ → Option τ) (bands : List (Interval × σ)) :
+    List (Interval × τ) :=
+  restrictTagged source (fun _ => true) (transitionBands next bands)
+
+theorem restrictTransitions_length (source : List Interval) (next : σ → Option τ) (bands : List (Interval × σ)) :
+    (restrictTransitions source next bands).length ≤ bands.length*source.length :=
+  Nat.le_trans (restrictTagged_length _ _ _) (Nat.mul_le_mul_right _ (List.length_filterMap_le _ _))
+
+theorem restrictTransitions_ordered (source : List Interval) (next : σ → Option τ) (bands : List (Interval × σ))
+    (sourceOrdered : source.Pairwise (fun a b => a.hi ≤ b.lo))
+    (bandsOrdered : bands.Pairwise (fun a b => a.1.hi ≤ b.1.lo)) :
+    (restrictTransitions source next bands).Pairwise (fun a b => a.1.hi ≤ b.1.lo) :=
+  restrictTagged_ordered _ _ _ sourceOrdered (transitionBands_ordered next bands bandsOrdered)
+
+theorem restrictTransitions_exact (source : List Interval) (next : σ → Option τ) (bands : List (Interval × σ))
+    (key : Nat) (sourceOrdered : source.Pairwise (fun a b => a.hi ≤ b.lo))
+    (bandsOrdered : bands.Pairwise (fun a b => a.1.hi ≤ b.1.lo)) :
+    taggedAt (restrictTransitions source next bands) key =
+      if source.any (·.contains key) then (taggedAt bands key).bind next else none := by
+  rw [restrictTransitions,restrictTagged_exact _ _ _ _ sourceOrdered (transitionBands_ordered _ _ bandsOrdered),
+    transitionBands_exact _ _ _ bandsOrdered]
+  cases source.any (·.contains key) <;> cases (taggedAt bands key).bind next <;> rfl
+
 /-- Group a sorted stream by tagged intervals, preserving its order within and across groups. -/
 theorem filterMap_tagged_cons (xs : List (Nat × α)) (project : α → σ → β) (span : Interval) (tag : σ)
     (rest : List (Interval × σ)) (ordered : xs.Pairwise (fun a b => a.1 < b.1))

@@ -357,7 +357,7 @@ private theorem labelBands_exact (start stop : Fin (p+1)) (forward : start.val <
   · refine ⟨⟨start.val+9,p+1⟩,by simp [labelBands,label,short,middle,five,six,seven],?_⟩
     simp [Interval.contains] <;> omega
 
-private def rangeLayout (p : Nat) : SeamRanges.Layout p 6 :=
+def rangeLayout (p : Nat) : SeamRanges.Layout p 6 :=
   ⟨label,labelBands,labelBands_ordered,labelBands_exact⟩
 
 def solveHolesByRanges (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) :

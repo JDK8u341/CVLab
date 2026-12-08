@@ -158,10 +158,11 @@ theorem incoming_summary_injective {Summary : Type} (encode : Fin 6 → Summary)
   intro other left
   constructor <;> rw [← exactRead _ a,← exactRead _ b,same]
 
-private def representative (tag : Fin 6) : Nat :=
+/-- A positive arc width in each label class. -/
+def representative (tag : Fin 6) : Nat :=
   #[1,4,6,7,8,9][tag.val]'tag.isLt
 
-private theorem representatives_bounded : ∀ tag : Fin 6, 0 < representative tag ∧ representative tag ≤ 9 := by
+theorem representatives_bounded : ∀ tag : Fin 6, 0 < representative tag ∧ representative tag ≤ 9 := by
   decide +kernel
 
 private def witnessSeam (a b : Fin 6) : Seam 18 :=

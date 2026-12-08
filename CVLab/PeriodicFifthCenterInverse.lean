@@ -112,8 +112,9 @@ private theorem carried_carry : ∀ a b, carried (carry a b) = (a == 2 && b) := 
 private def endRequests (p : Nat) (centers : List Request) (stop : Fin (p+1)) : List Request :=
   centers.filter fun q => residue p (q.anchor+6) == stop
 
-private def centerPermits (p : Nat) (centers : List Request) (stop : Fin (p+1)) (left right : Bool) : Bool :=
-  (endRequests p centers stop).all fun q => (left || right) == q.live
+private def centerPermits (p : Nat) (centers : List Request) (stop : Fin (p+1)) : Bool → Bool → Bool :=
+  let nearby := endRequests p centers stop
+  fun left right => nearby.all fun q => (left || right) == q.live
 
 private def step (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
     (centers : List Request) (a b : Fin (p+1)) (state : Fin 7) : Option (Fin 7) :=
@@ -464,5 +465,169 @@ theorem compile_physical {p : Nat} {origin : Int} {readings : List ThreeLines.Re
       simpa [Request.site,upper,FrontProgram.initial,show origin-8+4 = origin-4 by omega] using bit
     · rw [fifth_above _ (ruleChoice high) seed origin 8 (q.anchor+3)] at bit
       simpa [Request.site,upper,FrontProgram.initial,show origin+8-4 = origin+4 by omega] using bit
+
+private def transition (mixed : List FifthMixedInverse.Request) (centers : List Request)
+    (start : Fin (p+1)) : Fin 7 → Fin 6 → Option (Fin 7) :=
+  let allowMixed := FifthMixedInverse.permits mixed start
+  let allowCenter := centerPermits p centers start
+  fun state outgoing =>
+    let pulse := seamPulse (tag state) outgoing
+    if allowMixed (tag state) outgoing && allowCenter (carried state) pulse
+    then some (carry outgoing pulse) else none
+
+/-- Prepare the six arc bands and the seven-state transitions once per candidate. -/
+def solveHolesByRanges (p : Nat) (readings : List ThreeLines.Reading)
+    (mixed : List FifthMixedInverse.Request) (centers : List Request) : Option (List (Fin (p+1))) :=
+  match centers with
+  | [] => FifthMixedInverse.solveHolesByRanges p readings mixed
+  | _::_ =>
+    SeamRanges.solveTransitions (FifthMixedInverse.rangeLayout p) (candidates p readings mixed centers)
+      (FifthMixedInverse.augmented (augment readings centers) mixed) (transition mixed centers)
+
+theorem solveHolesByRanges_exact (p : Nat) (readings : List ThreeLines.Reading)
+    (mixed : List FifthMixedInverse.Request) (centers : List Request) :
+    solveHolesByRanges p readings mixed centers = solveHoles p readings mixed centers := by
+  cases centers with
+  | nil => rfl
+  | cons q rest =>
+    let ordinary := FifthMixedInverse.augmented (augment readings (q::rest)) mixed
+    let pool := candidates p readings mixed (q::rest)
+    let layout := FifthMixedInverse.rangeLayout p
+    change SeamRanges.solveTransitions layout pool ordinary (transition mixed (q::rest)) =
+      OrderedCycles.WithState.solve (step readings mixed (q::rest)) pool
+    have sorted : pool.Pairwise (fun a b => a.val < b.val) := TrailColumns.candidatesAtCuts_ordered p _
+    rw [SeamRanges.solveTransitions_exact _ _ _ _ sorted]
+    apply OrderedCycles.WithState.solve_congr
+    intro a b state
+    change (if ThreeLines.allows ordinary a b then transition mixed (q::rest) a state (edgeLabel a b) else none) =
+      step readings mixed (q::rest) a b state
+    cases h : ThreeLines.allows ordinary a b <;>
+      simp [ordinary,step,FifthMixedInverse.allowed,transition] at h ⊢
+    all_goals simp [h]
+
+def compileByRanges (p : Nat) (origin : Int) (readings : List ThreeLines.Reading)
+    (mixed : List FifthMixedInverse.Request) (centers : List Request) : Option (FrontProgram p) :=
+  (solveHolesByRanges p readings mixed centers).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
+
+theorem compileByRanges_exact (p : Nat) (origin : Int) (readings : List ThreeLines.Reading)
+    (mixed : List FifthMixedInverse.Request) (centers : List Request) :
+    compileByRanges p origin readings mixed centers = compile p origin readings mixed centers := by
+  simp only [compileByRanges,solveHolesByRanges_exact,compile]
+
+def readAt (q : FifthMixedInterfaces.Observation) (state : Fin 7) (outgoing : Fin 6) (left : Bool) : Bool :=
+  FifthMixedInterfaces.read q (tag state) outgoing left
+
+/-- This read applies when the incoming arc has width six. -/
+def readCenter (state : Fin 7) (outgoing : Fin 6) : Bool :=
+  carried state || seamPulse (tag state) outgoing
+
+abbrev HasCenter (state : Fin 7) : Prop := tag state = 2
+
+theorem summary_injective {Summary : Type} (encode : Fin 7 → Summary)
+    (decode : FifthMixedInterfaces.Observation → Summary → Fin 6 → Bool → Bool)
+    (center : Summary → Fin 6 → Bool)
+    (reads : ∀ q state outgoing left, decode q (encode state) outgoing left = readAt q state outgoing left)
+    (centers : ∀ state, HasCenter state → ∀ outgoing, center (encode state) outgoing = readCenter state outgoing) :
+    ∀ a b, encode a = encode b → a = b := by
+  intro a b same
+  have labels : tag a = tag b := (FifthMixedInterfaces.label_context_eq _ _).mp (by
+    intro outgoing left
+    constructor <;> change readAt _ a outgoing left = readAt _ b outgoing left <;>
+      rw [← reads _ a,← reads _ b,same])
+  by_cases guard : HasCenter a
+  · have second : HasCenter b := labels.symm.trans guard
+    have bits : readCenter a 0 = readCenter b 0 := by rw [← centers a guard,← centers b second,same]
+    have separates : ∀ a b : Fin 7, HasCenter a → HasCenter b → readCenter a 0 = readCenter b 0 → a = b := by
+      decide +kernel
+    exact separates a b guard second bits
+  · have separates : ∀ a b : Fin 7, ¬HasCenter a → tag a = tag b → a = b := by decide +kernel
+    exact separates a b guard labels
+
+private def sampleGaps (state : Fin 7) (outgoing : Fin 6) : FifthInterfaces.RunWindow 27 :=
+  let width := FifthMixedInterfaces.representative (tag state)
+  let extension : Nat := if state = 6 then 4 else 6
+  let before : Fin 28 := ⟨28-width-extension,by
+    have positive : 0 < width := (FifthMixedInterfaces.representatives_bounded (tag state)).1
+    omega⟩
+  let start : Fin 28 := ⟨28-width,by
+    have positive : 0 < width := (FifthMixedInterfaces.representatives_bounded (tag state)).1
+    omega⟩
+  let stop : Fin 28 := ⟨FifthMixedInterfaces.representative outgoing,by
+    have bound := (FifthMixedInterfaces.representatives_bounded outgoing).2
+    omega⟩
+  ⟨⟨⟨before,start⟩,⟨start,0⟩,rfl⟩,⟨⟨start,0⟩,⟨0,stop⟩,rfl⟩,rfl⟩
+
+private def sampleRow (state : Fin 7) (outgoing : Fin 6) : Row 27 :=
+  let window := sampleGaps state outgoing
+  fun i => i != 0 && i != window.left.incoming.start &&
+    i != window.left.outgoing.start && i != window.right.outgoing.stop
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1800000 in
+private theorem sample_correct : ∀ (state : Fin 7) (outgoing : Fin 6),
+    let window := sampleGaps state outgoing
+    let row := sampleRow state outgoing
+    window.left.incoming.Clear row ∧ window.left.outgoing.Clear row ∧ window.right.outgoing.Clear row ∧
+      label window.left.outgoing.width = tag state ∧ label window.right.outgoing.width = outgoing ∧
+      carry (label window.left.outgoing.width) window.left.bit = state := by
+  unfold Gap.Clear
+  decide +kernel
+
+/-- Each state and continuation occurs at one dead residue in a common period.
+The ordinary reads and, where defined, the center read use the same seed. -/
+theorem reads_realized (state : Fin 7) (outgoing : Fin 6) :
+    ∃ row : Row 27, row (residue 27 0) = false ∧
+      (∀ q high left, readAt q state outgoing left =
+        (fifthReplay (planarRule high) (fun y => row (residue 27 y)) q.age).2
+          (FifthEdgeInverse.toward 0 left q.offset)) ∧
+      (HasCenter state → (Request.mk (-6) false false).Guard row ∧ ∀ high, readCenter state outgoing =
+        (fifthReplay (planarRule high) (fun y => row (residue 27 y)) 8).2 (-3)) := by
+  let window := sampleGaps state outgoing
+  let row := sampleRow state outgoing
+  obtain ⟨before,incoming,after,inCode,outCode,stored⟩ := sample_correct state outgoing
+  change window.left.incoming.Clear row at before
+  change window.left.outgoing.Clear row at incoming
+  change window.right.outgoing.Clear row at after
+  change label window.left.outgoing.width = tag state at inCode
+  change label window.right.outgoing.width = outgoing at outCode
+  change carry (label window.left.outgoing.width) window.left.bit = state at stored
+  have placed : residue 27 0 = window.right.outgoing.start := rfl
+  refine ⟨row,placed ▸ after.1,?_,?_⟩
+  · intro q high left
+    have value := FifthMixedInterfaces.read_exact q window.right row high 0 left placed (window.shared ▸ incoming) after
+    change FifthMixedInterfaces.read q (label window.left.outgoing.width) (label window.right.outgoing.width) left = _ at value
+    simpa only [inCode,outCode,readAt] using value
+  · intro guard
+    have code : label window.left.outgoing.width = 2 := inCode.trans guard
+    have arcWidth := (label_two _).mp code
+    have width : window.width = 5 := by simp [FifthInterfaces.RunWindow.width,arcWidth]
+    have atEnd : residue 27 0 = window.left.outgoing.stop := rfl
+    have anchor := window.left.outgoing.startpoint 0 atEnd
+    rw [arcWidth] at anchor
+    change residue 27 (-6) = window.left.outgoing.start at anchor
+    refine ⟨⟨anchor ▸ incoming.1,by exact atEnd ▸ incoming.2.1,?_⟩,?_⟩
+    · intro x lo hi
+      apply window.left.outgoing.open_live row incoming (-6) x anchor
+      · change -6+1 ≤ x at lo
+        omega
+      · rw [arcWidth]
+        change x ≤ -6+5 at hi
+        omega
+    intro high
+    let i : Fin window.width := ⟨2,by rw [width]; decide⟩
+    have bit := window.read_exact row (-6) anchor before incoming after high 8 i
+    rw [(window.program (-6)).readEight_width_five_center high width i rfl] at bit
+    have leftPulse : carried state = window.left.bit := by
+      rw [← stored,carried_carry,code]
+      rfl
+    have rightPulse : window.right.bit = seamPulse (tag state) outgoing := by
+      have clear := window.shared ▸ incoming
+      rw [window.right.bit_exact row 0 placed clear after]
+      have exactPulse := FifthMixedInterfaces.seamPulse_exact window.right row 0 placed clear after
+      change seamPulse (label window.left.outgoing.width) (label window.right.outgoing.width) = _ at exactPulse
+      rwa [inCode,outCode,eq_comm] at exactPulse
+    change (window.left.bit || window.right.bit) =
+      (fifthReplay (planarRule high) (fun y => row (residue 27 y)) 8).2 (-3) at bit
+    simpa only [← leftPulse,rightPulse,readCenter] using bit
 
 end CVLab.PeriodicColumns.FifthCenterInverse
