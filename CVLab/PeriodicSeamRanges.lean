@@ -1,4 +1,5 @@
 import CVLab.PeriodicThreeLines
+import CVLab.WidthPartitions
 
 namespace CVLab.PeriodicColumns.SeamRanges
 
@@ -14,6 +15,52 @@ structure Layout (p n : Nat) where
   exactForward : ∀ start stop, start.val < stop.val →
     taggedAt (bands start) stop.val = some (label (Gap.mk start stop).width)
 
+private def widthSpan (d : WidthPartitions.Directory) (start : Fin (p+1)) (i : Fin d.size) : Interval :=
+  ⟨start.val+d.lower i,(d.upper i).elim (p+1) (start.val+·)⟩
+
+private def widthBands (d : WidthPartitions.Directory) (code : Fin d.size → Fin n) (start : Fin (p+1)) :
+    List (Interval × Fin n) :=
+  (List.finRange d.size).map fun i => (widthSpan d start i,code i)
+
+private theorem widthBands_ordered (d : WidthPartitions.Directory) (code : Fin d.size → Fin n) (start : Fin (p+1)) :
+    (widthBands d code start).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
+  apply List.pairwise_map.mpr
+  apply List.pairwise_iff_getElem.mpr
+  intro i j hi hj order
+  simp only [List.getElem_finRange]
+  change (widthSpan d start ⟨i,by simpa using hi⟩).hi ≤ (widthSpan d start ⟨j,by simpa using hj⟩).lo
+  obtain ⟨limit,atI,bound⟩ := d.upper_before ⟨i,by simpa using hi⟩ ⟨j,by simpa using hj⟩ order
+  simp only [widthSpan,atI,Option.elim]
+  omega
+
+private theorem widthBands_exact (d : WidthPartitions.Directory) (code : Fin d.size → Fin n)
+    (start stop : Fin (p+1)) (forward : start.val < stop.val) :
+    taggedAt (widthBands d code start) stop.val = some (code (d.label (Gap.mk start stop).width)) := by
+  have distinct : start ≠ stop := fun h => Nat.ne_of_lt forward (congrArg Fin.val h)
+  have width : (Gap.mk start stop).width = stop.val-start.val := by
+    simp [Gap.width,distinct,TrailColumns.clockwise,Nat.le_of_lt forward]
+  let label := d.label (stop.val-start.val)
+  have inside := d.label_contains (stop.val-start.val) (by omega)
+  have member : label ∈ List.finRange d.size := List.mem_iff_getElem.mpr ⟨label.val,by simp,by simp⟩
+  rw [width,OrderedRangeFold.taggedAt_eq_some (widthBands_ordered d code start)]
+  refine ⟨widthSpan d start label,List.mem_map.mpr ⟨label,member,rfl⟩,?_⟩
+  simp only [widthSpan,Interval.contains,decide_eq_true_eq]
+  have left := inside.1
+  change d.lower label ≤ stop.val-start.val at left
+  refine ⟨by omega,?_⟩
+  have past := stop.isLt
+  cases upper : d.upper label with
+  | none => exact past
+  | some cap =>
+    have less := inside.2 cap upper
+    simp only [Option.elim]
+    omega
+
+/-- Derive an ordered successor layout from the generated width partition.
+The numbering map permits existing transition tables to retain their labels. -/
+def fromWidths (d : WidthPartitions.Directory) (code : Fin d.size → Fin n) (p : Nat) : Layout p n :=
+  ⟨fun width => code (d.label width),widthBands d code,widthBands_ordered d code,widthBands_exact d code⟩
+
 private structure Row (layout : Layout p n) (states : Nat) (start : Fin (p+1)) (readings : List ThreeLines.Reading) where
   gap : ThreeLines.GapIndex start readings
   transitions : Vector (Vector (Option (Fin states)) n) states
@@ -25,8 +72,9 @@ private def prepare (layout : Layout p n) (start : Fin (p+1)) (readings : List T
     (next : Fin states → Fin n → Option (Fin states)) : Row layout states start readings :=
   let gap := ThreeLines.GapIndex.prepare start readings
   let table := Vector.ofFn fun incoming => Vector.ofFn (next incoming)
+  let geometry := layout.bands start
   let bands (incoming : Fin states) :=
-    restrictTransitions gap.forward (fun outgoing : Fin n => table[incoming.val][outgoing.val]) (layout.bands start)
+    restrictTransitions gap.forward (fun outgoing : Fin n => table[incoming.val][outgoing.val]) geometry
   ⟨gap,table,Vector.ofFn bands,fun _ => Vector.getElem_ofFn ..⟩
 
 private def Row.step {layout : Layout p n} {start : Fin (p+1)} (row : Row layout states start readings)

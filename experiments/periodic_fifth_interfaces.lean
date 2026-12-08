@@ -26,6 +26,33 @@ private def trace (p : Nat) (row : Row p) (high : Bool) (horizon : Nat) : Array 
 private def traceRead (p : Nat) (frames : Array (Array FifthColumn)) (x : Int) (age : Nat) : Bool :=
   ((frames[age]!).getD (residue p x).val (.seed false)).fifth
 
+private def checkWidthPartition : IO Unit := do
+  let huge : Nat := 2^130
+  let atoms : List WidthPartitions.Atom := [.equal huge,.below 0,.equal 0,.below huge,
+    .equal 1,.below 1,.equal huge,.below (huge+1)]
+  let directory := WidthPartitions.generate atoms
+  unless directory.cuts.toList == [2,huge,huge+1] do
+    throw (IO.userError "Width partition lost, repeated, or added an endpoint")
+  let layout := SeamRanges.fromWidths directory id (huge+7)
+  let start : Fin (huge+7+1) := ⟨3,by omega⟩
+  let bands := layout.bands start
+  for width in [1,2,3,huge-1,huge,huge+1,huge+2] do
+    let tag := directory.label width
+    let representative := directory.lower tag
+    unless atoms.all (fun test => test.test width == test.test representative) &&
+        CVLab.OrderedRangeFold.taggedAt bands (start.val+width) == some tag do
+      throw (IO.userError s!"Partition or forward interval changed an observation at width {width}")
+  let noCuts := WidthPartitions.generate []
+  unless noCuts.size == 1 && noCuts.lower (noCuts.label huge) == 1 && (noCuts.search huge).comparisons == 0 do
+    throw (IO.userError "An empty comparison list did not yield the one unbounded band")
+  let many := WidthPartitions.generate ((List.range 1024).map fun i => .equal (huge+2*i+1))
+  let target := huge+1461
+  let tag := many.label target
+  let probes := (many.search target).comparisons
+  unless many.cuts.size == 2048 && many.lower tag == target && many.upper tag == some (target+1) && probes ≤ 12 do
+    throw (IO.userError "Large-width classification did not find the singleton within its comparison budget")
+  IO.println s!"Generated {many.cuts.size} distinct cuts near 2^130 and found the singleton in {probes} comparisons."
+
 private def checkGeneratedReader : IO Unit := do
   let small : FiniteSeamReader.Reader 3 1 :=
     ⟨fun prev inc => prev == 1 && inc != 1,fun inc _ pulse _ => if inc = 2 then none else some pulse⟩
@@ -747,6 +774,7 @@ private def checkInferredWidth : IO Unit := do
   IO.println s!"Inferred width-three run at period 2^90 from {(FifthCenterInverse.candidates p readings [] centers true).length} candidates."
 
 def main : IO Unit := do
+  checkWidthPartition
   checkGeneratedReader
   let mut count := 0
   for a in List.range 8 do

@@ -200,25 +200,114 @@ private def mixedChannel (obs : FifthMixedInterfaces.Observation) (left : Bool) 
   | .secondAtSeven,false => 2
   | .secondAtSeven,true => 3
 
-/-- Four incidence reads and the two guarded arrivals from the age-eight formula. -/
-def reader : FiniteSeamReader.Reader 7 6 where
-  emit incoming out := seamPulse (coarse incoming) (coarse out)
+open WidthPartitions (Atom)
+
+abbrev widthAtoms : List Atom := [.below 4,.below 6,.below 8,.equal 1,.equal 6,.equal 8]
+
+def widthDirectory : WidthPartitions.Directory := WidthPartitions.generate widthAtoms
+
+theorem width_directory_size : widthDirectory.size = 7 := by decide +kernel
+
+private def legacyCode (i : Fin widthDirectory.size) : Fin 7 :=
+  if i.val = 0 then 6 else ⟨i.val-1,by
+    have bound := Nat.lt_of_lt_of_le i.isLt (Nat.le_of_eq width_directory_size)
+    omega⟩
+
+private def legacyIndex (i : Fin 7) : Fin widthDirectory.size :=
+  if h : i.val = 6 then ⟨0,by simp [width_directory_size]⟩
+  else ⟨i.val+1,by rw [width_directory_size]; have bound := i.isLt; omega⟩
+
+private theorem legacy_order : ∀ i : Fin widthDirectory.size, legacyIndex (legacyCode i) = i := by decide +kernel
+
+private def orderedIndex (i : Fin 7) : Fin widthDirectory.size :=
+  ⟨i.val,Nat.lt_of_lt_of_le i.isLt (Nat.le_of_eq width_directory_size.symm)⟩
+
+private theorem generated_width_label (width : Nat) (positive : 0 < width) :
+    legacyCode (widthDirectory.label width) = arcLabel width := by
+  have atBand (i : Fin 7) (fits : widthDirectory.Contains (orderedIndex i) width) :
+      legacyCode (widthDirectory.label width) = legacyCode (orderedIndex i) :=
+    congrArg legacyCode (widthDirectory.label_eq_of_contains _ fits)
+  by_cases one : width = 1
+  · rw [atBand 0 (by change 1 ≤ width ∧ (∀ v : Nat, some 2 = some v → width < v); simp [one]),arcLabel,if_pos one]
+    rfl
+  by_cases short : width < 4
+  · rw [atBand 1 (by
+      change 2 ≤ width ∧ (∀ v : Nat, some 4 = some v → width < v)
+      simp only [Option.some.injEq,forall_eq']
+      omega)]
+    simp [arcLabel,label,one,short] <;> rfl
+  by_cases middle : width < 6
+  · rw [atBand 2 (by
+      change 4 ≤ width ∧ (∀ v : Nat, some 6 = some v → width < v)
+      simp only [Option.some.injEq,forall_eq']
+      omega)]
+    simp [arcLabel,label,one,short,middle] <;> rfl
+  by_cases six : width < 7
+  · rw [atBand 3 (by
+      change 6 ≤ width ∧ (∀ v : Nat, some 7 = some v → width < v)
+      simp only [Option.some.injEq,forall_eq']
+      omega)]
+    simp [arcLabel,label,one,short,middle,six] <;> rfl
+  by_cases seven : width < 8
+  · rw [atBand 4 (by
+      change 7 ≤ width ∧ (∀ v : Nat, some 8 = some v → width < v)
+      simp only [Option.some.injEq,forall_eq']
+      omega)]
+    simp [arcLabel,label,one,short,middle,six,seven] <;> rfl
+  by_cases eight : width < 9
+  · rw [atBand 5 (by
+      change 8 ≤ width ∧ (∀ v : Nat, some 9 = some v → width < v)
+      simp only [Option.some.injEq,forall_eq']
+      omega)]
+    simp [arcLabel,label,one,short,middle,six,seven,eight] <;> rfl
+  · rw [atBand 6 (by change 9 ≤ width ∧ (∀ v : Nat, none = some v → width < v); simp; omega)]
+    simp [arcLabel,label,one,short,middle,six,seven,eight] <;> rfl
+
+private abbrev WidthBits := WidthPartitions.Profile widthAtoms
+
+private def gapClass (width : WidthBits) : FifthInterfaces.GapClass :=
+  if width (0 : Fin 6) then .short else if width (1 : Fin 6) then .middle else .long
+
+private def sixthLabel (width : WidthBits) : Fin 4 :=
+  if width (0 : Fin 6) then 0 else if width (1 : Fin 6) then 1 else if width (2 : Fin 6) then 2 else 3
+
+private def widthPulse (a b : WidthBits) : Bool := FifthInterfaces.pulse (gapClass a) (gapClass b)
+
+private def seventhRead (selected : WidthBits) (pulse : Bool) : Bool :=
+  if selected (4 : Fin 6) then pulse else if selected (5 : Fin 6) then !pulse else false
+
+/-- One width profile supplies the four incidence reads and two guarded arrivals. -/
+def widthProgram : WidthPartitions.Program widthAtoms 6 where
+  emit := widthPulse
   observe incoming out pulse channel :=
-    let inCoarse := coarse incoming
-    let outCoarse := coarse out
+    let inSixth := sixthLabel incoming
+    let outSixth := sixthLabel out
+    let atSeam := widthPulse incoming out
     match channel.val with
-    | 0 => some (FifthMixedInterfaces.read .firstAtSix inCoarse outCoarse false)
-    | 1 => some (FifthMixedInterfaces.read .firstAtSix inCoarse outCoarse true)
-    | 2 => some (FifthMixedInterfaces.read .secondAtSeven inCoarse outCoarse false)
-    | 3 => some (FifthMixedInterfaces.read .secondAtSeven inCoarse outCoarse true)
-    | 4 => if incoming = 6 then some (out == 4) else none
-    | _ => if incoming = 2 then some (pulse || seamPulse inCoarse outCoarse) else none
+    | 0 => some (FifthEdgeAuto.tagBit inSixth outSixth false)
+    | 1 => some (FifthEdgeAuto.tagBit inSixth outSixth true)
+    | 2 => some (seventhRead out atSeam)
+    | 3 => some (seventhRead incoming atSeam)
+    | 4 => if incoming (3 : Fin 6) then some (out (5 : Fin 6)) else none
+    | _ => if incoming (4 : Fin 6) then some (pulse || atSeam) else none
+
+def reader : FiniteSeamReader.Reader 7 6 := widthProgram.compileWith legacyIndex
+
+theorem reader_width_exact (a b : Nat) (ha : 0 < a) (hb : 0 < b) (pulse : Bool) (channel : Fin 6) :
+    reader.emit (arcLabel a) (arcLabel b) =
+      widthProgram.emit (WidthPartitions.profile widthAtoms a) (WidthPartitions.profile widthAtoms b) ∧
+    reader.observe (arcLabel a) (arcLabel b) pulse channel =
+      widthProgram.observe (WidthPartitions.profile widthAtoms a) (WidthPartitions.profile widthAtoms b) pulse channel := by
+  rw [← generated_width_label a ha,← generated_width_label b hb]
+  simp only [reader,WidthPartitions.Program.compileWith_emit,WidthPartitions.Program.compileWith_observe,legacy_order]
+  simp only [widthDirectory,WidthPartitions.profile_at_representative widthAtoms a ha,
+    WidthPartitions.profile_at_representative widthAtoms b hb,and_self]
 
 theorem reader_split : ∀ a : Fin 7, reader.splits a = (a == 2) := by decide +kernel
 
 theorem reader_states : reader.descriptors.length = 8 := by decide +kernel
 
-private def sampleWidth (a : Fin 7) : Nat := (#[2,4,6,7,8,9,1] : Array Nat)[a.val]'a.isLt
+private def sampleWidth (a : Fin 7) : Nat := widthDirectory.lower (legacyIndex a)
 
 private theorem sampleWidth_exact : ∀ a : Fin 7,
     0 < sampleWidth a ∧ sampleWidth a ≤ 9 ∧ arcLabel (sampleWidth a) = a := by decide +kernel
@@ -646,43 +735,10 @@ theorem solveEdges_le (p : Nat) (readings : List ThreeLines.Reading) (mixed : Li
       rw [← shape] at bound
       exact ⟨answer,found,Nat.le_trans bound (TrailColumns.compressAtCuts_length directory original)⟩
 
-open OrderedRangeFold (Interval taggedAt)
+def rangeLayout (p : Nat) : SeamRanges.Layout p 7 := SeamRanges.fromWidths widthDirectory legacyCode p
 
-private def labelBands (start : Fin (p+1)) : List (Interval × Fin 7) :=
-  [(⟨start.val+1,start.val+2⟩,6),(⟨start.val+2,start.val+4⟩,0),(⟨start.val+4,start.val+6⟩,1),
-    (⟨start.val+6,start.val+7⟩,2),(⟨start.val+7,start.val+8⟩,3),
-    (⟨start.val+8,start.val+9⟩,4),(⟨start.val+9,p+1⟩,5)]
-
-private theorem labelBands_ordered (start : Fin (p+1)) :
-    (labelBands start).Pairwise (fun a b => a.1.hi ≤ b.1.lo) := by
-  simp [labelBands] <;> omega
-
-private theorem labelBands_exact (start stop : Fin (p+1)) (forward : start.val < stop.val) :
-    taggedAt (labelBands start) stop.val = some (arcLabel (Gap.mk start stop).width) := by
-  have below := stop.isLt
-  rw [forwardWidth _ _ forward,OrderedRangeFold.taggedAt_eq_some (labelBands_ordered start)]
-  by_cases one : stop.val-start.val = 1
-  · refine ⟨⟨start.val+1,start.val+2⟩,by simp [labelBands,arcLabel,one],?_⟩
-    simp [Interval.contains] <;> omega
-  by_cases short : stop.val-start.val < 4
-  · refine ⟨⟨start.val+2,start.val+4⟩,by simp [labelBands,arcLabel,label,one,short],?_⟩
-    simp [Interval.contains] <;> omega
-  by_cases middle : stop.val-start.val < 6
-  · refine ⟨⟨start.val+4,start.val+6⟩,by simp [labelBands,arcLabel,label,one,short,middle],?_⟩
-    simp [Interval.contains] <;> omega
-  by_cases five : stop.val-start.val < 7
-  · refine ⟨⟨start.val+6,start.val+7⟩,by simp [labelBands,arcLabel,label,one,short,middle,five],?_⟩
-    simp [Interval.contains] <;> omega
-  by_cases six : stop.val-start.val < 8
-  · refine ⟨⟨start.val+7,start.val+8⟩,by simp [labelBands,arcLabel,label,one,short,middle,five,six],?_⟩
-    simp [Interval.contains] <;> omega
-  by_cases seven : stop.val-start.val < 9
-  · refine ⟨⟨start.val+8,start.val+9⟩,by simp [labelBands,arcLabel,label,one,short,middle,five,six,seven],?_⟩
-    simp [Interval.contains] <;> omega
-  · refine ⟨⟨start.val+9,p+1⟩,by simp [labelBands,arcLabel,label,one,short,middle,five,six,seven],?_⟩
-    simp [Interval.contains] <;> omega
-
-def rangeLayout (p : Nat) : SeamRanges.Layout p 7 := ⟨arcLabel,labelBands,labelBands_ordered,labelBands_exact⟩
+theorem rangeLayout_label (p width : Nat) (positive : 0 < width) :
+    (rangeLayout p).label width = arcLabel width := generated_width_label width positive
 
 /-- The generated eight-state table is shared by all candidate sites in the batch. -/
 def solve (p : Nat) (readings : List ThreeLines.Reading) (mixed : List FifthMixedInverse.Request)
@@ -708,7 +764,7 @@ theorem solve_exact (p : Nat) (readings : List ThreeLines.Reading) (mixed : List
     rw [SeamRanges.solveTransitions_exact _ _ _ _ sorted]
     apply OrderedCycles.WithState.solve_congr
     intro a b state
-    simp only [step,rangeLayout,generatedTransition_exact]
+    simp only [step,generatedTransition_exact,rangeLayout_label p _ (Gap.width_bounds _).1]
 
 theorem solve_sound {p : Nat} {readings : List ThreeLines.Reading} {mixed : List FifthMixedInverse.Request}
     {requests : List Request} {holes : List (Fin (p+1))} (hit : solve p readings mixed requests = some holes)
