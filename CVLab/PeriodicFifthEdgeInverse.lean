@@ -22,15 +22,15 @@ def Request.pulse (q : Request) : FifthPulseInverse.Request :=
 def Request.site (q : Request) (origin : Int) : Point :=
   (q.hole+1,if q.upper then origin+2 else origin-2)
 
-/-- Given the two guards, the leftmost interior read depends on just the left pulse. -/
-theorem firstCell_exact (row : Row p) (high : Bool) (z : Int) (wide : Bool)
-    (hole : row (residue p z) = false) (five : leadingRow row 2 (z+3) = true)
-    (seven : leadingRow row 3 (z+4) = wide) :
+/-- The cell to the right of a seed hole depends on the hole pulse and two prefix tests. -/
+private theorem firstCell_right_byProbes (row : Row p) (high : Bool) (z : Int)
+    (hole : row (residue p z) = false) :
     (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (z+1) =
-      if wide then !fifthPulse (fun y => row (residue p y)) z else fifthPulse (fun y => row (residue p y)) z := by
+      if leadingRow row 2 (z+3) then
+        if leadingRow row 3 (z+4) then !fifthPulse (fun y => row (residue p y)) z
+        else fifthPulse (fun y => row (residue p y)) z
+      else false := by
   let seed := fun y => row (residue p y)
-  have goodFive := (leadingRow_iff row 2 (z+3)).mp five
-  have firstLive : seed (z+1) = true := goodFive _ (by omega) (by omega)
   obtain ⟨branch,matched⟩ := Branch.exists_matches row (z+1)
   cases branch with
   | uniform =>
@@ -39,8 +39,13 @@ theorem firstCell_exact (row : Row p) (high : Bool) (z : Int) (wide : Bool)
     contradiction
   | hole =>
     change seed (z+1) = false at matched
-    rw [firstLive] at matched
-    contradiction
+    have short : leadingRow row 2 (z+3) = false := by
+      cases hit : leadingRow row 2 (z+3)
+      · rfl
+      · have bad : seed (z+1) = true := (leadingRow_iff row 2 _).mp hit _ (by omega) (by omega)
+        rw [matched] at bad
+        contradiction
+    simpa [short] using fifth_hole_trace high seed (z+1) matched 6
   | run l r lp rp =>
     obtain ⟨_,rightDead,inside⟩ := matched
     have leftOne : l.val = 1 := by
@@ -56,35 +61,35 @@ theorem firstCell_exact (row : Row p) (high : Bool) (z : Int) (wide : Bool)
       rw [show z+1-1 = z by omega]
       exact hole
     have finish : seed (z+1+width) = false := rightDead
-    have enough : 5 ≤ width := by
-      apply Nat.le_of_not_gt
-      intro tooShort
-      have bad := goodFive (z+1+width) (by omega) (by omega)
-      change seed (z+1+width) = true at bad
-      rw [finish] at bad
-      contradiction
-    have classify : (7 ≤ width) ↔ wide = true := by
-      rw [← seven,leadingRow_iff]
+    have probe (k : Nat) : leadingRow row k (z+1+k) = decide (2*k+1 ≤ width) := by
+      apply Bool.eq_iff_iff.mpr
+      rw [leadingRow_iff,decide_eq_true_eq]
       constructor
-      · intro enough y lo hi
-        exact live y (by omega) (by omega)
       · intro all
         apply Nat.le_of_not_gt
         intro tooShort
-        have bad := all (z+1+width) (by omega) (by omega)
-        change seed (z+1+width) = true at bad
+        have bad : seed (z+1+width) = true := all _ (by omega) (by omega)
         rw [finish] at bad
         contradiction
+      · intro enough y lo hi
+        exact live y (by omega) (by omega)
     let run := FifthRunProgram.ofSeed seed (z+1) width
     have atFirst := FifthRunProgram.read_exact seed high (z+1) width 6 ⟨0,rp⟩ live left finish
     change run.read high 6 ⟨0,rp⟩ = _ at atFirst
-    rw [← (run.readSix_exact high ⟨0,rp⟩),run.readSix_first] at atFirst
-    rw [Int.ofNat_zero,Int.add_zero] at atFirst
-    change _ = if wide then !fifthPulse seed z else fifthPulse seed z
-    rw [← atFirst]
+    rw [← (run.readSix_exact high ⟨0,rp⟩),run.readSix_first,Int.ofNat_zero,Int.add_zero] at atFirst
+    rw [← atFirst,show z+3 = z+1+(2 : Nat) by omega,show z+4 = z+1+(3 : Nat) by omega,probe,probe]
     change (if width < 5 then false else if width < 7 then fifthPulse seed (z+1-1) else !fifthPulse seed (z+1-1)) = _
-    rw [if_neg (Nat.not_lt.mpr enough),show z+1-1 = z by omega]
-    cases wide <;> simp_all
+    rw [show z+1-1 = z by omega]
+    by_cases short : width < 5 <;> by_cases medium : width < 7 <;>
+      simp [short,medium,show 5 ≤ width ↔ ¬ width < 5 by omega,show 7 ≤ width ↔ ¬ width < 7 by omega] <;> rfl
+
+/-- Given the two guards, the leftmost interior read depends on just the left pulse. -/
+theorem firstCell_exact (row : Row p) (high : Bool) (z : Int) (wide : Bool)
+    (hole : row (residue p z) = false) (five : leadingRow row 2 (z+3) = true)
+    (seven : leadingRow row 3 (z+4) = wide) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (z+1) =
+      if wide then !fifthPulse (fun y => row (residue p y)) z else fifthPulse (fun y => row (residue p y)) z := by
+  simpa [five,seven] using firstCell_right_byProbes row high z hole
 
 private def reflectedRow (row : Row p) : Row p := fun i => row (residue p (-(i.val : Int)))
 
@@ -124,26 +129,33 @@ private theorem pulse_reflect (row : Int → Bool) (x : Int) (dead : row x = fal
 def toward (hole : Int) (left : Bool) (distance : Int) : Int :=
   if left then hole-distance else hole+distance
 
+/-- The age-six read beside a seed hole is dark when fewer than five cells start live on that side. -/
+theorem firstCell_byProbes (row : Row p) (high : Bool) (z : Int) (left : Bool)
+    (hole : row (residue p z) = false) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (toward z left 1) =
+      if leadingRow row 2 (toward z left 3) then
+        if leadingRow row 3 (toward z left 4) then !fifthPulse (fun y => row (residue p y)) z
+        else fifthPulse (fun y => row (residue p y)) z
+      else false := by
+  cases left
+  · exact firstCell_right_byProbes row high z hole
+  · simp only [toward,if_true]
+    let seed := fun y => row (residue p y)
+    have dead : reflectedRow row (residue p (-z)) = false := by simpa [reflectedRow_at] using hole
+    have value := firstCell_right_byProbes (reflectedRow row) high (-z) dead
+    rw [show -z+3 = -(z-3) by omega,leading_reflect,
+      show -z+4 = -(z-4) by omega,leading_reflect,show -z+1 = -(z-1) by omega] at value
+    simp only [reflectedRow_at] at value
+    change (fifthReplay (planarRule high) seed 6).2 (z-1) = _
+    rw [replay_reflect high seed 6 (z-1),value,← pulse_reflect seed z hole]
+
 /-- Horizontal reflection preserves the guarded read and exchanges the two live sides of the hole. -/
 theorem firstCell_side_exact (row : Row p) (high : Bool) (z : Int) (left wide : Bool)
     (hole : row (residue p z) = false) (five : leadingRow row 2 (toward z left 3) = true)
     (seven : leadingRow row 3 (toward z left 4) = wide) :
     (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (toward z left 1) =
       if wide then !fifthPulse (fun y => row (residue p y)) z else fifthPulse (fun y => row (residue p y)) z := by
-  cases left
-  · exact firstCell_exact row high z wide hole five seven
-  · simp only [toward,if_true] at five seven ⊢
-    let seed := fun y => row (residue p y)
-    have dead : reflectedRow row (residue p (-z)) = false := by simpa [reflectedRow_at] using hole
-    have first : leadingRow (reflectedRow row) 2 (-z+3) = true := by
-      rwa [show -z+3 = -(z-3) by omega,leading_reflect]
-    have last : leadingRow (reflectedRow row) 3 (-z+4) = wide := by
-      rwa [show -z+4 = -(z-4) by omega,leading_reflect]
-    have value := firstCell_exact (reflectedRow row) high (-z) wide dead first last
-    simp only [reflectedRow_at] at value
-    rw [show -z+1 = -(z-1) by omega] at value
-    change (fifthReplay (planarRule high) seed 6).2 (z-1) = _
-    rw [replay_reflect high seed 6 (z-1),value,← pulse_reflect seed z hole]
+  simpa [five,seven] using firstCell_byProbes row high z left hole
 
 private def withGuards (readings : List ThreeLines.Reading) (requests : List Request) :=
   readings ++ requests.flatMap Request.guards

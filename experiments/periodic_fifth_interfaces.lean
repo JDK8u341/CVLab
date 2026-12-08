@@ -221,33 +221,59 @@ private def checkLargeInterior : IO Unit := do
   unless !(wide.readSix false i) && !(wide.readSix true i) do
     throw (IO.userError "A single query must cross the large run width without allocating the run")
 
-private def checkAutoInterior (p : Nat) : IO Nat := do
+private def checkAutoInterior (p : Nat) : IO (Nat × Nat) := do
   let table := (List.range (2^(p+1))).map fun mask =>
     let row : Row p := fun i => mask.testBit i.val
     (row,FrontInverse.zeroCount row,trace p row false 6)
   let x : Int := -3*(p+1 : Nat)
-  let mut successes := 0
+  let mut guarded := 0
+  let mut adjacent := 0
   for flags in [:16] do
     let shift : Nat := if flags.testBit 3 then 3 else p+1
     let y := x+(shift : Int)
     let qs : List FifthEdgeAuto.Request := [⟨x,flags.testBit 0,false,true⟩,⟨y,flags.testBit 1,true,false⟩]
     let readings : List ThreeLines.Reading := [.outer ⟨x+2,⟨0,false,flags.testBit 2,false⟩⟩]
-    let minimum := (table.filterMap fun (row,count,frames) =>
-      let interiors := qs.all fun q =>
-        !(row (residue p q.hole)) &&
-          ((List.range 5).all fun (j : Nat) => row (residue p (q.offset (1+(j : Int))))) &&
-          traceRead p frames (q.offset 1) 6 == q.live
-      if interiors && row (residue p (x+2)) == flags.testBit 2 then some count else none).min?
-    let actual := FifthEdgeAuto.compile p 13 readings qs
-    unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == minimum do
-      throw (IO.userError s!"Unannotated interior minimum disagreed at period {p+1}, flags {flags}")
-    if let some program := actual then
-      successes := successes+1
+    for requireFive in [true,false] do
+      let minimum := (table.filterMap fun (row,count,frames) =>
+        let interiors := qs.all fun q =>
+          !(row (residue p q.hole)) &&
+            (!requireFive || (List.range 5).all fun (j : Nat) => row (residue p (q.offset (1+(j : Int))))) &&
+            traceRead p frames (q.offset 1) 6 == q.live
+        if interiors && row (residue p (x+2)) == flags.testBit 2 then some count else none).min?
+      let actual := FifthEdgeAuto.compile p 13 readings qs requireFive
+      unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == minimum do
+        throw (IO.userError s!"Unannotated minimum disagreed at period {p+1}, flags {flags}, requireFive {requireFive}")
+      if let some program := actual then
+        if requireFive then guarded := guarded+1 else adjacent := adjacent+1
+        for high in [false,true] do
+          unless qs.all (fun q => (program.advance 6).read high (q.site 13) == q.live) &&
+              readings.all (fun r => (program.advance r.age).read high (r.site 13) == r.live) do
+            throw (IO.userError "An unannotated interior witness failed planar replay")
+  return (guarded,adjacent)
+
+private def checkAdjacentWidths : IO Unit := do
+  for width in [:9] do
+    for leftWidth in [4,5] do
+      let p := width+leftWidth+1
+      let right := width+1
+      let row : Row p := fun i => i.val != 0 && i.val != right
+      let readings : List ThreeLines.Reading := (List.finRange (p+1)).map fun i =>
+        .outer ⟨i.val,⟨0,false,row i,false⟩⟩
+      let pulse := if leftWidth = 4 then decide (5 ≤ width) else width == 3 || width == 4
+      let rightBit := if width < 5 then false else if width < 7 then pulse else !pulse
+      let rightRead : FifthEdgeAuto.Request := ⟨0,rightBit,false,false⟩
+      let leftRead : FifthEdgeAuto.Request := ⟨0,leftWidth == 5 && pulse,true,true⟩
       for high in [false,true] do
-        unless qs.all (fun q => (program.advance 6).read high (q.site 13) == q.live) &&
-            readings.all (fun r => (program.advance r.age).read high (r.site 13) == r.live) do
-          throw (IO.userError "An unannotated interior witness failed planar replay")
-  return successes
+        let frames := trace p row high 6
+        unless [rightRead,leftRead].all (fun q => traceRead p frames (q.offset 1) 6 == q.live) do
+          throw (IO.userError s!"Adjacent formula disagreed with direct stepping at widths {leftWidth} and {width}")
+      let expected := [residue p 0,residue p right]
+      unless FifthEdgeAuto.solveHoles p readings [rightRead,leftRead] (requireFive := false) == some expected do
+        throw (IO.userError s!"Could not synthesize the fixed runs at widths {leftWidth} and {width}")
+      let opposite := {rightRead with live := !rightRead.live}
+      unless (FifthEdgeAuto.solveHoles p readings [opposite,leftRead] (requireFive := false)).isNone do
+        throw (IO.userError s!"Accepted an inconsistent read at widths {leftWidth} and {width}")
+  IO.println "Width zero (adjacent holes) and widths one through eight passed exact acceptance and rejection in two left contexts."
 
 private def checkLargeAuto : IO Unit := do
   let period : Nat := 2^90
@@ -267,10 +293,18 @@ private def checkLargeAuto : IO Unit := do
     unless qs.all (fun q => (program.advance 6).read high (q.site 9) == q.live) &&
         readings.all (fun q => (program.advance q.age).read high (q.site 9) == q.live) do
       throw (IO.userError "The inferred widths or ordinary readings failed against the physical program")
+  let adjacentStart ← IO.monoNanosNow
+  let some unrestricted := FifthEdgeAuto.solveHoles p readings qs (requireFive := false)
+    | throw (IO.userError "Adjacent mode must accept the same large-period requests")
+  let adjacentDone ← IO.monoNanosNow
+  unless unrestricted == holes do
+    throw (IO.userError "Adjacent mode changed the uniquely minimal forced witness")
   let conflict : FifthEdgeAuto.Request := ⟨x,false,true,false⟩
   unless (FifthEdgeAuto.compile p 9 readings (conflict::qs)).isNone do
     throw (IO.userError "Two opposite observations at the same residue and live side must conflict")
-  IO.println s!"Automatic left width 5 and right width 7, period 2^90: {(FifthEdgeAuto.candidates p readings qs).length} candidates, {(done-start)/1000} μs."
+  unless (FifthEdgeAuto.compile p 9 readings (conflict::qs) (requireFive := false)).isNone do
+    throw (IO.userError "Adjacent mode accepted opposite reads on the same side of one hole")
+  IO.println s!"Automatic left width 5 and right width 7, period 2^90: guarded {(FifthEdgeAuto.candidates p readings qs).length} candidates and {(done-start)/1000} μs; adjacent {(FifthEdgeAuto.candidates p readings qs false).length} candidates and {(adjacentDone-adjacentStart)/1000} μs."
 
 def main : IO Unit := do
   let mut count := 0
@@ -293,8 +327,12 @@ def main : IO Unit := do
     interiors := interiors+(← checkInteriorInverse p)
   checkLargeInterior
   IO.println s!"88 guarded age-six inverses matched exhaustive minima; {interiors} witnesses passed planar replay."
-  let mut noGuards := 0
+  let mut guarded := 0
+  let mut adjacent := 0
   for p in [:12] do
-    noGuards := noGuards+(← checkAutoInterior p)
+    let (forGuard,forAdjacent) ← checkAutoInterior p
+    guarded := guarded+forGuard
+    adjacent := adjacent+forAdjacent
+  checkAdjacentWidths
   checkLargeAuto
-  IO.println s!"192 unannotated age-six inverses matched exhaustive minima; {noGuards} witnesses passed planar replay."
+  IO.println s!"192 unannotated age-six inverses per scope matched exhaustive minima; {guarded} guarded and {adjacent} adjacent witnesses passed planar replay."

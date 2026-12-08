@@ -3,11 +3,11 @@ import CVLab.PeriodicFifthEdgeInverse
 namespace CVLab.PeriodicColumns.FifthEdgeAuto
 
 open TrailColumns (Gap)
-open FifthEdgeInverse (toward firstCell_side_exact)
+open FifthEdgeInverse (toward firstCell_byProbes)
 open FifthPulseInverse (coordinate residue_coordinate residue_shift walk_iff_all closingEdges_sources)
 open OrderedCycles.WithState (closingEdges)
 
-/-- Prescribe the first interior bit on one side of a hole, with at least five initial live cells on that side. -/
+/-- Prescribe the age-six fifth-line bit of the cell immediately beside a seed hole. -/
 structure Request where
   hole : Int
   live : Bool
@@ -22,9 +22,15 @@ def Request.site (q : Request) (origin : Int) : Point :=
 private def Request.seedReading (q : Request) : ThreeLines.Reading :=
   (FifthPulseInverse.Request.mk q.hole false false).seedReading
 
-private def augmented (readings : List ThreeLines.Reading) (requests : List Request) : List ThreeLines.Reading :=
-  readings ++ requests.flatMap fun q => [q.seedReading,
-    .outer ⟨toward q.hole q.left 3,⟨2,false,true,false⟩⟩]
+private def Request.fiveReading (q : Request) : ThreeLines.Reading :=
+  .outer ⟨q.offset 3,⟨2,false,true,false⟩⟩
+
+private def Request.probes (q : Request) (requireFive : Bool) : List ThreeLines.Reading :=
+  q.seedReading :: if requireFive then [q.fiveReading] else []
+
+private def augmented (readings : List ThreeLines.Reading) (requests : List Request) (requireFive : Bool) :
+    List ThreeLines.Reading :=
+  readings ++ requests.flatMap (fun q => q.probes requireFive)
 
 private theorem probe_zero (row : Row p) (x : Int) : leadingRow row 0 x = row (residue p x) := by
   apply Bool.eq_iff_iff.mpr
@@ -37,9 +43,27 @@ def label (width : Nat) : Fin 4 := if width < 4 then 0 else if width < 6 then 1 
 private def tagClass (tag : Fin 4) : FifthInterfaces.GapClass :=
   if tag = 0 then .short else if tag = 1 then .middle else .long
 
-private def tagBit (a b : Fin 4) (left : Bool) : Bool :=
+/-- Read the age-six neighbor from the two gap labels around a seed hole. -/
+def tagBit (a b : Fin 4) (left : Bool) : Bool :=
+  let selected := if left then a else b
   let bit := FifthInterfaces.pulse (tagClass a) (tagClass b)
-  if (if left then a else b) = 3 then !bit else bit
+  if selected.val < 2 then false else if selected = 3 then !bit else bit
+
+/-- Either side can be observed. Every pair of distinct incoming labels
+can be distinguished by some outgoing label and a choice of side. -/
+theorem label_context_eq (a b : Fin 4) :
+    (∀ other : Fin 4, ∀ left : Bool, tagBit a other left = tagBit b other left) ↔ a = b := by
+  revert a b
+  decide +kernel
+
+theorem incoming_summary_injective {Summary : Type} (encode : Fin 4 → Summary)
+    (read : Summary → Fin 4 → Bool → Bool)
+    (exactRead : ∀ a other left, read (encode a) other left = tagBit a other left) :
+    ∀ a b, encode a = encode b → a = b := by
+  intro a b same
+  apply (label_context_eq a b).mp
+  intro other left
+  rw [← exactRead a,← exactRead b,same]
 
 private def side (row : Row p) (x : Int) (left : Bool) : Fin 4 :=
   match FifthInterfaces.sideClass (fun z => row (residue p z)) x left with
@@ -113,65 +137,111 @@ private theorem side_residue (row : Row p) (x : Int) (left : Bool) :
   change side row a left = _
   simp only [side,FifthInterfaces.sideClass,onDir,guard]
 
+private theorem sideClass_long (row : Row p) (x : Int) (left : Bool) :
+    FifthInterfaces.sideClass (fun y => row (residue p y)) x left = .long ↔
+      leadingRow row 2 (toward x left 3) = true := by
+  let seed := fun y => row (residue p y)
+  let dir : Int := if left then -1 else 1
+  have tests : (holeSide seed x dir false && holeSide seed x dir true) = true ↔
+      leadingRow row 2 (toward x left 3) = true := by
+    rw [leadingRow_iff]
+    cases left <;>
+      simp only [holeSide,rowErode,dir,toward,if_true,if_false,Bool.false_eq_true,Bool.and_eq_true,
+        Int.mul_one,Int.mul_neg,show x+2-1 = x+1 by omega,show x+2+1 = x+3 by omega,
+        show x+4-1 = x+3 by omega,show x+4+1 = x+5 by omega,show x+(-2) = x-2 by omega,
+        show x+(-4) = x-4 by omega,show x-2-1 = x-3 by omega,show x-2+1 = x-1 by omega,
+        show x-4-1 = x-5 by omega,show x-4+1 = x-3 by omega]
+    · constructor
+      · rintro ⟨⟨⟨a,b⟩,c⟩,⟨⟨_,d⟩,e⟩⟩ y lo hi
+        have atCell : y = x+1 ∨ y = x+2 ∨ y = x+3 ∨ y = x+4 ∨ y = x+5 := by omega
+        rcases atCell with rfl | rfl | rfl | rfl | rfl <;> assumption
+      · intro all
+        repeat' first | apply And.intro | apply all <;> omega
+    · constructor
+      · rintro ⟨⟨⟨c,b⟩,a⟩,⟨⟨e,d⟩,_⟩⟩ y lo hi
+        have atCell : y = x-1 ∨ y = x-2 ∨ y = x-3 ∨ y = x-4 ∨ y = x-5 := by omega
+        rcases atCell with rfl | rfl | rfl | rfl | rfl <;> assumption
+      · intro all
+        repeat' first | apply And.intro | apply all <;> omega
+  rw [← tests]
+  change (if !holeSide seed x dir false then FifthInterfaces.GapClass.short else
+      if holeSide seed x dir true then .long else .middle) = _ ↔ _
+  cases holeSide seed x dir false <;> cases holeSide seed x dir true <;> decide
+
 private theorem bit_exact (q : Request) (row : Row p) (high : Bool)
-    (hole : row (residue p q.hole) = false) (first : leadingRow row 2 (toward q.hole q.left 3) = true) :
+    (hole : row (residue p q.hole) = false) :
     tagBit (side row q.hole true) (side row q.hole false) q.left =
       (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (toward q.hole q.left 1) := by
   let seed := fun y => row (residue p y)
-  let wide := leadingRow row 3 (toward q.hole q.left 4)
-  have actual := firstCell_side_exact row high q.hole q.left wide hole first rfl
-  change _ = (fifthReplay (planarRule high) seed 6).2 (toward q.hole q.left 1)
-  rw [actual]
-  change _ = if wide then !fifthPulse seed q.hole else fifthPulse seed q.hole
-  have nonShort : FifthInterfaces.sideClass seed q.hole q.left = .long := by
-    have five := (leadingRow_iff row 2 _).mp first
-    have equal (direction : Int) (same : direction = if q.left then -1 else 1) (far : Bool) :
-        holeSide seed q.hole direction far = true := by
-      subst direction
-      cases side : q.left <;> cases far <;>
-        simp only [holeSide,rowErode,side,if_true,if_false,Bool.false_eq_true,Bool.and_eq_true] <;>
-        repeat' first | apply And.intro | apply five <;> simp [toward,side] <;> omega
-    simp [FifthInterfaces.sideClass,seed,equal _ rfl false,equal _ rfl true]
   have base (left : Bool) : tagClass (side row q.hole left) = FifthInterfaces.sideClass seed q.hole left := by
     unfold side
     cases FifthInterfaces.sideClass seed q.hole left <;> simp [tagClass]
     split <;> decide
-  have flip : ((if q.left then side row q.hole true else side row q.hole false) = 3) ↔ wide = true := by
-    cases dir : q.left <;> simp only [dir,Bool.false_eq_true,if_true,if_false] at nonShort ⊢ <;>
-      simp only [side,seed,nonShort,wide,dir] <;> cases leadingRow row 3 _ <;> decide
-  simp only [tagBit,base,FifthInterfaces.sideClass_pulse,flip]
+  have selected : (if q.left then side row q.hole true else side row q.hole false) =
+      side row q.hole q.left := by cases q.left <;> rfl
+  rw [firstCell_byProbes row high q.hole q.left hole]
+  simp only [tagBit,selected,base,FifthInterfaces.sideClass_pulse,← sideClass_long]
+  change _ = if FifthInterfaces.sideClass seed q.hole q.left = .long then _ else _
+  unfold side
+  change (if (match FifthInterfaces.sideClass seed q.hole q.left with
+      | .short => (0 : Fin 4)
+      | .middle => 1
+      | .long => if leadingRow row 3 (toward q.hole q.left 4) then 3 else 2).val < 2 then false else _) = _
+  cases FifthInterfaces.sideClass seed q.hole q.left <;>
+    cases leadingRow row 3 (toward q.hole q.left 4) <;> cases fifthPulse seed q.hole <;> decide
 
-private theorem hasGuards (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p)
-    (fit : ThreeLines.Fits (augmented readings requests) row) (q : Request) (used : q ∈ requests) :
-    row (residue p q.hole) = false ∧ leadingRow row 2 (toward q.hole q.left 3) = true := by
-  have first := fit (q.seedReading)
+private def labelWidth (tag : Fin 4) : Nat :=
+  if tag = 0 then 1 else if tag = 1 then 4 else if tag = 2 then 6 else 8
+
+private def labelRow (a b : Fin 4) : Row 16 :=
+  fun i => i.val != 0 && i.val != 17-labelWidth a && i.val != labelWidth b
+
+private theorem labelRow_labels (a b : Fin 4) :
+    (labelRow a b) (residue 16 0) = false ∧ side (labelRow a b) 0 true = a ∧ side (labelRow a b) 0 false = b := by
+  revert a b
+  decide +kernel
+
+/-- All label pairs can occur at one hole. A single period of length 17 suffices. -/
+theorem tagBit_realized (a b : Fin 4) :
+    ∃ row : Row 16, row (residue 16 0) = false ∧ ∀ high left,
+      (fifthReplay (planarRule high) (fun y => row (residue 16 y)) 6).2 (toward 0 left 1) = tagBit a b left := by
+  obtain ⟨dead,incoming,outgoing⟩ := labelRow_labels a b
+  refine ⟨labelRow a b,dead,?_⟩
+  intro high left
+  have read := (bit_exact ⟨0,false,false,left⟩ (labelRow a b) high dead).symm
+  change _ = tagBit (side (labelRow a b) 0 true) (side (labelRow a b) 0 false) left at read
+  rwa [incoming,outgoing] at read
+
+private theorem hasHole (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p)
+    (requireFive : Bool) (fit : ThreeLines.Fits (augmented readings requests requireFive) row)
+    (q : Request) (used : q ∈ requests) : row (residue p q.hole) = false := by
+  have first := fit q.seedReading
     (List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨q,used,List.mem_cons_self⟩)))
   change leadingRow row 0 q.hole = false at first
-  rw [probe_zero] at first
-  have live := fit (.outer ⟨toward q.hole q.left 3,⟨2,false,true,false⟩⟩)
-    (List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨q,used,by simp⟩)))
-  exact ⟨first,live⟩
+  rwa [probe_zero] at first
 
-def Fits (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p) : Prop :=
-  ThreeLines.Fits (augmented readings requests) row ∧ ∀ q ∈ requests,
-    (fifthReplay life (fun y => row (residue p y)) 6).2 (toward q.hole q.left 1) = q.live
+/-- With the default scope, require five live cells on the chosen side at age zero. -/
+def Fits (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p) (requireFive : Bool := true) :
+    Prop :=
+  ThreeLines.Fits (augmented readings requests requireFive) row ∧ ∀ q ∈ requests,
+    (fifthReplay life (fun y => row (residue p y)) 6).2 (q.offset 1) = q.live
 
 private def permits (requests : List Request) (a : Fin (p+1)) (arriving departing : Fin 4) : Bool :=
   requests.all fun q => if residue p q.hole = a then tagBit arriving departing q.left == q.live else true
 
 private def step (readings : List ThreeLines.Reading) (requests : List Request) (a b : Fin (p+1))
-    (arriving : Fin 4) : Option (Fin 4) :=
+    (arriving : Fin 4) (requireFive : Bool) : Option (Fin 4) :=
   let departing := label (Gap.mk a b).width
-  if ThreeLines.allows (augmented readings requests) a b && permits requests a arriving departing
+  if ThreeLines.allows (augmented readings requests requireFive) a b && permits requests a arriving departing
   then some departing else none
 
 private theorem cycle_fits (readings : List ThreeLines.Reading) (requests : List Request) (head : Fin (p+1))
-    (rest : List (Fin (p+1))) (ordered : (head::rest).Pairwise (fun a b => a.val < b.val)) :
-    OrderedCycles.WithState.Cycle (step readings requests) (head::rest) ↔
-      Fits readings requests (SparseRow.ofZeros p (head::rest)).alive := by
+    (rest : List (Fin (p+1))) (requireFive : Bool) (ordered : (head::rest).Pairwise (fun a b => a.val < b.val)) :
+    OrderedCycles.WithState.Cycle (fun a b s => step readings requests a b s requireFive) (head::rest) ↔
+      Fits readings requests (SparseRow.ofZeros p (head::rest)).alive requireFive := by
   let row := (SparseRow.ofZeros p (head::rest)).alive
   let stateAt (a : Fin (p+1)) := side row (coordinate a) true
-  let checked (a b : Fin (p+1)) := ThreeLines.allows (augmented readings requests) a b &&
+  let checked (a b : Fin (p+1)) := ThreeLines.allows (augmented readings requests requireFive) a b &&
     permits requests a (stateAt a) (side row (coordinate a) false)
   have labels (a b : Fin (p+1)) (used : (a,b) ∈ closingEdges head head rest) :
       label (Gap.mk a b).width = stateAt b ∧ label (Gap.mk a b).width = side row (coordinate a) false := by
@@ -180,21 +250,21 @@ private theorem cycle_fits (readings : List ThreeLines.Reading) (requests : List
     exact ⟨(side_label _ row clear true _ (residue_coordinate b)).symm,
       (side_label _ row clear false _ (residue_coordinate a)).symm⟩
   have destination (a b : Fin (p+1)) (used : (a,b) ∈ closingEdges head head rest) (s t : Fin 4)
-      (hit : step readings requests a b s = some t) : t = stateAt b := by
+      (hit : step readings requests a b s requireFive = some t) : t = stateAt b := by
     unfold step at hit
     dsimp only at hit
     split at hit
     · exact (Option.some.inj hit).symm.trans (labels a b used).1
     · contradiction
   have condition (a b : Fin (p+1)) (used : (a,b) ∈ closingEdges head head rest) :
-      step readings requests a b (stateAt a) = if checked a b then some (stateAt b) else none := by
-    have accepted : (ThreeLines.allows (augmented readings requests) a b &&
+      step readings requests a b (stateAt a) requireFive = if checked a b then some (stateAt b) else none := by
+    have accepted : (ThreeLines.allows (augmented readings requests requireFive) a b &&
         permits requests a (stateAt a) (label (Gap.mk a b).width)) = checked a b := by
       rw [(labels a b used).2]
     simp only [step]
     rw [accepted,(labels a b used).1]
-  have walk := OrderedCycles.WithState.walk_stateAt (step readings requests) stateAt checked head head rest condition
-  have equivalence : OrderedCycles.WithState.Cycle (step readings requests) (head::rest) ↔
+  have walk := OrderedCycles.WithState.walk_stateAt (fun a b s => step readings requests a b s requireFive) stateAt checked head head rest condition
+  have equivalence : OrderedCycles.WithState.Cycle (fun a b s => step readings requests a b s requireFive) (head::rest) ↔
       OrderedCycles.Walk checked head head rest := by
     constructor
     · rintro ⟨initial,closed⟩
@@ -204,14 +274,14 @@ private theorem cycle_fits (readings : List ThreeLines.Reading) (requests : List
   rw [equivalence,walk_iff_all]
   constructor
   · intro all
-    have edges := (walk_iff_all (ThreeLines.allows (augmented readings requests)) head head rest).mpr fun a b used => by
+    have edges := (walk_iff_all (ThreeLines.allows (augmented readings requests requireFive)) head head rest).mpr fun a b used => by
       have allowed := all a b used
       simp only [checked,Bool.and_eq_true] at allowed
       exact allowed.1
     have fits := (ThreeLines.cycle_fits _ _ ordered (by simp)).mp edges
     refine ⟨fits,?_⟩
     intro q used
-    obtain ⟨dead,first⟩ := hasGuards readings requests row fits q used
+    have dead := hasHole readings requests row requireFive fits q used
     have member := (TrailColumns.dead_ofZeros ..).mp dead
     rw [← closingEdges_sources head head rest] at member
     obtain ⟨⟨a,b⟩,edge,atQ⟩ := List.mem_map.mp member
@@ -220,9 +290,9 @@ private theorem cycle_fits (readings : List ThreeLines.Reading) (requests : List
     have atRead := edgeOk.2 q used
     change a = residue p q.hole at atQ
     simp only [stateAt,atQ,if_true,beq_iff_eq,side_residue] at atRead
-    exact (bit_exact q row false dead first).symm.trans atRead
+    exact (bit_exact q row false dead).symm.trans atRead
   · rintro ⟨fits,interiors⟩ a b used
-    have edges : OrderedCycles.Cycle (ThreeLines.allows (augmented readings requests)) (head::rest) :=
+    have edges : OrderedCycles.Cycle (ThreeLines.allows (augmented readings requests requireFive)) (head::rest) :=
       (ThreeLines.cycle_fits _ _ ordered (by simp)).mpr fits
     have allowed := (walk_iff_all _ head head rest).mp edges a b used
     simp only [checked,Bool.and_eq_true,permits,List.all_eq_true]
@@ -230,23 +300,23 @@ private theorem cycle_fits (readings : List ThreeLines.Reading) (requests : List
     intro q listed
     split
     · rename_i here
-      obtain ⟨dead,first⟩ := hasGuards readings requests row fits q listed
+      have dead := hasHole readings requests row requireFive fits q listed
       rw [← here,beq_iff_eq]
       simp only [stateAt,side_residue]
-      exact (bit_exact q row false dead first).trans (interiors q listed)
+      exact (bit_exact q row false dead).trans (interiors q listed)
     · rfl
 
 private def sampleCuts (p : Nat) (q : Request) : List Nat :=
   (List.range 15).flatMap fun (j : Nat) => TrailColumns.columnCuts p (q.hole-7+(j : Int)) []
 
-private def cuts (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : List Nat :=
-  ThreeLines.directCuts p (augmented readings requests) ++ requests.flatMap (sampleCuts p)
+private def cuts (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) (requireFive : Bool) : List Nat :=
+  ThreeLines.directCuts p (augmented readings requests requireFive) ++ requests.flatMap (sampleCuts p)
 
-def candidates (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : List (Fin (p+1)) :=
-  TrailColumns.candidatesAtCuts p (cuts p readings requests)
+def candidates (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) (requireFive : Bool := true) : List (Fin (p+1)) :=
+  TrailColumns.candidatesAtCuts p (cuts p readings requests requireFive)
 
-theorem candidates_length (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) :
-    (candidates p readings requests).length ≤ 2*ThreeLines.cutBudget (augmented readings requests)+1+30*requests.length := by
+theorem candidates_length (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) (requireFive : Bool := true) :
+    (candidates p readings requests requireFive).length ≤ 2*ThreeLines.cutBudget (augmented readings requests requireFive)+1+30*requests.length := by
   have samples (qs : List Request) : (qs.flatMap (sampleCuts p)).length ≤ 30*qs.length := by
     induction qs with
     | nil => simp
@@ -254,9 +324,38 @@ theorem candidates_length (p : Nat) (readings : List ThreeLines.Reading) (reques
       have size : (sampleCuts p q).length = 30 := rfl
       simp only [List.flatMap_cons,List.length_append,List.length_cons,size]
       omega
-  have core := ThreeLines.directCuts_length p (augmented readings requests)
+  have core := ThreeLines.directCuts_length p (augmented readings requests requireFive)
   have span := samples requests
   exact Nat.le_trans (TrailColumns.candidatesAtCuts_length p _) (by simp only [cuts,List.length_append]; omega)
+
+theorem candidates_bounded (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request)
+    (requireFive : Bool := true) :
+    (candidates p readings requests requireFive).length ≤
+      2*ThreeLines.cutBudget readings+1+(if requireFive then 46 else 38)*requests.length := by
+  have appendBudget (a b : List ThreeLines.Reading) :
+      ThreeLines.cutBudget (a++b) = ThreeLines.cutBudget a+ThreeLines.cutBudget b := by
+    induction a with
+    | nil => simp [ThreeLines.cutBudget]
+    | cons q qs ih =>
+      simp only [List.cons_append,ThreeLines.cutBudget,List.map_cons,List.sum_cons] at ih ⊢
+      rw [ih]
+      omega
+  have extra (qs : List Request) :
+      ThreeLines.cutBudget (qs.flatMap fun q => q.probes requireFive) =
+        (if requireFive then 8 else 4)*qs.length := by
+    induction qs with
+    | nil => simp [ThreeLines.cutBudget]
+    | cons q qs ih =>
+      rw [List.flatMap_cons,appendBudget,ih]
+      cases requireFive <;>
+        simp [Request.probes,Request.seedReading,Request.fiveReading,FifthPulseInverse.Request.seedReading,
+          ThreeLines.cutBudget,ThreeLines.Reading.thresholdLimit,Nat.mul_succ,Nat.add_comm]
+  have total : ThreeLines.cutBudget (augmented readings requests requireFive) =
+      ThreeLines.cutBudget readings+(if requireFive then 8 else 4)*requests.length := by
+    rw [augmented,appendBudget,extra]
+  have bound := candidates_length p readings requests requireFive
+  rw [total] at bound
+  cases requireFive <;> simp only [Bool.false_eq_true,if_false,if_true] at bound ⊢ <;> omega
 
 private theorem sameFifth (a b : Int → Bool) (x : Int) (time : Nat)
     (agree : ∀ d : Int, -(time : Int) ≤ d → d ≤ time → a (x+d) = b (x+d)) :
@@ -266,9 +365,9 @@ private theorem sameFifth (a b : Int → Bool) (x : Int) (time : Nat)
   exact congrArg FifthColumn.fifth same
 
 private theorem compress_fits (readings : List ThreeLines.Reading) (requests : List Request)
-    (holes : List (Fin (p+1))) (fit : Fits readings requests (SparseRow.ofZeros p holes).alive) :
-    Fits readings requests (SparseRow.ofZeros p (TrailColumns.compressAtCuts p (cuts p readings requests) holes)).alive := by
-  let directory := cuts p readings requests
+    (holes : List (Fin (p+1))) (requireFive : Bool) (fit : Fits readings requests (SparseRow.ofZeros p holes).alive requireFive) :
+    Fits readings requests (SparseRow.ofZeros p (TrailColumns.compressAtCuts p (cuts p readings requests requireFive) holes)).alive requireFive := by
+  let directory := cuts p readings requests requireFive
   let row := (SparseRow.ofZeros p holes).alive
   let small := (SparseRow.ofZeros p (TrailColumns.compressAtCuts p directory holes)).alive
   refine ⟨?_,?_⟩
@@ -302,68 +401,72 @@ private theorem compress_fits (readings : List ThreeLines.Reading) (requests : L
     change (fifthReplay life (fun y => small (residue p y)) 6).2 x = q.live
     exact equal.trans hit
 
-def solveHoles (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) : Option (List (Fin (p+1))) :=
+def solveHoles (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) (requireFive : Bool := true) : Option (List (Fin (p+1))) :=
   match requests with
   | [] => ThreeLines.solveHolesDirect p readings
-  | _::_ => OrderedCycles.WithState.solve (step readings requests) (candidates p readings requests)
+  | _::_ => OrderedCycles.WithState.solve (fun a b s => step readings requests a b s requireFive) (candidates p readings requests requireFive)
 
 theorem solveHoles_sound {p : Nat} {readings : List ThreeLines.Reading} {requests : List Request} {holes : List (Fin (p+1))}
-    (hit : solveHoles p readings requests = some holes) :
-    holes.Pairwise (fun a b => a.val < b.val) ∧ Fits readings requests (SparseRow.ofZeros p holes).alive := by
+    {requireFive : Bool} (hit : solveHoles p readings requests requireFive = some holes) :
+    holes.Pairwise (fun a b => a.val < b.val) ∧ Fits readings requests (SparseRow.ofZeros p holes).alive requireFive := by
   cases requests with
   | nil =>
     obtain ⟨ordered,fit⟩ := ThreeLines.solveHolesDirect_sound hit
     exact ⟨ordered,by simpa [Fits,augmented] using fit⟩
   | cons q rest =>
     obtain ⟨within,closed⟩ := OrderedCycles.WithState.solve_sound _ _ _ hit
-    have sorted := (TrailColumns.candidatesAtCuts_ordered p (cuts p readings (q::rest))).sublist within
+    have sorted := (TrailColumns.candidatesAtCuts_ordered p (cuts p readings (q::rest) requireFive)).sublist within
     cases holes with
     | nil => contradiction
-    | cons head tail => exact ⟨sorted,(cycle_fits readings (q::rest) head tail sorted).mp closed⟩
+    | cons head tail => exact ⟨sorted,(cycle_fits readings (q::rest) head tail requireFive sorted).mp closed⟩
 
 theorem solveHoles_le (p : Nat) (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p)
-    (fit : Fits readings requests row) :
-    ∃ holes, solveHoles p readings requests = some holes ∧ holes.length ≤ FrontInverse.zeroCount row := by
+    {requireFive : Bool} (fit : Fits readings requests row requireFive) :
+    ∃ holes, solveHoles p readings requests requireFive = some holes ∧ holes.length ≤ FrontInverse.zeroCount row := by
   cases requests with
   | nil => exact ThreeLines.solveHolesDirect_le p readings row (by simpa [augmented] using fit.1)
   | cons q rest =>
     let original := (List.finRange (p+1)).filter fun i => !row i
-    let directory := cuts p readings (q::rest)
+    let directory := cuts p readings (q::rest) requireFive
     let smaller := TrailColumns.compressAtCuts p directory original
     have exactRow : (SparseRow.ofZeros p original).alive = row := funext (SparseRow.alive_encode p row)
-    have good := compress_fits readings (q::rest) original (exactRow.symm ▸ fit)
+    have good := compress_fits readings (q::rest) original requireFive (exactRow.symm ▸ fit)
     have zero : 0 ∈ directory := List.mem_append.mpr (.inl List.mem_cons_self)
     have sorted := TrailColumns.compressAtCuts_ordered directory original
-    have within := TrailColumns.ordered_sublist smaller (candidates p readings (q::rest)) sorted
+    have within := TrailColumns.ordered_sublist smaller (candidates p readings (q::rest) requireFive) sorted
       (TrailColumns.candidatesAtCuts_ordered p directory) (TrailColumns.compressAtCuts_subset directory zero original)
-    have dead := (hasGuards readings (q::rest) _ good.1 q List.mem_cons_self).1
+    have dead := hasHole readings (q::rest) _ requireFive good.1 q List.mem_cons_self
     have atLeastOne := (TrailColumns.dead_ofZeros ..).mp dead
     cases shape : smaller with
     | nil => rw [show TrailColumns.compressAtCuts p directory original = [] from shape] at atLeastOne; contradiction
     | cons head tail =>
       change smaller.Pairwise _ at sorted
       rw [shape] at sorted within
-      change Fits readings (q::rest) (SparseRow.ofZeros p smaller).alive at good
+      change Fits readings (q::rest) (SparseRow.ofZeros p smaller).alive requireFive at good
       rw [shape] at good
       obtain ⟨answer,chosen,bound⟩ := OrderedCycles.WithState.solve_le _ _ _ within
-        ((cycle_fits readings (q::rest) head tail sorted).mpr good)
+        ((cycle_fits readings (q::rest) head tail requireFive sorted).mpr good)
       rw [← shape] at bound
       exact ⟨answer,chosen,Nat.le_trans bound (TrailColumns.compressAtCuts_length directory original)⟩
 
-def compile (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request) : Option (FrontProgram p) :=
-  (solveHoles p readings requests).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
+def compile (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request) (requireFive : Bool := true) : Option (FrontProgram p) :=
+  (solveHoles p readings requests requireFive).map fun holes => ⟨SparseRow.ofZeros p holes,origin,0⟩
 
-theorem fits_iff (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p) (high : Bool) :
-    Fits readings requests row ↔ ThreeLines.Fits readings row ∧ ∀ q ∈ requests,
-      row (residue p q.hole) = false ∧ leadingRow row 2 (q.offset 3) = true ∧
+theorem fits_byScope_iff (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p)
+    (high requireFive : Bool) :
+    Fits readings requests row requireFive ↔ ThreeLines.Fits readings row ∧ ∀ q ∈ requests,
+      row (residue p q.hole) = false ∧ (requireFive = true → leadingRow row 2 (q.offset 3) = true) ∧
       (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (q.offset 1) = q.live := by
   constructor
   · rintro ⟨ordinary,interiors⟩
     refine ⟨fun q used => ordinary q (List.mem_append.mpr (.inl used)),?_⟩
     intro q used
-    obtain ⟨dead,first⟩ := hasGuards readings requests row ordinary q used
-    exact ⟨dead,first,(bit_exact q row high dead first).symm.trans
-      ((bit_exact q row false dead first).trans (interiors q used))⟩
+    have dead := hasHole readings requests row requireFive ordinary q used
+    have first (yes : requireFive = true) : leadingRow row 2 (q.offset 3) = true :=
+      ordinary q.fiveReading (List.mem_append.mpr (.inr
+        (List.mem_flatMap.mpr ⟨q,used,by simp [Request.probes,yes]⟩)))
+    exact ⟨dead,first,(bit_exact q row high dead).symm.trans
+      ((bit_exact q row false dead).trans (interiors q used))⟩
   · rintro ⟨ordinary,interiors⟩
     constructor
     · intro read used
@@ -371,18 +474,32 @@ theorem fits_iff (readings : List ThreeLines.Reading) (requests : List Request) 
       · exact ordinary read old
       · obtain ⟨q,listed,belongs⟩ := List.mem_flatMap.mp added
         obtain ⟨dead,first,_⟩ := interiors q listed
-        simp only [List.mem_cons,List.not_mem_nil,or_false] at belongs
-        rcases belongs with rfl | rfl
+        rcases List.mem_cons.mp belongs with rfl | guarded
         · change leadingRow row 0 q.hole = false
-          rw [probe_zero]
-          exact dead
-        · exact first
+          rwa [probe_zero]
+        · cases yes : requireFive
+          · simp [Request.probes,yes] at guarded
+          · simp [Request.probes,yes] at guarded
+            subst read
+            exact first yes
     · intro q used
-      obtain ⟨dead,first,cell⟩ := interiors q used
-      exact (bit_exact q row false dead first).symm.trans ((bit_exact q row high dead first).trans cell)
+      obtain ⟨dead,_,cell⟩ := interiors q used
+      exact (bit_exact q row false dead).symm.trans ((bit_exact q row high dead).trans cell)
 
-theorem compile_complete (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request) :
-    (compile p origin readings requests).isSome = true ↔ ∃ row : Row p, Fits readings requests row := by
+theorem fits_iff (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p) (high : Bool) :
+    Fits readings requests row ↔ ThreeLines.Fits readings row ∧ ∀ q ∈ requests,
+      row (residue p q.hole) = false ∧ leadingRow row 2 (q.offset 3) = true ∧
+      (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (q.offset 1) = q.live := by
+  simpa using fits_byScope_iff readings requests row high true
+
+theorem fitsAdjacent_iff (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p) (high : Bool) :
+    Fits readings requests row false ↔ ThreeLines.Fits readings row ∧ ∀ q ∈ requests,
+      row (residue p q.hole) = false ∧
+      (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (q.offset 1) = q.live := by
+  simpa using fits_byScope_iff readings requests row high false
+
+theorem compile_complete (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request) (requireFive : Bool := true) :
+    (compile p origin readings requests requireFive).isSome = true ↔ ∃ row : Row p, Fits readings requests row requireFive := by
   constructor
   · intro success
     obtain ⟨_,hit⟩ := Option.isSome_iff_exists.mp success
@@ -393,19 +510,19 @@ theorem compile_complete (p : Nat) (origin : Int) (readings : List ThreeLines.Re
     simp [compile,chosen]
 
 theorem compile_optimal {p : Nat} {origin : Int} {readings : List ThreeLines.Reading} {requests : List Request}
-    {program : FrontProgram p} (hit : compile p origin readings requests = some program) (row : Row p)
-    (fit : Fits readings requests row) : FrontInverse.zeroCount program.row.alive ≤ FrontInverse.zeroCount row := by
+    {requireFive : Bool} {program : FrontProgram p} (hit : compile p origin readings requests requireFive = some program) (row : Row p)
+    (fit : Fits readings requests row requireFive) : FrontInverse.zeroCount program.row.alive ≤ FrontInverse.zeroCount row := by
   obtain ⟨holes,chosen,rfl⟩ := Option.map_eq_some'.mp hit
   obtain ⟨other,found,bound⟩ := solveHoles_le p readings requests row fit
   rw [TrailColumns.zeroCount_exact holes (solveHoles_sound chosen).1,Option.some.inj (chosen.symm.trans found)]
   exact bound
 
 theorem compile_physical {p : Nat} {origin : Int} {readings : List ThreeLines.Reading} {requests : List Request}
-    {program : FrontProgram p} (hit : compile p origin readings requests = some program) (high : Bool) :
+    {requireFive : Bool} {program : FrontProgram p} (hit : compile p origin readings requests requireFive = some program) (high : Bool) :
     (∀ q ∈ readings, evolve (planarRule high) q.age program.initial (q.site origin) = q.live) ∧
     (∀ q ∈ requests, evolve (planarRule high) 6 program.initial (q.site origin) = q.live) := by
   obtain ⟨holes,chosen,rfl⟩ := Option.map_eq_some'.mp hit
-  have fit := (fits_iff _ _ _ high).mp (solveHoles_sound chosen).2
+  have fit := (fits_byScope_iff _ _ _ high requireFive).mp (solveHoles_sound chosen).2
   constructor
   · intro q used
     rw [FrontProgram.initial,← q.readFor_physical _ (ruleChoice high),← q.rules_agree _ (ruleChoice high)]
