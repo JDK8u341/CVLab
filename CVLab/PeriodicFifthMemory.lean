@@ -36,6 +36,41 @@ private theorem sixthColumn_exact (run : FifthRunProgram) (high : Bool) (x : Int
     rw [if_neg (fun h => outside (inside.mpr h))]
     rfl
 
+/-- A single read at age six takes three bounded cones from age five. -/
+def FifthRunProgram.readSix (run : FifthRunProgram) (high : Bool) (i : Fin run.width) : Bool :=
+  let x := run.start+i.val
+  let rule := planarRule high
+  (FifthColumn.next rule (run.atFive rule (x-1)) (run.atFive rule x) (run.atFive rule (x+1))).fifth
+
+theorem FifthRunProgram.readSix_exact (run : FifthRunProgram) (high : Bool) (i : Fin run.width) :
+    run.readSix high i = run.read high 6 i := by
+  have fits := i.isLt
+  have active : ¬ fifthRunExpiry run.width ≤ 6 := by dsimp [fifthRunExpiry]; omega
+  simp only [FifthRunProgram.read,if_neg active,show ¬ (6 : Nat) < 6 by decide,if_false,Nat.sub_self,
+    afterExchange,iterate,← run.atSix_get,readSix]
+  rfl
+
+/-- At the first step of exchange each pulse affects only the adjacent endpoint. -/
+theorem FifthRunProgram.readSix_congr (a : Int) (width : Nat) (left right left' right' high : Bool) (i : Fin width)
+    (atStart : i.val = 0 → left = left') (atEnd : i.val+1 = width → right = right') :
+    (FifthRunProgram.mk a width left right).readSix high i = (FifthRunProgram.mk a width left' right').readSix high i := by
+  have fits := i.isLt
+  let x := a+(i.val : Int)
+  have localAt (z : Int) (low : x-1 ≤ z) (hi : z ≤ x+1) :
+      (FifthRunProgram.mk a width left right).atFive (planarRule high) z =
+        (FifthRunProgram.mk a width left' right').atFive (planarRule high) z := by
+    change (if z = a-1 then _ else if z = a+width then _ else _) =
+      (if z = a-1 then _ else if z = a+width then _ else _)
+    by_cases first : z = a-1
+    · have zero : i.val = 0 := by dsimp [x] at *; omega
+      simp [first,atStart zero]
+    · by_cases last : z = a+width
+      · have endIndex : i.val+1 = width := by dsimp [x] at *; omega
+        simp only [if_neg first,if_pos last,atEnd endIndex]
+      · simp only [if_neg first,if_neg last,FifthRunProgram.finish]
+  dsimp only [FifthRunProgram.readSix,FifthRunProgram.start]
+  rw [localAt (x-1) (by omega) (by omega),localAt x (by omega) (by omega),localAt (x+1) (by omega) (by omega)]
+
 private def seventhColumn (run : FifthRunProgram) (high : Bool) (x : Int) : FifthColumn :=
   FifthColumn.next (planarRule high) (sixthColumn run high (x-1))
     (sixthColumn run high x) (sixthColumn run high (x+1))
@@ -118,6 +153,60 @@ private theorem afterExchange_no_translation (run : FifthRunProgram) (high : Boo
     run.afterExchange high n = (FifthRunProgram.mk 0 run.width run.leftPulse run.rightPulse).afterExchange high n := by
   cases run
   rfl
+
+private def firstSixBit (width : Nat) (pulse : Bool) : Bool :=
+  if width < 5 then false else if width < 7 then pulse else !pulse
+
+set_option maxRecDepth 4096 in
+private theorem firstSix_small (width : Fin 9) (high left right : Bool) (positive : 0 < width.val) :
+    (((FifthRunProgram.mk 0 width.val left right).atSix (planarRule high)).get ⟨0,positive⟩).fifth =
+      firstSixBit width.val left := by
+  have values : width.val = 1 ∨ width.val = 2 ∨ width.val = 3 ∨ width.val = 4 ∨ width.val = 5 ∨
+      width.val = 6 ∨ width.val = 7 ∨ width.val = 8 := by have h := width.isLt; omega
+  let check (w : Nat) :=
+    ((((FifthRunProgram.mk 0 w left right).atSix (planarRule high))[0]?).getD (FifthColumn.seed false)).fifth =
+      firstSixBit w left
+  suffices check width.val by
+    simpa [check,Vector.getElem?_eq_getElem positive] using this
+  rcases values with h | h | h | h | h | h | h | h <;> simp only [h] <;> dsimp only [check] <;>
+    cases high <;> cases left <;> cases right <;> decide +kernel
+
+set_option maxRecDepth 4096 in
+private theorem firstSix_nine (high left : Bool) :
+    (((FifthRunProgram.mk 0 9 left false).atSix (planarRule high)).get ⟨0,by decide +revert⟩).fifth = !left := by
+  cases high <;> cases left <;> decide +kernel
+
+/-- A pulse turns the first cell on at widths five and six, and turns it off at larger widths. -/
+theorem FifthRunProgram.readSix_first (run : FifthRunProgram) (high : Bool) (positive : 0 < run.width) :
+    run.readSix high ⟨0,positive⟩ =
+      if run.width < 5 then false else if run.width < 7 then run.leftPulse else !run.leftPulse := by
+  let rule := planarRule high
+  change run.readSix high ⟨0,positive⟩ = firstSixBit run.width run.leftPulse
+  by_cases wide : 9 ≤ run.width
+  · let short : FifthRunProgram := ⟨0,9,run.leftPulse,false⟩
+    have same (d : Int) (lo : -1 ≤ d) (hi : d ≤ 1) : run.atFive rule (run.start+d) = short.atFive rule d := by
+      have enough : 9 ≤ short.width := by change 9 ≤ 9; decide
+      simpa only [short,Int.zero_add] using atFive_prefix run short rule wide enough rfl d (by omega) (by omega)
+    have prior : run.readSix high ⟨0,positive⟩ = short.readSix high ⟨0,by change 0 < 9; decide⟩ := by
+      unfold FifthRunProgram.readSix
+      change (FifthColumn.next rule (run.atFive rule (run.start+0-1)) (run.atFive rule (run.start+0))
+        (run.atFive rule (run.start+0+1))).fifth = _
+      rw [show run.start+0-1 = run.start+(-1) by omega,show run.start+0+1 = run.start+1 by omega,
+        same (-1) (by decide) (by decide),same 0 (by decide) (by decide),same 1 (by decide) (by decide)]
+      rfl
+    rw [prior]
+    simp only [firstSixBit,if_neg (show ¬run.width < 5 by omega),if_neg (show ¬run.width < 7 by omega)]
+    have result := firstSix_nine high run.leftPulse
+    change ((short.atSix rule).get ⟨0,by change 0 < 9; decide⟩).fifth = _ at result
+    rw [short.atSix_get] at result
+    exact result
+  · have same := afterExchange_no_translation run high 0
+    have values := congrArg (fun columns : Vector FifthColumn run.width => (columns.get ⟨0,positive⟩).fifth) same
+    change ((run.atSix rule).get ⟨0,positive⟩).fifth = _ at values
+    rw [run.atSix_get] at values
+    change run.readSix high ⟨0,positive⟩ = _ at values
+    rw [values]
+    exact firstSix_small ⟨run.width,by omega⟩ high run.leftPulse run.rightPulse positive
 
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1600000 in

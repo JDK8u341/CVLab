@@ -1,4 +1,5 @@
 import CVLab.PeriodicFifthPulseInverse
+import CVLab.PeriodicFifthEdgeInverse
 import CVLab.PeriodicFrontProgram
 
 open CVLab CVLab.PeriodicColumns CVLab.PeriodicColumns.FifthInterfaces
@@ -60,6 +61,9 @@ private def checkTriple (a b c : Nat) (positive : 0 < a ∧ 0 < b ∧ 0 < c) (la
         for i in List.finRange program.width do
           unless program.read high age i == expected (program.start+i.val) age do
             throw (IO.userError s!"Incorrect interior for widths {a}, {b}, {c}, age {age}")
+          if age == 6 then
+            unless program.readSix high i == expected (program.start+i.val) age do
+              throw (IO.userError "The bounded age-six reader changed an interior bit")
           checked := checked+1
   return checked
 
@@ -163,6 +167,59 @@ private def checkTaggedTie : IO Unit := do
   unless old == some [0,1] && new == old do
     throw (IO.userError "A tie across destination states must prefer the earlier address")
 
+private def checkInteriorInverse (p : Nat) : IO Nat := do
+  let table := (List.range (2^(p+1))).map fun mask =>
+    let row : Row p := fun i => mask.testBit i.val
+    (row,FrontInverse.zeroCount row,trace p row false 6)
+  let x : Int := -3*(p+1 : Nat)
+  let mut successful := 0
+  for flags in [:8] do
+    let q : FifthEdgeInverse.Request := ⟨x,flags.testBit 0,flags.testBit 1,flags.testBit 2⟩
+    let readings : List ThreeLines.Reading := [.outer ⟨x-1,⟨0,false,flags.testBit 2,q.upper⟩⟩]
+    let minimum := (table.filterMap fun (row,count,frames) =>
+      let all (count : Nat) := (List.range count).all fun (j : Nat) => row (residue p (x+1+(j : Int)))
+      if !(row (residue p x)) && all 5 && all 7 == q.wide && traceRead p frames (x+1) 6 == q.live &&
+          row (residue p (x-1)) == flags.testBit 2 then some count else none).min?
+    let actual := FifthEdgeInverse.compile p 13 readings [q]
+    unless actual.map (fun program => FrontInverse.zeroCount program.row.alive) == minimum do
+      throw (IO.userError s!"Guarded interior minimum disagreed at period {p+1}, flags {flags}")
+    if let some program := actual then
+      successful := successful+1
+      for high in [false,true] do
+        unless (program.advance 6).read high (q.site 13) == q.live &&
+            readings.all (fun r => (program.advance r.age).read high (r.site 13) == r.live) do
+          throw (IO.userError "A guarded interior witness failed planar replay")
+  return successful
+
+private def checkLargeInterior : IO Unit := do
+  let period : Nat := 2^90
+  let p := period-1
+  let x : Int := -(period : Int)*10^100
+  for wide in [false,true] do
+    let distance : Int := if wide then 8 else 6
+    let requested : FifthEdgeInverse.Request := ⟨x,wide,!wide,wide⟩
+    let readings : List ThreeLines.Reading := [.outer ⟨x-4,⟨0,false,false,true⟩⟩,
+      .outer ⟨x+distance,⟨0,false,false,false⟩⟩,.outer ⟨x-2,⟨1,false,true,false⟩⟩,
+      .fourth x (10^100+1) false false]
+    let start ← IO.monoNanosNow
+    let some witness := FifthEdgeInverse.compile p 9 readings [requested]
+      | throw (IO.userError "Expected a guarded interior witness")
+    let done ← IO.monoNanosNow
+    unless [residue p x,residue p (x-4),residue p (x+distance)].all (fun i => !(witness.row.alive i)) do
+      throw (IO.userError "The guarded interior solver lost a forced hole")
+    for high in [false,true] do
+      unless (witness.advance 5).read high (requested.pulse.site 9) &&
+          (witness.advance 6).read high (requested.site 9) == requested.live do
+        throw (IO.userError "The same pulse must light a medium run and darken a long one")
+    let opposite : FifthEdgeInverse.Request := {requested with hole := x+period,live := wide,upper := !wide}
+    unless (FifthEdgeInverse.compile p 9 readings [requested,opposite]).isNone do
+      throw (IO.userError "Conflicting sixth-generation requests at the same residue were accepted")
+    IO.println s!"Period 2^90, right run of width {distance-1}, requested bit {requested.live}: {(done-start)/1000} μs."
+  let wide : FifthRunProgram := ⟨x+1,period/2,true,false⟩
+  let i : Fin wide.width := ⟨0,by change 0 < (2^90/2 : Nat); decide⟩
+  unless !(wide.readSix false i) && !(wide.readSix true i) do
+    throw (IO.userError "A single query must cross the large run width without allocating the run")
+
 def main : IO Unit := do
   let mut count := 0
   for a in List.range 8 do
@@ -179,3 +236,8 @@ def main : IO Unit := do
   checkTaggedTie
   checkLargeInverse
   IO.println s!"352 joint inverses preserved the complete chosen result and matched exhaustive minima; {accepted} witnesses passed planar replay in both rules."
+  let mut interiors := 0
+  for p in [:11] do
+    interiors := interiors+(← checkInteriorInverse p)
+  checkLargeInterior
+  IO.println s!"88 guarded age-six inverses matched exhaustive minima; {interiors} witnesses passed planar replay."

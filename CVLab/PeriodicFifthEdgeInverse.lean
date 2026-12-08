@@ -1,0 +1,183 @@
+import CVLab.PeriodicFifthPulseInverse
+import CVLab.PeriodicFifthMemory
+
+namespace CVLab.PeriodicColumns.FifthEdgeInverse
+
+open TrailInverse (Branch)
+
+/-- Locate the first live cell just to the right of a required initial hole.
+The live run length is five or six, or at least seven. -/
+structure Request where
+  hole : Int
+  wide : Bool
+  live : Bool
+  upper : Bool := false
+
+def Request.guards (q : Request) : List ThreeLines.Reading :=
+  [.outer ⟨q.hole+3,⟨2,false,true,false⟩⟩,.outer ⟨q.hole+4,⟨3,false,q.wide,false⟩⟩]
+
+def Request.pulse (q : Request) : FifthPulseInverse.Request :=
+  ⟨q.hole,if q.wide then !q.live else q.live,q.upper⟩
+
+def Request.site (q : Request) (origin : Int) : Point :=
+  (q.hole+1,if q.upper then origin+2 else origin-2)
+
+/-- Given the two guards, the leftmost interior read depends on just the left pulse. -/
+theorem firstCell_exact (row : Row p) (high : Bool) (z : Int) (wide : Bool)
+    (hole : row (residue p z) = false) (five : leadingRow row 2 (z+3) = true)
+    (seven : leadingRow row 3 (z+4) = wide) :
+    (fifthReplay (planarRule high) (fun y => row (residue p y)) 6).2 (z+1) =
+      if wide then !fifthPulse (fun y => row (residue p y)) z else fifthPulse (fun y => row (residue p y)) z := by
+  let seed := fun y => row (residue p y)
+  have goodFive := (leadingRow_iff row 2 (z+3)).mp five
+  have firstLive : seed (z+1) = true := goodFive _ (by omega) (by omega)
+  obtain ⟨branch,matched⟩ := Branch.exists_matches row (z+1)
+  cases branch with
+  | uniform =>
+    have live : row (residue p z) = true := matched _
+    rw [hole] at live
+    contradiction
+  | hole =>
+    change seed (z+1) = false at matched
+    rw [firstLive] at matched
+    contradiction
+  | run l r lp rp =>
+    obtain ⟨_,rightDead,inside⟩ := matched
+    have leftOne : l.val = 1 := by
+      by_cases one : l.val = 1
+      · exact one
+      · have dead := inside z (by omega) (by omega)
+        rw [hole] at dead
+        contradiction
+    let width := r.val
+    have live (y : Int) (lo : z+1 ≤ y) (hi : y < z+1+width) : seed y = true :=
+      inside y (by omega) hi
+    have left : seed (z+1-1) = false := by
+      rw [show z+1-1 = z by omega]
+      exact hole
+    have finish : seed (z+1+width) = false := rightDead
+    have enough : 5 ≤ width := by
+      apply Nat.le_of_not_gt
+      intro tooShort
+      have bad := goodFive (z+1+width) (by omega) (by omega)
+      change seed (z+1+width) = true at bad
+      rw [finish] at bad
+      contradiction
+    have classify : (7 ≤ width) ↔ wide = true := by
+      rw [← seven,leadingRow_iff]
+      constructor
+      · intro enough y lo hi
+        exact live y (by omega) (by omega)
+      · intro all
+        apply Nat.le_of_not_gt
+        intro tooShort
+        have bad := all (z+1+width) (by omega) (by omega)
+        change seed (z+1+width) = true at bad
+        rw [finish] at bad
+        contradiction
+    let run := FifthRunProgram.ofSeed seed (z+1) width
+    have atFirst := FifthRunProgram.read_exact seed high (z+1) width 6 ⟨0,rp⟩ live left finish
+    change run.read high 6 ⟨0,rp⟩ = _ at atFirst
+    rw [← (run.readSix_exact high ⟨0,rp⟩),run.readSix_first] at atFirst
+    rw [Int.ofNat_zero,Int.add_zero] at atFirst
+    change _ = if wide then !fifthPulse seed z else fifthPulse seed z
+    rw [← atFirst]
+    change (if width < 5 then false else if width < 7 then fifthPulse seed (z+1-1) else !fifthPulse seed (z+1-1)) = _
+    rw [if_neg (Nat.not_lt.mpr enough),show z+1-1 = z by omega]
+    cases wide <;> simp_all
+
+private def withGuards (readings : List ThreeLines.Reading) (requests : List Request) :=
+  readings ++ requests.flatMap Request.guards
+
+/-- Physical specification of the requested first-cell reads and their two initial length guards. -/
+def Fits (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p) : Prop :=
+  ThreeLines.Fits readings row ∧ ∀ q ∈ requests,
+    row (residue p q.hole) = false ∧ leadingRow row 2 (q.hole+3) = true ∧ leadingRow row 3 (q.hole+4) = q.wide ∧
+      (fifthReplay life (fun y => row (residue p y)) 6).2 (q.hole+1) = q.live
+
+private theorem guards_iff (q : Request) (row : Row p) :
+    ThreeLines.Fits q.guards row ↔ leadingRow row 2 (q.hole+3) = true ∧ leadingRow row 3 (q.hole+4) = q.wide := by
+  simp [ThreeLines.Fits,Request.guards,ThreeLines.Reading.readFor,ThreeLines.Reading.live,TrailColumns.Probe.read,
+    TrailDistance.Query.read]
+
+theorem lower_exact (readings : List ThreeLines.Reading) (requests : List Request) (row : Row p) :
+    FifthPulseInverse.Fits (withGuards readings requests) (requests.map Request.pulse) row ↔ Fits readings requests row := by
+  rw [FifthPulseInverse.fits_iff _ _ _ false]
+  constructor
+  · rintro ⟨ordinary,pulses⟩
+    refine ⟨fun q used => ordinary q (List.mem_append.mpr (.inl used)),?_⟩
+    intro q used
+    have guarded : ThreeLines.Fits q.guards row :=
+      fun read inside => ordinary read (List.mem_append.mpr (.inr (List.mem_flatMap.mpr ⟨q,used,inside⟩)))
+    obtain ⟨five,seven⟩ := (guards_iff q row).mp guarded
+    obtain ⟨hole,read⟩ := pulses q.pulse (List.mem_map_of_mem used)
+    change row (residue p q.hole) = false at hole
+    have pulseEq := (fifth_hole_birth false (fun y => row (residue p y)) q.hole hole).symm.trans read
+    change fifthPulse (fun y => row (residue p y)) q.hole = (if q.wide then !q.live else q.live) at pulseEq
+    refine ⟨hole,five,seven,?_⟩
+    have cell := firstCell_exact row false q.hole q.wide hole five seven
+    rw [pulseEq] at cell
+    cases guard : q.wide <;> simpa [guard,planarRule] using cell
+  · rintro ⟨ordinary,inside⟩
+    constructor
+    · intro read used
+      rcases List.mem_append.mp used with supplied | extra
+      · exact ordinary read supplied
+      · obtain ⟨q,listed,belongs⟩ := List.mem_flatMap.mp extra
+        obtain ⟨_,five,seven,_⟩ := inside q listed
+        exact (guards_iff q row).mpr ⟨five,seven⟩ read belongs
+    · intro target used
+      obtain ⟨q,listed,rfl⟩ := List.mem_map.mp used
+      obtain ⟨hole,five,seven,cell⟩ := inside q listed
+      have eq := firstCell_exact row false q.hole q.wide hole five seven
+      rw [show planarRule false = life by rfl,cell] at eq
+      refine ⟨hole,(fifth_hole_birth false (fun y => row (residue p y)) q.hole hole).trans ?_⟩
+      change fifthPulse (fun y => row (residue p y)) q.hole = (if q.wide then !q.live else q.live)
+      cases guard : q.wide <;> simp_all
+
+def compile (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request) :
+    Option (FrontProgram p) :=
+  FifthPulseInverse.compileByRanges p origin (withGuards readings requests) (requests.map Request.pulse)
+
+theorem compile_complete (p : Nat) (origin : Int) (readings : List ThreeLines.Reading) (requests : List Request) :
+    (compile p origin readings requests).isSome = true ↔ ∃ row : Row p, Fits readings requests row := by
+  unfold compile
+  rw [FifthPulseInverse.compileByRanges_exact,FifthPulseInverse.compile_complete]
+  exact exists_congr (lower_exact readings requests)
+
+theorem compile_optimal {p : Nat} {origin : Int} {readings : List ThreeLines.Reading} {requests : List Request}
+    {program : FrontProgram p} (hit : compile p origin readings requests = some program) (row : Row p)
+    (fit : Fits readings requests row) : FrontInverse.zeroCount program.row.alive ≤ FrontInverse.zeroCount row := by
+  unfold compile at hit
+  rw [FifthPulseInverse.compileByRanges_exact] at hit
+  exact FifthPulseInverse.compile_optimal hit row ((lower_exact readings requests row).mpr fit)
+
+theorem compile_physical {p : Nat} {origin : Int} {readings : List ThreeLines.Reading} {requests : List Request}
+    {program : FrontProgram p} (hit : compile p origin readings requests = some program) (high : Bool) :
+    (∀ q ∈ readings, evolve (planarRule high) q.age program.initial (q.site origin) = q.live) ∧
+    (∀ q ∈ requests, evolve (planarRule high) 6 program.initial (q.site origin) = q.live) := by
+  unfold compile at hit
+  rw [FifthPulseInverse.compileByRanges_exact] at hit
+  have physical := FifthPulseInverse.compile_physical hit high
+  obtain ⟨holes,chosen,rfl⟩ := Option.map_eq_some'.mp hit
+  have accepted := (FifthPulseInverse.solveHoles_sound chosen).2
+  have fit := (lower_exact readings requests _).mp accepted
+  have pulses := ((FifthPulseInverse.fits_iff _ _ _ high).mp accepted).2
+  refine ⟨fun q used => physical.1 q (List.mem_append.mpr (.inl used)),?_⟩
+  intro q used
+  obtain ⟨hole,five,seven,_⟩ := fit.2 q used
+  let row := (SparseRow.ofZeros p holes).alive
+  let seed := fun y => row (residue p y)
+  have eq := firstCell_exact row high q.hole q.wide hole five seven
+  have pulseEq := (fifth_hole_birth high seed q.hole hole).symm.trans (pulses q.pulse (List.mem_map_of_mem used)).2
+  change fifthPulse seed q.hole = (if q.wide then !q.live else q.live) at pulseEq
+  rw [pulseEq] at eq
+  have value : (fifthReplay (planarRule high) seed 6).2 (q.hole+1) = q.live := by
+    cases guard : q.wide <;> simpa [guard] using eq
+  cases upper : q.upper
+  · rw [fifth_exact _ (ruleChoice high) seed origin 6 (q.hole+1)] at value
+    simpa [Request.site,upper,FrontProgram.initial,show origin-6+4 = origin-2 by omega] using value
+  · rw [fifth_above _ (ruleChoice high) seed origin 6 (q.hole+1)] at value
+    simpa [Request.site,upper,FrontProgram.initial,show origin+6-4 = origin+2 by omega] using value
+
+end CVLab.PeriodicColumns.FifthEdgeInverse
