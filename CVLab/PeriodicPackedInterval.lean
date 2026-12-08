@@ -2,7 +2,7 @@ import CVLab.PeriodicPackedSixth
 
 namespace CVLab.PeriodicColumns.PackedFifthStrip
 
-private def shift (f : BitVec w → BitVec w) (s : PackedSixth w) : PackedSixth w :=
+def shift (f : BitVec w → BitVec w) (s : PackedSixth w) : PackedSixth w :=
   ⟨f s.front,f s.second,f s.third,f s.fourth,f s.fifth,f s.sixth⟩
 
 def packedTick (high : Bool) (word : PackedSixth w) : PackedSixth w :=

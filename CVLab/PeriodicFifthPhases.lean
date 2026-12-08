@@ -329,12 +329,11 @@ private theorem fifthPhaseRow_offsets (high : Bool) (stage : Fin 3) (phase : Fin
   revert high stage phase
   decide +kernel
 
-private theorem fifthPhaseRow_support (high : Bool) (stage : Fin 3) (phase : Fin 4)
-    (a b x : Int) (wide : a ≤ b) (lit : (fifthPhaseRow high stage phase).read (x-a) (b-x) = true) :
-    a-5 ≤ x ∧ x ≤ b+5 := by
-  let row := fifthPhaseRow high stage phase
-  have bounds := fifthPhaseRow_offsets high stage phase
-  change row.middle.all _ = true ∧ row.tips.all _ = true at bounds
+private theorem PhaseRow.support (row : PhaseRow) (floor a b x : Int) (edge : floor ≤ -3)
+    (bounds : row.middle.all (fun o => decide (floor ≤ offsetValue o)) = true ∧
+      row.tips.all (fun o => decide (floor ≤ offsetValue o)) = true)
+    (wide : a ≤ b) (lit : row.read (x-a) (b-x) = true) :
+    a+floor ≤ x ∧ x ≤ b-floor := by
   change (_ || _) = true at lit
   simp only [Bool.or_eq_true] at lit
   rcases lit with middle | tip
@@ -368,8 +367,9 @@ theorem readFifthWide_support (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
   split at lit
   · rename_i ready
     rw [fifthPhaseBand_fifth] at lit
-    have support := fifthPhaseRow_support high (stageAt (t-1)) (phaseAt (t-1))
-      (lo+1+phaseAnchor (t-1)) (hi-1-phaseAnchor (t-1)) x (by omega) (Option.some.inj lit)
+    have offsets := fifthPhaseRow_offsets high (stageAt (t-1)) (phaseAt (t-1))
+    have support := PhaseRow.support _ (-5)
+      (lo+1+phaseAnchor (t-1)) (hi-1-phaseAnchor (t-1)) x (by decide) offsets (by omega) (Option.some.inj lit)
     dsimp [phaseAnchor] at support
     omega
   · contradiction
@@ -581,6 +581,29 @@ def readSixthWide (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Option Bool 
   if 0 < t ∧ left+16 ≤ right then
     some ((sixthPhaseRow high (stageAt steps) (phaseAt steps)).read (x-left) (right-x))
   else none
+
+private theorem sixthPhaseRow_offsets (high : Bool) (stage : Fin 3) (phase : Fin 4) :
+    let row := sixthPhaseRow high stage phase
+    let floor := (phase.val : Int)-8
+    row.middle.all (fun o => decide (floor ≤ offsetValue o)) = true ∧
+      row.tips.all (fun o => decide (floor ≤ offsetValue o)) = true := by
+  revert high stage phase
+  decide +kernel
+
+theorem readSixthWide_support (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
+    (lit : readSixthWide high lo hi t x = some true) :
+    lo+(t : Int)-8 ≤ x ∧ x ≤ hi-t+8 := by
+  dsimp only [readSixthWide] at lit
+  split at lit
+  · rename_i ready
+    let phase := phaseAt (t-1)
+    have phaseBound := phase.isLt
+    have support := PhaseRow.support _ ((phase.val : Int)-8)
+      (lo+1+phaseAnchor (t-1)) (hi-1-phaseAnchor (t-1)) x (by omega)
+      (sixthPhaseRow_offsets high (stageAt (t-1)) phase) (by omega) (Option.some.inj lit)
+    dsimp [phase,phaseAt,phaseAnchor] at support
+    omega
+  · contradiction
 
 theorem readSixthWide_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) (bit : Bool)
     (success : readSixthWide high lo hi t x = some bit) :

@@ -1,6 +1,7 @@
 import CVLab.PeriodicFifthPhases
 import CVLab.PeriodicEighthIsolation
 import CVLab.PeriodicFifthSupport
+import CVLab.PeriodicSixthSupport
 
 namespace CVLab.PeriodicColumns
 
@@ -195,6 +196,30 @@ private def readSixthFinal (high : Bool) (lo hi : Int) (t : Nat) (x : Int) : Boo
   let skip := finalSkip lo hi
   readSixthFinite high (liveInterval (lo+skip) (hi-skip)) (finalWidth lo hi) (t-skip) x
 
+private theorem sixthFinal_replay (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
+    (late : 10 ≤ t) (terminal : readSixthWide high lo hi t x = none) :
+    sixthReplay (planarRule high) (liveInterval lo hi) t =
+      sixthReplay (planarRule high) (liveInterval (lo+finalSkip lo hi) (hi-finalSkip lo hi)) (t-finalSkip lo hi) ∧
+    10 ≤ t-finalSkip lo hi := by
+  by_cases large : lo+18 ≤ hi
+  · have failed : ¬ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) := by
+      intro would
+      have yes : 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) :=
+        ⟨by omega,would⟩
+      dsimp only [readSixthWide] at terminal
+      change (if 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int)
+        then some _ else none) = none at terminal
+      rw [if_pos yes] at terminal
+      contradiction
+    have room : lo+18+8*(finalCycles lo hi : Int) ≤ hi := by unfold finalCycles; omega
+    have passed : 4*finalCycles lo hi+5 ≤ t := by unfold finalCycles; omega
+    refine ⟨sixthReplay_trim high lo hi (finalCycles lo hi) t room (by omega),?_⟩
+    unfold finalSkip
+    dsimp only
+    omega
+  · have none : finalCycles lo hi = 0 := by unfold finalCycles; omega
+    simpa [finalSkip,none] using late
+
 private theorem readSixthFinal_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
     (order : lo ≤ hi) (late : 10 ≤ t) (terminal : readSixthWide high lo hi t x = none) :
     readSixthFinal high lo hi t x = (sixthReplay (planarRule high) (liveInterval lo hi) t).2 x := by
@@ -206,22 +231,7 @@ private theorem readSixthFinal_exact (high : Bool) (lo hi : Int) (t : Nat) (x : 
   let short := liveInterval a b
   have endEq : a+(width : Int)-1 = b := final_endpoints lo hi order
   have largeTime : (sixthReplay rule (liveInterval lo hi) t) =
-      sixthReplay rule short (t-skip) := by
-    by_cases large : lo+18 ≤ hi
-    · have failed : ¬ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) := by
-        intro would
-        have yes : 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int) :=
-          ⟨by omega,would⟩
-        dsimp only [readSixthWide] at terminal
-        change (if 0 < t ∧ lo+1+4*(((t-1)/4 : Nat) : Int)+16 ≤ hi-1-4*(((t-1)/4 : Nat) : Int)
-          then some _ else none) = none at terminal
-        rw [if_pos yes] at terminal
-        contradiction
-      have room : lo+18+8*(finalCycles lo hi : Int) ≤ hi := by unfold finalCycles; omega
-      have passed : 4*finalCycles lo hi+1 ≤ t := by unfold finalCycles; omega
-      exact sixthReplay_trim high lo hi (finalCycles lo hi) t room passed
-    · have none : finalCycles lo hi = 0 := by unfold finalCycles; omega
-      simp [a,b,short,skip,finalSkip,none]
+      sixthReplay rule short (t-skip) := (sixthFinal_replay high lo hi t x late terminal).1
   change readSixthFinite high short width (t-skip) x = (sixthReplay rule (liveInterval lo hi) t).2 x
   rw [largeTime]
   have here (z : Int) (l : a ≤ z) (u : z < a+width) : short z = true :=
@@ -259,6 +269,35 @@ theorem readSixthIsolated_exact (high : Bool) (lo hi : Int) (t : Nat) (x : Int) 
     cases val : readSixthWide high lo hi t x with
     | none => exact readSixthFinal_exact high lo hi t x order (by omega) val
     | some value => exact readSixthWide_exact high lo hi t x value val
+
+/-- A live sixth-line cell in an isolated run needs the same central
+    interval as a live fifth-line cell. -/
+theorem readSixthIsolated_support (high : Bool) (lo hi : Int) (t : Nat) (x : Int)
+    (order : lo ≤ hi) (late : 10 ≤ t) (lit : readSixthIsolated high lo hi t x = true) :
+    lo+(t : Int)-8 ≤ x ∧ x ≤ hi-t+8 := by
+  cases wide : readSixthWide high lo hi t x with
+  | some answer =>
+    have eq : answer = true := by simpa only [readSixthIsolated,if_neg (by omega : ¬ t < 10),wide] using lit
+    exact readSixthWide_support high lo hi t x (eq ▸ wide)
+  | none =>
+    let skip := finalSkip lo hi
+    let width := finalWidth lo hi
+    let a := lo+(skip : Int)
+    let b := hi-(skip : Int)
+    have endEq : a+(width : Int)-1 = b := final_endpoints lo hi order
+    obtain ⟨replay,remaining⟩ := sixthFinal_replay high lo hi t x late wide
+    rw [readSixthIsolated_exact high lo hi t x order,replay] at lit
+    change (sixthReplay (planarRule high) (liveInterval a b) (t-skip)).2 x = true at lit
+    have inside : a ≤ x ∧ x < a+width := by
+      apply Classical.byContradiction
+      intro outside
+      have hole : liveInterval a b x = false := decide_eq_false (by omega)
+      exact Bool.false_ne_true ((sixth_hole_after_nine high _ x hole (t-skip) remaining).symm.trans lit)
+    rw [← endEq] at lit
+    have support := sixthTerminal_support high a width (t-skip) x (final_width_bound lo hi) inside lit
+    change 10 ≤ t-skip at remaining
+    dsimp [a,b] at endEq support
+    omega
 
 /-- Once extinction has been certified, even a very large clock can be
 answered without constructing any part of the column cone. -/

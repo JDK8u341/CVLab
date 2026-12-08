@@ -1,4 +1,4 @@
-import CVLab.PeriodicSixthIsolation
+import CVLab.PeriodicFifthTerminal
 import CVLab.FrontStream
 
 namespace CVLab.FrontSixth
@@ -9,7 +9,11 @@ open PeriodicColumns
 def read (high : Bool) (t : Nat) (row : Int → Bool) (x : Int) : Bool :=
   (sixthReplay (planarRule high) row t).2 x
 
-private theorem read_agrees (high : Bool) (t : Nat) (row other : Int → Bool) (x : Int)
+theorem read_planar (high : Bool) (t : Nat) (row : Int → Bool) (x : Int) :
+    read high t row x = evolve (planarRule high) t (rowSeed 0 row) (x,-(t : Int)+5) := by
+  simpa only [read,Int.zero_sub] using sixth_exact (planarRule high) (ruleChoice high) row 0 t x
+
+theorem read_agrees (high : Bool) (t : Nat) (row other : Int → Bool) (x : Int)
     (same : ∀ z, x-(t : Int) ≤ z → z ≤ x+t → row z = other z) :
     read high t row x = read high t other x := by
   change ((sixthReplay (planarRule high) row t).column x).sixth =
@@ -43,6 +47,36 @@ theorem inRun (high : Bool) {row other : Int → Bool} (run : FrontPair.Run row)
     have b := sixth_run_expired high other run.lo width t
       (fun z lo hi => live z lo (by omega)) before (span ▸ after) expires x inside.1 (by omega)
     exact a.trans b.symm
+
+theorem inRun_isolated (high : Bool) {row : Int → Bool} (run : FrontPair.Run row)
+    (t : Nat) (late : 60 ≤ t) (x : Int) (inside : run.lo ≤ x ∧ x ≤ run.hi) :
+    read high t row x = readSixthIsolated high run.lo run.hi t x := by
+  rw [readSixthIsolated_exact high run.lo run.hi t x (by omega)]
+  exact inRun high run (fun _ lo hi => decide_eq_true ⟨lo,hi⟩)
+    (decide_eq_false (by omega)) (decide_eq_false (by omega)) t late x inside
+
+/-- The same eight-column margin applies to the sixth line for every
+    single-row seed at late ages. -/
+theorem central_of_live (high : Bool) (t : Nat) (late : 60 ≤ t) (row : Int → Bool) (x : Int)
+    (value : read high t row x = true) :
+    ∀ z, x-(t : Int)+8 ≤ z → z ≤ x+t-8 → row z = true := by
+  let cut := FrontStream.clipped row t x
+  have clipped := (read_agrees high t cut row x (fun _ lo hi => if_pos ⟨lo,hi⟩)).trans value
+  cases FrontStream.locate row t x 0 (by omega) (fun _ lo hi => False.elim (by omega)) with
+  | dead empty =>
+    exact False.elim (Bool.false_ne_true ((sixth_hole_after_nine high cut x empty t (by omega)).symm.trans clipped))
+  | live run inside =>
+    have lit := (inRun_isolated high run t late x inside).symm.trans clipped
+    have middle := readSixthIsolated_support high run.lo run.hi t x (by omega) (by omega) lit
+    intro z lower upper
+    have live := run.live z (by omega) (by omega)
+    exact (if_pos (by omega : x-(t : Int) ≤ z ∧ z ≤ x+t)).symm.trans live
+
+theorem dark_if_hole (high : Bool) (t : Nat) (late : 60 ≤ t) (row : Int → Bool) (x z : Int)
+    (lo : x-(t : Int)+8 ≤ z) (hi : z ≤ x+t-8) (hole : row z = false) : read high t row x = false := by
+  apply Bool.eq_false_iff.mpr
+  intro lit
+  exact Bool.false_ne_true (hole.symm.trans (central_of_live high t late row x lit z lo hi))
 
 def side (right : Bool) (guard z : Int) : Prop :=
   if right then guard ≤ z else z ≤ guard

@@ -3,14 +3,14 @@
 from cvlab.life import highlife_rule, local_rule, step
 
 
-def endpoint_signatures(age, rule):
+def endpoint_signatures(age, rule, lines=5):
     responses = {}
     for width in range(2 * age - 21, 2 * age):
         cells = frozenset((x, 0) for x in range(width))
         for _ in range(age):
             cells = step(cells, rule=rule)
         responses[width] = [
-            sum(1 << band for band in range(5) if (x, band - age) in cells)
+            sum(1 << band for band in range(lines) if (x, band - age) in cells)
             for x in range(width)
         ]
 

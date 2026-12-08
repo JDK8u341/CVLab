@@ -39,12 +39,12 @@ def early (high : Bool) (t : Nat) (past : Int → Bool) (offset : Nat) : Respons
 
 def canonical (count : Nat) : Int → Bool := liveInterval (-(count : Int)) (-1)
 
-private theorem fitted_live {row : Int → Bool} {s : FrontContinuation.State cap}
+theorem fitted_live {row : Int → Bool} {s : FrontContinuation.State cap}
     (fits : FrontContinuation.Fits row 0 s) (z : Int) (lo : -(s.val : Int) ≤ z) (hi : z < 0) :
     row z = true :=
   (fits s.val (by have := s.isLt; omega)).mp (Nat.le_refl _) z (by omega) hi
 
-private theorem fitted_hole {row : Int → Bool} {s : FrontContinuation.State cap}
+theorem fitted_hole {row : Int → Bool} {s : FrontContinuation.State cap}
     (fits : FrontContinuation.Fits row 0 s) (below : s.val < cap) : row (-(s.val : Int)-1) = false := by
   apply Bool.eq_false_iff.mpr
   intro lit
@@ -54,7 +54,7 @@ private theorem fitted_hole {row : Int → Bool} {s : FrontContinuation.State ca
     · exact fitted_live fits z (by omega) hi)
   omega
 
-private theorem right_matches {t : Nat} {past : Int → Bool} {s : FrontContinuation.State (2*t)}
+theorem right_matches {t : Nat} {past : Int → Bool} {s : FrontContinuation.State (2*t)}
     (fits : FrontContinuation.Fits past 0 s) (below : s.val < 2*t) (future : Int → Bool)
     (z : Int) (right : -(s.val : Int)-1 ≤ z) :
     FrontPair.join past future z = FrontPair.join (canonical s.val) future z := by
@@ -346,17 +346,39 @@ theorem EarlyRun.signature_reduce (run : EarlyRun count) (high : Bool) {t : Nat}
   have full : base+4*((t-28)/4) = t := by dsimp [base]; omega
   exact (congrArg (run.signature high) full.symm).trans (same ((t-28)/4))
 
-private theorem readRun_exact (high : Bool) {t : Nat} (late : 12 ≤ t) (past : Int → Bool) (count : Fin 7)
-    (s : FrontContinuation.State (2*t)) (sameCount : s.val = count.val) (fits : FrontContinuation.Fits past 0 s)
+/-- The geometric proof of a short-history read uses only locality, an
+    isolated-run reader and the common eight-column central support. -/
+structure EndpointReader (t : Nat) (α : Type) where
+  observe : Int → (Int → Bool) → α
+  blank : α
+  isolated : Int → Int → Int → α
+  locality : ∀ x a b, (∀ z, x-(t : Int) ≤ z → z ≤ x+t → a z = b z) → observe x a = observe x b
+  dark : ∀ x z row, x-(t : Int)+8 ≤ z → z ≤ x+t-8 → row z = false → observe x row = blank
+  inRun : ∀ {row} x (run : FrontPair.Run row), run.lo ≤ x ∧ x ≤ run.hi →
+    observe x row = isolated run.lo run.hi x
+
+def EndpointReader.readRun (reader : EndpointReader t α) (offset : Nat) (run : EarlyRun count) : α :=
+  match run with
+  | none => reader.blank
+  | some (left,right) =>
+    let lo := (left.val : Int)-2*(t : Int)
+    let hi := (right.val : Int)-8
+    let x := (offset : Int)-t
+    if lo ≤ x ∧ x ≤ hi then reader.isolated lo hi x else reader.blank
+
+theorem EndpointReader.earlier_exact (reader : EndpointReader t α) (late : 12 ≤ t)
+    (past : Int → Bool) (count : Fin 7) (s : FrontContinuation.State (2*t))
+    (sameCount : s.val = count.val) (fits : FrontContinuation.Fits past 0 s)
     (neighbor : FrontStream.Located (olderView t past) (-8))
     (offset : Nat) (earlyEnough : offset < 7-count.val) :
-    readRun high t offset (earlyRun t count neighbor) = early high t past offset := by
+    reader.readRun offset (earlyRun t count neighbor) =
+      reader.observe ((offset : Int)-t) (FrontPair.join past blankFuture) := by
   let radius := 2*t-8
   let x : Int := (offset : Int)-t
   let seed := FrontPair.join past blankFuture
   let clipped := FrontStream.clipped seed radius (-8)
-  have same : Obs high t x clipped = early high t past offset := by
-    apply agrees
+  have same : reader.observe x clipped = reader.observe x seed := by
+    apply reader.locality
     intro z low top
     exact if_pos (by dsimp [radius,x] at *; omega)
   have anchor : x-(t : Int)+8 ≤ -8 ∧ (-8 : Int) ≤ x+t-8 := by dsimp [x]; omega
@@ -370,7 +392,7 @@ private theorem readRun_exact (high : Bool) {t : Nat} (late : 12 ≤ t) (past : 
   rw [← same]
   cases neighbor with
   | dead dead =>
-    exact (dark_if_hole high t x (-8) clipped anchor.1 anchor.2 dead).symm
+    exact (reader.dark x (-8) clipped anchor.1 anchor.2 dead).symm
   | live run covers =>
     have leftBound : -(2*(t : Int)) ≤ run.lo := by
       apply Int.not_lt.mp
@@ -383,8 +405,8 @@ private theorem readRun_exact (high : Bool) {t : Nat} (late : 12 ≤ t) (past : 
       intro beyond
       exact Bool.false_ne_true (lastDead.symm.trans (run.live _ (by omega) (by omega)))
     have dark (h : Int) (lo : x-(t : Int)+8 ≤ h) (hi : h ≤ x+t-8) (off : clipped h = false) :
-        blank = Obs high t x clipped :=
-      (dark_if_hole high t x h clipped lo hi off).symm
+        reader.blank = reader.observe x clipped :=
+      (reader.dark x h clipped lo hi off).symm
     dsimp only [earlyRun]
     unfold encodeRun
     split
@@ -395,7 +417,7 @@ private theorem readRun_exact (high : Bool) {t : Nat} (late : 12 ≤ t) (past : 
       rw [lo,hi]
       by_cases inside : run.lo ≤ x ∧ x ≤ run.hi
       · rw [if_pos inside]
-        exact (inRunLate high t x run inside late).symm
+        exact (reader.inRun x run inside).symm
       · rw [if_neg inside]
         rcases (show x < run.lo ∨ run.hi < x by omega) with before | after
         · exact dark (run.lo-1) (by omega) (by omega) run.before
@@ -403,6 +425,16 @@ private theorem readRun_exact (high : Bool) {t : Nat} (late : 12 ≤ t) (past : 
     · rename_i bounds
       have tooFar : 15 ≤ run.lo+2*(t : Int) := by omega
       exact dark (run.lo-1) (by dsimp [x]; omega) (by omega) run.before
+
+private theorem readRun_exact (high : Bool) {t : Nat} (late : 12 ≤ t) (past : Int → Bool) (count : Fin 7)
+    (s : FrontContinuation.State (2*t)) (sameCount : s.val = count.val) (fits : FrontContinuation.Fits past 0 s)
+    (neighbor : FrontStream.Located (olderView t past) (-8))
+    (offset : Nat) (earlyEnough : offset < 7-count.val) :
+    readRun high t offset (earlyRun t count neighbor) = early high t past offset := by
+  let reader : EndpointReader t Response :=
+    ⟨Obs high t,blank,fun lo hi x => (FrontQuad.readRun lo hi t x,readFifthIsolated high lo hi t x),
+      agrees high t,dark_if_hole high t,fun x run inside => inRunLate high t x run inside late⟩
+  exact reader.earlier_exact late past count s sameCount fits neighbor offset earlyEnough
 
 private def readStream (high : Bool) (state : Stream t) (future : Int → Bool) (offset : Nat) : Response :=
   Stream.observe (state.advanceStream future (offset+1)) high
@@ -541,12 +573,19 @@ theorem Code.representative_fits (c : Code t) (late : 12 ≤ t) :
         simp [FrontContinuation.jumpLive,Nat.min_eq_right (by omega : s.val ≤ 2*t)]
       rwa [restored] at known
 
-theorem Code.representative_exact (c : Code t) (late : 12 ≤ t) (high : Bool) (future : Int → Bool)
-    (offset : Nat) :
-    decode high t c future offset =
-      Obs high t ((offset : Int)-t) (FrontPair.join (c.representative t) future) := by
+theorem Code.representative_location (c : Code t) (late : 12 ≤ t) :
+    ∃ place : FrontStream.Located (olderView t (c.representative t)) (-8),
+      encodePrepared t (c.suffix late) (fun _ => place) = c := by
   cases c with
-  | inl long => exact readStream_exact high (simpleState_fits t (long.val+7)) future offset
+  | inl long =>
+    let c : Code t := .inl long
+    refine ⟨FrontStream.locate (FrontPair.join (c.representative t) blankFuture) (2*t-8) (-8)
+      0 (by omega) (fun _ lo hi => False.elim (by omega)),?_⟩
+    simp only [encodePrepared,Code.suffix,dif_neg (show ¬ long.val+7 < 7 by omega)]
+    apply congrArg Sum.inl
+    apply Fin.ext
+    change long.val+7-7 = long.val
+    omega
   | inr data =>
     obtain ⟨count,run⟩ := data
     let c : Code t := .inr ⟨count,run⟩
@@ -554,13 +593,6 @@ theorem Code.representative_exact (c : Code t) (late : 12 ≤ t) (high : Bool) (
     let s := c.suffix late
     have countEq : s.val = count.val := rfl
     have countBound := count.isLt
-    have fits := c.representative_fits late
-    suffices found : ∃ place : FrontStream.Located (olderView t past) (-8),
-        encodePrepared t s (fun _ => place) = c by
-      obtain ⟨place,eq⟩ := found
-      have answer := prepared_exact high late fits (fun _ => place) future offset
-      rw [eq] at answer
-      exact answer
     cases run with
     | none =>
       have dead : olderView t past (-8) = false := by
@@ -606,6 +638,14 @@ theorem Code.representative_exact (c : Code t) (late : 12 ≤ t) (high : Bool) (
       have leftEq : (⟨(lo+2*(t : Int)).toNat,by omega⟩ : Fin 15) = left := Fin.ext leftMatch
       have rightEq : (⟨(hi+8).toNat,by omega⟩ : Fin (7-count.val)) = right := Fin.ext rightMatch
       rw [leftEq,rightEq]
+
+theorem Code.representative_exact (c : Code t) (late : 12 ≤ t) (high : Bool) (future : Int → Bool)
+    (offset : Nat) :
+    decode high t c future offset =
+      Obs high t ((offset : Int)-t) (FrontPair.join (c.representative t) future) := by
+  obtain ⟨place,eq⟩ := c.representative_location late
+  have answer := prepared_exact high late (c.representative_fits late) (fun _ => place) future offset
+  rwa [eq] at answer
 
 private def spike (k offset : Nat) : Int → Bool :=
   let center : Int := (offset : Int)-(4*k+27 : Nat)
