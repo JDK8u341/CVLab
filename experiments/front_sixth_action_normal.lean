@@ -1,3 +1,4 @@
+import CVLab.FrontActionCapacity
 import CVLab.FrontSixthActionExamples
 import CVLab.FrontSixthActionProgram
 
@@ -108,6 +109,21 @@ private def checkRepeatRewrite : IO Unit := do
       throw (IO.userError "The capped doubling rewrite disagreed with the eight-copy reference")
     IO.println s!"Rule flag {high}: one read from 2^(10^100) copies via the three-doubling summary in {(finish-start)/1000} μs."
 
+private def checkCover (high : Bool) (t : Nat) (late : 60 ≤ t) : IO Unit := do
+  let program := BlockProgram.prepare (Compiled.prepare high (phaseOf t))
+  let short := shortCount high (phaseOf t)
+  let highest : Fin (2*t-6) := ⟨2*t-7,by omega⟩
+  let lowest : Fin (2*t-6) := ⟨0,by omega⟩
+  let constant := Fin.castAdd ((2*t+1)*8^7) (Fin.castAdd short highest)
+  let digits := (NamedSeparatorGlue.boundaryCode 8 7).rank (fun i => if i.val = 0 then 3 else 0)
+  let leading : Fin (2*t+1) := ⟨2*t,by omega⟩
+  let mixed := Fin.natAdd (2*t-6+short) (NamedTreeCounts.rankPair leading digits)
+  let run := FrontFifth.History.coveredAction (program.guarded late)
+  for code in [Sum.inl lowest,Sum.inl highest,program.catalog.compress (.inr ⟨0,none⟩)] do
+    unless run constant code == program.advance late code [⟨false,1⟩,⟨true,2*t+1⟩] &&
+        run mixed code == program.advance late code [⟨true,2*t+1⟩,⟨false,1⟩,⟨true,2⟩] do
+      throw (IO.userError s!"The symbolic action cover disagreed with the block reference at age {t}")
+
 def main : IO Unit := do
   let mut reads := 0
   let mut pairs := 0
@@ -120,6 +136,7 @@ def main : IO Unit := do
         pairs := pairs+b
         compositions := compositions+c
         checkSharedSmall high age late
-  IO.println s!"Checked {reads} ordinal outputs, {pairs} key comparisons, {compositions} compositions and eight shared reads."
+        checkCover high age late
+  IO.println s!"Checked {reads} ordinal outputs, {pairs} key comparisons, {compositions} compositions, eight shared reads and 48 symbolic cover evaluations."
   checkSharedHuge
   checkRepeatRewrite
