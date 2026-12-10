@@ -23,10 +23,10 @@ def Compiled.prepare (high : Bool) (phase : Fin 4) : Compiled high phase :=
 abbrev CompactCode (high : Bool) (t : Nat) :=
   Sum (Fin (2*t-6)) (Fin (shortCount high (phaseOf t)))
 
-private def Compiled.entry (compiled : Compiled high phase) (i : Fin (shortCount high phase)) : Signature :=
+def Compiled.entry (compiled : Compiled high phase) (i : Fin (shortCount high phase)) : Signature :=
   compiled.entries[i.val]
 
-private theorem Compiled.entry_injective (compiled : Compiled high phase) {a b : Fin (shortCount high phase)}
+theorem Compiled.entry_injective (compiled : Compiled high phase) {a b : Fin (shortCount high phase)}
     (same : compiled.entry a = compiled.entry b) : a = b := by
   have distinct : compiled.entries.toList.Nodup := compiled.contents.symm ▸ catalog_distinct high phase
   have earlier (i j : Fin (shortCount high phase)) (lt : i.val < j.val) :
@@ -47,7 +47,7 @@ private theorem Compiled.listed (compiled : Compiled high phase) (c : ShortCode)
   rw [packedKey_exact _ _ _ (fun _ => rfl),compiled.contents,catalog_member]
   exact ⟨c,rfl⟩
 
-private def Compiled.index (compiled : Compiled high phase) (short : ShortCode) :
+def Compiled.index (compiled : Compiled high phase) (short : ShortCode) :
     Fin (shortCount high phase) :=
   ⟨compiled.entries.toList.idxOf (packedKey phase (replayWidth high phase) short),by
     simpa only [Vector.length_toList] using List.idxOf_lt_length (compiled.listed short)⟩
@@ -56,7 +56,7 @@ def Compiled.compress (compiled : Compiled high (phaseOf t)) : Code t → Compac
   | .inl long => .inl long
   | .inr short => .inr (compiled.index short)
 
-private theorem Compiled.entry_index (compiled : Compiled high phase) (short : ShortCode) :
+theorem Compiled.entry_index (compiled : Compiled high phase) (short : ShortCode) :
     compiled.entry (compiled.index short) = key high (baseAge phase) short := by
   have found := FiniteContextQuotient.getElem_idxOf compiled.entries.toList _ (compiled.listed short)
   simpa only [Compiled.entry,Compiled.index,Vector.getElem_toList,packedKey_exact high phase _ (fun _ => rfl)]

@@ -467,6 +467,27 @@ def encodePrepared (t : Nat) {past : Int → Bool} (s : FrontContinuation.State 
     .inr ⟨⟨s.val,short⟩,earlyRun t ⟨s.val,short⟩ (locateEarlier ())⟩
   else .inl ⟨s.val-7,by have := s.isLt; omega⟩
 
+theorem encodePrepared_dark (t : Nat) {past : Int → Bool} (count : Fin 7)
+    (short : count.val ≤ 2*t) (dark : olderView t past (-8) = false) :
+    encodePrepared t ⟨count.val,by omega⟩ (fun _ => .dead dark) = .inr ⟨count,none⟩ := by
+  simp only [encodePrepared,dif_pos count.isLt,earlyRun]
+
+theorem encodePrepared_known_run (t : Nat) {past : Int → Bool} (count : Fin 7)
+    (short : count.val ≤ 2*t) (left : Fin 15) (right : Fin (7-count.val))
+    (run : FrontPair.Run (olderView t past)) (inside : run.lo ≤ -8 ∧ -8 ≤ run.hi)
+    (lo : run.lo = (left.val : Int)-2*(t : Int)) (hi : run.hi = (right.val : Int)-8) :
+    encodePrepared t ⟨count.val,by omega⟩ (fun _ => .live run inside) = .inr ⟨count,some (left,right)⟩ := by
+  simp only [encodePrepared,dif_pos count.isLt,earlyRun,encodeRun,lo,hi]
+  have leftFit := left.isLt
+  have rightFit := right.isLt
+  have bounds : 0 ≤ (left.val : Int)-2*(t : Int)+2*(t : Int) ∧
+      (left.val : Int)-2*(t : Int)+2*(t : Int) < 15 ∧
+      -8 ≤ (right.val : Int)-8 ∧ (right.val : Int)-8 ≤ -(count.val : Int)-2 := by omega
+  rw [dif_pos bounds]
+  have leftEq : ((left.val : Int)-2*(t : Int)+2*(t : Int)).toNat = left.val := by omega
+  have rightEq : ((right.val : Int)-8+8).toNat = right.val := by omega
+  simp only [leftEq,rightEq]
+
 /-- After the first dead input following a long suffix, only the clipped
     left endpoint of the earlier run can vary. -/
 def firstDeadCode (t offset : Nat) : Code t :=

@@ -191,7 +191,7 @@ private theorem Compiled.listed (compiled : Compiled high phase) (c : ShortCode)
   rw [packedKey_exact _ _ _ (fun _ => rfl),compiled.contents,catalog_member]
   exact ⟨c,rfl⟩
 
-private def Compiled.index (compiled : Compiled high phase) (short : ShortCode) :
+def Compiled.index (compiled : Compiled high phase) (short : ShortCode) :
     Fin (6+correction high phase) :=
   ⟨compiled.entries.toList.idxOf (packedKey phase (replayWidth high phase) short),by
     simpa only [Vector.length_toList] using List.idxOf_lt_length (compiled.listed short)⟩

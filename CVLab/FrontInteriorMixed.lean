@@ -213,16 +213,101 @@ structure Prepared (α : Type) where
   shape : Shape α
   lastInWindow : Option Nat
 
-/-- Evaluate the sixteen responses once, before computing consecutive differences. -/
-def prepare (ordinal : OrdinalAdvance s t) (tail : List FrontStream.Block) :
-    Prepared (OrdinalCode s t) :=
-  let answers := Vector.ofFn (sample ordinal tail)
+def Shape.map (f : α → β) (shape : Shape α) : Shape β :=
+  ⟨f shape.initial,shape.events.map (fun e => (e.1,f e.2))⟩
+
+theorem Shape.map_injective (f : α → β) (inj : ∀ a b, f a = f b → a = b)
+    {left right : Shape α} (same : left.map f = right.map f) : left = right := by
+  have initial : left.initial = right.initial := inj _ _ (congrArg Shape.initial same)
+  let label (entry : Nat × α) : Nat × β := (entry.1,f entry.2)
+  have label_inj (a b : Nat × α) (eq : label a = label b) : a = b :=
+    Prod.ext (congrArg (fun p : Nat × β => p.1) eq)
+      (inj _ _ (congrArg (fun p : Nat × β => p.2) eq))
+  have atEvents : left.events.map label = right.events.map label := congrArg Shape.events same
+  have events : left.events = right.events := (List.map_inj_right label_inj).mp atEvents
+  cases left
+  cases right
+  congr
+
+def Prepared.map (f : α → β) (prepared : Prepared α) : Prepared β :=
+  ⟨prepared.shape.map f,prepared.lastInWindow⟩
+
+theorem Prepared.map_shape (prepared : Prepared α) (f : α → β) :
+    (prepared.map f).shape = prepared.shape.map f := rfl
+
+theorem Prepared.map_last (prepared : Prepared α) (f : α → β) :
+    (prepared.map f).lastInWindow = prepared.lastInWindow := rfl
+
+@[nospecialize] def prepareResponses [DecidableEq α] (answers : Vector α 16) : Prepared α :=
   let read := fun j : Fin 16 => answers[j.val]
   let entries := relativeEntries read
   ⟨(rebase 0 (read 0) entries).shape,entryPosition entries⟩
 
+/-- Evaluate the sixteen responses once, before computing consecutive differences. -/
+def prepare (ordinal : OrdinalAdvance s t) (tail : List FrontStream.Block) :
+    Prepared (OrdinalCode s t) :=
+  prepareResponses (Vector.ofFn (sample ordinal tail))
+
+private theorem relativeEntries_map [DecidableEq α] [DecidableEq β] (g : α → β)
+    (inj : ∀ a b, g a = g b → a = b) (f : Fin 16 → α) :
+    relativeEntries (g ∘ f) = (relativeEntries f).map (fun e => (e.1,g e.2)) := by
+  have same : changed (g ∘ f) = changed f := by
+    funext i
+    by_cases zero : i.val = 0
+    · simp only [changed,if_pos zero]
+    · have diff : (g (f i) ≠ g (f (prev i))) ↔ (f i ≠ f (prev i)) :=
+        ⟨fun ne same => ne (congrArg g same),fun ne same => ne (inj _ _ same)⟩
+      simp only [changed,if_neg zero,Function.comp_apply,diff]
+  have support : (templateSearch (g ∘ f)).support = (templateSearch f).support := by
+    unfold Search.support
+    change (window 15 15 (by decide)).filter (changed (g ∘ f)) =
+      (window 15 15 (by decide)).filter (changed f)
+    rw [same]
+  simp only [relativeEntries,Search.entries_eq_map,List.map_map,support]
+  rfl
+
+private theorem position_map (g : α → β) (entries : List (Nat × α)) :
+    entryPosition (entries.map (fun e => (e.1,g e.2))) = entryPosition entries := by
+  cases entries <;> rfl
+
+theorem prepareResponses_map [DecidableEq α] [DecidableEq β] (g : α → β)
+    (inj : ∀ a b, g a = g b → a = b) (answers : Vector α 16) :
+    prepareResponses (answers.map g) = (prepareResponses answers).map g := by
+  let f := fun j : Fin 16 => answers[j.val]
+  have read : (fun j : Fin 16 => (answers.map g)[j.val]) = g ∘ f := by
+    funext j
+    simp only [Vector.getElem_map,Function.comp_apply,f]
+  unfold prepareResponses
+  dsimp only
+  rw [read,relativeEntries_map g inj f]
+  simp only [Vector.getElem_map]
+  change
+    ⟨(rebase 0 (g (f 0)) ((relativeEntries f).map (fun e => (e.1,g e.2)))).shape,
+      entryPosition ((relativeEntries f).map (fun e => (e.1,g e.2)))⟩ =
+        (⟨(rebase 0 (f 0) (relativeEntries f)).shape,entryPosition (relativeEntries f)⟩ : Prepared α).map g
+  simp only [Prepared.map,Shape.map,rebase,position_map,List.map_map]
+  rfl
+
 def Prepared.atLeading (prepared : Prepared α) (leading : Leading t) : Key α :=
   ⟨prepared.shape,prepared.lastInWindow.map (start leading+·)⟩
+
+theorem Prepared.atLeading_moving (prepared : Prepared α) (leading : Leading t) :
+    (prepared.atLeading leading).lastChange.isSome = prepared.lastInWindow.isSome :=
+  Option.isSome_map
+
+theorem Prepared.atLeading_injective (prepared : Prepared α) (present : prepared.lastInWindow.isSome = true)
+    {a b : Leading t} (same : prepared.atLeading a = prepared.atLeading b) : a = b := by
+  have positions := congrArg (fun key : Key α => key.lastChange) same
+  change prepared.lastInWindow.map (start a+·) = prepared.lastInWindow.map (start b+·) at positions
+  cases anchor : prepared.lastInWindow with
+  | none => simp [anchor] at present
+  | some j =>
+    rw [anchor] at positions
+    have eq : start a+j = start b+j := Option.some.inj positions
+    have := a.property.2
+    have := b.property.2
+    unfold start SegmentForm.center at eq
+    exact Subtype.ext (by omega)
 
 /-- A prepared tail can be applied at different lengths without reevaluating its responses. -/
 def compile (ordinal : OrdinalAdvance s t) (leading : Leading t)
@@ -242,14 +327,14 @@ private theorem compile_rebase (ordinal : OrdinalAdvance s t) (leading : Leading
     (tail : List FrontStream.Block) :
     compile ordinal leading tail =
       rebase (start leading) (initial ordinal tail) (relativeEntries (sample ordinal tail)) := by
-  unfold compile prepare
+  unfold compile prepare prepareResponses
   dsimp only
   rw [cached_read]
   rfl
 
 private theorem prepare_last (ordinal : OrdinalAdvance s t) (tail : List FrontStream.Block) :
     (prepare ordinal tail).lastInWindow = entryPosition (relativeEntries (sample ordinal tail)) := by
-  unfold prepare
+  unfold prepare prepareResponses
   dsimp only
   rw [cached_read]
 
@@ -266,7 +351,7 @@ theorem lastInWindow_le (ordinal : OrdinalAdvance s t) (tail : List FrontStream.
 
 theorem prepare_events_le (ordinal : OrdinalAdvance s t) (tail : List FrontStream.Block) :
     (prepare ordinal tail).shape.events.length ≤ 15 := by
-  simp only [prepare,rebase,List.length_map]
+  simp only [prepare,prepareResponses,rebase,List.length_map]
   let answers := Vector.ofFn (sample ordinal tail)
   let search := templateSearch (fun j : Fin 16 => answers[j.val])
   change (relativeEntries (fun j : Fin 16 => answers[j.val])).length ≤ 15

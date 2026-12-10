@@ -406,7 +406,7 @@ private theorem bitBlocks_cons (x : Bool) (xs : List Bool) :
     bitBlocks (x::xs) = bitBlocks xs ++ [⟨x,1⟩] := by
   simp only [bitBlocks,List.reverse_cons,List.map_append,List.map_cons,List.map_nil]
 
-private theorem advancePast_bit (past : Int → Bool) (xs : List Bool) (i : Nat) (within : i < xs.length) :
+theorem advancePast_bit (past : Int → Bool) (xs : List Bool) (i : Nat) (within : i < xs.length) :
     advancePast past (bitBlocks xs) (-((i : Int)+1)) = xs[i] := by
   induction xs generalizing i with
   | nil => simp at within
@@ -422,6 +422,25 @@ private theorem advancePast_bit (past : Int → Bool) (xs : List Bool) (i : Nat)
       rw [if_pos (by omega : (1 : Int)+ -(((i+1 : Nat) : Int)+1) < 0),
         show (1 : Int)+ -(((i+1 : Nat) : Int)+1) = -((i : Int)+1) by omega]
       exact ih i (by simp only [List.length_cons] at within; omega)
+
+theorem advancePast_bit_before (past : Int → Bool) (xs : List Bool) (x : Int)
+    (before : (xs.length : Int)+x < 0) :
+    advancePast past (bitBlocks xs) x = past ((xs.length : Int)+x) := by
+  induction xs generalizing x with
+  | nil => simp [bitBlocks,advancePast]
+  | cons b xs ih =>
+    rw [bitBlocks_cons]
+    unfold advancePast
+    rw [List.foldl_append]
+    change afterSegment (advancePast past (bitBlocks xs)) (fun _ => b) 1 x = _
+    have old : 1+x < 0 := by simp only [List.length_cons,Int.natCast_add,Int.natCast_one] at before; omega
+    simp only [afterSegment,Int.natCast_one]
+    rw [if_pos old,ih (1+x) (by
+      simp only [List.length_cons,Int.natCast_add,Int.natCast_one] at before
+      omega)]
+    congr 1
+    simp only [List.length_cons,Int.natCast_add,Int.natCast_one]
+    omega
 
 /-- A block interpreter whose history forgets everything before a shared dead
     cell at distance at least eight from the cut. -/
