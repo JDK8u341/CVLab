@@ -326,7 +326,8 @@ private theorem bits_block (k : Nat) (value : Bool) (n : Nat) :
         List.replicate_zero,List.nil_append,clip,ih]
     · simpa only [block,if_true] using (clip_self (Segment.live (budget := k) n)).symm
 
-private def blockBits (blocks : List FrontStream.Block) : List Bool :=
+/-- Expand blocks into bits, starting with the most recent cell. -/
+def blockBits (blocks : List FrontStream.Block) : List Bool :=
   blocks.reverse.flatMap fun b => List.replicate b.length b.value
 
 private theorem blockBits_append (left right : List FrontStream.Block) :
@@ -335,6 +336,15 @@ private theorem blockBits_append (left right : List FrontStream.Block) :
 
 private theorem blockBits_one (b : FrontStream.Block) : blockBits [b] = List.replicate b.length b.value := by
   simp [blockBits]
+
+theorem blockBits_length (blocks : List FrontStream.Block) :
+    (blockBits blocks).length = FrontStream.span blocks := by
+  induction blocks with
+  | nil => rfl
+  | cons block rest ih =>
+    change (blockBits ([block]++rest)).length = _
+    rw [blockBits_append,blockBits_one,List.length_append,List.length_replicate,ih]
+    simp only [FrontStream.span,List.map_cons,List.sum_cons,Nat.add_comm]
 
 abbrev Summary := Segment 8
 
@@ -384,7 +394,8 @@ theorem blocks_length (p : Segment k) : p.blocks.length ≤ 2*k+1 := by
     simp only [blocks,List.length_append,List.length_cons,List.length_nil]
     omega
 
-private def bitBlocks (xs : List Bool) : List FrontStream.Block :=
+/-- Convert most-recent-first bits to chronological unit blocks. -/
+def bitBlocks (xs : List Bool) : List FrontStream.Block :=
   xs.reverse.map fun value => ⟨value,1⟩
 
 private theorem bitBlocks_append (xs ys : List Bool) :
@@ -454,7 +465,7 @@ private theorem advance_replicate (machine : GuardedAdvance α)
     rw [List.replicate_succ,bitBlocks_cons,machine.advance_append,ih]
     exact machine.merge code bit length 1
 
-private theorem advance_bits (machine : GuardedAdvance α)
+theorem advance_bits (machine : GuardedAdvance α)
     (code : α) (input : List FrontStream.Block) :
     machine.advance code (bitBlocks (blockBits input)) = machine.advance code input := by
   induction input generalizing code with
@@ -482,6 +493,19 @@ private theorem independent_at_guard (machine : GuardedAdvance α)
     have within : i < xs.length := by dsimp [i]; omega
     have atIndex : -((i : Int)+1) = z := by dsimp [i]; omega
     exact (atIndex ▸ advancePast_bit pa xs i within).trans (atIndex ▸ advancePast_bit pb xs i within).symm
+
+/-- One shared dead cell followed by seven arbitrary cells erases the
+    preceding history. -/
+theorem advance_dead_guard (machine : GuardedAdvance α) (a b : α)
+    (tail : List FrontStream.Block) (wide : 7 ≤ FrontStream.span tail) :
+    machine.advance (machine.appendBlock a false 1) tail =
+      machine.advance (machine.appendBlock b false 1) tail := by
+  have same := independent_at_guard machine a b (blockBits tail++[false])
+    (by simp only [List.length_append,blockBits_length,List.length_cons,List.length_nil]; omega)
+    (by simp only [List.length_append,List.length_cons,List.length_nil,Nat.zero_add,Nat.add_sub_cancel,
+      List.getElem_append_right (Nat.le_refl _),Nat.sub_self,List.getElem_cons_zero])
+  rw [bitBlocks_append,machine.advance_append,machine.advance_append,machine.advance_bits,machine.advance_bits] at same
+  exact same
 
 private theorem advance_clip (machine : GuardedAdvance α)
     (code : α) (xs : List Bool) :

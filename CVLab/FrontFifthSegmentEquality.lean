@@ -7,7 +7,7 @@ open Segment
 /-- Numbered histories have a long branch indexed by the live suffix length. -/
 abbrev OrdinalCode (shortCount t : Nat) := Sum (Fin (2*t-6)) (Fin shortCount)
 
-/-- How a numbered history interprets the common raw long codes. -/
+/-- How numbered histories interpret the common raw endpoint codes. -/
 structure OrdinalAdvance (shortCount t : Nat) where
   late : 28 ≤ t
   machine : GuardedAdvance (OrdinalCode shortCount t)
@@ -15,6 +15,8 @@ structure OrdinalAdvance (shortCount t : Nat) where
   compress_long : ∀ i, compress (.inl i) = .inl i
   append_long : ∀ i bit length, 0 < length →
     machine.appendBlock (.inl i) bit length = compress (Code.appendBlock (.inl i) (by omega) bit length)
+  append_short_live : ∀ (i : Fin shortCount) length, 7 ≤ length →
+    ∃ j : Fin (2*t-6), machine.appendBlock (.inr i) true length = .inl j ∧ j.val < length
 
 def fiveOrdinal (program : BlockProgram high t) (late : 28 ≤ t) :
     OrdinalAdvance (6+correction high (phaseOf t)) t where
@@ -27,6 +29,16 @@ def fiveOrdinal (program : BlockProgram high t) (late : 28 ≤ t) :
     change program.appendBlock late (.inl i) bit length = _
     rw [BlockProgram.appendBlock,if_neg (by omega)]
     rfl
+
+  append_short_live := by
+    intro i length wide
+    obtain ⟨j,result,count⟩ := program.appendBlock_live late (.inr i) wide
+    have short : ((program.witness (.inr i)).suffix (by omega)).val < 7 := by
+      change ((program.witnesses[i.val]).suffix (by omega)).val < 7
+      rw [program.witness_exact i]
+      simp only [Compiled.expand,Code.suffix]
+      exact Fin.isLt _
+    exact ⟨j,result,by omega⟩
 
 /-- The first dead bit separates the initial live block from the remaining
     input. Zero-length blocks have no effect. -/
@@ -59,6 +71,11 @@ def run (program : BlockProgram high t) (late : 28 ≤ t)
 def blocks : SegmentForm → List FrontStream.Block
   | .live length => [⟨true,length⟩]
   | .mixed leading tail => ⟨true,leading⟩ :: ⟨false,1⟩ :: tail
+
+theorem long_tail_constant (machine : GuardedAdvance α) (leading : Nat)
+    (tail : List FrontStream.Block) (wide : 7 ≤ FrontStream.span tail) (a b : α) :
+    (SegmentForm.mixed leading tail).runWith machine a = (SegmentForm.mixed leading tail).runWith machine b :=
+  machine.advance_dead_guard _ _ tail wide
 
 theorem run_blocks (program : BlockProgram high t) (late : 28 ≤ t)
     (code : CompactCode high t) (form : SegmentForm) :
@@ -169,6 +186,17 @@ theorem mixed_highWith (ordinal : OrdinalAdvance shortCount t)
     (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl i) =
       ordinal.machine.advance (ordinal.compress (firstDeadCode t 0)) tail := by
   rw [mixed_longWith,Nat.sub_eq_zero_of_le enough]
+
+theorem mixed_shortWith (ordinal : OrdinalAdvance shortCount t)
+    (i : Fin shortCount) (leading : Nat) (tail : List FrontStream.Block)
+    (large : 7 ≤ leading) (small : leading ≤ 2*t-22) :
+    (SegmentForm.mixed leading tail).runWith ordinal.machine (.inr i) =
+      ordinal.machine.advance (ordinal.compress (.inr ⟨0,none⟩)) tail := by
+  obtain ⟨j,shifted,short⟩ := ordinal.append_short_live i leading large
+  change ordinal.machine.advance (ordinal.machine.appendBlock
+    (ordinal.machine.appendBlock (.inr i) true leading) false 1) tail = _
+  rw [shifted,ordinal.append_long j false 1 (by decide),Code.appendDead_long]
+  simp only [firstDeadCode,dif_neg (by omega : ¬ 2*t-8-j.val < 15)]
 
 theorem mixed_low (program : BlockProgram high t) (late : 28 ≤ t)
     (i : Long t) (leading : Nat) (tail : List FrontStream.Block)
@@ -382,20 +410,8 @@ private theorem mixed_short_low (program : BlockProgram high t) (late : 28 ≤ t
     (s : Fin (6+correction high (phaseOf t))) (leading : Nat)
     (large : 7 ≤ leading) (small : leading ≤ 2*t-22) :
     (SegmentForm.mixed leading []).run program late (.inr s) =
-      program.catalog.compress (.inr ⟨0,none⟩) := by
-  obtain ⟨i,shifted,length⟩ := program.appendBlock_live late (.inr s) large
-  let value := ((program.witness (.inr s)).suffix (by omega)).val
-  have bound : value < 7 := by
-    change ((program.witnesses[s.val]).suffix (by omega)).val < 7
-    rw [program.witness_exact s]
-    simp only [Compiled.expand,Code.suffix]
-    exact Fin.isLt _
-  change i.val+7 = min (2*t) (value+leading) at length
-  change program.appendBlock late (program.appendBlock late (.inr s) true leading) false 1 = _
-  rw [shifted]
-  unfold BlockProgram.appendBlock
-  simp only [if_neg (by decide : ¬ (1 : Nat) = 0),BlockProgram.witness,Code.appendDead_long,firstDeadCode,
-    dif_neg (by omega : ¬ 2*t-8-i.val < 15)]
+      program.catalog.compress (.inr ⟨0,none⟩) :=
+  mixed_shortWith (fiveOrdinal program late) s leading [] large small
 
 private def pairLeft (leading : Nat) : SegmentForm := .mixed leading []
 

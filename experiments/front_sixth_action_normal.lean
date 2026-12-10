@@ -123,8 +123,12 @@ private def checkCover (high : Bool) (t : Nat) (late : 60 ≤ t) : IO (Nat × Na
   let shortenedIndex := (program.compileCoveredSummary late (compile shortened)).val
   unless cappedIndex == shortenedIndex do
     throw (IO.userError "The executable cover did not cap its leading live length")
+  let guard : List FrontStream.Block := [⟨false,1⟩,⟨true,2⟩,⟨false,1⟩,⟨true,4⟩]
+  let guardIndex := (program.compileCoveredSummary late (compile guard)).val
+  unless guardIndex.val < minimumCount high t do
+    throw (IO.userError "A dead cell followed by seven arbitrary cells should compile to a constant")
   let mut checks := 0
-  for input in [[],saturated,reset,capped,shortened] ++ examples t do
+  for input in [[],saturated,reset,capped,shortened,guard] ++ examples t do
     let index := (program.compileCoveredSummary late (compile input)).val
     for code in [Sum.inl lowest,Sum.inl highest,blank] do
       unless run index code == program.advance late code input do

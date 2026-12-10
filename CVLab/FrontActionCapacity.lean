@@ -1,53 +1,10 @@
-import CVLab.FrontSixthActionNormal
-import CVLab.NamedSeparatorGlue
+import CVLab.FrontSixthSegment
+import CVLab.NamedTreeCounts
 import CVLab.InteractionExamples
 
 namespace CVLab.FrontFifth.History
 
 open Segment
-
-private def tailBlocks (runs : List Nat) : List FrontStream.Block :=
-  runs.flatMap (fun n => [⟨false,1⟩,⟨true,n⟩])
-
-private theorem tailBlocks_length (runs : List Nat) : (tailBlocks runs).length = 2*runs.length := by
-  induction runs with
-  | nil => rfl
-  | cons n runs ih =>
-    simp only [tailBlocks,List.flatMap_cons,List.length_append,List.length_cons,List.length_nil]
-    change 2+(tailBlocks runs).length = 2*(runs.length+1)
-    rw [ih]
-    omega
-
-private def unsaturatedBlocks (p : Segment k) (openEnd : p.saturated = false) :
-    {shape : Nat × List Nat // p.blocks = ⟨true,shape.1⟩ :: tailBlocks shape.2 ∧
-      shape.2.length = p.deadCount} :=
-  match p with
-  | .stop => by contradiction
-  | .live n => ⟨(n,[]),rfl,rfl⟩
-  | .dead n older => by
-    obtain ⟨⟨leading,runs⟩,blocks,count⟩ := unsaturatedBlocks older openEnd
-    refine ⟨(leading,runs++[n]),?_,?_⟩
-    · simp only [Segment.blocks,blocks,tailBlocks,List.flatMap_append,List.flatMap_cons,
-        List.flatMap_nil,List.append_nil,List.cons_append]
-    · simp [count,Segment.deadCount]
-
-private theorem tail_short_or_constant (machine : Segment.GuardedAdvance α)
-    (reset : ∀ a b n, 7 ≤ n →
-      machine.appendBlock (machine.appendBlock a false 1) true n =
-        machine.appendBlock (machine.appendBlock b false 1) true n)
-    (runs : List Nat) :
-    (∀ n ∈ runs, n < 7) ∨ (∀ a b, machine.advance a (tailBlocks runs) = machine.advance b (tailBlocks runs)) := by
-  induction runs with
-  | nil => exact .inl (by simp)
-  | cons n rest ih =>
-    by_cases wide : 7 ≤ n
-    · refine .inr (fun a b => ?_)
-      change machine.advance (machine.appendBlock (machine.appendBlock a false 1) true n) (tailBlocks rest) =
-        machine.advance (machine.appendBlock (machine.appendBlock b false 1) true n) (tailBlocks rest)
-      rw [reset a b n wide]
-    · rcases ih with small | constant
-      · exact .inl (by simpa [Nat.not_le.mp wide] using small)
-      · exact .inr (fun a b => constant _ _)
 
 private theorem cap_live (machine : Segment.GuardedAdvance (OrdinalCode s t))
     (full : ∀ code n, 2*t ≤ n → ∃ i : Fin (2*t-6), machine.appendBlock code true n = .inl i ∧
@@ -62,38 +19,90 @@ private theorem cap_live (machine : Segment.GuardedAdvance (OrdinalCode s t))
     rw [eqi,eqj,Sum.inl.injEq]
     exact Fin.ext (by omega)
 
-private def unpackRuns {k : Nat} (digits : Fin k → Fin 8) : List Nat :=
-  (List.ofFn digits).filterMap (fun a => if a.val = 0 then none else some (a.val-1))
+namespace MixedTail
 
-private def packRuns (k : Nat) (runs : List Nat) (fit : runs.length ≤ k)
-    (small : ∀ n ∈ runs, n < 7) : {digits : Fin k → Fin 8 // unpackRuns digits = runs} := by
-  induction k generalizing runs with
-  | zero =>
-    cases runs with
-    | nil => exact ⟨fun i => i.elim0,rfl⟩
-    | cons => simp at fit
-  | succ k ih =>
-    cases runs with
-    | nil =>
-      obtain ⟨rest,eq⟩ := ih [] (by simp) (by simp)
-      refine ⟨Fin.cases 0 rest,?_⟩
-      simpa only [unpackRuns,List.ofFn_succ,Fin.cases_zero,Fin.cases_succ,List.filterMap_cons,
-        Fin.val_zero,if_true] using eq
-    | cons n runs =>
-      have bound := small n List.mem_cons_self
-      obtain ⟨rest,eq⟩ := ih runs (by simpa using fit) (fun x hit => small x (List.mem_cons_of_mem _ hit))
-      refine ⟨Fin.cases ⟨n+1,by omega⟩ rest,?_⟩
-      simp only [unpackRuns,List.ofFn_succ,Fin.cases_zero,Fin.cases_succ,List.filterMap_cons,
-        Nat.succ_ne_zero,if_false,Nat.add_sub_cancel]
-      exact congrArg (List.cons n) eq
+/-- A sentinel 1 sits above at most six most-recent-first bits. The zero
+    digit is reserved for an input without a dead cell. -/
+def rank : List Bool → Nat
+  | [] => 1
+  | bit :: rest => 2*rank rest+bit.toNat
+
+theorem rank_positive (bits : List Bool) : 0 < rank bits := by
+  induction bits with
+  | nil => decide
+  | cons bit rest ih => simp only [rank]; omega
+
+theorem rank_bound (bits : List Bool) : rank bits < 2^(bits.length+1) := by
+  induction bits with
+  | nil => decide
+  | cons bit rest ih =>
+    rw [List.length_cons,Nat.pow_succ]
+    have bitBound : bit.toNat ≤ 1 := by cases bit <;> decide
+    simp only [rank]
+    omega
+
+private def read : Nat → Nat → List Bool
+  | 0,_ => []
+  | fuel+1,n => if n ≤ 1 then [] else decide (n%2 = 1) :: read fuel (n/2)
+
+private theorem read_length (fuel n : Nat) : (read fuel n).length ≤ fuel := by
+  induction fuel generalizing n with
+  | zero => exact Nat.le_refl _
+  | succ fuel ih =>
+    unfold read
+    split
+    · exact Nat.zero_le _
+    · exact Nat.succ_le_succ (ih _)
+
+/-- Decode one of the 127 possible tails. Zero is used only for a live action. -/
+def unrank (digit : Fin 128) : List Bool := read 6 digit.val
+
+theorem unrank_length (digit : Fin 128) : (unrank digit).length ≤ 6 :=
+  read_length 6 digit.val
+
+private theorem read_rank (bits : List Bool) (fuel : Nat) (fits : bits.length ≤ fuel) :
+    read fuel (rank bits) = bits := by
+  induction bits generalizing fuel with
+  | nil => cases fuel <;> rfl
+  | cons bit rest ih =>
+    cases fuel with
+    | zero => simp at fits
+    | succ fuel =>
+      have below := rank_positive rest
+      have atMost : rest.length ≤ fuel := by simpa using fits
+      have digit : bit.toNat ≤ 1 := by cases bit <;> decide
+      have long : ¬ 2*rank rest+bit.toNat ≤ 1 := by omega
+      have div : (2*rank rest+bit.toNat)/2 = rank rest := by omega
+      have mod : (2*rank rest+bit.toNat)%2 = bit.toNat := by omega
+      rw [rank,read,if_neg long,div,mod,ih fuel atMost]
+      cases bit <;> rfl
+
+def pack (bits : List Bool) (fits : bits.length ≤ 6) : Fin 128 :=
+  ⟨rank bits, Nat.lt_of_lt_of_le (rank_bound bits) (Nat.pow_le_pow_right (n := 2) (j := 7) (by decide) (by omega))⟩
+
+theorem unrank_pack (bits : List Bool) (fits : bits.length ≤ 6) :
+    unrank (pack bits fits) = bits :=
+  read_rank bits 6 fits
+
+theorem covers_short (machine : GuardedAdvance α) (tail : List FrontStream.Block)
+    (fits : FrontStream.span tail ≤ 6) :
+    ∃ digit : Fin 128, digit.val ≠ 0 ∧
+      ∀ code, machine.advance code (bitBlocks (unrank digit)) = machine.advance code tail := by
+  let bits := blockBits tail
+  have length : bits.length ≤ 6 := by simpa only [bits,blockBits_length] using fits
+  refine ⟨pack bits length,Nat.ne_of_gt (rank_positive bits),fun code => ?_⟩
+  rw [unrank_pack]
+  exact machine.advance_bits code tail
+
+end MixedTail
 
 /-- Size of a symbolic cover of the actions generated by finite block input. -/
-abbrev actionCountBound (s t : Nat) := (2*t-6+s)+(2*t+1)*8^7
+abbrev actionCountBound (s t : Nat) := (2*t-6+s)+(2*t+1)*128
 
 theorem actionCountBound_linear (s t : Nat) (short : s ≤ 98) :
-    actionCountBound s t ≤ (2*8^7+2)*t+(8^7+98) := by
+    actionCountBound s t ≤ (2*128+2)*t+(128+98) := by
   simp only [actionCountBound,Nat.add_mul,Nat.mul_add,Nat.one_mul]
-  rw [show (2*t)*8^7 = (2*8^7)*t by ac_rfl]
+  rw [show (2*t)*128 = (2*128)*t by ac_rfl]
   omega
 
 theorem fifth_short_bound (high : Bool) (phase : Fin 4) :
@@ -103,21 +112,21 @@ theorem fifth_short_bound (high : Bool) (phase : Fin 4) :
 
 open NamedTreeCounts (rankPair unrankPair unrankPair_rankPair)
 
-private def labelBlocks (label : Fin ((2*t+1)*8^7)) : List FrontStream.Block :=
+private def labelBlocks (label : Fin ((2*t+1)*128)) : List FrontStream.Block :=
   let (leading,tail) := unrankPair label
-  ⟨true,leading.val⟩ :: tailBlocks (unpackRuns ((NamedSeparatorGlue.boundaryCode 8 7).unrank tail))
+  ⟨true,leading.val⟩ :: if tail.val = 0 then [] else ⟨false,1⟩ :: bitBlocks (MixedTail.unrank tail)
 
-private theorem labelBlocks_length (label : Fin ((2*t+1)*8^7)) :
-    (labelBlocks label).length ≤ 15 := by
-  let digits := (NamedSeparatorGlue.boundaryCode 8 7).unrank (unrankPair label).2
-  have bound : (unpackRuns digits).length ≤ 7 := by
-    unfold unpackRuns
-    exact Nat.le_trans (List.length_filterMap_le _ _) (by simp)
-  change (tailBlocks (unpackRuns digits)).length+1 ≤ 15
-  rw [tailBlocks_length]
-  omega
+private theorem labelBlocks_length (label : Fin ((2*t+1)*128)) :
+    (labelBlocks label).length ≤ 8 := by
+  unfold labelBlocks
+  dsimp only
+  split
+  · exact Nat.le_of_lt (by decide : 1 < 8)
+  · simp only [List.length_cons,bitBlocks,List.length_map,List.length_reverse]
+    have := MixedTail.unrank_length (unrankPair label).2
+    omega
 
-/-- Decode a constant history label or a leading live length and seven small tail slots. -/
+/-- Decode a constant history label or a capped live length and a seven-bit word. -/
 def coveredAction (machine : GuardedAdvance (OrdinalCode s t))
     (index : Fin (actionCountBound s t)) : OrdinalCode s t → OrdinalCode s t :=
   Fin.addCases
@@ -134,12 +143,9 @@ private theorem coveredAction_constantIndex (machine : GuardedAdvance (OrdinalCo
     (result code : OrdinalCode s t) : coveredAction machine (constantIndex result) code = result := by
   cases result <;> simp only [coveredAction,constantIndex,Fin.addCases_left,Fin.addCases_right]
 
-/-- The local reset and capped live run needed to compile covering labels. -/
+/-- The capped live run and base history needed to compile covering labels. -/
 structure CoveringAdvance (s t : Nat) where
   machine : GuardedAdvance (OrdinalCode s t)
-  reset : ∀ a b n, 7 ≤ n →
-    machine.appendBlock (machine.appendBlock a false 1) true n =
-      machine.appendBlock (machine.appendBlock b false 1) true n
   full : ∀ code n, 2*t ≤ n → ∃ i : Fin (2*t-6), machine.appendBlock code true n = .inl i ∧
     i.val+7 = 2*t
   base : OrdinalCode s t
@@ -149,38 +155,39 @@ def CoveringAdvance.compile (cover : CoveringAdvance s t) (summary : Summary) :
     {index : Fin (actionCountBound s t) // ∀ code,
       coveredAction cover.machine index code = cover.machine.applySummary summary code} := by
   let machine := cover.machine
-  by_cases saturated : summary.saturated = true
-  · refine ⟨constantIndex (machine.applySummary summary cover.base),fun code => ?_⟩
-    rw [coveredAction_constantIndex,machine.applySummary_saturated summary saturated cover.base code]
-  · have count : summary.deadCount < 8 := by
-      have limit := summary.deadCount_le
-      apply Classical.byContradiction
-      intro exceeded
-      exact saturated ((saturated_iff summary).mpr (by omega))
-    obtain ⟨⟨leading,runs⟩,blocks,length⟩ := unsaturatedBlocks summary (Bool.eq_false_iff.mpr saturated)
-    change runs.length = summary.deadCount at length
-    by_cases bounded : runs.all (fun n => decide (n < 7)) = true
-    · have small (n : Nat) (inTail : n ∈ runs) : n < 7 :=
-        of_decide_eq_true (List.all_eq_true.mp bounded n inTail)
-      let packed := packRuns 7 runs (by omega) small
-      let radix := NamedSeparatorGlue.boundaryCode 8 7
-      let head : Fin (2*t+1) := ⟨min (2*t) leading,by omega⟩
-      refine ⟨Fin.natAdd (2*t-6+s) (rankPair head (radix.rank packed.val)),fun code => ?_⟩
-      simp only [coveredAction,Fin.addCases_right,labelBlocks,unrankPair_rankPair]
-      change machine.advance (machine.appendBlock code true head.val)
-        (tailBlocks (unpackRuns (radix.unrank (radix.rank packed.val)))) = _
-      rw [radix.left_inv,packed.property]
-      simp only [Segment.GuardedAdvance.applySummary,blocks,Segment.GuardedAdvance.advance,List.foldl_cons,head]
-      rw [cap_live machine cover.full]
-    · refine ⟨constantIndex (machine.applySummary summary cover.base),fun code => ?_⟩
-      rw [coveredAction_constantIndex]
-      rcases tail_short_or_constant machine cover.reset runs with small | constant
-      · exact (bounded (List.all_eq_true.mpr (fun n hit => decide_eq_true (small n hit)))).elim
-      · simp only [Segment.GuardedAdvance.applySummary,blocks,Segment.GuardedAdvance.advance,List.foldl_cons]
-        exact constant _ _
+  have expected (code : OrdinalCode s t) :
+      (SegmentForm.ofSummary summary).runWith machine code = machine.applySummary summary code :=
+    SegmentForm.ofSummary_runWith machine code summary
+  generalize SegmentForm.ofSummary summary = form at expected
+  cases form with
+  | live length =>
+    let leading : Fin (2*t+1) := ⟨min (2*t) length,by omega⟩
+    refine ⟨Fin.natAdd (2*t-6+s) (rankPair leading 0),fun code => ?_⟩
+    rw [← expected code]
+    simp only [coveredAction,Fin.addCases_right,labelBlocks,unrankPair_rankPair,Fin.val_zero,if_true]
+    change machine.appendBlock code true leading.val = machine.appendBlock code true length
+    exact cap_live machine cover.full code length
+  | mixed length tail =>
+    by_cases wide : 7 ≤ FrontStream.span tail
+    · refine ⟨constantIndex ((SegmentForm.mixed length tail).runWith machine cover.base),fun code => ?_⟩
+      rw [coveredAction_constantIndex,← expected code]
+      exact SegmentForm.long_tail_constant machine length tail wide cover.base code
+    · let leading : Fin (2*t+1) := ⟨min (2*t) length,by omega⟩
+      let bits := blockBits tail
+      have fits : bits.length ≤ 6 := by simp only [bits,blockBits_length]; omega
+      let packed := MixedTail.pack bits fits
+      have nonzero : packed.val ≠ 0 := Nat.ne_of_gt (MixedTail.rank_positive _)
+      refine ⟨Fin.natAdd (2*t-6+s) (rankPair leading packed),fun code => ?_⟩
+      rw [← expected code]
+      simp only [coveredAction,Fin.addCases_right,labelBlocks,unrankPair_rankPair,if_neg nonzero]
+      change machine.advance (machine.appendBlock (machine.appendBlock code true leading.val) false 1)
+        (bitBlocks (MixedTail.unrank packed)) =
+        machine.advance (machine.appendBlock (machine.appendBlock code true length) false 1) tail
+      rw [show MixedTail.unrank packed = bits from MixedTail.unrank_pack bits fits]
+      rw [machine.advance_bits,cap_live machine cover.full code length]
 
 private theorem coveredAction_blocks (machine : GuardedAdvance (OrdinalCode s t))
-    (label : Fin ((2*t+1)*8^7)) (code : OrdinalCode s t) :
+    (label : Fin ((2*t+1)*128)) (code : OrdinalCode s t) :
     coveredAction machine (Fin.natAdd (2*t-6+s) label) code =
       machine.advance code (labelBlocks label) := by
   simp only [coveredAction,Fin.addCases_right]
@@ -193,11 +200,11 @@ private theorem coveredAction_constant (machine : GuardedAdvance (OrdinalCode s 
     coveredAction machine (Fin.castAdd _ label) code = labelConstant label := by
   simp only [coveredAction,Fin.addCases_left,labelConstant]
 
-/-- Every decoded label is a constant or can be applied using at most fifteen blocks. -/
+/-- Every decoded label is a constant or can be applied using at most eight blocks. -/
 theorem coveredAction_work (machine : GuardedAdvance (OrdinalCode s t))
     (index : Fin (actionCountBound s t)) :
     (∃ value, ∀ code, coveredAction machine index code = value) ∨
-      ∃ blocks : List FrontStream.Block, blocks.length ≤ 15 ∧
+      ∃ blocks : List FrontStream.Block, blocks.length ≤ 8 ∧
         ∀ code, coveredAction machine index code = machine.advance code blocks := by
   cases index using Fin.addCases with
   | left label => exact .inl ⟨labelConstant label,coveredAction_constant machine label⟩
@@ -241,14 +248,11 @@ theorem CoveringAdvance.compile_append_apply (cover : CoveringAdvance s t)
 
 /-- A generated action is constant or needs only one age-dependent length. -/
 theorem coveredAction_complete (machine : GuardedAdvance (OrdinalCode s t))
-    (reset : ∀ a b n, 7 ≤ n →
-      machine.appendBlock (machine.appendBlock a false 1) true n =
-        machine.appendBlock (machine.appendBlock b false 1) true n)
     (full : ∀ code n, 2*t ≤ n → ∃ i : Fin (2*t-6), machine.appendBlock code true n = .inl i ∧
       i.val+7 = 2*t)
     (base : OrdinalCode s t) (input : List FrontStream.Block) :
     ∃ i, ∀ code, coveredAction machine i code = machine.advance code input := by
-  let compiled := (CoveringAdvance.mk machine reset full base).compile (compile input)
+  let compiled := (CoveringAdvance.mk machine full base).compile (compile input)
   exact ⟨compiled.val,fun code => (compiled.property code).trans (machine.applySummary_compile code input)⟩
 
 theorem live_actions_distinct (ordinal : OrdinalAdvance s t) {a b : Fin (2*t-6)}
@@ -351,11 +355,6 @@ def BlockProgram.covering (program : BlockProgram high t) (late : 28 ≤ t) :
     CoveringAdvance (6+correction high (phaseOf t)) t where
   machine := Segment.fiveAdvance program late
   base := program.catalog.compress (.inr ⟨0,none⟩)
-  reset := by
-    intro a b n wide
-    change program.appendBlock late (program.appendBlock late a false 1) true n =
-      program.appendBlock late (program.appendBlock late b false 1) true n
-    rw [program.append_dead_live late a 1 n (by decide) wide,program.append_dead_live late b 1 n (by decide) wide]
   full := by
     intro code n long
     obtain ⟨i,updated,count⟩ := program.appendBlock_live late code (length := n) (by omega)
@@ -399,11 +398,6 @@ def BlockProgram.covering (program : BlockProgram high t) (late : 60 ≤ t) :
     CoveringAdvance (shortCount high (phaseOf t)) t where
   machine := program.guarded late
   base := program.catalog.compress (.inr ⟨0,none⟩)
-  reset := by
-    intro a b n wide
-    change program.appendBlock late (program.appendBlock late a false 1) true n =
-      program.appendBlock late (program.appendBlock late b false 1) true n
-    rw [program.append_dead_live late a 1 n (by decide) wide,program.append_dead_live late b 1 n (by decide) wide]
   full := by
     intro code n long
     obtain ⟨i,updated,count⟩ := program.appendBlock_live late code (length := n) (by omega)

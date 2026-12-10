@@ -30,6 +30,16 @@ def BlockProgram.ordinal (program : BlockProgram high t) (late : 60 ≤ t) :
     rw [BlockProgram.appendBlock,if_neg (by omega)]
     rfl
 
+  append_short_live := by
+    intro i length wide
+    obtain ⟨j,result,count⟩ := program.appendBlock_live late (.inr i) wide
+    have short : ((program.witness (.inr i)).suffix (by omega)).val < 7 := by
+      change ((program.witnesses[i.val]).suffix (by omega)).val < 7
+      rw [program.witness_exact i]
+      simp only [Compiled.expand,FrontFifth.History.Code.suffix]
+      exact Fin.isLt _
+    exact ⟨j,result,by omega⟩
+
 /-- A nonempty dead block followed by at least seven live cells resets the
     history to the known long suffix. -/
 theorem BlockProgram.append_dead_live (program : BlockProgram high t) (late : 60 ≤ t)
