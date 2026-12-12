@@ -102,6 +102,27 @@ private theorem fromBlocks_exact (machine : GuardedAdvance α)
 /-- Classify a sparse word by its first dead cell. -/
 def ofBlocks (input : List FrontStream.Block) : SegmentForm := fromBlocks 0 input
 
+private theorem fromBlocks_span (leading : Nat) (input : List FrontStream.Block) :
+    FrontStream.span (fromBlocks leading input).blocks = leading + FrontStream.span input := by
+  induction input generalizing leading with
+  | nil => rfl
+  | cons block tail ih =>
+    obtain ⟨value,length⟩ := block
+    cases value
+    · cases length with
+      | zero => simpa [fromBlocks,FrontStream.span] using ih leading
+      | succ n =>
+        simp only [fromBlocks,Bool.false_eq_true,if_false,blocks,FrontStream.span,List.map_cons,List.sum_cons]
+        omega
+    · simp only [fromBlocks,if_true,ih]
+      simp only [FrontStream.span,List.map_cons,List.sum_cons,Nat.add_assoc]
+
+/-- Separating the first dead cell preserves the full physical length,
+    including leading live runs split across several input blocks. -/
+theorem ofBlocks_span (input : List FrontStream.Block) :
+    FrontStream.span (ofBlocks input).blocks = FrontStream.span input := by
+  rw [ofBlocks,fromBlocks_span,Nat.zero_add]
+
 theorem ofBlocks_runWith (machine : GuardedAdvance α) (code : α) (input : List FrontStream.Block) :
     (ofBlocks input).runWith machine code = machine.advance code input := by
   rw [ofBlocks,fromBlocks_exact,machine.zero]

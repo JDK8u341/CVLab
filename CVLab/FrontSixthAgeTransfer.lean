@@ -21,12 +21,16 @@ def testWord (width : Nat) (i : Fin (Budget t u width)) : Input :=
 def save (t u width : Nat) (input : Input) : Fin (Budget t u width) :=
   ⟨min width (min (2*u) (finalLive input)) - 2*t, by unfold Budget; omega⟩
 
+/-- Distinguish a live shift from a constant using the physical span. -/
+def terminalRank (program : BlockProgram high v) (age : 60 ≤ v) (width n : Nat) :
+    Fin (count program age) :=
+  if n = width then shiftRank program age n else label program age n
+
 /-- Restore a rank directly at the requested age. The original word
     is absent. A shorter horizon can reuse the same saved value. -/
 def restore (program : BlockProgram high v) (age : 60 ≤ v) (t u width : Nat)
     (i : Fin (Budget t u width)) : Fin (count program age) :=
-  let n := 2*t+i.val
-  if n = width then shiftRank program age n else label program age n
+  terminalRank program age width (2*t+i.val)
 
 private theorem fits (early : 60 ≤ t) (n : Nat) : min (2*t) n-7 < 2*t-6 := by omega
 
@@ -72,29 +76,17 @@ theorem testWord_early (dir : Directory p early) (i : Fin (Budget t u width)) :
 
 /-- On a blank suffix, even a completely live word reveals its capped
     length independently of which representation supplied it. -/
-theorem liveLength_final (dir : Directory q late) (input : Input) (long : 7 ≤ finalLive input) :
+theorem liveLength_final (dir : Directory q late) (input : Input) :
     q.liveLength late (dir.get (dir.encode input)).run = min (2*u) (finalLive input) := by
-  have run := funext (dir.encode_exact input)
-  rw [run]
-  by_cases live : finalLive input = FrontStream.span input
-  · have shift : (fun code => q.advance late code input) =
-        (fun code => q.appendBlock late code true (finalLive input)) := by
-      funext code
-      rw [advance_finalLive q late input long,if_pos live]
-    rw [shift,q.liveLength_capped]
-  · unfold BlockProgram.liveLength
-    dsimp only
-    rw [advance_finalLive q late input long,if_neg live]
-    change min (2*u) (finalLive input)-7+7 = _
-    omega
+  rw [funext (dir.encode_exact input),liveLength_advance]
 
-theorem testWord_late (dir : Directory q late) (start : 60 ≤ t) (later : t ≤ u)
+theorem testWord_late (dir : Directory q late) (_start : 60 ≤ t) (later : t ≤ u)
     (wide : 2*t ≤ width) {i j : Fin (Budget t u width)}
     (same : dir.encode (testWord width i) = dir.encode (testWord width j)) : i = j := by
   have eq := congrArg (fun k => q.liveLength late (dir.get k).run) same
   dsimp only at eq
-  rw [liveLength_final dir _ (by rw [testWord_end]; omega),
-    liveLength_final dir _ (by rw [testWord_end]; omega),testWord_end,testWord_end] at eq
+  rw [liveLength_final dir _,
+    liveLength_final dir _,testWord_end,testWord_end] at eq
   have := length_bound later wide i
   have := length_bound later wide j
   apply Fin.ext
@@ -105,12 +97,12 @@ theorem testWord_late (dir : Directory q late) (start : 60 ≤ t) (later : t ≤
 def probePast (q : BlockProgram high u) : Int → Bool :=
   (q.witness (q.catalog.compress (.inr ⟨0,none⟩))).representative u
 
-theorem testWord_probe (dir : Directory q late) (start : 60 ≤ t) (later : t ≤ u)
+theorem testWord_probe (dir : Directory q late) (_start : 60 ≤ t) (later : t ≤ u)
     (wide : 2*t ≤ width) (i : Fin (Budget t u width)) (offset : Nat) :
     (read high u (testWord width i) (probePast q) (fun _ => true) offset).1.1.1.1.1 =
       decide (2*u ≤ 2*t+i.val+offset) := by
   rw [← dir.correct,Directory.decode,probePast,q.encode_witness late,outer_live]
-  have hit := liveLength_final dir (testWord width i) (by rw [testWord_end]; omega)
+  have hit := liveLength_final dir (testWord width i)
   rw [testWord_end] at hit
   unfold BlockProgram.liveLength at hit
   dsimp only at hit
@@ -187,19 +179,12 @@ theorem save_exact (dir : Directory p early) (later : t ≤ u)
   simp only [save]
   omega
 
-/-- A single optimal code for the last requested age also handles all
-    the intervening ages. The suffix argument applies across rules. -/
-theorem restore_exact (before : Directory p early)
-    {other : BlockProgram rule v} {age : 60 ≤ v} (target : Directory other age)
-    (later : t ≤ u) (within : v ≤ u) (full : Full before width input) :
-    restore other age t u width (save t u width input) = target.encode input := by
-  have bound := (full_iff before input).mp full.2
+theorem terminalRank_exact {other : BlockProgram rule v} {age : 60 ≤ v}
+    (target : Directory other age) (within : v ≤ u) (input : Input) (long : 7 ≤ finalLive input) :
+    terminalRank other age (FrontStream.span input) (min (2*u) (finalLive input)) =
+      target.encode input := by
   have fit := finalLive_le input
-  have span := full.1
-  have long : 7 ≤ finalLive input := by omega
-  unfold restore
-  dsimp only
-  rw [save_exact before later full]
+  unfold terminalRank
   split
   · rename_i atEnd
     have same : finalLive input = FrontStream.span input := by omega
@@ -216,6 +201,16 @@ theorem restore_exact (before : Directory p early)
     · rw [other.full_live_constant age _ (by omega)]
       exact congrArg Sum.inl (Fin.ext (by dsimp; omega))
     · exact congrArg Sum.inl (Fin.ext (by dsimp; omega))
+
+/-- A single optimal code for the last requested age also handles all
+    the intervening ages. The suffix argument applies across rules. -/
+theorem restore_exact (before : Directory p early)
+    {other : BlockProgram rule v} {age : 60 ≤ v} (target : Directory other age)
+    (later : t ≤ u) (within : v ≤ u) (full : Full before width input) :
+    restore other age t u width (save t u width input) = target.encode input := by
+  have bound := (full_iff before input).mp full.2
+  rw [restore,save_exact before later full,← full.1]
+  exact terminalRank_exact target within input (by omega)
 
 theorem save_testWord (later : t ≤ u) (wide : 2*t ≤ width) (i : Fin (Budget t u width)) :
     save t u width (testWord width i) = i := by
@@ -236,11 +231,9 @@ theorem save_eq_iff (before : Directory p early) (after : Directory q late) (lat
     rw [← restore_exact before after later (Nat.le_refl u) a,
       ← restore_exact before after later (Nat.le_refl u) b,same]
   · intro same
-    have leftBound := (full_iff before _).mp a.2
-    have rightBound := (full_iff before _).mp b.2
     have eq := congrArg (fun k => q.liveLength late (after.get k).run) same
     dsimp only at eq
-    rw [liveLength_final after left (by omega),liveLength_final after right (by omega)] at eq
+    rw [liveLength_final after left,liveLength_final after right] at eq
     simp only [save,eq]
 
 theorem optimal (before : Directory p early) (after : Directory q late)

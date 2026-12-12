@@ -187,6 +187,7 @@ import CVLab.FrontSixthActionProgram
 import CVLab.FrontActionCapacity
 import CVLab.FrontInteriorMixed
 import CVLab.FrontShortTailPhase
+import CVLab.FrontProfileRank
 import CVLab.FrontShortTailCounts
 import CVLab.FrontConstantActions
 import CVLab.FrontActionSuffix
@@ -201,6 +202,10 @@ import CVLab.FrontSixthActionPower
 import CVLab.FrontActionFutureProbe
 import CVLab.FrontActionSaturated
 import CVLab.FrontSixthAgeTransfer
+import CVLab.FrontSixthAgeSupplement
+import CVLab.FrontSixthAgeEntry
+import CVLab.FrontSixthAgeGraph
+import CVLab.FrontSixthSupplementBits
 import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths

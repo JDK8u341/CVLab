@@ -151,4 +151,42 @@ theorem saturated_suffix_cases (program : BlockProgram high t) (late : 60 ≤ t)
   have long := (saturated_iff program late input).mp full
   exact ⟨long,finalLive_le input,fun later age => advance_finalLive later age input (by omega)⟩
 
+/-- A dead cell fixes the final suffix even when the rest of the
+    action still depends on the incoming history. -/
+theorem suffix_after_dead (program : BlockProgram high t) (late : 60 ≤ t) (input : Input)
+    (dead : finalLive input < FrontStream.span input) (code : CompactCode high t) :
+    ((program.witness (program.advance late code input)).suffix (by omega)).val =
+      min (2*t) (finalLive input) := by
+  rcases suffix_split input with ⟨same,_⟩ | ⟨_,reset⟩
+  · omega
+  obtain ⟨prior,read⟩ := reset program late code
+  let out := program.advance late code input
+  have seen := (program.encode_witness late out).trans read
+  rw [← program.encode_witness late prior,program.appendBlock_encode,program.appendBlock_encode,
+    program.catalog.encode_eq_iff late] at seen
+  have states := ((equivalent_iff high late ((program.witness out).representative_fits (by omega))
+    (fits_dead_then_live _ _ _ _ (by decide : 0 < 1))).mp seen).1
+  change ((program.witness out).suffix (by omega)).val = _
+  rw [states]
+  simp only [FrontContinuation.jumpLive,Fin.val_zero,Nat.zero_add]
+
+/-- One application to the empty history reads the truncated terminal
+    length of an arbitrary sparse word. -/
+theorem liveLength_advance (program : BlockProgram high t) (late : 60 ≤ t) (input : Input) :
+    program.liveLength late (fun code => program.advance late code input) = min (2*t) (finalLive input) := by
+  rcases suffix_split input with ⟨_,shift⟩ | ⟨dead,_⟩
+  · rw [funext (shift program late),program.liveLength_capped]
+  · exact suffix_after_dead program late input dead (program.catalog.compress (.inr ⟨0,none⟩))
+
+theorem short_after_dead (program : BlockProgram high t) (late : 60 ≤ t) (input : Input)
+    (dead : finalLive input < FrontStream.span input) (short : finalLive input < 7)
+    (code : CompactCode high t) : ∃ j, program.advance late code input = .inr j := by
+  have size := suffix_after_dead program late input dead code
+  cases eq : program.advance late code input with
+  | inr j => exact ⟨j,rfl⟩
+  | inl i =>
+    rw [eq] at size
+    change i.val+7 = min (2*t) (finalLive input) at size
+    omega
+
 end CVLab.FrontSixth.History.ActionRank
