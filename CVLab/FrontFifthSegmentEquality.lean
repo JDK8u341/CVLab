@@ -99,6 +99,13 @@ private theorem fromBlocks_exact (machine : GuardedAdvance α)
         rw [machine.merge,Nat.add_comm 1 n]
     · simp only [fromBlocks,if_true,ih,GuardedAdvance.advance,List.foldl_cons,machine.merge]
 
+/-- Classify a sparse word by its first dead cell. -/
+def ofBlocks (input : List FrontStream.Block) : SegmentForm := fromBlocks 0 input
+
+theorem ofBlocks_runWith (machine : GuardedAdvance α) (code : α) (input : List FrontStream.Block) :
+    (ofBlocks input).runWith machine code = machine.advance code input := by
+  rw [ofBlocks,fromBlocks_exact,machine.zero]
+
 theorem ofSummary_runWith (machine : GuardedAdvance α) (code : α) (p : Summary) :
     (ofSummary p).runWith machine code = machine.applySummary p code := by
   rw [ofSummary,fromBlocks_exact,machine.zero]

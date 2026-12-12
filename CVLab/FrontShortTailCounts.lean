@@ -138,6 +138,27 @@ def movingKey (program : BlockProgram high t) (late : 60 ≤ t)
   let (p,leading) := unrankPair i
   (template (t := t) program.catalog (profileAt program.catalog p)).atLeading (leadingAt late leading)
 
+/-- Recover a physical prefix and short tail directly from an interior rank. -/
+def movingInput (program : BlockProgram high t) (late : 60 ≤ t)
+    (i : Fin (shapeCount high (phaseOf t)*(2*t-29))) :
+    InteriorMixed.Leading t × List FrontStream.Block :=
+  let (p,leading) := unrankPair i
+  (leadingAt late leading,FrontFifth.History.Segment.bitBlocks (profileAt program.catalog p).bits)
+
+theorem movingInput_key (program : BlockProgram high t) (late : 60 ≤ t)
+    (i : Fin (shapeCount high (phaseOf t)*(2*t-29))) :
+    InteriorMixed.compile (program.ordinal late) (movingInput program late i).1 (movingInput program late i).2 =
+      movingKey program late i := by
+  unfold movingInput movingKey
+  generalize unrankPair i = pair
+  obtain ⟨p,lead⟩ := pair
+  dsimp only
+  let shape := profileAt program.catalog p
+  have short : shape.bits.length ≤ 6 := by rw [shape.bits_length]; exact Nat.le_of_lt_succ shape.1.isLt
+  unfold InteriorMixed.compile
+  rw [six_prepare program late shape.bits short,shape.realized]
+  rfl
+
 theorem movingKey_injective (program : BlockProgram high t) (late : 60 ≤ t)
     {a b : Fin (shapeCount high (phaseOf t)*(2*t-29))}
     (same : movingKey program late a = movingKey program late b) : a = b := by

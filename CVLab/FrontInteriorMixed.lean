@@ -408,6 +408,86 @@ theorem compile_exact (ordinal : OrdinalAdvance s t) (leading : Leading t)
     rw [← shifted_entries_values (sample ordinal tail) _ (windowFits ordinal leading),lookupNat_entries,← fixed]
     exact search.lookup_exact zero rfl i
 
+/-- The absolute anchor is also visible in the general canonical action
+    key, so candidate translations can be found without a length search. -/
+theorem compile_sparseLast (ordinal : OrdinalAdvance s t) (leading : Leading t)
+    (tail : List FrontStream.Block) :
+    (OrdinalAction.compile ordinal (.mixed leading.val tail)).long.sparseLast =
+      (compile ordinal leading tail).lastChange := by
+  let f := sample ordinal tail
+  let search := shiftedSearch f (start leading) (windowFits ordinal leading)
+  rw [OrdinalAction.compile_mixed_sparseLast ordinal _ _ search (read_long ordinal leading tail),
+    compile_rebase,rebase_shift]
+  have positions := congrArg entryPosition (shifted_entries_values f _ (windowFits ordinal leading))
+  change _ = (entryPosition (shift (start leading) (relativeEntries f))).map (0+·)
+  rw [← positions]
+  change _ = (entryPosition (search.entries.map _)).map (0+·)
+  cases search.entries <;> simp [entryPosition]
+
+/-- Match a placed template using stored changes, without invoking the
+    history machine again at the candidate position. -/
+def Key.matchesOrdinal (placed : Key (OrdinalCode s t)) (target : OrdinalAction.Key s t) : Bool :=
+  decide (target.sparseDescriptor =
+    some (placed.shape.initial,placed.absoluteEvents,Vector.replicate s placed.shape.initial))
+
+theorem compile_matchesOrdinal_iff (ordinal : OrdinalAdvance s t) (leading : Leading t)
+    (tail : List FrontStream.Block) (target : OrdinalAction.Key s t) :
+    (compile ordinal leading tail).matchesOrdinal target = true ↔
+      OrdinalAction.compile ordinal (.mixed leading.val tail) = target := by
+  let f := sample ordinal tail
+  let search := shiftedSearch f (start leading) (windowFits ordinal leading)
+  have full := OrdinalAction.compile_mixed_descriptor ordinal leading.val tail search (read_long ordinal leading tail)
+  have first : (f ∘ clipIndex (start leading)) (OrdinalAction.zeroLong ordinal.late) = initial ordinal tail := by
+    change f (clipIndex (start leading) _) = _
+    rw [clip_zero _ _ rfl]
+    rfl
+  have short : (OrdinalAction.compile ordinal (.mixed leading.val tail)).short =
+      Vector.replicate s (initial ordinal tail) := by
+    apply Vector.ext
+    intro j fit
+    simp only [OrdinalAction.compile,Vector.getElem_ofFn,Vector.getElem_replicate]
+    exact read_short ordinal leading tail ⟨j,fit⟩
+  have events : (compile ordinal leading tail).absoluteEvents =
+      search.entries.map (fun e => (e.1.val,e.2)) := by
+    rw [compile_rebase,absolute_rebase _ _ _ (relative_bounded _)]
+    exact (shifted_entries_values f _ (windowFits ordinal leading)).symm
+  have initialValue : (compile ordinal leading tail).shape.initial = initial ordinal tail := by
+    rw [compile_rebase]; rfl
+  rw [first,short,← events,← initialValue] at full
+  rw [Key.matchesOrdinal,decide_eq_true_eq,← full,eq_comm]
+  exact ⟨OrdinalAction.Key.sparseDescriptor_inj (by rw [full]; rfl),
+    congrArg OrdinalAction.Key.sparseDescriptor⟩
+
+/-- Invert a nonconstant prepared template's anchor within the interior window. -/
+def Prepared.leadingAt (prepared : Prepared α) (late : 28 ≤ t) (position : Nat) : Option (Leading t) :=
+  prepared.lastInWindow.bind fun origin =>
+    if within : origin ≤ position ∧ position ≤ origin+(2*t-30) then
+      some ⟨2*t-23-(position-origin),by omega,by omega⟩
+    else none
+
+theorem Prepared.leadingAt_iff (prepared : Prepared α) (late : 28 ≤ t) (position : Nat)
+    (leading : Leading t) :
+    prepared.leadingAt late position = some leading ↔ (prepared.atLeading leading).lastChange = some position := by
+  have low := leading.property.1
+  have high := leading.property.2
+  cases anchor : prepared.lastInWindow with
+  | none => simp only [Prepared.leadingAt,Prepared.atLeading,anchor,Option.bind,Option.map,reduceCtorEq]
+  | some origin =>
+    simp only [Prepared.leadingAt,Prepared.atLeading,anchor,Option.bind,Option.map]
+    unfold start SegmentForm.center
+    split
+    · rename_i within
+      simp only [Option.some.injEq]
+      constructor
+      · intro equal
+        have values : 2*t-23-(position-origin) = leading.val := congrArg Subtype.val equal
+        omega
+      · intro equal
+        exact Subtype.ext (by dsimp only; omega)
+    · rename_i outside
+      simp only [reduceCtorEq,Option.some.injEq,false_iff]
+      omega
+
 theorem compile_blocks (ordinal : OrdinalAdvance s t) (leading : Leading t)
     (tail : List FrontStream.Block) (code : OrdinalCode s t) :
     (compile ordinal leading tail).run code =

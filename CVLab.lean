@@ -190,6 +190,8 @@ import CVLab.FrontShortTailPhase
 import CVLab.FrontShortTailCounts
 import CVLab.FrontConstantActions
 import CVLab.FrontActionSuffix
+import CVLab.FrontBoundaryActions
+import CVLab.FrontSixthActionRank
 import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths

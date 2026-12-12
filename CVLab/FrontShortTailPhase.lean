@@ -115,17 +115,21 @@ private theorem firstDead_rep (t offset : Nat) (z : Int) :
     rw [empty,Bool.or_false]
   · simpa only [firstDeadCode,dif_neg kept,Code.representative,if_neg kept,Fin.val_zero] using empty
 
-private theorem oldGap (t offset : Nat) (bits : List Bool) :
-    pastAfter t offset bits (-(bits.length : Int)-1) = false := by
-  rw [pastAfter,advancePast_bit_before _ bits _ (by omega),
-    show (bits.length : Int)+(-(bits.length : Int)-1) = -1 by omega]
+private theorem gap_after (source : Int → Bool) (dark : source (-1) = false) (bits : List Bool) :
+    advancePast source (bitBlocks bits) (-(bits.length : Int)-1) = false := by
+  rw [advancePast_bit_before _ bits _ (by omega),
+    show (bits.length : Int)+(-(bits.length : Int)-1) = -1 by omega,dark]
+
+private theorem firstDead_dark (t offset : Nat) :
+    (firstDeadCode t offset).representative t (-1) = false := by
   rw [firstDead_rep]
   split
   · exact decide_eq_false (by omega)
   · rfl
 
-private theorem tailFits (t offset : Nat) (bits : List Bool) (late : 12 ≤ t) (short : bits.length ≤ 6) :
-    FrontContinuation.Fits (pastAfter t offset bits) 0
+private theorem tailFits (source : Int → Bool) (dark : source (-1) = false)
+    (t : Nat) (bits : List Bool) (late : 12 ≤ t) (short : bits.length ≤ 6) :
+    FrontContinuation.Fits (advancePast source (bitBlocks bits)) 0
       (⟨recentLive bits,by have := recentLive_le bits; omega⟩ : FrontContinuation.State (2*t)) := by
   let k := recentLive bits
   have bound : k ≤ bits.length := recentLive_le bits
@@ -134,7 +138,7 @@ private theorem tailFits (t offset : Nat) (bits : List Bool) (late : 12 ≤ t) (
     apply Fin.ext
     simp only [FrontContinuation.jumpLive,Fin.val_zero,Nat.zero_add,state]
     exact Nat.min_eq_right (by omega)
-  change FrontContinuation.Fits (pastAfter t offset bits) 0 state
+  change FrontContinuation.Fits (advancePast source (bitBlocks bits)) 0 state
   rw [← capped]
   apply FrontContinuation.fits_at_dead
   · by_cases inside : k < bits.length
@@ -142,12 +146,12 @@ private theorem tailFits (t offset : Nat) (bits : List Bool) (late : 12 ≤ t) (
       exact (advancePast_bit _ bits k inside).trans (recentLive_false bits inside)
     · have last : k = bits.length := by omega
       rw [last,Int.zero_sub]
-      exact oldGap t offset bits
+      exact gap_after source dark bits
   · intro z lo hi
     let i := (-z-1).toNat
     have within : i < k := by dsimp [i]; omega
     have coordinate : -((i : Int)+1) = z := by dsimp [i]; omega
-    have cell := (advancePast_bit ((firstDeadCode t offset).representative t) bits i (by omega)).trans
+    have cell := (advancePast_bit source bits i (by omega)).trans
       (recentLive_true bits i within)
     rw [coordinate] at cell
     exact cell
@@ -183,7 +187,7 @@ theorem prepared (t offset : Nat) (bits : List Bool) (late : 12 ≤ t) (short : 
       FrontContinuation.Fits past 0 state ∧
         encodePrepared t state locate = .inr (output (profile bits short) offset) := by
   let count : Fin 7 := ⟨recentLive bits,by have := recentLive_le bits; omega⟩
-  have fit := tailFits t offset bits late short
+  have fit := tailFits _ (firstDead_dark t offset) t bits late short
   by_cases kept : offset < 15
   · let left : Fin 15 := ⟨offset-bits.length,by omega⟩
     let right : Fin (7-count.val) := ⟨6-bits.length,by
@@ -211,6 +215,105 @@ theorem prepared (t offset : Nat) (bits : List Bool) (late : 12 ≤ t) (short : 
     rw [encodePrepared_dark t count (by have := count.isLt; omega) dark]
     simp only [output,profile,dif_neg kept]
     rfl
+
+/-- A preceding dead cell separates the run inspected at -8 from a short
+    tail. Its endpoint witness can be transported between equal profiles. -/
+theorem prepared_pair (t : Nat) (late : 12 ≤ t) (source : Int → Bool)
+    (dark : source (-1) = false) (a b : List Bool) (sa : a.length ≤ 6) (sb : b.length ≤ 6)
+    (same : profile a sa = profile b sb) :
+    let pa := advancePast source (bitBlocks a)
+    let pb := advancePast source (bitBlocks b)
+    ∃ (state : FrontContinuation.State (2*t))
+      (locateA : Unit → FrontStream.Located (olderView t pa) (-8))
+      (locateB : Unit → FrontStream.Located (olderView t pb) (-8)),
+      FrontContinuation.Fits pa 0 state ∧ FrontContinuation.Fits pb 0 state ∧
+        encodePrepared t state locateA = encodePrepared t state locateB := by
+  simp only
+  have length : a.length = b.length := congrArg (fun q : Profile => q.1.val) same
+  have suffix : recentLive a = recentLive b := congrArg (fun q : Profile => q.2.val) same
+  let pa := advancePast source (bitBlocks a)
+  let pb := advancePast source (bitBlocks b)
+  let gap : Int := -(a.length : Int)-1
+  have before (z : Int) (old : z ≤ gap) : olderView t pa z = olderView t pb z := by
+    have neg : z < 0 := by dsimp [gap] at old; omega
+    have shifted : (a.length : Int)+z < 0 := by dsimp [gap] at old; omega
+    simp only [olderView,FrontStream.clipped]
+    split
+    · simp only [FrontPair.join,if_pos neg,pa,pb,advancePast_bit_before _ a _ shifted,
+        advancePast_bit_before _ b _ (by rw [← length]; exact shifted),length]
+    · rfl
+  have gapDark : olderView t pa gap = false := by
+    simp only [olderView,FrontStream.clipped]
+    split
+    · rw [FrontPair.join,if_pos (show gap < 0 by dsimp [gap]; omega)]
+      exact gap_after source dark a
+    · rfl
+  let state : FrontContinuation.State (2*t) := ⟨recentLive a,by have := recentLive_le a; omega⟩
+  have fitA : FrontContinuation.Fits pa 0 state := tailFits source dark t a late sa
+  have fitB : FrontContinuation.Fits pb 0 state := by
+    have eq : state = (⟨recentLive b,by have := recentLive_le b; omega⟩ : FrontContinuation.State (2*t)) :=
+      Fin.ext suffix
+    rw [eq]
+    exact tailFits source dark t b late sb
+  have older : (-8 : Int) < gap := by dsimp [gap]; omega
+  let location : FrontStream.Located (olderView t pa) (-8) :=
+    FrontStream.locate (FrontPair.join pa blankFuture) (2*t-8) (-8) 0 (by omega)
+      (fun _ lo hi => False.elim (by omega))
+  cases location with
+  | dead cell =>
+    have cellB := (before (-8) (by omega)).symm.trans cell
+    exact ⟨state,fun _ => .dead cell,fun _ => .dead cellB,fitA,fitB,by unfold encodePrepared; split <;> rfl⟩
+  | live run inside =>
+    have upper : run.hi < gap := by
+      apply Classical.byContradiction
+      intro covered
+      have cell := run.live gap (by omega) (by omega)
+      rw [gapDark] at cell
+      contradiction
+    let runB : FrontPair.Run (olderView t pb) :=
+      ⟨run.lo,run.hi,fun z lo hi => (before z (by omega)).symm.trans (run.live z lo hi),
+        (before (run.lo-1) (by omega)).symm.trans run.before,
+        (before (run.hi+1) (by omega)).symm.trans run.after⟩
+    exact ⟨state,fun _ => .live run inside,fun _ => .live runB inside,fitA,fitB,
+      by unfold encodePrepared; split <;> rfl⟩
+
+/-- A machine that respects short-tail profiles can canonicalize the tail
+    of any mixed input, including when its live prefix is short. -/
+theorem mixed_profile (machine : GuardedAdvance α)
+    (encode_profile : ∀ (source : Int → Bool), source (-1) = false →
+      ∀ a b (sa : a.length ≤ 6) (sb : b.length ≤ 6), profile a sa = profile b sb →
+        machine.encode (advancePast source (bitBlocks a)) =
+          machine.encode (advancePast source (bitBlocks b)))
+    (leading : Nat) (tail : List FrontStream.Block) (short : FrontStream.span tail ≤ 6) (code : α) :
+    let bits := blockBits tail
+    let shape := profile bits (by rwa [blockBits_length])
+    (SegmentForm.mixed leading tail).runWith machine code =
+      (SegmentForm.mixed leading (bitBlocks shape.bits)).runWith machine code := by
+  let bits := blockBits tail
+  have fits : bits.length ≤ 6 := by rwa [blockBits_length]
+  let shape := profile bits fits
+  have canonicalFits : shape.bits.length ≤ 6 := by rw [shape.bits_length]; exact Nat.le_of_lt_succ shape.1.isLt
+  change machine.advance _ tail = machine.advance _ (bitBlocks shape.bits)
+  let shifted := machine.appendBlock code true leading
+  change machine.advance (machine.appendBlock shifted false 1) tail =
+    machine.advance (machine.appendBlock shifted false 1) (bitBlocks shape.bits)
+  rw [← machine.advance_bits,← machine.roundtrip shifted,machine.append_encode,
+    machine.advance_encode,machine.advance_encode]
+  exact encode_profile _ (by rfl) bits shape.bits fits canonicalFits shape.realized.symm
+
+theorem five_mixed_profile (program : BlockProgram high t) (late : 28 ≤ t)
+    (leading : Nat) (tail : List FrontStream.Block) (short : FrontStream.span tail ≤ 6)
+    (code : CompactCode high t) :
+    let shape := profile (blockBits tail) (by rwa [blockBits_length])
+    (SegmentForm.mixed leading tail).runWith (fiveOrdinal program late).machine code =
+      (SegmentForm.mixed leading (bitBlocks shape.bits)).runWith (fiveOrdinal program late).machine code := by
+  apply mixed_profile (fiveOrdinal program late).machine _ leading tail short code
+  intro source dark a b sa sb same
+  obtain ⟨state,la,lb,fa,fb,raw⟩ := prepared_pair t (by omega) source dark a b sa sb same
+  apply (program.catalog.encode_eq_iff late _ _).mpr
+  intro future offset
+  rw [← prepared_exact high (by omega) fa la,← prepared_exact high (by omega) fb lb,raw]
+
 
 private theorem encode_of_reads (compiled : Compiled high (phaseOf t)) (late : 28 ≤ t)
     (past : Int → Bool) (raw : Code t)
@@ -354,5 +457,19 @@ theorem six_prepare (program : BlockProgram high t) (late : 60 ≤ t) (bits : Li
   rw [FrontFifth.History.InteriorMixed.prepare,answers,
     FrontFifth.History.InteriorMixed.prepareResponses_map Sum.inr (fun _ _ => Sum.inr.inj)]
   rfl
+
+
+theorem six_mixed_profile (program : BlockProgram high t) (late : 60 ≤ t)
+    (leading : Nat) (tail : List FrontStream.Block) (short : FrontStream.span tail ≤ 6)
+    (code : CompactCode high t) :
+    let shape := profile (FrontFifth.History.Segment.blockBits tail) (by rwa [FrontFifth.History.Segment.blockBits_length])
+    (FrontFifth.History.SegmentForm.mixed leading tail).runWith (program.ordinal late).machine code =
+      (FrontFifth.History.SegmentForm.mixed leading (bitBlocks shape.bits)).runWith (program.ordinal late).machine code := by
+  apply FrontFifth.History.ShortTail.mixed_profile (program.ordinal late).machine _ leading tail short code
+  intro source dark a b sa sb same
+  obtain ⟨state,la,lb,fa,fb,raw⟩ := FrontFifth.History.ShortTail.prepared_pair t (by omega) source dark a b sa sb same
+  apply (program.catalog.encode_eq_iff late _ _).mpr
+  intro future offset
+  rw [← prepared_exact high late fa la,← prepared_exact high late fb lb,raw]
 
 end CVLab.FrontSixth.History

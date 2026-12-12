@@ -42,14 +42,35 @@ theorem Compiled.entry_injective (compiled : Compiled high phase) {a b : Fin (sh
     · exact False.elim (earlier b a gt same.symm)
     · omega
 
+/-- Each rule and phase uses one of eight fixed replay tables. -/
+private def cachedRows (high : Bool) (phase : Fin 4) : Vector (PeriodicColumns.PackedSixth 96) 21 :=
+  if high then (#v[rows true 0, rows true 1, rows true 2, rows true 3])[phase.val]
+  else (#v[rows false 0, rows false 1, rows false 2, rows false 3])[phase.val]
+
+private theorem cachedRows_at (high : Bool) (phase : Fin 4) (w : Fin 21) :
+    (cachedRows high phase)[w.val] = replayWidth high phase w := by
+  have same : cachedRows high phase = rows high phase := by
+    have phases : phase = 0 ∨ phase = 1 ∨ phase = 2 ∨ phase = 3 := by revert phase; decide
+    rcases phases with rfl | rfl | rfl | rfl <;> cases high <;> rfl
+  rw [same]
+  exact Vector.getElem_ofFn ..
+
+private def cachedKey (high : Bool) (phase : Fin 4) (code : ShortCode) : Signature :=
+  let table := cachedRows high phase
+  packedKey phase (fun w => table[w.val]) code
+
+private theorem cachedKey_exact (high : Bool) (phase : Fin 4) (code : ShortCode) :
+    cachedKey high phase code = key high (baseAge phase) code :=
+  packedKey_exact high phase _ (cachedRows_at high phase) code
+
 private theorem Compiled.listed (compiled : Compiled high phase) (c : ShortCode) :
-    packedKey phase (replayWidth high phase) c ∈ compiled.entries.toList := by
-  rw [packedKey_exact _ _ _ (fun _ => rfl),compiled.contents,catalog_member]
+    cachedKey high phase c ∈ compiled.entries.toList := by
+  rw [cachedKey_exact,compiled.contents,catalog_member]
   exact ⟨c,rfl⟩
 
 def Compiled.index (compiled : Compiled high phase) (short : ShortCode) :
     Fin (shortCount high phase) :=
-  ⟨compiled.entries.toList.idxOf (packedKey phase (replayWidth high phase) short),by
+  ⟨compiled.entries.toList.idxOf (cachedKey high phase short),by
     simpa only [Vector.length_toList] using List.idxOf_lt_length (compiled.listed short)⟩
 
 def Compiled.compress (compiled : Compiled high (phaseOf t)) : Code t → CompactCode high t
@@ -59,7 +80,7 @@ def Compiled.compress (compiled : Compiled high (phaseOf t)) : Code t → Compac
 theorem Compiled.entry_index (compiled : Compiled high phase) (short : ShortCode) :
     compiled.entry (compiled.index short) = key high (baseAge phase) short := by
   have found := FiniteContextQuotient.getElem_idxOf compiled.entries.toList _ (compiled.listed short)
-  simpa only [Compiled.entry,Compiled.index,Vector.getElem_toList,packedKey_exact high phase _ (fun _ => rfl)]
+  simpa only [Compiled.entry,Compiled.index,Vector.getElem_toList,cachedKey_exact]
     using found
 
 def Compiled.encode (compiled : Compiled high (phaseOf t)) (past : Int → Bool) : CompactCode high t :=

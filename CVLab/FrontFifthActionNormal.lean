@@ -208,7 +208,7 @@ open ChangePoints
 
 abbrev Long (t : Nat) := Fin (2*t-6)
 
-private def zeroLong (late : 28 ≤ t) : Long t := ⟨0,by omega⟩
+def zeroLong (late : 28 ≤ t) : Long t := ⟨0,by omega⟩
 
 private def readRamp (shortCount : Nat) (shift : Nat) (i : Long t) : OrdinalCode shortCount t :=
   .inl (longIndex i shift)
@@ -440,6 +440,82 @@ theorem compile_eq_iff (ordinal : OrdinalAdvance shortCount t) (a b : SegmentFor
     apply Key.normal_ext ordinal.late (compileLong_normal ordinal a) (compileLong_normal ordinal b)
     intro i
     simp only [compile_exact,same]
+
+/-- The last breakpoint stored in a sparse long component. -/
+def LongAction.sparseLast : LongAction s t → Option Nat
+  | .ramp _ => none
+  | .changes _ entries => entries.head?.map (fun e => e.1.val)
+
+theorem compile_mixed_sparseLast (ordinal : OrdinalAdvance s t) (leading : Nat)
+    (tail : List FrontStream.Block) {f : Long t → OrdinalCode s t} (search : Search f)
+    (same : ∀ i, (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl i) = f i) :
+    (compile ordinal (.mixed leading tail)).long.sparseLast =
+      search.entries.head?.map (fun e => e.1.val) := by
+  change (mixedSearch ordinal leading tail).entries.head?.map _ = _
+  rw [Search.entries_eq _ search same]
+
+/-- Expose natural-number change positions for comparisons across
+    representations. The sparse encoding remains injective. -/
+def Key.sparseDescriptor (key : Key s t) :
+    Option ((OrdinalCode s t) × List (Nat × OrdinalCode s t) × Vector (OrdinalCode s t) s) :=
+  match key.long with
+  | .ramp _ => none
+  | .changes first entries => some (first,entries.map (fun e => (e.1.val,e.2)),key.short)
+
+theorem Key.sparseDescriptor_inj {a b : Key s t} (present : a.sparseDescriptor.isSome = true)
+    (same : a.sparseDescriptor = b.sparseDescriptor) : a = b := by
+  obtain ⟨aShort,aLong⟩ := a
+  obtain ⟨bShort,bLong⟩ := b
+  cases aLong with
+  | ramp _ => contradiction
+  | changes aFirst aEntries =>
+    cases bLong with
+    | ramp _ => contradiction
+    | changes bFirst bEntries =>
+      simp only [Key.sparseDescriptor,Option.some.injEq,Prod.mk.injEq] at same
+      obtain ⟨first,entries,short⟩ := same
+      let project (e : Long t × OrdinalCode s t) : Nat × OrdinalCode s t := (e.1.val,e.2)
+      have injective (a b : Long t × OrdinalCode s t) (h : project a = project b) : a = b :=
+        Prod.ext (Fin.ext (congrArg Prod.fst h)) (congrArg (fun p : Nat × OrdinalCode s t => p.2) h)
+      have eq : aEntries = bEntries := (List.map_inj_right injective).mp entries
+      rw [first,eq,short]
+
+theorem compile_mixed_descriptor (ordinal : OrdinalAdvance s t) (leading : Nat)
+    (tail : List FrontStream.Block) {f : Long t → OrdinalCode s t} (search : Search f)
+    (same : ∀ i, (SegmentForm.mixed leading tail).runWith ordinal.machine (.inl i) = f i) :
+    (compile ordinal (.mixed leading tail)).sparseDescriptor = some (f (zeroLong ordinal.late),
+      search.entries.map (fun e => (e.1.val,e.2)),(compile ordinal (.mixed leading tail)).short) := by
+  have eq := fromSearch_eq ordinal.late _ _ (mixedSearch ordinal leading tail) search same
+  change (compile ordinal (.mixed leading tail)).long =
+    .changes (f (zeroLong ordinal.late)) search.entries at eq
+  unfold Key.sparseDescriptor
+  rw [eq]
+
+/-- The canonical key of the constant function with the given output. -/
+def uniform (shortCount : Nat) (output : OrdinalCode shortCount t) : Key shortCount t :=
+  ⟨Vector.replicate shortCount output,.changes output []⟩
+
+theorem uniform_run (output : OrdinalCode s t) (input : OrdinalCode s t) :
+    (uniform s output).run input = output := by
+  cases input <;> simp only [uniform,Key.run,LongAction.run,lookup,Vector.getElem_replicate]
+
+theorem compile_uniform_iff (ordinal : OrdinalAdvance s t) (form : SegmentForm)
+    (output : OrdinalCode s t) :
+    compile ordinal form = uniform s output ↔ ∀ code, (compile ordinal form).run code = output := by
+  constructor
+  · intro eq code
+    rw [eq,uniform_run]
+  · intro same
+    let f : Long t → OrdinalCode s t := fun _ => output
+    let search : Search f := ⟨[],List.Pairwise.nil,by
+      intro i changeAt
+      simp [changed,f] at changeAt⟩
+    have normal : (uniform s output).long.Normal ordinal.late := by
+      change (fromSearch ordinal.late f search).Normal ordinal.late
+      exact .sparse search (by change 0 ≤ 15; decide)
+    apply Key.normal_ext ordinal.late (compileLong_normal ordinal form) normal
+    intro code
+    rw [uniform_run,same]
 
 def compileSummary (ordinal : OrdinalAdvance shortCount t) (input : Summary) : Key shortCount t :=
   compile ordinal (SegmentForm.ofSummary input)
