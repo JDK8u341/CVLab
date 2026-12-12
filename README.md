@@ -6,6 +6,8 @@
 
 单行初态已有可拼接、共享和重复的六线表达式。可在求值后选择 Life 或 HighLife 和任意第 60 代起的时间，按端点直接读取连续窗口。已确定每个长度的最小编码。任意两份等长描述若不等价，可以直接给出一个区分它们的物理格子。[窗口求值](docs/computational-expressions.md#无时间上限的六线表达式) · [最小编号与区分见证](docs/computational-expressions.md#六线表达式的精确等价与最小编号)
 
+跨度未知时，已分别证明只回答切口相对读数和还需恢复真实跨度的最小编码。给定两个可变输入的相对动作，能为任意有限组共享图的总宽请求构造同一对物理输入。保留至多三条原请求就能保持整个可行集，且三条上界可达到。[跨跨度编号](docs/computational-expressions.md#跨度未知时的两种最小编码) · [定位与截断](docs/computational-expressions.md#拼接后能否恢复真实位置) · [联合求解](docs/computational-expressions.md#共享输入的逆向放置)
+
 ## 复现
 
 在仓库根目录运行。当前云环境已经把项目装入 `/workspace/.cvlab-venv`，并在 `/workspace/scratch/lean-4.19.0-linux/bin` 解包了 Lean。新环境可用 Python 3.12 以上版本和 Elan，仓库中的 `lean-toolchain` 会选定 Lean 4.19.0。
@@ -275,6 +277,12 @@ lake env lean --run experiments/front_sixth_age_obstruction.lean
 lake env lean --run experiments/front_sixth_three_phase_lower.lean
 lake env lean --run experiments/front_sixth_separator.lean
 lake env lean --run experiments/front_sixth_adaptive.lean
+lake env lean --run experiments/front_sixth_span.lean
+lake env lean --run experiments/front_sixth_relative_history.lean
+lake env lean --run experiments/front_sixth_universal.lean
+lake env lean --run experiments/front_sixth_placement.lean
+lake env lean --run experiments/front_sixth_pair.lean
+lake env lean --run experiments/front_sixth_joint.lean
 lake env lean CVLab/Audit.lean
 ```
 
