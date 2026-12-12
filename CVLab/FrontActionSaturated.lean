@@ -23,7 +23,7 @@ private theorem span_snoc (input : Input) (bit : Bool) (len : Nat) :
     simp only [FrontStream.span,List.map_cons,List.cons_append,List.sum_cons] at ih ⊢
     rw [ih,Nat.add_assoc]
 
-private theorem suffix_split (input : Input) :
+theorem suffix_split (input : Input) :
     (finalLive input = FrontStream.span input ∧
       ∀ {high t} (program : BlockProgram high t) (late : 60 ≤ t) code,
         program.advance late code input = program.appendBlock late code true (finalLive input)) ∨

@@ -118,7 +118,7 @@ private theorem copies_double (input : Input) (n : Nat) :
     rw [copies,ih,Nat.mul_succ,Nat.add_comm,copies_add]
     simp [copies]
 
-private theorem repeated_copies (input : Input) (e : Nat) :
+theorem repeated_copies (input : Input) (e : Nat) :
     FrontFifth.History.Segment.repeated e input = copies input (2^e) := by
   induction e generalizing input with
   | zero => simp [FrontFifth.History.Segment.repeated,copies]

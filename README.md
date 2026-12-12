@@ -4,6 +4,8 @@
 
 当前研究集中在可嵌套的多槽时空文法，以及连续演化中二维接缝需要传递和保留多少信息。[多槽文法](docs/spacetime-frames.md) · [带反馈的接缝](docs/controlled-boundaries.md) · [多槽替换](docs/contextual-replacement.md) · [环境压缩与线性提升](docs/feedback-lifting.md) · [多槽交互阶数](docs/slot-interactions.md) · [一行模型](docs/row-lift.md) · [两行模型](docs/two-row-lift.md)
 
+单行初态已有可拼接、共享和重复的六线表达式。可在求值后选择 Life 或 HighLife 和任意第 60 代起的时间，按端点直接读取连续窗口。[编码、下界与实验](docs/computational-expressions.md#无时间上限的六线表达式)
+
 ## 复现
 
 在仓库根目录运行。当前云环境已经把项目装入 `/workspace/.cvlab-venv`，并在 `/workspace/scratch/lean-4.19.0-linux/bin` 解包了 Lean。新环境可用 Python 3.12 以上版本和 Elan，仓库中的 `lean-toolchain` 会选定 Lean 4.19.0。
@@ -259,6 +261,14 @@ lake env lean --run experiments/front_sixth_age_transfer.lean
 lake env lean --run experiments/front_sixth_supplement.lean
 lake env lean --run experiments/front_sixth_age_graph.lean
 lake env lean --run experiments/front_sixth_one_step.lean
+lake env lean --run experiments/front_sixth_horizon.lean
+lake env lean --run experiments/front_sixth_horizon_graph.lean
+lake env lean --run experiments/front_sixth_horizon_separation.lean
+lake env lean --run experiments/front_sixth_all_ages.lean
+lake env lean --run experiments/front_sixth_all_ages_bits.lean
+lake env lean --run experiments/front_sixth_cut_window.lean
+lake env lean --run experiments/front_sixth_all_ages_graph.lean
+lake env lean --run experiments/front_sixth_all_ages_power.lean
 lake env lean CVLab/Audit.lean
 ```
 
