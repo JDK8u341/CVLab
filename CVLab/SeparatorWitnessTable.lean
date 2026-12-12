@@ -17,7 +17,7 @@ structure WitnessTableWork where
   attempts : Nat
   deriving Repr
 
-private def scan (test : Config → Option Config) : List Config → Option Config × Nat
+def scan (test : Config → Option Config) : List Config → Option Config × Nat
   | [] => (none,0)
   | choice::rest =>
     match test choice with

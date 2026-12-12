@@ -301,7 +301,7 @@ theorem feasible_exact (tree : SeparatorTree α) (boundary : List α)
   simp only [feasible,List.any_eq_true,agrees_iff,table_exact tree boundary within]
 
 /-- Maximum of the induced separator sizes and the input scopes scanned at leaves. -/
-def width : SeparatorTree α → List α → Nat
+@[nospecialize] def width : SeparatorTree α → List α → Nat
   | .leaf clause, boundary => max boundary.length clause.sites.length
   | .join left right, boundary =>
     max boundary.length (max

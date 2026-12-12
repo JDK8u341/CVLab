@@ -10,6 +10,8 @@
 
 任意 $n$ 个输入身份的总宽请求可缩减为至多 $n+1$ 条原请求，保留全部可行解。联合放置已能表达子集和与正变量三元恰一满足问题。归约和物理见证经过 Lean 验证，复杂度分类另引用文献。[多槽局部证书](docs/computational-expressions.md#任意多个输入身份的局部证书)
 
+对于目标为 25 的三元共享请求，可以按身份分组建表，复用外露变量的求解结果，也可以先代入已有赋值。连续重叠三个输入的请求链只需一个三值相位就能表示全部合法跨度序列，已证明每条请求都不可删。[分隔求解与预算](docs/computational-expressions.md#三元共享请求的分隔求解) · [相位表示与容量下界](docs/computational-expressions.md#重叠三元链的精确相位表示)
+
 ## 复现
 
 在仓库根目录运行。当前云环境已经把项目装入 `/workspace/.cvlab-venv`，并在 `/workspace/scratch/lean-4.19.0-linux/bin` 解包了 Lean。新环境可用 Python 3.12 以上版本和 Elan，仓库中的 `lean-toolchain` 会选定 Lean 4.19.0。
@@ -288,6 +290,10 @@ lake env lean --run experiments/front_sixth_joint.lean
 lake env lean --run experiments/front_sixth_many.lean
 lake env lean --run experiments/front_sixth_subset.lean
 lake env lean --run experiments/front_sixth_exact_one.lean
+lake env lean --run experiments/front_sixth_exact_tree.lean
+lake env lean --run experiments/front_sixth_exact_cache.lean
+lake env lean --run experiments/front_sixth_exact_patterns.lean
+lake env lean --run experiments/front_sixth_exact_phase.lean
 lake env lean CVLab/Audit.lean
 ```
 

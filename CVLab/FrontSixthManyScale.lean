@@ -38,6 +38,18 @@ theorem compress_length (cs : List (Clause n)) : (compress cs).length ≤ n := b
   intro c _
   exact ((scaled c).equation_iff (fun _ => 25)).mpr (by rw [scaled_eval]; rfl)
 
+/-- Preserving the scaled equations also preserves each used variable.
+    The constant solution can be perturbed at any one coordinate. -/
+theorem compress_scaled (cs : List (Clause n)) (x : Fin n → Nat) :
+    (∀ c ∈ compress cs, x c.i + x c.j + x c.k = 75) ↔
+      ∀ c ∈ cs, x c.i + x c.j + x c.k = 75 := by
+  have eq (c : Clause n) :
+      (system c).eval (fun i => (x i : Int)) = 0 ↔ x c.i + x c.j + x c.k = 75 := by
+    rw [system,Request.equation_iff,scaled_eval]
+    rfl
+  simpa only [AffineCore.Satisfies,compress,eq] using
+    (extract_spec system cs).2.2 (fun i => (x i : Int))
+
 private theorem scaled_iff (c : Clause n) (x : Fin n → Input) :
     (system c).eval (fun i => ((3 * span (x i) : Nat) : Int)) = 0 ↔ c.request.holds x := by
   rw [system,Request.equation_iff,scaled_eval,holds]
