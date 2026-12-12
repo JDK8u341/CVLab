@@ -12,7 +12,7 @@ abbrev Value (α : Type) : Kind → Type
   | .action => α
   | .history | .response => Unit
 
-private def project (literal : Bool → Nat → α) (join : α → α → α) :
+def project (literal : Bool → Nat → α) (join : α → α → α) :
     Interpreter (ActionProgram.Op high t) (Value α)
   | _,_,.block bit n,.nil => literal bit n
   | _,_,.concat,.cons a (.cons b .nil) => join a b
@@ -32,7 +32,7 @@ def related (r : α → β → Prop) : ∀ k, Value α k → Value β k → Prop
   | .action,a,b => r a b
   | .history,_,_ | .response,_,_ => True
 
-private theorem simulate (r : α → β → Prop)
+theorem simulate (r : α → β → Prop)
     (f : Bool → Nat → α) (a : α → α → α) (g : Bool → Nat → β) (b : β → β → β)
     (block : ∀ bit n, r (f bit n) (g bit n))
     (join : ∀ {x y u v}, r x u → r y v → r (a x y) (b u v))

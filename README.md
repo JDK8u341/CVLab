@@ -4,7 +4,7 @@
 
 当前研究集中在可嵌套的多槽时空文法，以及连续演化中二维接缝需要传递和保留多少信息。[多槽文法](docs/spacetime-frames.md) · [带反馈的接缝](docs/controlled-boundaries.md) · [多槽替换](docs/contextual-replacement.md) · [环境压缩与线性提升](docs/feedback-lifting.md) · [多槽交互阶数](docs/slot-interactions.md) · [一行模型](docs/row-lift.md) · [两行模型](docs/two-row-lift.md)
 
-单行初态已有可拼接、共享和重复的六线表达式。可在求值后选择 Life 或 HighLife 和任意第 60 代起的时间，按端点直接读取连续窗口。[编码、下界与实验](docs/computational-expressions.md#无时间上限的六线表达式)
+单行初态已有可拼接、共享和重复的六线表达式。可在求值后选择 Life 或 HighLife 和任意第 60 代起的时间，按端点直接读取连续窗口。已确定每个长度的最小编码。任意两份等长描述若不等价，可以直接给出一个区分它们的物理格子。[窗口求值](docs/computational-expressions.md#无时间上限的六线表达式) · [最小编号与区分见证](docs/computational-expressions.md#六线表达式的精确等价与最小编号)
 
 ## 复现
 
@@ -269,6 +269,12 @@ lake env lean --run experiments/front_sixth_all_ages_bits.lean
 lake env lean --run experiments/front_sixth_cut_window.lean
 lake env lean --run experiments/front_sixth_all_ages_graph.lean
 lake env lean --run experiments/front_sixth_all_ages_power.lean
+lake env lean --run experiments/front_sixth_dense.lean
+lake env lean --run experiments/front_sixth_dense_algebra.lean
+lake env lean --run experiments/front_sixth_age_obstruction.lean
+lake env lean --run experiments/front_sixth_three_phase_lower.lean
+lake env lean --run experiments/front_sixth_separator.lean
+lake env lean --run experiments/front_sixth_adaptive.lean
 lake env lean CVLab/Audit.lean
 ```
 
