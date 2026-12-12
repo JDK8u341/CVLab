@@ -244,7 +244,7 @@ theorem five_sample (program : BlockProgram high t) (late : 28 ≤ t) (bits : Li
 def phaseResponses (index : ShortCode → α) (shape : Profile) : Vector α 16 :=
   Vector.ofFn (fun j => index (output shape (15-j.val)))
 
-def phasePrepared [DecidableEq α] (index : ShortCode → α) (shape : Profile) : InteriorMixed.Prepared α :=
+@[nospecialize] def phasePrepared [DecidableEq α] (index : ShortCode → α) (shape : Profile) : InteriorMixed.Prepared α :=
   InteriorMixed.prepareResponses (phaseResponses index shape)
 
 theorem five_prepare (program : BlockProgram high t) (late : 28 ≤ t) (bits : List Bool)

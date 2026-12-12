@@ -187,7 +187,9 @@ import CVLab.FrontSixthActionProgram
 import CVLab.FrontActionCapacity
 import CVLab.FrontInteriorMixed
 import CVLab.FrontShortTailPhase
+import CVLab.FrontShortTailCounts
 import CVLab.FrontConstantActions
+import CVLab.FrontActionSuffix
 import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths

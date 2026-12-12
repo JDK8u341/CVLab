@@ -1,4 +1,5 @@
 import CVLab.FrontConstantActions
+import CVLab.FrontActionSuffix
 
 open CVLab CVLab.FrontFifth.History
 
@@ -13,6 +14,14 @@ private def checkFive (high : Bool) (t : Nat) (late : 28 ≤ t) : IO Nat := do
     for start in [blank,full] do
       unless input.length ≤ 4 && ready.advance late start input == target do
         throw (IO.userError s!"Could not realize five-line constant output {name.val} at age {t}.")
+  let mut observed : List Nat := []
+  for length in [:2*t] do
+    let short := ready.appendBlock late blank true length
+    let long := ready.appendBlock late full true length
+    if short == long then throw (IO.userError "An unsaturated five-line all-live action was constant")
+    observed := (number high late short).val :: observed
+  unless observed.eraseDups.length == 2*t do
+    throw (IO.userError "Two unsaturated five-line all-live actions acted alike on the blank history")
   return 2*minimumCount high t
 
 private def checkSix (high : Bool) (t : Nat) (late : 60 ≤ t) : IO Nat := do
@@ -27,6 +36,14 @@ private def checkSix (high : Bool) (t : Nat) (late : 60 ≤ t) : IO Nat := do
     for start in [blank,full] do
       unless input.length ≤ 4 && ready.advance late start input == target do
         throw (IO.userError s!"Could not realize six-line constant output {name.val} at age {t}.")
+  let mut observed : List Nat := []
+  for length in [:2*t] do
+    let short := ready.appendBlock late blank true length
+    let long := ready.appendBlock late full true length
+    if short == long then throw (IO.userError "An unsaturated six-line all-live action was constant")
+    observed := (FrontSixth.History.number high short).val :: observed
+  unless observed.eraseDups.length == 2*t do
+    throw (IO.userError "Two unsaturated six-line all-live actions acted alike on the blank history")
   return 2*FrontSixth.History.minimumCount high t
 
 def main : IO Unit := do
@@ -36,4 +53,4 @@ def main : IO Unit := do
       for high in [false,true] do
         checked := checked+(← checkFive high (t-32) (by omega))
         checked := checked+(← checkSix high t late)
-  IO.println s!"Verified {checked} constant action applications over all target history numbers, two rules, two widths and four phases."
+  IO.println s!"Verified {checked} constant action applications over all target history numbers, two rules, two widths and four phases, plus all unsaturated all-live shifts."
