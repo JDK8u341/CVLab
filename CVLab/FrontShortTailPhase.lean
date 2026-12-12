@@ -413,7 +413,7 @@ end CVLab.FrontFifth.History.ShortTail
 
 namespace CVLab.FrontSixth.History
 
-open FrontFifth.History (phaseOf)
+open FrontFifth.History (phaseOf SegmentForm firstDeadCode)
 open FrontFifth.History.ShortTail (profile output prepared phaseResponses phasePrepared)
 open FrontFifth.History.Segment (bitBlocks)
 
@@ -443,6 +443,56 @@ theorem six_sample (program : BlockProgram high t) (late : 60 ≤ t) (bits : Lis
     prepared_exact high late fits locate future i
   rw [result] at exactAt
   exact encode_of_reads program.catalog late _ _ exactAt
+
+private theorem six_firstDead_phase (program : BlockProgram high t) (late : 60 ≤ t)
+    (bits : List Bool) (short : bits.length ≤ 6) (d : Nat) :
+    (program.ordinal late).machine.advance ((program.ordinal late).compress (firstDeadCode t d)) (bitBlocks bits) =
+      .inr (program.catalog.index (output (profile bits short) d)) := by
+  let j : Fin 16 := ⟨15-min 15 d,by omega⟩
+  have index : 15-j.val = min 15 d := by dsimp [j]; omega
+  have sameInput : firstDeadCode t (15-j.val) = firstDeadCode t d := by
+    rw [index]
+    by_cases kept : d < 15
+    · rw [Nat.min_eq_right (by omega)]
+    · rw [Nat.min_eq_left (by omega)]
+      simp only [firstDeadCode,dif_neg kept,dif_neg (by decide : ¬ 15 < 15)]
+  have sameOutput : output (profile bits short) (15-j.val) = output (profile bits short) d := by
+    rw [index]
+    by_cases kept : d < 15
+    · rw [Nat.min_eq_right (by omega)]
+    · rw [Nat.min_eq_left (by omega)]
+      simp only [output,dif_neg kept,dif_neg (by decide : ¬ 15 < 15)]
+  rw [← sameInput,← sameOutput]
+  exact six_sample program late bits short j
+
+/-- The long branch uses the same sixteen phase responses even at both
+    boundaries of the prefix interval. -/
+theorem six_mixed_long_phase (program : BlockProgram high t) (late : 60 ≤ t)
+    (leading : Nat) (bits : List Bool) (short : bits.length ≤ 6) (i : Fin (2*t-6)) :
+    (SegmentForm.mixed leading (bitBlocks bits)).runWith (program.ordinal late).machine (.inl i) =
+      .inr (program.catalog.index (output (profile bits short) (SegmentForm.center t leading-i.val))) := by
+  rw [SegmentForm.mixed_longWith]
+  exact six_firstDead_phase program late bits short _
+
+/-- A prefix of at least seven live cells makes the same first-dead formula
+    available for short histories, including the saturated end of the ramp. -/
+theorem six_wide_prefix_phase (program : BlockProgram high t) (late : 60 ≤ t)
+    (leading : Nat) (wide : 7 ≤ leading) (bits : List Bool) (short : bits.length ≤ 6)
+    (code : CompactCode high t) :
+    let live := ((program.witness code).suffix (by omega)).val
+    (SegmentForm.mixed leading (bitBlocks bits)).runWith (program.ordinal late).machine code =
+      .inr (program.catalog.index (output (profile bits short) (2*t-1-(live+leading)))) := by
+  let ordinal := program.ordinal late
+  let live := ((program.witness code).suffix (by omega)).val
+  obtain ⟨i,shifted,length⟩ := program.appendBlock_live late code wide
+  change ordinal.machine.advance
+      (ordinal.machine.appendBlock (program.appendBlock late code true leading) false 1) (bitBlocks bits) = _
+  rw [shifted,ordinal.append_long i false 1 (by decide),FrontFifth.History.Code.appendDead_long]
+  have offset : 2*t-8-i.val = 2*t-1-(live+leading) := by
+    change i.val+7 = min (2*t) (live+leading) at length
+    omega
+  rw [offset]
+  exact six_firstDead_phase program late bits short _
 
 theorem six_prepare (program : BlockProgram high t) (late : 60 ≤ t) (bits : List Bool)
     (short : bits.length ≤ 6) :
