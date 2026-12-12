@@ -8,6 +8,8 @@
 
 跨度未知时，已分别证明只回答切口相对读数和还需恢复真实跨度的最小编码。给定两个可变输入的相对动作，能为任意有限组共享图的总宽请求构造同一对物理输入。保留至多三条原请求就能保持整个可行集，且三条上界可达到。[跨跨度编号](docs/computational-expressions.md#跨度未知时的两种最小编码) · [定位与截断](docs/computational-expressions.md#拼接后能否恢复真实位置) · [联合求解](docs/computational-expressions.md#共享输入的逆向放置)
 
+任意 $n$ 个输入身份的总宽请求可缩减为至多 $n+1$ 条原请求，保留全部可行解。联合放置已能表达子集和与正变量三元恰一满足问题。归约和物理见证经过 Lean 验证，复杂度分类另引用文献。[多槽局部证书](docs/computational-expressions.md#任意多个输入身份的局部证书)
+
 ## 复现
 
 在仓库根目录运行。当前云环境已经把项目装入 `/workspace/.cvlab-venv`，并在 `/workspace/scratch/lean-4.19.0-linux/bin` 解包了 Lean。新环境可用 Python 3.12 以上版本和 Elan，仓库中的 `lean-toolchain` 会选定 Lean 4.19.0。
@@ -283,6 +285,9 @@ lake env lean --run experiments/front_sixth_universal.lean
 lake env lean --run experiments/front_sixth_placement.lean
 lake env lean --run experiments/front_sixth_pair.lean
 lake env lean --run experiments/front_sixth_joint.lean
+lake env lean --run experiments/front_sixth_many.lean
+lake env lean --run experiments/front_sixth_subset.lean
+lake env lean --run experiments/front_sixth_exact_one.lean
 lake env lean CVLab/Audit.lean
 ```
 
