@@ -206,6 +206,8 @@ import CVLab.FrontSixthAgeSupplement
 import CVLab.FrontSixthAgeEntry
 import CVLab.FrontSixthAgeGraph
 import CVLab.FrontSixthSupplementBits
+import CVLab.FrontSixthGapKeys
+import CVLab.FrontSixthOneStepGap
 import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths

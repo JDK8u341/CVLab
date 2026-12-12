@@ -258,6 +258,7 @@ lake env lean --run experiments/front_sixth_action_codec.lean
 lake env lean --run experiments/front_sixth_age_transfer.lean
 lake env lean --run experiments/front_sixth_supplement.lean
 lake env lean --run experiments/front_sixth_age_graph.lean
+lake env lean --run experiments/front_sixth_one_step.lean
 lake env lean CVLab/Audit.lean
 ```
 
