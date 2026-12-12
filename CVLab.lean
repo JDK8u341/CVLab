@@ -192,6 +192,12 @@ import CVLab.FrontConstantActions
 import CVLab.FrontActionSuffix
 import CVLab.FrontBoundaryActions
 import CVLab.FrontSixthActionRank
+import CVLab.FrontBoundaryPhase
+import CVLab.FrontBoundaryRecover
+import CVLab.FrontSixthActionCodec
+import CVLab.FrontSixthActionBits
+import CVLab.FrontSixthRankProgram
+import CVLab.FrontSixthActionPower
 import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths

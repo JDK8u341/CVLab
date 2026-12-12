@@ -180,4 +180,36 @@ theorem BlockProgram.full_live_constant (program : BlockProgram high t)
   change i.val = 2*t-7
   omega
 
+/-- Read the suffix after one application to the empty history. This
+    recovers the length for all-live shifts up to saturation. -/
+def BlockProgram.liveLength (program : BlockProgram high t) (late : 60 ≤ t)
+    (f : CompactCode high t → CompactCode high t) : Nat :=
+  let blank := program.catalog.compress (.inr ⟨0,none⟩)
+  ((program.witness (f blank)).suffix (by omega)).val
+
+theorem BlockProgram.liveLength_capped (program : BlockProgram high t) (late : 60 ≤ t) (n : Nat) :
+    program.liveLength late (fun code => program.appendBlock late code true n) = min (2*t) n := by
+  let raw : Code t := .inr ⟨0,none⟩
+  let blank := program.catalog.compress raw
+  let out := program.appendBlock late blank true n
+  have input : program.catalog.encode (raw.representative t) = blank := by
+    rw [← program.encode_witness late blank,program.catalog.encode_eq_iff late]
+    intro future offset
+    rw [← representative_exact high late,← program.catalog.exact late,
+      program.encode_witness late,program.catalog.decode_compress]
+  have seen := (program.encode_witness late out).trans
+    ((congrArg (fun code => program.appendBlock late code true n) input.symm).trans
+      (program.appendBlock_encode late (raw.representative t) true n))
+  have same := (program.catalog.encode_eq_iff late _ _).mp seen
+  have states := ((equivalent_iff high late ((program.witness out).representative_fits (by omega))
+    (FrontFifth.History.appendSuffix_fits (raw.representative_fits (by omega)) true n)).mp same).1
+  change ((program.witness out).suffix (by omega)).val = _
+  rw [states,FrontFifth.History.appendLive_suffix]
+  change min (2*t) (0+n) = _
+  rw [Nat.zero_add]
+
+theorem BlockProgram.liveLength_exact (program : BlockProgram high t) (late : 60 ≤ t) (n : Fin (2*t)) :
+    program.liveLength late (fun code => program.appendBlock late code true n.val) = n.val := by
+  rw [program.liveLength_capped late,Nat.min_eq_right (Nat.le_of_lt n.isLt)]
+
 end CVLab.FrontSixth.History

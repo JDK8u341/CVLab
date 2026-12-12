@@ -23,6 +23,13 @@ def Compiled.prepare (high : Bool) (phase : Fin 4) : Compiled high phase :=
 abbrev CompactCode (high : Bool) (t : Nat) :=
   Sum (Fin (2*t-6)) (Fin (shortCount high (phaseOf t)))
 
+theorem Compiled.unique (a b : Compiled high phase) : a = b := by
+  have entries : a.entries = b.entries := Vector.toList_inj.mp (a.contents.trans b.contents.symm)
+  cases a
+  cases b
+  cases entries
+  rfl
+
 def Compiled.entry (compiled : Compiled high phase) (i : Fin (shortCount high phase)) : Signature :=
   compiled.entries[i.val]
 
@@ -148,22 +155,18 @@ private def Compiled.sourceWith (compiled : Compiled high phase)
     (i : Fin (shortCount high phase)) : ShortCode :=
   (compiled.findSource lookup i).get (compiled.findSource_present lookup correct i)
 
-private theorem rows_at (high : Bool) (phase : Fin 4) (w : Fin 21) :
-    (rows high phase)[w.val] = replayWidth high phase w := by
-  simp only [rows,Vector.getElem_ofFn]
-
 private def Compiled.source (compiled : Compiled high phase)
     (i : Fin (shortCount high phase)) : ShortCode :=
-  let packed := rows high phase
-  compiled.sourceWith (fun w => packed[w.val]) (rows_at high phase) i
+  let packed := cachedRows high phase
+  compiled.sourceWith (fun w => packed[w.val]) (cachedRows_at high phase) i
 
 private theorem Compiled.source_exact (compiled : Compiled high phase)
     (i : Fin (shortCount high phase)) :
     key high (baseAge phase) (compiled.source i) = compiled.entry i := by
-  let lookup := fun w : Fin 21 => (rows high phase)[w.val]
+  let lookup := fun w : Fin 21 => (cachedRows high phase)[w.val]
   have found : compiled.findSource lookup i = some (compiled.source i) :=
-    (Option.some_get (compiled.findSource_present lookup (rows_at high phase) i)).symm
-  rw [compiled.findSource_exact lookup (rows_at high phase)] at found
+    (Option.some_get (compiled.findSource_present lookup (cachedRows_at high phase) i)).symm
+  rw [compiled.findSource_exact lookup (cachedRows_at high phase)] at found
   have hit := List.find?_some (p := fun c => key high (baseAge phase) c == compiled.entry i) found
   exact beq_iff_eq.mp hit
 
@@ -173,11 +176,20 @@ def Compiled.expand (compiled : Compiled high (phaseOf t)) :
   | .inl long => .inl long
   | .inr i => .inr (compiled.source i)
 
+/-- The raw representative of a short name depends only on the catalog phase. -/
+def Compiled.shortWitness (compiled : Compiled high phase) (i : Fin (shortCount high phase)) : ShortCode :=
+  compiled.source i
+
+theorem Compiled.expand_short (compiled : Compiled high (phaseOf t))
+    (i : Fin (shortCount high (phaseOf t))) :
+    (compiled.expand (.inr i) : Code t) = .inr (compiled.shortWitness i) :=
+  rfl
+
 /-- Prepare witnesses with one shared width replay per catalog. -/
 def Compiled.witnesses (compiled : Compiled high (phaseOf t)) :
     Vector (Code t) (shortCount high (phaseOf t)) :=
-  let packed := rows high (phaseOf t)
-  Vector.ofFn fun i => .inr (compiled.sourceWith (fun w => packed[w.val]) (rows_at high (phaseOf t)) i)
+  let packed := cachedRows high (phaseOf t)
+  Vector.ofFn fun i => .inr (compiled.sourceWith (fun w => packed[w.val]) (cachedRows_at high (phaseOf t)) i)
 
 theorem Compiled.witnesses_exact (compiled : Compiled high (phaseOf t))
     (i : Fin (shortCount high (phaseOf t))) : compiled.witnesses[i.val] = compiled.expand (.inr i) := by

@@ -65,7 +65,7 @@ def ProfilesExact (ordinal : OrdinalAdvance s t) : Prop :=
     (SegmentForm.mixed n tail).runWith ordinal.machine code =
       (SegmentForm.mixed n (bitBlocks shape.bits)).runWith ordinal.machine code
 
-private theorem moving_short (ordinal : OrdinalAdvance s t) (n : Nat) (tail : List FrontStream.Block)
+theorem moving_short (ordinal : OrdinalAdvance s t) (n : Nat) (tail : List FrontStream.Block)
     {key : OrdinalAction.Key s t} (result : OrdinalAction.compile ordinal (.mixed n tail) = key)
     (moving : Nonconstant key) : FrontStream.span tail ≤ 6 := by
   by_cases long : 7 ≤ FrontStream.span tail
@@ -209,6 +209,10 @@ private instance : LawfulBEq (OrdinalAction.Key s t) where
 def novel (ordinal : OrdinalAdvance s t) : List (OrdinalAction.Key s t) :=
   let cached := templates ordinal
   ((candidates ordinal).filter fun key => isMoving ordinal key && !matchesInterior ordinal cached key).eraseDups
+
+theorem novel_as_filter (ordinal : OrdinalAdvance s t) :
+    ∃ accept : OrdinalAction.Key s t → Bool, novel ordinal = ((candidates ordinal).filter accept).eraseDups :=
+  ⟨fun key => isMoving ordinal key && !matchesInterior ordinal (templates ordinal) key,rfl⟩
 
 theorem novel_nodup (ordinal : OrdinalAdvance s t) : (novel ordinal).Nodup :=
   eraseDupsLoop_distinct _ [] List.Pairwise.nil

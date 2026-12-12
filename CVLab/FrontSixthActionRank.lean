@@ -287,4 +287,90 @@ theorem keyAt_range (program : BlockProgram high t) (late : 60 ≤ t) (key : Key
   · rintro ⟨form,rfl⟩
     exact keyAt_complete program late form
 
+def constantRank (program : BlockProgram high t) (late : 60 ≤ t) (value : CompactCode high t) :
+    Fin (count program late) :=
+  Fin.castAdd _ (number high value)
+
+def liveRank (program : BlockProgram high t) (late : 60 ≤ t) (i : Fin (2*t)) :
+    Fin (count program late) :=
+  Fin.natAdd _ (Fin.castAdd _ i)
+
+def interiorRank (program : BlockProgram high t) (late : 60 ≤ t) (i : Fin (InteriorSize high t)) :
+    Fin (count program late) :=
+  Fin.natAdd _ (Fin.natAdd _ (Fin.castAdd _ i))
+
+def boundaryRank (program : BlockProgram high t) (late : 60 ≤ t) (i : Fin (boundarySize program late)) :
+    Fin (count program late) :=
+  Fin.natAdd _ (Fin.natAdd _ (Fin.natAdd _ i))
+
+theorem keyAt_constant (program : BlockProgram high t) (late : 60 ≤ t) (value : CompactCode high t) :
+    keyAt program late (constantRank program late value) = uniform _ value := by
+  rw [constantRank,keyAt,splitRank_eq,Fin.addCases_left,fromNumber_number]
+
+theorem keyAt_live (program : BlockProgram high t) (late : 60 ≤ t) (i : Fin (2*t)) :
+    keyAt program late (liveRank program late i) = compile (program.ordinal late) (.live i.val) := by
+  rw [liveRank,keyAt,splitRank_eq,Fin.addCases_right,movingKey,splitRank_eq,Fin.addCases_left]
+  rfl
+
+theorem keyAt_interior_iff (program : BlockProgram high t) (late : 60 ≤ t) (key : Key high t)
+    (i : Fin (InteriorSize high t)) :
+    keyAt program late (interiorRank program late i) = key ↔
+      ShortTailCount.findMoving? program late key = some i := by
+  rw [interiorRank,keyAt,splitRank_eq,Fin.addCases_right,movingKey,splitRank_eq,Fin.addCases_right,
+    mixedKey,splitRank_eq,Fin.addCases_left,ShortTailCount.findMoving?_iff]
+  rfl
+
+theorem keyAt_boundary (program : BlockProgram high t) (late : 60 ≤ t) (i : Fin (boundarySize program late)) :
+    keyAt program late (boundaryRank program late i) = (novel (program.ordinal late))[i.val]'i.isLt := by
+  rw [boundaryRank,keyAt,splitRank_eq,Fin.addCases_right,movingKey,splitRank_eq,Fin.addCases_right,
+    mixedKey,splitRank_eq,Fin.addCases_right]
+
+/-- Eliminator for the four disjoint rank intervals. -/
+theorem rank_cases (program : BlockProgram high t) (late : 60 ≤ t)
+    {P : Fin (count program late) → Prop}
+    (fixed : ∀ value, P (constantRank program late value))
+    (live : ∀ i, P (liveRank program late i))
+    (inside : ∀ i, P (interiorRank program late i))
+    (edge : ∀ i, P (boundaryRank program late i)) (i : Fin (count program late)) : P i := by
+  change Fin (minimumCount high t+(2*t+(InteriorSize high t + boundarySize program late))) at i
+  induction i using Fin.addCases with
+  | left i =>
+    have found := fixed (fromNumber high i)
+    rw [constantRank,number_fromNumber] at found
+    exact found
+  | right i =>
+    induction i using Fin.addCases with
+    | left i => exact live i
+    | right i =>
+      induction i using Fin.addCases with
+      | left i => exact inside i
+      | right i => exact edge i
+
+/-- Only the bounded boundary family is stored. The other three families
+    are decoded arithmetically from the rank and the phase catalog. -/
+structure Directory (program : BlockProgram high t) (late : 60 ≤ t) where
+  entries : Vector (Key high t) (boundarySize program late)
+  contents : entries.toList = novel (program.ordinal late)
+
+def Directory.prepare (program : BlockProgram high t) (late : 60 ≤ t) : Directory program late :=
+  let keys := novel (program.ordinal late)
+  ⟨⟨keys.toArray,List.size_toArray⟩,List.toList_toArray⟩
+
+def Directory.get {program : BlockProgram high t} {late : 60 ≤ t} (dir : Directory program late)
+    (i : Fin (count program late)) : Key high t :=
+  splitRank (fun j => uniform _ (fromNumber high j))
+    (splitRank (liveKey program late)
+      (splitRank (interiorKey program late) (fun j => dir.entries[j.val]))) i
+
+theorem Directory.get_exact {program : BlockProgram high t} {late : 60 ≤ t} (dir : Directory program late)
+    (i : Fin (count program late)) : dir.get i = keyAt program late i := by
+  have read (j : Fin (boundarySize program late)) :
+      dir.entries[j.val] = (novel (program.ordinal late))[j.val]'j.isLt := by
+    have ok : j.val < dir.entries.toList.length := by rw [dir.contents]; exact j.isLt
+    have same := Vector.getElem_toList (xs := dir.entries) (i := j.val) (h := ok)
+    rw [← same]
+    simp only [dir.contents]
+  simp only [Directory.get,read,keyAt,movingKey,mixedKey]
+  rfl
+
 end CVLab.FrontSixth.History.ActionRank

@@ -253,6 +253,8 @@ python experiments/stencil_endpoint_certificates.py highlife | cmp - CVLab/Certi
 python experiments/stencil_repeated_endpoint_certificates.py life | cmp - CVLab/Certificates/StencilRepeatedEndsLife.lean
 python experiments/stencil_repeated_endpoint_certificates.py highlife | cmp - CVLab/Certificates/StencilRepeatedEndsHighLife.lean
 lake build
+lake env lean --run experiments/front_boundary_phase.lean
+lake env lean --run experiments/front_sixth_action_codec.lean
 lake env lean CVLab/Audit.lean
 ```
 

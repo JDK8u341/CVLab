@@ -216,6 +216,192 @@ theorem prepared (t offset : Nat) (bits : List Bool) (late : 12 ≤ t) (short : 
     simp only [output,profile,dif_neg kept]
     rfl
 
+/-- The short suffix stays at the cut. The earlier run is translated by the
+    whole input length, with its left endpoint clipped to the viewing window. -/
+def lowOutput (prior : ShortCode) (leading : Nat) (shape : Profile) : ShortCode :=
+  let shift := leading+1+shape.1.val
+  let count : Fin 7 := ⟨shape.2.val,by have := shape.1.isLt; have := shape.2.isLt; omega⟩
+  ⟨count,match prior.2 with
+    | none => none
+    | some (left,right) =>
+      if kept : shift ≤ right.val then
+        some (⟨left.val-shift,by have := left.isLt; omega⟩,
+          ⟨right.val-shift,by
+            have := right.isLt
+            have := shape.2.isLt
+            change right.val-shift < 7-shape.2.val
+            omega⟩)
+      else none⟩
+
+private def lowSource (t : Nat) (prior : ShortCode) (leading : Nat) : Int → Bool :=
+  afterSegment (afterSegment (Code.representative t (.inr prior)) (fun _ => true) leading)
+    (fun _ => false) 1
+
+private def lowPast (t : Nat) (prior : ShortCode) (leading : Nat) (bits : List Bool) : Int → Bool :=
+  advancePast (lowSource t prior leading) (bitBlocks bits)
+
+private def shiftedEarly (t : Nat) (prior : ShortCode) (shift : Nat) (z : Int) : Bool :=
+  match prior.2 with
+  | none => false
+  | some (left,right) =>
+    liveInterval (((left.val-shift : Nat) : Int)-2*(t : Int)) ((right.val : Int)-8-shift) z
+
+private def shiftedSuffix (prior : ShortCode) (leading elapsed : Nat) (z : Int) : Bool :=
+  liveInterval (-(prior.1.val : Int)-leading-1-elapsed) (-2-(elapsed : Int)) z
+
+private theorem short_rep_clipped (t : Nat) (prior : ShortCode) (shift : Nat) (z : Int)
+    (within : -2*(t : Int) ≤ z) :
+    Code.representative t (.inr prior) ((shift : Int)+z) =
+      (shiftedEarly t prior shift z || canonical prior.1.val ((shift : Int)+z)) := by
+  obtain ⟨count,run⟩ := prior
+  cases run with
+  | none => rfl
+  | some pair =>
+    obtain ⟨left,right⟩ := pair
+    simp only [Code.representative,shiftedEarly]
+    congr 1
+    simp only [liveInterval,decide_eq_decide]
+    omega
+
+private theorem shiftedEarly_left (t : Nat) (prior : ShortCode) (shift : Nat) (z : Int)
+    (below : z < -2*(t : Int)) : shiftedEarly t prior shift z = false := by
+  obtain ⟨count,run⟩ := prior
+  cases run with
+  | none => rfl
+  | some pair =>
+    obtain ⟨left,right⟩ := pair
+    exact decide_eq_false (by omega)
+
+private theorem shiftedEarly_right (t : Nat) (prior : ShortCode) (shift : Nat) (z : Int)
+    (above : -(prior.1.val : Int)-shift-1 ≤ z) : shiftedEarly t prior shift z = false := by
+  obtain ⟨count,run⟩ := prior
+  cases run with
+  | none => rfl
+  | some pair =>
+    obtain ⟨left,right⟩ := pair
+    have bound := right.isLt
+    exact decide_eq_false (by change -(count.val : Int)-shift-1 ≤ z at above; omega)
+
+private theorem view_low_before (t : Nat) (prior : ShortCode) (leading : Nat) (bits : List Bool)
+    (late : 28 ≤ t) (low : leading ≤ 6) (short : bits.length ≤ 6) (z : Int)
+    (atOld : z ≤ -(bits.length : Int)-1) :
+    olderView t (lowPast t prior leading bits) z =
+      (shiftedEarly t prior (leading+1+bits.length) z || shiftedSuffix prior leading bits.length z) := by
+  have countFit := prior.1.isLt
+  have before : (bits.length : Int)+z < 0 := by omega
+  have clipped : ((-8 : Int) - ((2*t-8 : Nat) : Int) ≤ z ∧
+    z ≤ (-8 : Int) + ((2*t-8 : Nat) : Int)) ↔ -2*(t : Int) ≤ z := by omega
+  unfold olderView FrontStream.clipped
+  by_cases within : -2*(t : Int) ≤ z
+  · rw [if_pos (clipped.mpr within),FrontPair.join,if_pos (show z < 0 by omega),
+      lowPast,advancePast_bit_before _ bits z before]
+    unfold lowSource
+    rw [afterSegment]
+    by_cases dead : (1 : Int)+(bits.length : Int)+z < 0
+    · rw [if_pos (by simpa only [Int.natCast_one,Int.add_assoc] using dead)]
+      rw [afterSegment]
+      by_cases older : ((leading+1+bits.length : Nat) : Int)+z < 0
+      · rw [if_pos (by simpa only [Int.natCast_one,Int.natCast_add,Int.add_assoc] using older)]
+        rw [show (leading : Int)+(↑(1 : Nat)+((bits.length : Int)+z)) =
+          ((leading+1+bits.length : Nat) : Int)+z by simp [Int.add_assoc]]
+        rw [short_rep_clipped _ _ _ _ within]
+        congr 1
+        simp only [canonical,shiftedSuffix,liveInterval,decide_eq_decide,Int.natCast_add,Int.natCast_one]
+        omega
+      · rw [if_neg (by simpa only [Int.natCast_one,Int.natCast_add,Int.add_assoc] using older)]
+        have on : shiftedSuffix prior leading bits.length z = true := decide_eq_true (by omega)
+        rw [on,Bool.or_true]
+    · rw [if_neg (by simpa only [Int.natCast_one,Int.add_assoc] using dead)]
+      have off : shiftedSuffix prior leading bits.length z = false := decide_eq_false (by omega)
+      have dark := shiftedEarly_right t prior (leading+1+bits.length) z (by omega)
+      rw [off,dark]
+      rfl
+  · rw [if_neg (fun h => within (clipped.mp h)),
+      shiftedEarly_left _ _ _ _ (by omega)]
+    have dark : shiftedSuffix prior leading bits.length z = false := decide_eq_false (by omega)
+    rw [dark]
+    rfl
+
+private theorem low_no_early (t : Nat) (prior : ShortCode) (leading : Nat) (bits : List Bool)
+    (late : 28 ≤ t) (low : leading ≤ 6) (short : bits.length ≤ 6)
+    (count : Fin 7) (notEarly : shiftedEarly t prior (leading+1+bits.length) (-8) = false) :
+    ∃ locate : Unit → FrontStream.Located (olderView t (lowPast t prior leading bits)) (-8),
+      encodePrepared t ⟨count.val,by have := count.isLt; omega⟩ locate = .inr ⟨count,none⟩ := by
+  let lo : Int := -(prior.1.val : Int)-leading-1-bits.length
+  let hi : Int := -2-(bits.length : Int)
+  have cap : count.val ≤ 2*t := by have := count.isLt; omega
+  by_cases inside : lo ≤ -8 ∧ -8 ≤ hi
+  · have agrees (z : Int) (left : lo-1 ≤ z) (right : z ≤ hi+1) :
+        olderView t (lowPast t prior leading bits) z = liveInterval lo hi z := by
+      rw [view_low_before t prior leading bits late low short z (by dsimp [hi] at right; omega),
+        shiftedEarly_right _ _ _ _ (by dsimp [lo] at left; omega),Bool.false_or]
+      rfl
+    let run : FrontPair.Run (olderView t (lowPast t prior leading bits)) :=
+      ⟨lo,hi,fun z left right => (agrees z (by omega) (by omega)).trans (decide_eq_true ⟨left,right⟩),
+        (agrees (lo-1) (by omega) (by omega)).trans (decide_eq_false (by omega)),
+        (agrees (hi+1) (by omega) (by omega)).trans (decide_eq_false (by omega))⟩
+    exact ⟨fun _ => .live run inside,encodePrepared_far_run t count cap run inside (by
+      dsimp [run,lo]
+      have := prior.1.isLt
+      omega)⟩
+  · have dark : olderView t (lowPast t prior leading bits) (-8) = false := by
+      rw [view_low_before t prior leading bits late low short (-8) (by omega),notEarly,Bool.false_or]
+      exact decide_eq_false inside
+    exact ⟨fun _ => .dead dark,encodePrepared_dark t count cap dark⟩
+
+/-- The middle run may contain the anchor, but its left endpoint is too
+    close to the cut to survive the early-history encoding. -/
+private theorem low_prepared (t : Nat) (prior : ShortCode) (leading : Nat) (bits : List Bool)
+    (late : 28 ≤ t) (low : leading ≤ 6) (short : bits.length ≤ 6) :
+    let past := lowPast t prior leading bits
+    ∃ (state : FrontContinuation.State (2*t)) (locate : Unit → FrontStream.Located (olderView t past) (-8)),
+      FrontContinuation.Fits past 0 state ∧
+        encodePrepared t state locate = .inr (lowOutput prior leading (profile bits short)) := by
+  let count : Fin 7 := ⟨recentLive bits,by have := recentLive_le bits; omega⟩
+  let shift := leading+1+bits.length
+  have fit := tailFits (lowSource t prior leading) rfl t bits (by omega) short
+  have cap : count.val ≤ 2*t := by have := count.isLt; omega
+  cases old : prior.2 with
+  | none =>
+    obtain ⟨locate,result⟩ := low_no_early t prior leading bits late low short count (by simp [shiftedEarly,old])
+    exact ⟨⟨count.val,by omega⟩,locate,fit,by simpa only [lowOutput,old,profile] using result⟩
+  | some pair =>
+    obtain ⟨left,right⟩ := pair
+    have rightFit := right.isLt
+    by_cases kept : shift ≤ right.val
+    · let newLeft : Fin 15 := ⟨left.val-shift,by have := left.isLt; omega⟩
+      let newRight : Fin (7-count.val) := ⟨right.val-shift,by
+        have := recentLive_le bits
+        dsimp [shift,count]
+        omega⟩
+      let lo : Int := (newLeft.val : Int)-2*(t : Int)
+      let hi : Int := (newRight.val : Int)-8
+      have inside : lo ≤ -8 ∧ -8 ≤ hi := by have := newLeft.isLt; dsimp [lo,hi]; omega
+      have upper : hi = (right.val : Int)-8-shift := by dsimp [hi,newRight]; omega
+      have agrees (z : Int) (within : z ≤ hi+1) :
+          olderView t (lowPast t prior leading bits) z = liveInterval lo hi z := by
+        have before : z ≤ -(bits.length : Int)-1 := by dsimp [shift] at upper; omega
+        have off : shiftedSuffix prior leading bits.length z = false := decide_eq_false (by
+          dsimp [shift] at upper
+          omega)
+        rw [view_low_before t prior leading bits late low short z before,off,Bool.or_false,
+          shiftedEarly,old,upper]
+      let run : FrontPair.Run (olderView t (lowPast t prior leading bits)) :=
+        ⟨lo,hi,fun z a b => (agrees z (by omega)).trans (decide_eq_true ⟨a,b⟩),
+          (agrees (lo-1) (by omega)).trans (decide_eq_false (by omega)),
+          (agrees (hi+1) (by omega)).trans (decide_eq_false (by omega))⟩
+      refine ⟨⟨count.val,by omega⟩,fun _ => .live run inside,fit,?_⟩
+      rw [encodePrepared_known_run t count cap newLeft newRight run inside rfl rfl]
+      have kept' : leading+1+bits.length ≤ right.val := kept
+      simp only [lowOutput,old,profile,dif_pos kept']
+      rfl
+    · have notEarly : shiftedEarly t prior shift (-8) = false := by
+        rw [shiftedEarly,old]
+        exact decide_eq_false (by omega)
+      obtain ⟨locate,result⟩ := low_no_early t prior leading bits late low short count notEarly
+      have dropped : ¬ leading+1+bits.length ≤ right.val := kept
+      exact ⟨⟨count.val,by omega⟩,locate,fit,by simpa only [lowOutput,old,profile,dif_neg dropped] using result⟩
+
 /-- A preceding dead cell separates the run inspected at -8 from a short
     tail. Its endpoint witness can be transported between equal profiles. -/
 theorem prepared_pair (t : Nat) (late : 12 ≤ t) (source : Int → Bool)
@@ -493,6 +679,27 @@ theorem six_wide_prefix_phase (program : BlockProgram high t) (late : 60 ≤ t)
     omega
   rw [offset]
   exact six_firstDead_phase program late bits short _
+
+/-- A short history and a short live prefix use an age-independent raw
+    response for every short tail. -/
+theorem six_mixed_low_phase (program : BlockProgram high t) (late : 60 ≤ t)
+    (prior : FrontFifth.History.ShortCode) (leading : Nat) (low : leading ≤ 6)
+    (bits : List Bool) (short : bits.length ≤ 6) :
+    (SegmentForm.mixed leading (bitBlocks bits)).runWith (program.ordinal late).machine
+      (program.catalog.compress (.inr prior)) =
+      .inr (program.catalog.index (FrontFifth.History.ShortTail.lowOutput prior leading (profile bits short))) := by
+  let machine := (program.ordinal late).machine
+  let past := FrontFifth.History.Code.representative t (.inr prior)
+  have start : machine.encode past = program.catalog.compress (.inr prior) :=
+    encode_of_reads program.catalog late past (.inr prior) (fun future offset =>
+      representative_exact high late (.inr prior) future offset)
+  change machine.advance (machine.appendBlock
+    (machine.appendBlock (program.catalog.compress (.inr prior)) true leading) false 1) (bitBlocks bits) = _
+  rw [← start,machine.append_encode,machine.append_encode,machine.advance_encode]
+  obtain ⟨state,locate,fit,result⟩ := FrontFifth.History.ShortTail.low_prepared t prior leading bits (by omega) low short
+  have reads (future : Int → Bool) (offset : Nat) := prepared_exact high late fit locate future offset
+  rw [result] at reads
+  exact encode_of_reads program.catalog late _ _ reads
 
 theorem six_prepare (program : BlockProgram high t) (late : 60 ≤ t) (bits : List Bool)
     (short : bits.length ≤ 6) :

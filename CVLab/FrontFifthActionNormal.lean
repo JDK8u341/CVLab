@@ -414,6 +414,10 @@ def Key.run (key : Key shortCount t) : OrdinalCode shortCount t → OrdinalCode 
 def compile (ordinal : OrdinalAdvance shortCount t) (form : SegmentForm) : Key shortCount t :=
   ⟨Vector.ofFn (fun i => form.runWith ordinal.machine (.inr i)),compileLong ordinal form⟩
 
+theorem compile_normal (ordinal : OrdinalAdvance shortCount t) (form : SegmentForm) :
+    (compile ordinal form).long.Normal ordinal.late :=
+  compileLong_normal ordinal form
+
 theorem compile_exact (ordinal : OrdinalAdvance shortCount t) (form : SegmentForm)
     (code : OrdinalCode shortCount t) : (compile ordinal form).run code = form.runWith ordinal.machine code := by
   cases code with
@@ -453,6 +457,33 @@ theorem compile_mixed_sparseLast (ordinal : OrdinalAdvance s t) (leading : Nat)
       search.entries.head?.map (fun e => e.1.val) := by
   change (mixedSearch ordinal leading tail).entries.head?.map _ = _
   rw [Search.entries_eq _ search same]
+
+theorem compile_mixed_anchor_bounds (ordinal : OrdinalAdvance s t) (leading : Nat)
+    (tail : List FrontStream.Block) (position : Nat)
+    (anchor : (compile ordinal (.mixed leading tail)).long.sparseLast = some position) :
+    0 < position ∧ position ≤ SegmentForm.center t leading ∧
+      SegmentForm.center t leading-position < 15 := by
+  let search := mixedSearch ordinal leading tail
+  change search.entries.head?.map (fun e => e.1.val) = some position at anchor
+  rw [Search.entries_eq_map,List.head?_map,Option.map_map] at anchor
+  cases first : search.support.head? with
+  | none => simp [first] at anchor
+  | some i =>
+    have value : i.val = position := by simpa only [first,Option.map,Function.comp_apply,Option.some.injEq] using anchor
+    obtain ⟨rest,head⟩ := List.head?_eq_some_iff.mp first
+    have mem : i ∈ search.support := by simp [head]
+    have point := (List.mem_filter.mp mem).1
+    have fit : SegmentForm.center t leading < 2*t-6 := by
+      have := ordinal.late
+      unfold SegmentForm.center
+      omega
+    change i ∈ ChangePoints.window (SegmentForm.center t leading)
+      (min 15 (SegmentForm.center t leading)) fit at point
+    obtain ⟨j,eq⟩ := List.mem_ofFn.mp point
+    have := j.isLt
+    have posEq : SegmentForm.center t leading-j.val = position :=
+      (congrArg Fin.val eq).trans value
+    omega
 
 /-- Expose natural-number change positions for comparisons across
     representations. The sparse encoding remains injective. -/

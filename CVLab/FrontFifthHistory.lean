@@ -488,6 +488,17 @@ theorem encodePrepared_known_run (t : Nat) {past : Int → Bool} (count : Fin 7)
   have rightEq : ((right.val : Int)-8+8).toNat = right.val := by omega
   simp only [leftEq,rightEq]
 
+/-- A run starting beyond the left boundary window does not contribute
+    an early interval, even when it contains the anchor. -/
+theorem encodePrepared_far_run (t : Nat) {past : Int → Bool} (count : Fin 7)
+    (short : count.val ≤ 2*t) (run : FrontPair.Run (olderView t past))
+    (inside : run.lo ≤ -8 ∧ -8 ≤ run.hi) (far : 15 ≤ run.lo+2*(t : Int)) :
+    encodePrepared t ⟨count.val,by omega⟩ (fun _ => .live run inside) = .inr ⟨count,none⟩ := by
+  simp only [encodePrepared,dif_pos count.isLt,earlyRun,encodeRun]
+  split
+  · omega
+  · rfl
+
 /-- After the first dead input following a long suffix, only the clipped
     left endpoint of the earlier run can vary. -/
 def firstDeadCode (t offset : Nat) : Code t :=

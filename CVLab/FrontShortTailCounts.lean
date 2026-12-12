@@ -236,4 +236,97 @@ theorem movingKey_extensional (program : BlockProgram high t) (late : 60 ≤ t)
     ← InteriorMixed.compile_exact (program.ordinal late) right tailB code,eqA,eqB]
   exact same code
 
+private def tryProfile? (program : BlockProgram high t) (late : 60 ≤ t)
+    (target : OrdinalAction.Key (shortCount high (phaseOf t)) t)
+    (lookup : Fin (shapeCount high (phaseOf t)) → Profile) (p : Fin (shapeCount high (phaseOf t))) :
+    Option (Fin (shapeCount high (phaseOf t)*(2*t-29))) :=
+  target.long.sparseLast.bind fun position =>
+    let prepared := template (t := t) program.catalog (lookup p)
+    (prepared.leadingAt (show 28 ≤ t by omega) position).bind fun leading =>
+      if (prepared.atLeading leading).matchesOrdinal target then
+        some (rankPair p ⟨leading.val-7,by have := leading.property; omega⟩)
+      else none
+
+private theorem tryProfile?_sound (program : BlockProgram high t) (late : 60 ≤ t)
+    (target : OrdinalAction.Key (shortCount high (phaseOf t)) t)
+    (p : Fin (shapeCount high (phaseOf t))) (i : Fin (shapeCount high (phaseOf t)*(2*t-29)))
+    (hit : tryProfile? program late target (profileAt program.catalog) p = some i) :
+    (movingKey program late i).matchesOrdinal target = true := by
+  simp only [tryProfile?,Option.bind_eq_some] at hit
+  obtain ⟨_,_,n,_,result⟩ := hit
+  split at result
+  · rename_i matched
+    cases Option.some.inj result
+    unfold movingKey
+    rw [unrankPair_rankPair]
+    have bounds := n.property
+    have restored : leadingAt late ⟨n.val-7,by omega⟩ = n :=
+      Subtype.ext (by dsimp only [leadingAt]; omega)
+    dsimp only
+    rw [restored]
+    exact matched
+  · exact Option.noConfusion result
+
+private theorem tryProfile?_complete (program : BlockProgram high t) (late : 60 ≤ t)
+    (target : OrdinalAction.Key (shortCount high (phaseOf t)) t)
+    (i : Fin (shapeCount high (phaseOf t)*(2*t-29)))
+    (eq : OrdinalAction.compile (program.ordinal late)
+      (.mixed (movingInput program late i).1.val (movingInput program late i).2) = target) :
+    tryProfile? program late target (profileAt program.catalog) (unrankPair i).1 = some i := by
+  have anchor := InteriorMixed.compile_sparseLast (program.ordinal late)
+    (movingInput program late i).1 (movingInput program late i).2
+  rw [movingInput_key,eq] at anchor
+  have present := ((movingKey_iff program late _).mp ⟨i,rfl⟩).1
+  obtain ⟨position,placed⟩ := Option.isSome_iff_exists.mp present
+  let prepared := template (t := t) program.catalog (profileAt program.catalog (unrankPair i).1)
+  let n := leadingAt late (unrankPair i).2
+  have feasible := (prepared.leadingAt_iff (show 28 ≤ t by omega) position n).mpr placed
+  have matched := (InteriorMixed.compile_matchesOrdinal_iff (program.ordinal late) _ _ target).mpr eq
+  rw [movingInput_key] at matched
+  change (prepared.atLeading n).matchesOrdinal target = true at matched
+  unfold tryProfile?
+  rw [anchor,placed,Option.some_bind]
+  dsimp only
+  rw [feasible,Option.some_bind,if_pos matched]
+  have lead : (⟨n.val-7,by have := n.property; omega⟩ : Fin (2*t-29)) = (unrankPair i).2 :=
+    Fin.ext (by dsimp only [n,leadingAt]; omega)
+  rw [lead,rankPair_unrankPair]
+
+/-- Recover the interior rank by testing at most one placement per moving
+    template. All tests share one catalog of moving profiles. -/
+def findMoving? (program : BlockProgram high t) (late : 60 ≤ t)
+    (target : OrdinalAction.Key (shortCount high (phaseOf t)) t) :
+    Option (Fin (shapeCount high (phaseOf t)*(2*t-29))) :=
+  let profiles := movingProfiles program.catalog.index
+  let lookup := fun p : Fin (shapeCount high (phaseOf t)) =>
+    profiles[p.val]'(by rw [show profiles.length = _ from movingProfiles_length program.catalog]; exact p.isLt)
+  (List.finRange _).findSome? (tryProfile? program late target lookup)
+
+theorem findMoving?_iff (program : BlockProgram high t) (late : 60 ≤ t)
+    (target : OrdinalAction.Key (shortCount high (phaseOf t)) t)
+    (i : Fin (shapeCount high (phaseOf t)*(2*t-29))) :
+    findMoving? program late target = some i ↔ OrdinalAction.compile (program.ordinal late)
+      (.mixed (movingInput program late i).1.val (movingInput program late i).2) = target := by
+  let test := tryProfile? program late target (profileAt program.catalog)
+  have sound (j : Fin (shapeCount high (phaseOf t)*(2*t-29)))
+      (found : (List.finRange _).findSome? test = some j) :
+      OrdinalAction.compile (program.ordinal late)
+        (.mixed (movingInput program late j).1.val (movingInput program late j).2) = target := by
+    obtain ⟨p,_,hit⟩ := List.exists_of_findSome?_eq_some found
+    rw [← InteriorMixed.compile_matchesOrdinal_iff,movingInput_key]
+    exact tryProfile?_sound program late target p j hit
+  refine ⟨sound i,fun matched => ?_⟩
+  change (List.finRange _).findSome? test = some i
+  cases found : (List.finRange _).findSome? test with
+  | none =>
+    have miss := List.findSome?_eq_none_iff.mp found (unrankPair i).1 (mem_finRange _)
+    exact False.elim (Option.noConfusion (miss.symm.trans (tryProfile?_complete program late target i matched)))
+  | some j =>
+    have eq := (sound j found).trans matched.symm
+    apply congrArg some
+    apply movingKey_extensional program late
+    intro code
+    rw [← movingInput_key,← movingInput_key,InteriorMixed.compile_exact,InteriorMixed.compile_exact,
+      ← OrdinalAction.compile_exact,← OrdinalAction.compile_exact,eq]
+
 end CVLab.FrontSixth.History.ShortTailCount
