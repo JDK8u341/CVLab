@@ -255,6 +255,7 @@ python experiments/stencil_repeated_endpoint_certificates.py highlife | cmp - CV
 lake build
 lake env lean --run experiments/front_boundary_phase.lean
 lake env lean --run experiments/front_sixth_action_codec.lean
+lake env lean --run experiments/front_sixth_age_transfer.lean
 lake env lean CVLab/Audit.lean
 ```
 

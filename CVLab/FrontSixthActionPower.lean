@@ -16,7 +16,7 @@ theorem copies_add (input : Input) (m n : Nat) :
   | zero => simp [copies]
   | succ m ih => rw [Nat.succ_add,copies,copies,ih,List.append_assoc]
 
-private theorem span_append (a b : Input) :
+theorem span_append (a b : Input) :
     FrontStream.span (a ++ b) = FrontStream.span a + FrontStream.span b := by
   induction a with
   | nil => simp [FrontStream.span]

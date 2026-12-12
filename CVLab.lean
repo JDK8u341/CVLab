@@ -198,6 +198,9 @@ import CVLab.FrontSixthActionCodec
 import CVLab.FrontSixthActionBits
 import CVLab.FrontSixthRankProgram
 import CVLab.FrontSixthActionPower
+import CVLab.FrontActionFutureProbe
+import CVLab.FrontActionSaturated
+import CVLab.FrontSixthAgeTransfer
 import CVLab.FrontLocalResults
 import CVLab.WidthPartitions
 import CVLab.PeriodicConeWidths
