@@ -12,6 +12,8 @@
 
 对于目标为 25 的三元共享请求，可以按身份分组建表，复用外露变量的求解结果，也可以先代入已有赋值。连续重叠三个输入的请求链只需一个三值相位就能表示全部合法跨度序列，已证明每条请求都不可删。[分隔求解与预算](docs/computational-expressions.md#三元共享请求的分隔求解) · [相位表示与容量下界](docs/computational-expressions.md#重叠三元链的精确相位表示)
 
+三元链已有支持缺口和重复块的求解器。不另给长度时，端点可行性恰有 40 类，读出字典序最小见证的接缝跨度恰有 94 类，识别后者最少需要 15 个固定查询。重复块的单点读出只需在基本段的深度上多做两次选路，大整数运算另计。[缺口与共同见证](docs/computational-expressions.md#含缺口的三元链与共同见证) · [固定查询下界](docs/computational-expressions.md#十五个固定查询恰好足够) · [稀疏与重复读出](docs/computational-expressions.md#稀疏链与重复块的直接读出)
+
 ## 复现
 
 在仓库根目录运行。当前云环境已经把项目装入 `/workspace/.cvlab-venv`，并在 `/workspace/scratch/lean-4.19.0-linux/bin` 解包了 Lean。新环境可用 Python 3.12 以上版本和 Elan，仓库中的 `lean-toolchain` 会选定 Lean 4.19.0。
@@ -294,6 +296,12 @@ lake env lean --run experiments/front_sixth_exact_tree.lean
 lake env lean --run experiments/front_sixth_exact_cache.lean
 lake env lean --run experiments/front_sixth_exact_patterns.lean
 lake env lean --run experiments/front_sixth_exact_phase.lean
+lake env lean --run experiments/front_sixth_exact_one_hole.lean
+lake env lean --run experiments/front_sixth_mask_codes.lean
+lake env lean --run experiments/front_sixth_mask_engine.lean
+lake env lean --run experiments/front_sixth_mask_sparse.lean
+lake env lean --run experiments/front_sixth_mask_direct.lean
+lake env lean --run experiments/front_sixth_mask_observe.lean
 lake env lean CVLab/Audit.lean
 ```
 
