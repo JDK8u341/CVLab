@@ -268,6 +268,7 @@ import CVLab.PlanarDimerClock
 import CVLab.PlanarSupportSharp
 import CVLab.PlanarIndexLower
 import CVLab.PlanarIndexRepair
+import CVLab.PlanarScheduler
 import CVLab.FrontSixthDenseProbes
 import CVLab.FrontSixthThreePhases
 import CVLab.FrontSixthThreeBits
