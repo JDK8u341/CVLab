@@ -263,6 +263,7 @@ import CVLab.FrontSeventhTail
 import CVLab.FrontSeventhSamples
 import CVLab.FrontSeventhQueries
 import CVLab.FrontSeventhRLE
+import CVLab.FrontSeventhProgram
 import CVLab.FrontSixthDenseProbes
 import CVLab.FrontSixthThreePhases
 import CVLab.FrontSixthThreeBits
