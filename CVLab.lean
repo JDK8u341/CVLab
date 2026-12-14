@@ -270,6 +270,7 @@ import CVLab.PlanarIndexLower
 import CVLab.PlanarIndexRepair
 import CVLab.PlanarScheduler
 import CVLab.PlanarCluster
+import CVLab.PlanarAsync
 import CVLab.FrontSixthDenseProbes
 import CVLab.FrontSixthThreePhases
 import CVLab.FrontSixthThreeBits
