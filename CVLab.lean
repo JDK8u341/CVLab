@@ -258,6 +258,7 @@ import CVLab.FrontSixthDenseCode
 import CVLab.FrontSixthDenseEquiv
 import CVLab.FrontSixthDenseCapacity
 import CVLab.FrontSixthDenseAlgebra
+import CVLab.FrontSeventhGuard
 import CVLab.FrontSixthDenseProbes
 import CVLab.FrontSixthThreePhases
 import CVLab.FrontSixthThreeBits
