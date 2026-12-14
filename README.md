@@ -14,6 +14,8 @@
 
 三元链已有支持缺口和重复块的求解器。不另给长度时，端点可行性恰有 40 类，读出字典序最小见证的接缝跨度恰有 94 类，识别后者最少需要 15 个固定查询。重复块的单点读出只需在基本段的深度上多做两次选路，大整数运算另计。[缺口与共同见证](docs/computational-expressions.md#含缺口的三元链与共同见证) · [固定查询下界](docs/computational-expressions.md#十五个固定查询恰好足够) · [稀疏与重复读出](docs/computational-expressions.md#稀疏链与重复块的直接读出)
 
+一般二维平面上，已形式化实心前沿次外线的相等邻对跳时、全方向半平面支持门，以及二维接缝组合的双侧结果：任意 $H\times K$ 打包左半平面在不知至多 19 格右上下文时，静态摘要至少需要 $2^{HK}$ 个状态（$HK$ 比特 / 特征维数）；保留可查询参考轨迹并采用可嵌套的 `CertifiedTile`/`SparseTile` 稀疏残差修补后，同一族实例只需 0 探针长跳时加与 $H,K,T$ 无关的常数次局部碰撞探针，并自动支持半平面领圈端口发现与无切口稀疏叠加。[相等邻对时钟](docs/planar-dimer.md) · [有限方向支持门](docs/planar-support.md) · [静态摘要面积下界](docs/planar-index.md) · [稀疏残差修补](docs/planar-residual.md)
+
 ## 复现
 
 在仓库根目录运行。当前云环境已经把项目装入 `/workspace/.cvlab-venv`，并在 `/workspace/scratch/lean-4.19.0-linux/bin` 解包了 Lean。新环境可用 Python 3.12 以上版本和 Elan，仓库中的 `lean-toolchain` 会选定 Lean 4.19.0。
@@ -302,6 +304,11 @@ lake env lean --run experiments/front_sixth_mask_engine.lean
 lake env lean --run experiments/front_sixth_mask_sparse.lean
 lake env lean --run experiments/front_sixth_mask_direct.lean
 lake env lean --run experiments/front_sixth_mask_observe.lean
+lake build CVLab.PlanarIndexLower CVLab.PlanarIndexRepair
+lake env lean experiments/planar_index.lean
+lake env lean experiments/planar_residual.lean
+lake env lean --run experiments/planar_index.lean | PYTHONPATH=src python3 experiments/planar_index.py
+lake env lean --run experiments/planar_residual.lean | PYTHONPATH=src python3 experiments/planar_residual.py
 lake env lean CVLab/Audit.lean
 ```
 

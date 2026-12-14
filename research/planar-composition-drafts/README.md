@@ -1,5 +1,18 @@
 # CVLab planar composition drafts (草稿)
 
+> **Status update:** Both tracks from this archived snapshot have now been
+> promoted, completed, and kernel-audited in the main Lean build:
+> - Context-independent summary lower bound (`H × K` packing & area-law lower bounds):
+>   [`CVLab/PlanarIndexTile.lean`](../../CVLab/PlanarIndexTile.lean) through
+>   [`CVLab/PlanarIndexLower.lean`](../../CVLab/PlanarIndexLower.lean)
+>   and [`docs/planar-index.md`](../../docs/planar-index.md).
+> - Compositional sparse repair, automatic seam discovery, and `PlanarIndex` bridge:
+>   [`CVLab/PlanarResidual.lean`](../../CVLab/PlanarResidual.lean) through
+>   [`CVLab/PlanarIndexRepair.lean`](../../CVLab/PlanarIndexRepair.lean)
+>   and [`docs/planar-residual.md`](../../docs/planar-residual.md).
+>
+> The snapshot files below are kept untouched as a historical archive.
+
 Paused research snapshot. These files are deliberately outside the main Lean
 build and are not advertised as completed results.
 
