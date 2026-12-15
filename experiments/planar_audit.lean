@@ -9,11 +9,13 @@ import CVLab.PlanarAsync
 import CVLab.PlanarMemo
 import CVLab.PlanarDAG
 import CVLab.PlanarSynth
+import CVLab.PlanarTimeCone
+import CVLab.PlanarInteract
 import Lean
 
 open Lean Elab Command
 
-/-! Unified theorem & axiom audit across the entire 7-round 2D Planar research arc
+/-! Unified theorem & axiom audit across the entire 8-round 2D Planar research arc
     (matching `CVLab/Audit.lean` semantics on the full transitive `CVLab.*` closure
     of all Planar modules). -/
 

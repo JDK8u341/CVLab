@@ -275,6 +275,8 @@ import CVLab.PlanarAsync
 import CVLab.PlanarMemo
 import CVLab.PlanarDAG
 import CVLab.PlanarSynth
+import CVLab.PlanarTimeCone
+import CVLab.PlanarInteract
 import CVLab.FrontSixthDenseProbes
 import CVLab.FrontSixthThreePhases
 import CVLab.FrontSixthThreeBits
