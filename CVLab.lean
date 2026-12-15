@@ -266,6 +266,7 @@ import CVLab.FrontSeventhRLE
 import CVLab.FrontSeventhProgram
 import CVLab.PlanarDimerClock
 import CVLab.PlanarSupportSharp
+import CVLab.PlanarSupport5
 import CVLab.PlanarIndexLower
 import CVLab.PlanarIndexRepair
 import CVLab.PlanarScheduler
@@ -273,6 +274,7 @@ import CVLab.PlanarCluster
 import CVLab.PlanarAsync
 import CVLab.PlanarMemo
 import CVLab.PlanarDAG
+import CVLab.PlanarSynth
 import CVLab.FrontSixthDenseProbes
 import CVLab.FrontSixthThreePhases
 import CVLab.FrontSixthThreeBits
