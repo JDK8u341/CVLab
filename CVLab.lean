@@ -751,3 +751,7 @@ import CVLab.MovingBandSeamCandidates
 import CVLab.MovingBandSeamQuotient
 import CVLab.MovingBandTwoColumnCode
 import CVLab.MovingBandThreeColumnShift
+import CVLab.OpenSlabGrammar
+import CVLab.HickersonAutoGrammar
+import CVLab.SynthLifeC3Grammar
+import CVLab.SynthRuleSepP2
