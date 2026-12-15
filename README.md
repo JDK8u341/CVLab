@@ -14,7 +14,7 @@
 
 三元链已有支持缺口和重复块的求解器。不另给长度时，端点可行性恰有 40 类，读出字典序最小见证的接缝跨度恰有 94 类，识别后者最少需要 15 个固定查询。重复块的单点读出只需在基本段的深度上多做两次选路，大整数运算另计。[缺口与共同见证](docs/computational-expressions.md#含缺口的三元链与共同见证) · [固定查询下界](docs/computational-expressions.md#十五个固定查询恰好足够) · [稀疏与重复读出](docs/computational-expressions.md#稀疏链与重复块的直接读出)
 
-一般二维平面上，已形式化实心前沿次外线的相等邻对跳时、全方向半平面支持门，以及二维接缝组合与多簇自适应事件调度的完整主线：任意 $H\times K$ 打包左半平面在不知至多 19 格右上下文时，静态摘要至少需要 $2^{HK}$ 个状态（$HK$ 比特 / 特征维数）；保留可查询参考轨迹并采用可嵌套的 `CertifiedTile`/`SparseTile` 稀疏残差修补后，同一族实例只需 0 探针长跳时加与 $H,K,T$ 无关的常数次局部碰撞探针；接入全方向安全跳时（对角分离较切比雪夫光锥具渐近 4 倍优势）、无限视野载体永久逃逸定理、$D_4\times\text{相位}$ 对称群闭合载体库与多连通簇空间解耦后，`ClusterWorld.run` 可在无手写时间表下打破单活跃区凸包障碍，自动剥离原始 5 格 Conway R-五联骨牌的 6 艘逃逸滑翔机与 19 块灰烬，并认证其演化至 $T=4\times 10^{50}+1{,}120$ 的全时间永久解耦闭式；进一步地，`PlanarDynamic` 与 `PlanarAsync` 移除固定形状模板与模 4 步长限制，通过零模板在线周期认证、紧盒复合灰烬回退与 16 法向世界级超平面递归异步分治（`DynWorld.runTicks`），对混合周期（$P=1,2,3,4,15$）、Life Pi-七联骨牌（含 6 格半红绿灯）、24 格蜂巢环及多源异步混沌给出任意单代整平面精确性与跨越 $10^{50}$ 代的零新增探针永久稳定证书。[相等邻对时钟](docs/planar-dimer.md) · [有限方向支持门](docs/planar-support.md) · [静态摘要面积下界](docs/planar-index.md) · [稀疏残差修补](docs/planar-residual.md) · [自适应事件调度器](docs/planar-scheduler.md) · [对称群载体库与多簇调度](docs/planar-cluster.md) · [零模板在线发现与异步分治](docs/planar-async.md)
+一般二维平面上，已形式化实心前沿次外线的相等邻对跳时、全方向半平面支持门，以及二维接缝组合与多簇自适应事件调度的完整主线：任意 $H\times K$ 打包左半平面在不知至多 19 格右上下文时，静态摘要至少需要 $2^{HK}$ 个状态（$HK$ 比特 / 特征维数）；保留可查询参考轨迹并采用可嵌套的 `CertifiedTile`/`SparseTile` 稀疏残差修补后，同一族实例只需 0 探针长跳时加与 $H,K,T$ 无关的常数次局部碰撞探针；接入全方向安全跳时（对角分离较切比雪夫光锥具渐近 4 倍优势）、无限视野载体永久逃逸定理、$D_4\times\text{相位}$ 对称群闭合载体库与多连通簇空间解耦后，`ClusterWorld.run` 可在无手写时间表下打破单活跃区凸包障碍；进一步地，`PlanarDynamic`、`PlanarAsync` 与 `PlanarMemo` 移除固定形状模板与模 4 步长限制，结合零模板在线周期认证、自学习 $D_4\times\text{相位}$ 轨道记忆表、紧盒复合灰烬回退与 16 法向世界级超平面递归异步分治，从空记忆表出发即可全自动收束混合周期动物园（$P=1,2,3,4,15$）、Life Pi-七联骨牌、24 格蜂巢环、3 源异步混沌及原始 5 格 Conway R-五联骨牌（$T=10^{50}+1{,}123$，稳定后 0 新增探针）。[相等邻对时钟](docs/planar-dimer.md) · [有限方向支持门](docs/planar-support.md) · [静态摘要面积下界](docs/planar-index.md) · [稀疏残差修补](docs/planar-residual.md) · [自适应事件调度器](docs/planar-scheduler.md) · [对称群载体库与多簇调度](docs/planar-cluster.md) · [零模板在线发现与异步分治](docs/planar-async.md) · [自学习轨道记忆化调度](docs/planar-memo.md)
 
 ## 复现
 
@@ -313,6 +313,7 @@ lake env lean --run experiments/planar_residual.lean | PYTHONPATH=src python3 ex
 lake env lean --run experiments/planar_scheduler.lean | PYTHONPATH=src python3 experiments/planar_scheduler.py
 lake env lean --run experiments/planar_cluster.lean | PYTHONPATH=src python3 experiments/planar_cluster.py
 lake env lean --run experiments/planar_async.lean | PYTHONPATH=src python3 experiments/planar_async.py
+lake env lean --run experiments/planar_memo.lean | PYTHONPATH=src python3 experiments/planar_memo.py
 lake env lean CVLab/Audit.lean
 ```
 
