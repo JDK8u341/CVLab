@@ -755,3 +755,5 @@ import CVLab.OpenSlabGrammar
 import CVLab.HickersonAutoGrammar
 import CVLab.SynthLifeC3Grammar
 import CVLab.SynthRuleSepP2
+import CVLab.RecursiveInteraction
+import CVLab.InterfaceMinimality
