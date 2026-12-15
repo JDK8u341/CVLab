@@ -272,6 +272,7 @@ import CVLab.PlanarScheduler
 import CVLab.PlanarCluster
 import CVLab.PlanarAsync
 import CVLab.PlanarMemo
+import CVLab.PlanarDAG
 import CVLab.FrontSixthDenseProbes
 import CVLab.FrontSixthThreePhases
 import CVLab.FrontSixthThreeBits
